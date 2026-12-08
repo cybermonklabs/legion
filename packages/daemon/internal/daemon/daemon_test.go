@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json TestAnIssueMovedWhileBootListsIsStillAdmitted reads the captured event through ../intake/testdata
+
 import (
 	"bufio"
 	"bytes"
@@ -14,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +30,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -64,8 +66,8 @@ const testOperatorToken = "operator-bearer-for-daemon-tests"
 // (testpg.Clone), one per test, so a test's rows, its advisory locks (the one lock every fact
 // applies under among them) and its daemons' sweeps are its own, and tests run beside each other.
 // Two calls with one t answer the one clone: a test that boots two daemons, of one project or of
-// two, boots them on one database. A pool opened on it, the daemon's under test among them, holds
-// testdb.PoolConns connections unless LEGION_TEST_PG_DSN sets a size of its own, which it keeps
+// two, boots them on one database. A pool opened on it, the daemon's under test among them, keeps
+// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded). The daemon has no in-memory mode: what it does on a boot is what its store
 // recorded, and a boot migrates Legion's schema into whatever database it is given, which on a
 // clone of the migrated template finds nothing left to do. A test that sets LEGION_TEST_PG_DSN
@@ -118,7 +120,10 @@ func testConfig(t *testing.T) config.Config {
 	// is pinned by TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort.
 	port := holdPortOn(t, "127.0.0.1")
 	return config.Config{
-		Project:                                 "TEST" + randomSuffix(t),
+		// A key Dispatch can hold (projects.key, `^[A-Z][A-Z0-9]{1,9}$`), which a workflow daemon
+		// refuses to boot without (claim.IsProjectKey, its boot event): nine of randomSuffix's hex
+		// digits, 36 random bits, keep each test's project its own.
+		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
 		PostgresDSN:                             testDSN(t),
@@ -274,6 +279,41 @@ func heldSocket(t *testing.T) (*os.File, int) {
 	return file, port
 }
 
+// takeHeldSocket takes the listener holdPortAt holds for address (heldListen) and returns a
+// descriptor of its own for that listening socket, closed when t ends: the descriptor is taken
+// before the listener closes, so the port is held throughout, and a test can hand it to one daemon
+// after another (heldSocketListen).
+func takeHeldSocket(t *testing.T, address string) *os.File {
+	t.Helper()
+	listener, err := heldListen("tcp", address)
+	if err != nil {
+		t.Fatalf("take the held port %s: %v", address, err)
+	}
+	file, err := listener.(*net.TCPListener).File()
+	_ = listener.Close()
+	if err != nil {
+		t.Fatalf("take the descriptor of %s: %v", address, err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return file
+}
+
+// heldSocketListen is the listen of a daemon on the loopback socket on port that the test holds
+// (heldSocket, takeHeldSocket) for longer than that daemon lives: each call takes a listener of a
+// descriptor of its own (net.FileListener), which the daemon closes when it stops, while the test's
+// descriptor keeps the socket listening, so a daemon started again on the port finds it never let
+// go. A call for any other address is refused rather than bound, as heldListen refuses an address
+// nothing holds.
+func heldSocketListen(socket *os.File, port int) func(network, address string) (net.Listener, error) {
+	held := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	return func(network, address string) (net.Listener, error) {
+		if network != "tcp" || address != held {
+			return nil, &net.AddrError{Err: "the test holds no socket for " + network + " there, only for tcp " + held, Addr: address}
+		}
+		return net.FileListener(socket)
+	}
+}
+
 // rebindHeldPorts hands cfg a freshly held API port. A daemon that has stopped closed the
 // listener it was handed, and from then on the port it used is any process's, so a test that
 // starts a second daemon on the same config holds one again first. The worker stream needs no
@@ -317,6 +357,8 @@ func (stillClock) Now() time.Time { return time.Now() }
 
 func (stillClock) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
 
+func (stillClock) At(time.Time, func()) supervise.Cancel { return stopped{} }
+
 func (stillClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 type stopped struct{}
@@ -334,6 +376,15 @@ type built struct {
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
+}
+
+// connected is whether the daemon's connection directory holds a connection of token's claim.
+func (b *built) connected(token claim.Token) bool {
+	b.mu.Lock()
+	conns := b.conns
+	b.mu.Unlock()
+	_, ok := conns.Conn(token)
+	return ok
 }
 
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
@@ -474,109 +525,6 @@ func secretDSN(address string) string {
 	return (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "hunter2"), Host: address, Path: "/legion", RawQuery: "sslmode=disable"}).String()
 }
 
-// pgConnection is what pgProxy does with one connection it accepts.
-type pgConnection int
-
-const (
-	// forwardConnection relays the connection to the Postgres behind the proxy, both ways.
-	forwardConnection pgConnection = iota
-	// resetConnection ends the connection with a TCP reset (SO_LINGER 0) as soon as it is accepted.
-	resetConnection
-	// silentConnection holds the connection open and never answers it.
-	silentConnection
-)
-
-// pgProxy is dsn's Postgres reached through a TCP proxy on 127.0.0.1 that does with the n-th
-// connection it accepts what plan[n] says, and forwards every connection after the plan's last.
-// The URL it returns is dsn at the proxy's address with sslmode=disable: under pgx's default,
-// prefer, one attempt to open the store can open a TLS connection and then a plain one, and a
-// test of the attempts counts one connection to each. The proxy and every connection through it
-// close when the test ends.
-func pgProxy(t *testing.T, dsn string, plan ...pgConnection) string {
-	t.Helper()
-	upstream, err := pgconn.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("read the address of the Postgres behind the proxy: %v", err)
-	}
-	server := net.JoinHostPort(upstream.Host, strconv.Itoa(int(upstream.Port)))
-	proxied, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("parse the URL of the Postgres behind the proxy: %v", err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen for the Postgres proxy: %v", err)
-	}
-	var mu sync.Mutex
-	var held []net.Conn
-	closed := false
-	// hold keeps conns until the test ends, or closes them at once when it has.
-	hold := func(conns ...net.Conn) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if closed {
-			for _, conn := range conns {
-				_ = conn.Close()
-			}
-			return false
-		}
-		held = append(held, conns...)
-		return true
-	}
-	t.Cleanup(func() {
-		_ = listener.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		closed = true
-		for _, conn := range held {
-			_ = conn.Close()
-		}
-	})
-	go func() {
-		for n := 0; ; n++ {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			handling := forwardConnection
-			if n < len(plan) {
-				handling = plan[n]
-			}
-			switch handling {
-			case resetConnection:
-				_ = client.(*net.TCPConn).SetLinger(0)
-				_ = client.Close()
-			case silentConnection:
-				hold(client)
-			default:
-				go func() {
-					postgres, err := net.Dial("tcp", server)
-					if err != nil {
-						_ = client.Close()
-						return
-					}
-					if !hold(client, postgres) {
-						return
-					}
-					go func() {
-						_, _ = io.Copy(postgres, client)
-						_ = postgres.Close()
-						_ = client.Close()
-					}()
-					_, _ = io.Copy(client, postgres)
-					_ = postgres.Close()
-					_ = client.Close()
-				}()
-			}
-		}
-	}()
-	proxied.Host = listener.Addr().String()
-	query := proxied.Query()
-	query.Set("sslmode", "disable")
-	proxied.RawQuery = query.Encode()
-	return proxied.String()
-}
-
 // refusingPostgres answers each connection's startup message with one FATAL ErrorResponse of code
 // and message, as a Postgres that refuses the connection answers it, and returns its address and
 // the count of the connections it has accepted.
@@ -623,10 +571,11 @@ func storeOpenWaits(t *testing.T, logs string) []map[string]any {
 func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.PostgresDSN = pgProxy(t, cfg.PostgresDSN, resetConnection, resetConnection)
+	cfg.PostgresDSN = testdb.Outage(t, cfg.PostgresDSN, testdb.Reset, testdb.Reset).DSN
 	proxy, err := url.Parse(cfg.PostgresDSN)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the outage proxy's DSN does not parse")
 	}
 	var logs syncBuffer
 	startDaemonLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -751,9 +700,12 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	}
 }
 
-// A recorded boot is a boot that served. A daemon whose port is already taken never ran, and a
-// row for it would inflate `daemon.boots` — the value `legion state` answers with and the stage
-// gate asserts on.
+// A daemon without the workflow records its boot once it is ready, so its recorded boot is a boot
+// that served. A daemon whose port is already taken never ran, and a row for it would inflate
+// `daemon.boots` — the value `legion state` answers with and the stage gate asserts on. (A daemon
+// with the workflow records its boot before its first fact, with the reset after an earlier
+// release's boot, so a boot of it that fails later keeps its row, stamped as it returns, and
+// `daemon.boots` counts it: TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns.)
 func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -773,6 +725,158 @@ func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 	if count, _ := boots(t, cfg); count != 0 {
 		t.Fatalf("boots after a start that never served = %d, want 0", count)
 	}
+}
+
+// A daemon with the workflow records its boot before its first fact (workflowRuntime.recordBoot),
+// before its port, its supervision and its readiness probes, so a boot of it that returns before it
+// is ready keeps that row, which `daemon.boots` counts, and stamps it as it returns, as a boot that
+// serves stamps its own at its stop: a row with no end is a boot that never shut down. The boots
+// that return early here find their port another listener's, or a Dispatch that answers the
+// reconcile's listing of issues with a body that is not JSON, which the reconcile refuses, or the
+// same answer to the backfill's listing for a record with no repository, which refuses the boot
+// inside openWorkflow, after its record, or the stop while the reconcile lists, which ends the
+// boot cleanly. The state of a boot that serves gives the moment it became ready as
+// `daemon.startedAt`, after that listing, while its daemon_boot row keeps the moment the boot
+// recorded itself, before it.
+func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
+	t.Parallel()
+	// board is a Dispatch that answers the calls every boot makes (servedBootCall), and the boot's
+	// listing of issues with list once it has noted when the first listing came (listed).
+	board := func(list http.HandlerFunc, listed *atomic.Pointer[time.Time]) func(t *testing.T, project string) string {
+		return func(t *testing.T, project string) string {
+			return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case servedBootCall(t, w, r, project):
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+					now := time.Now()
+					listed.CompareAndSwap(nil, &now)
+					list(w, r)
+				default:
+					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
+				}
+			})
+		}
+	}
+	noIssues := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "[]")
+	}
+	daemonOverrides := func(t *testing.T) overrides {
+		o := fakeRuntime(fake.NewRuntime(), &built{})
+		o.workflowTokens = &workflowTokenRecorder{}
+		o.githubAPI = repositoriesGitHub(t)
+		return o
+	}
+
+	for _, tc := range []struct {
+		name string
+		// list answers the boot's listing of issues; stop is the daemon's signal.
+		list func(stop context.CancelFunc) http.HandlerFunc
+		// takenPort leaves the daemon to bind its port itself, which another listener holds.
+		takenPort bool
+		// unfilled records an issue with no repository before the boot, which the boot's backfill
+		// lists Dispatch's issues to fill (fillRepositories) inside openWorkflow, after its record.
+		unfilled bool
+		// refusal is what run's error says, and "" a clean stop.
+		refusal string
+	}{
+		{name: "its port is another listener's", takenPort: true, refusal: "listen on ",
+			list: func(context.CancelFunc) http.HandlerFunc { return noIssues }},
+		{name: "its reconcile refuses Dispatch's listing", refusal: "list Dispatch issues for admission",
+			list: func(context.CancelFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, "not json")
+				}
+			}},
+		{name: "its backfill refuses Dispatch's listing", unfilled: true, refusal: "list Dispatch issues to fill the records with no repository",
+			list: func(context.CancelFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, "not json")
+				}
+			}},
+		{name: "the stop comes while its reconcile lists Dispatch's issues",
+			list: func(stop context.CancelFunc) http.HandlerFunc {
+				return func(_ http.ResponseWriter, r *http.Request) {
+					stop()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(time.Minute):
+					}
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			var listed atomic.Pointer[time.Time]
+			cfg := workflowConfigOn(t, workflowNATS(t), board(tc.list(stop), &listed))
+			o := daemonOverrides(t)
+			if tc.takenPort {
+				o.listen = nil
+			}
+			if tc.unfilled {
+				// The record store writes no record without its repository, so the row is emptied
+				// once written, as the migration that added the columns left every earlier row.
+				key := cfg.Project + "-1"
+				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
+				st, err := store.Open(context.Background(), cfg.PostgresDSN)
+				if err != nil {
+					t.Fatalf("open the store: %v", err)
+				}
+				_, err = st.Pool().Exec(context.Background(), "update issues set repo = '', default_branch = '', github_repo = '' where key = $1", key)
+				st.Close()
+				if err != nil {
+					t.Fatalf("empty the repository of %s: %v", key, err)
+				}
+			}
+
+			err := run(ctx, cfg, quietLogger(), o)
+			if tc.refusal == "" && err != nil {
+				t.Fatalf("run = %v, want a clean stop", err)
+			}
+			if tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)) {
+				t.Fatalf("run = %v, want the refusal %q", err, tc.refusal)
+			}
+			if reached := listed.Load() != nil; reached == tc.takenPort {
+				t.Fatalf("the boot listed Dispatch's issues: %t, want %t", reached, !tc.takenPort)
+			}
+			if count, _ := boots(t, cfg); count != 1 {
+				t.Fatalf("boots after a workflow boot that returned before it was ready = %d, want 1: it recorded its boot before its first fact", count)
+			}
+			if stopped := lastBootStopped(t, cfg); stopped == nil {
+				t.Fatal("the workflow boot that returned before it was ready left its daemon_boot row with no end, want it stamped as it returned")
+			}
+		})
+	}
+
+	t.Run("a boot that serves", func(t *testing.T) {
+		t.Parallel()
+		var listed atomic.Pointer[time.Time]
+		cfg := workflowConfigOn(t, workflowNATS(t), board(noIssues, &listed))
+		d := startDaemon(t, cfg, daemonOverrides(t))
+		state := d.state()
+		first := listed.Load()
+		if first == nil {
+			t.Fatal("the boot served before it listed Dispatch's issues")
+		}
+		count, recorded := boots(t, cfg)
+		if count != 1 || state.Daemon.Boots != 1 || !state.Daemon.FirstBootAt.Equal(recorded) {
+			t.Fatalf("the store records %d boots and the state serves %d, first at %s; want the one boot, first at its row's %s",
+				count, state.Daemon.Boots, state.Daemon.FirstBootAt, recorded)
+		}
+		if !recorded.Before(*first) || !state.Daemon.StartedAt.After(*first) {
+			t.Fatalf("the boot's row started at %s and the state serves startedAt %s, with the reconcile's listing of Dispatch's issues at %s; "+
+				"want the row before the listing, when the boot recorded itself, and startedAt after it, when the daemon became ready",
+				recorded, state.Daemon.StartedAt, *first)
+		}
+		d.stop()
+		if stopped := lastBootStopped(t, cfg); stopped == nil {
+			t.Fatal("the workflow boot that served left its daemon_boot row with no end after its stop, want it stamped")
+		}
+	})
 }
 
 // The boot itself says once which shared leak check the deployment runs: run logs it
@@ -1047,7 +1151,7 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 		}
 		putClaim(t, cfg, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: role,
-			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion,
+			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
 		})
 		writePrompt(t, cfg, token)
 		unfinished[token] = role
@@ -1098,13 +1202,62 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	}
 }
 
+// A launch the daemon holds out of the pacing because its claim's launches failed
+// launch_failure_limit times within the hour is no wake the pacing holds: the state's
+// `wakesWaiting` does not list it, so the list still empties when a wave has gone out, and the
+// claim's own view names it, kind `launch-held`, due at the moment the hold ends. This restart
+// finds a launch the previous daemon did not finish whose claim's three failed launches, the
+// limit here, are all within the hour, so it holds that launch until the oldest of them is an
+// hour old.
+func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWakesWaiting(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-7"
+	token, err := claim.NewToken(project, issue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	failures := []time.Time{now.Add(-50 * time.Minute), now.Add(-40 * time.Minute), now.Add(-30 * time.Minute)}
+	putClaim(t, cfg, supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
+		Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), LaunchFailureTimes: failures,
+	})
+	writePrompt(t, cfg, token)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	var state api.State
+	testwait.Eventually(t, "the state to name the held launch on its claim's view", func() bool {
+		state = d.state()
+		return state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake != nil
+	})
+	held := state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake
+	if until := failures[0].Add(time.Hour); held.Kind != supervise.WakeLaunchHeld || !held.DueAt.Equal(until) {
+		t.Fatalf("the planner's view names the wake %+v, want a %s wake due at %s, when the oldest failure is an hour old", *held, supervise.WakeLaunchHeld, until)
+	}
+	if state.WakesWaiting == nil || len(state.WakesWaiting) != 0 {
+		t.Fatalf("wakesWaiting = %+v, want an empty list: the pacing holds no wake, and the held launch is on its claim's view alone", state.WakesWaiting)
+	}
+	if launches := rt.CallsOf("Spawn"); len(launches) != 0 {
+		t.Fatalf("the restart launched %+v, want nothing inside the hour", launches)
+	}
+}
+
 // The other lane of the same wave (api.State.WakesWaiting): a re-admission whose architect is
 // already running writes it a catch-up in place of a launch, and that wake waits on its outbox row
-// rather than in a machine (workflow.QueueCatchUp, record.Notice.PacedAt). The state names it like
-// any other — the root architect's claim, its issue, architect, kind `catch-up` and the row's own
-// moment — and names it no longer once that moment has passed, since the wake the pacing was
-// holding is then out. Without this lane a state read during a re-admission wave would show an
-// empty queue while every architect of it still waited.
+// rather than in a machine (record.Notice.PacedAt). The row here is one a release before the
+// pacing's two queues wrote, which reserved a moment for it and which this release still finds in
+// an outbox it is upgraded over: the state names it like any other — the root architect's claim,
+// its issue, architect, kind `catch-up` and the row's own moment — and names it no longer once
+// that moment has passed, since the wake the pacing was holding is then out. Without this lane a
+// state read during a re-admission wave would show an empty queue while every architect of it
+// still waited. A row this release holds in its queue is named with the pacer's estimate for its
+// place instead (TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace).
 func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1124,18 +1277,11 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		root := runningRoot(issue, phase.Implementing)
-		if err := records.PutIssue(ctx, tx, root); err != nil {
-			return err
-		}
-		return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), root, 1, "", now, due)
+		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Implementing))
 	}); err != nil {
-		t.Fatalf("record the running root and the catch-up its re-admission's start wrote: %v", err)
+		t.Fatalf("record the running root: %v", err)
 	}
-	var row int64
-	if err := st.Pool().QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", issue, string(record.OutboxKindNotice)).Scan(&row); err != nil {
-		t.Fatalf("read the catch-up's row: %v", err)
-	}
+	row := pacedCatchUp(t, st.Pool(), records, issue, 1, now, due)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -1177,7 +1323,7 @@ func TestAControllerRegistrationIsInTheStateAndSurvivesARestart(t *testing.T) {
 		t.Fatalf("controllerLocator before any controller = %+v, want none", state.ControllerLocator)
 	}
 
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {
 		t.Fatalf("controller secret = %d; body %s", status, body)
 	}
@@ -1187,7 +1333,7 @@ func TestAControllerRegistrationIsInTheStateAndSurvivesARestart(t *testing.T) {
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d; body %s", status, body)
@@ -1227,6 +1373,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	// ctx, where it is set, is the context of every request (request): the idle rig's
+	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
+	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
+	// Where it is unset, a request is bounded by the client's Timeout alone.
+	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
@@ -1239,21 +1390,49 @@ func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	return startDaemonLogging(t, cfg, o, quietLogger())
 }
 
-// startDaemonLogging is startDaemon writing the daemon's log to log.
+// startDaemonLogging is startDaemon writing the daemon's log to log: startDaemonLoggingFor with the
+// daemon's cleanups, its log and its boot's failures all on t.
 func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
 	t.Helper()
-	return startDaemonWithin(t, cfg, o, log, 10*time.Second)
+	return startDaemonLoggingFor(t, t, cfg, o, log)
 }
 
-// startDaemonWithin is startDaemonLogging failing the test unless the daemon answers /healthz
-// within the given time. A test that points its workflow at no GitHub of its own gets
-// repositoriesGitHub, so every launch on a repository reads its default branch from a stand-in
-// rather than from github.com.
-func startDaemonWithin(t *testing.T, cfg config.Config, o overrides, log *slog.Logger, within time.Duration) *daemon {
+// startDaemonLoggingFor boots the daemon with its cleanups and its log on t, and reports every
+// failure of the boot on fail. A daemon that must outlive the subtest that boots it, as the
+// live-proof rig's restartDaemon boots one inside a step, is then the top-level test's while a boot
+// that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
+// the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
+// so every launch on a repository reads its default branch from a stand-in rather than from
+// github.com.
+//
+// It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
+// within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
+// helper's own failed a test whose daemon was only slow. The signal is the
+// seam the boot runs once the goroutine that serves the API has begun (beforeServingLatched,
+// wrapped here around any hook the test set). The wait ends there, at the daemon's exit, which
+// fails fail naming the exit's error, or when testwait.Context ends at the test binary's
+// deadline less testwait's margin; with no deadline (-timeout 0) it has no end but those two.
+// Once the daemon serves, one GET /healthz confirms the route answers 200.
+//
+// The daemon's own log is kept beside log, and printed when t fails, its stop included,
+// since a test's own logger is most often quietLogger. Once the daemon answers /healthz, the test
+// logs how long that took and when each boot stage began (bootStages), so a run's output says
+// what the boots of its tests spent their time on.
+func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, log *slog.Logger) *daemon {
 	t.Helper()
+	fail.Helper()
 	if o.githubAPI == "" {
 		o.githubAPI = repositoriesGitHub(t)
 	}
+	kept := &syncBuffer{}
+	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
+	// Registered before the stop, so it runs after it.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the daemon's log:\n%s", kept.String())
+		}
+	})
+	started := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
@@ -1264,32 +1443,57 @@ func startDaemonWithin(t *testing.T, cfg config.Config, o overrides, log *slog.L
 		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
+	serving := make(chan struct{})
+	held := o.beforeServingLatched
+	o.beforeServingLatched = func(hold context.Context) {
+		close(serving)
+		if held != nil {
+			held(hold)
+		}
+	}
 	go func() { d.done <- run(ctx, cfg, log, o) }()
 	t.Cleanup(d.stop)
-	// Each poll is bounded by a second, so within bounds the wait whatever a poll meets: until the
-	// daemon serves, the held listener queues the connection unanswered.
-	poll := &http.Client{Transport: transport, Timeout: time.Second}
-	var err error
-	if !testwait.Holds(within, 20*time.Millisecond, func() bool {
-		var response *http.Response
-		response, err = poll.Get(d.base + "/healthz")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return true
-			}
-		}
-		select {
-		case exited := <-d.done:
-			d.stopped.Store(true)
-			t.Fatalf("the daemon exited before it answered /healthz: %v", exited)
-		default:
-		}
-		return false
-	}) {
-		t.Fatalf("the daemon did not answer /healthz on %s within %s: %v", d.base, within, err)
+	wait := testwait.Context(t)
+	select {
+	case <-serving:
+	case exited := <-d.done:
+		d.stopped.Store(true)
+		fail.Fatalf("the daemon exited after %s, before it served HTTP: %v", time.Since(started).Round(time.Millisecond), exited)
+	case <-wait.Done():
+		fail.Fatalf("the daemon did not serve HTTP on %s before testwait.Context ended after %s", d.base, time.Since(started).Round(time.Millisecond))
 	}
+	request, err := http.NewRequestWithContext(wait, http.MethodGet, d.base+"/healthz", nil)
+	if err != nil {
+		fail.Fatal(err)
+	}
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz failed: %v", d.base, err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		fail.Fatalf("the daemon serves HTTP on %s, and GET /healthz answered %s", d.base, response.Status)
+	}
+	t.Logf("the daemon answered /healthz %s after it started; boot stages: %s", time.Since(started).Round(time.Millisecond), bootStages(kept.String(), started))
 	return d
+}
+
+// bootStages is when each boot stage (`legion workflow boot stage`) began in log, a JSON log, after
+// started: "store +0.12s, config +0.31s, ...", in the order the daemon logged them.
+func bootStages(log string, started time.Time) string {
+	var stages []string
+	for line := range strings.Lines(log) {
+		var entry struct {
+			Time  time.Time `json:"time"`
+			Msg   string    `json:"msg"`
+			Stage string    `json:"stage"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.Msg != "legion workflow boot stage" {
+			continue
+		}
+		stages = append(stages, fmt.Sprintf("%s +%.2fs", entry.Stage, entry.Time.Sub(started).Seconds()))
+	}
+	return strings.Join(stages, ", ")
 }
 
 // repositoriesGitHub is GitHub's REST API answering a read of any repository,
@@ -1313,10 +1517,11 @@ func repositoriesGitHub(t *testing.T) string {
 // stop cancels the daemon and requires it to return cleanly. What it waits for is a run that
 // never returns, not a measurement of how long the stop took: no row of its callers reads the
 // elapsed time, so the wait is stopHangGuard(stopBudget) rather than the contract itself,
-// stopBound(stopBudget) — the budget, then the NATS close's, the stamp's and the store close's
-// bounds (daemon.go, stopBudget). Held to that contract a row reds on a machine that spends a
-// few milliseconds more than the budget on a stop that waited for nothing, 3.005826798 s
-// against 3 s, which is what INFRA-985 was filed for (stopHangGuard, inflight_test.go).
+// stopBound(stopBudget) — the budget, then the NATS close's, the stamp's, the store close's and,
+// last, the hold release's bounds (daemon.go, stopBudget and lockReleaseTimeout), 26 s at the
+// production budget. Held to that contract a row reds on a machine that spends a few
+// milliseconds more than the budget on a stop that waited for nothing, 3.005826798 s against 3 s,
+// which is what INFRA-985 was filed for (stopHangGuard, inflight_test.go).
 func (d *daemon) stop() {
 	d.t.Helper()
 	if d.stopped.Swap(true) {
@@ -1334,6 +1539,22 @@ func (d *daemon) stop() {
 	}
 }
 
+// replyContext is the context one request or read a test makes of a server it started (a scratch
+// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
+// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
+// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
+// the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it
+// too, so the caller cancels it once the body is read.
+func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if deadline, bounded := t.Deadline(); bounded {
+		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+	}
+	return context.WithCancel(context.Background())
+}
+
 // request sends one request; a nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
@@ -1345,7 +1566,11 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequest(method, d.base+path, reader)
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
@@ -1362,6 +1587,32 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		d.t.Fatalf("read the answer to %s %s: %v", method, path, err)
 	}
 	return response.StatusCode, answered
+}
+
+// reportActivity posts the activity a worker's plugin reports at the end of each turn. It
+// returns an error if encoding or transport fails or if the daemon answers with anything but
+// 204. Posting before agent_end lets the daemon use the report without holding a task that
+// adopts the shared working copy while it waits for the finished turn's report.
+func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: token,
+		SessionID:  session,
+		Secret:     secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("post the turn's report of %s: %w", token, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+	}
+	return nil
 }
 
 func (d *daemon) state() api.State {
@@ -1447,19 +1698,78 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	return runtime.SpawnSpec{}
 }
 
-// shim is the test standing in for `legion worker-shim` on the daemon's worker stream: it dials
-// the socket, says hello with a pane's boot token, and speaks the frames the test tells it to.
+// shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
+// pane's boot token and tracks the agent's turn so prompt can answer state questions.
 type shim struct {
 	t      *testing.T
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
+	inTurn atomic.Bool
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
 	stopping chan struct{}
 	// serving counts the goroutines answering the daemon on conn (serve), each of which end waits
 	// for before it closes conn.
 	serving sync.WaitGroup
+}
+
+// aloneTurnQueue serializes the turns an architect works alone. The caller holds the agent's
+// mutex when it queues a turn or reads the queue. The mutex also protects the streaming count.
+type aloneTurnQueue struct {
+	last  chan struct{}
+	turns int
+}
+
+// queue runs turn on a goroutine counted by sh.serving after the preceding turn writes its
+// frames. It skips the turn if sh is stopping. The turn calls beforeEnd before writing
+// agent_end so a state probe after that frame does not count the ended turn. If the turn is
+// skipped or returns early, the queue stops counting it when the goroutine returns.
+func (q *aloneTurnQueue) queue(sh *shim, mu *sync.Mutex, turn func(beforeEnd func())) {
+	before, done := q.last, make(chan struct{})
+	q.last = done
+	q.turns++
+	sh.serving.Add(1)
+	go func() {
+		defer sh.serving.Done()
+		defer close(done)
+		beforeEnd := sync.OnceFunc(func() {
+			mu.Lock()
+			q.turns--
+			mu.Unlock()
+		})
+		defer beforeEnd()
+		if before != nil {
+			select {
+			case <-before:
+			case <-sh.stopping:
+				return
+			}
+		}
+		if !sh.ending() {
+			turn(beforeEnd)
+		}
+	}()
+}
+
+// open returns the channel that closes when the last queued turn finishes writing its frames
+// or is cut short. While the shim is serving, nil means all queued turns have written their
+// frames or returned early.
+func (q *aloneTurnQueue) open() <-chan struct{} {
+	if q.last == nil {
+		return nil
+	}
+	select {
+	case <-q.last:
+		return nil
+	default:
+		return q.last
+	}
+}
+
+// streaming reports whether any queued or running turn has not yet reached its agent_end.
+func (q *aloneTurnQueue) streaming() bool {
+	return q.turns > 0
 }
 
 // dialShim connects to the worker stream at address and says hello with bootToken, returning
@@ -1502,8 +1812,25 @@ func (s *shim) end() {
 	_ = s.conn.Close()
 }
 
+// ending reports whether the test has started to end the connection.
+func (s *shim) ending() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// send records a turn's start or end before writing its frame to the daemon.
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.inTurn.Store(true)
+	case shimwire.AgentEnd:
+		s.inTurn.Store(false)
+	}
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
 	}
@@ -1537,35 +1864,42 @@ func (s *shim) closed() {
 	}
 }
 
-// prompt answers the negotiation a connection opens with, when the daemon sends one, and returns
-// the prompt frame that follows.
-func (s *shim) prompt() shimwire.Prompt {
+// answerState answers a get_state request with the agent's streaming state.
+func (s *shim) answerState(id string, streaming bool) {
 	s.t.Helper()
-	frame := s.next()
-	if negotiate, ok := frame.(shimwire.NegotiateProtocol); ok {
-		s.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		frame = s.next()
+	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+	if err != nil {
+		s.t.Fatalf("encode the agent's state: %v", err)
 	}
-	prompt, ok := frame.(shimwire.Prompt)
-	if !ok {
-		s.t.Fatalf("the daemon sent %#v, want a prompt", frame)
-	}
-	return prompt
+	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-// repoProjectsBoard is the Dispatch of a daemon whose project names no repository: the calls every
-// boot makes (servedBootCall) and an empty listing of issues, with every other call answered 404.
-// A request under /api/v1/settings/repo-projects, Dispatch's repo-projects table, is answered 404
-// too, and told to onRepoProjects, since the daemon reads nothing of it: that case proves the
-// daemon sends the route no request (dispatch://INFRA-4401 check a-go, item 1), and
-// dispatch://INFRA-3532's own change deletes it, with the rename pass.
-func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.Request)) string {
+// prompt answers every negotiation and state question before returning the daemon's prompt.
+// A state answer says whether the agent has started a turn it has not ended.
+func (s *shim) prompt() shimwire.Prompt {
+	s.t.Helper()
+	for {
+		switch f := s.next().(type) {
+		case shimwire.NegotiateProtocol:
+			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			s.answerState(f.ID, s.inTurn.Load())
+		case shimwire.Prompt:
+			return f
+		default:
+			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
+		}
+	}
+}
+
+// liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.
+// The tree's repository comes from the daemon's records, not from Dispatch.
+// It answers the calls every boot makes (servedBootCall) and lists no issues.
+// Every other call gets 404.
+func liveTreeBoard(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/v1/settings/repo-projects"):
-			onRepoProjects(r)
-			http.NotFound(w, r)
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
@@ -1578,16 +1912,6 @@ func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.R
 	})
 }
 
-// liveTreeBoard is the Dispatch of a daemon booted over a live tree (bootOverALiveTree),
-// repoProjectsBoard failing the test on a request under /api/v1/settings/repo-projects, a case
-// dispatch://INFRA-3532's own change deletes with the rename pass.
-func liveTreeBoard(t *testing.T, project string) string {
-	t.Helper()
-	return repoProjectsBoard(t, project, func(r *http.Request) {
-		t.Errorf("Dispatch request = %s %s: the daemon reads no repo-projects table", r.Method, r.URL.Path)
-	})
-}
-
 // bootOverALiveTree boots a daemon whose store holds one live tree of its project, its root
 // running in implementing on repo (seedWorkflowTree), with tokens, GitHub's REST API at githubAPI
 // and logging to log. It answers the root's key, the running daemon and the state's entry for repo
@@ -1595,14 +1919,20 @@ func liveTreeBoard(t *testing.T, project string) string {
 // Apps or its read error): the boot itself reads GitHub for no repository here, since the record
 // carries its repository columns and no `repository_renames` pair is configured (so neither the
 // backfill nor the rename pass reads one), and the preparation runs once the API serves
-// (prepareAtStart, INFRA-4401 D4).
+// (prepareAtStart, INFRA-4401 D4). The daemon's Envoy listener is a notice listener that takes
+// every publish (newNoticeListener): a workflow daemon publishes its state events through it, its
+// boot event first, and a publish nothing answers is an ERROR line of the outbox's own, which a
+// caller reading the log for ERROR lines would read whenever the state lane ran before its read.
 func bootOverALiveTree(t *testing.T, repo string, tokens appauth.Source, githubAPI string, log *slog.Logger) (string, *daemon, api.LiveRepositoryView) {
 	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
 	root := seedLiveTreeOn(t, cfg, repo)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens, o.githubAPI = tokens, githubAPI
-	d := startDaemonWithin(t, cfg, o, log, 20*time.Second)
+	d := startDaemonLogging(t, cfg, o, log)
 	var entry api.LiveRepositoryView
 	settled(t, d, "name "+repo+" with what GitHub answered for it", func(state api.State) bool {
 		for _, live := range state.Repositories.Live {
@@ -1922,9 +2252,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
 				// The admission event of an issue not yet recorded is prepared as Dispatch's
-				// detail shows the issue now: as the move left it.
+				// row of the issue shows it now: as the move left it.
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": "Captured workflow issue",
 					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
@@ -1936,7 +2266,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				// Once the move is admitted, the outbox reads and writes this project's issue;
 				// those calls are not what this test is about. Another project's issue is never
 				// this daemon's.
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2248,11 +2578,19 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // read of a gate's own document, which the boot's catch-up makes for every root it reads
 // (bindGateRequest through dispatch.Client.Approval). It reports whether it answered r. A board
 // that leaves one of these to its own default arm fails the test with an unexpected request,
-// which is what this helper exists to stop: none of them belongs to a test here.
+// which is what this helper exists to stop: none of them belongs to a test here. A gate's
+// document is read too before each start the design gate holds and by the boot's gate seed of each
+// closed step (the outbox's designGateStandsInDispatch and seedGate), where a document nobody was
+// asked to approve holds the start, and a version below the gate's resets it: a board whose test
+// seeds a gate row it runs a member or a merger on shows that document's approval ahead of this
+// helper (shownApprovals).
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	if serveFixtureRank(t, w, r, project, nil) {
+		return true
+	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
 		strings.HasSuffix(r.URL.Path, "/gated-steps") {
 		w.WriteHeader(http.StatusNoContent)
@@ -2263,8 +2601,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/role-holders") {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2336,13 +2674,16 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 }
 
 // Every launch secret's pointer is a pane variable the operator may not set
-// (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch.
+// (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
+// Envoy bearer's, the deployment's private-name rule file's and the pane NATS seed's. The names
+// are known from the configuration alone, so none of the three files is read to name them.
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED"}
+	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
+		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file"}
 	names := launchSecretNames(cfg, lookup(nil))
-	if len(names) != 2 {
-		t.Fatalf("launchSecretNames = %v, want both launch secrets of a daemon configured with each", names)
+	if want := []string{"ENVOY_TOKEN", leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {
 		if runtime.PaneVariableRefusal(name+"_FILE", "/etc/acme/secret") == "" {

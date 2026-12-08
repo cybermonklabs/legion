@@ -9,18 +9,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These tests are of the rig's judgment of gaps, which the race build does not make, so they are
-// out of it: envoy-go's plain step "Test what the race build cannot run at all or at full size"
-// runs them, by name, as ci_job_reads.py derives that step from this file's tag.
+// out of it: envoy-go-alone's plain step "Test the xid window rows, the API's issue-list bound and
+// the auth service's storm, alone" runs them, by name, as ci_job_reads.py derives that step from
+// this file's tag.
 
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
 // nor /proc/thread-self/schedstat. Nor does it promise that a thread, or the process's memory, can
-// be held out of NUMA balancing: a container's seccomp profile may refuse set_mempolicy or mbind.
-// Where the probe cannot do one of these, the rig follows its race build and judges window shape
-// alone, rather than fail every Measure before it starts - unless the run sets XidRequireGapsEnv,
-// as the CI jobs that judge gaps do, where Measure fails and names what the probe could not do.
+// be held out of NUMA balancing: a container's seccomp profile may refuse get_mempolicy,
+// set_mempolicy or mbind. Where the probe cannot do one of these, the rig follows its race build
+// and judges window shape alone, rather than fail every Measure before it starts - unless the run
+// sets XidRequireGapsEnv, as the CI jobs that judge gaps do, where Measure fails and names what
+// the probe could not do.
 //
 // The readable row proves a build whose probe reads the clocks and holds the thread still judges
 // a planted gap. It fakes only the probe and judges a window built here, so it holds on a kernel
@@ -53,7 +57,7 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			previous := xidThreadClockAvailability
 			xidThreadClockAvailability = test.probe
-			t.Cleanup(func() { xidThreadClockAvailability = previous })
+			testcleanup.Add(t, func() { xidThreadClockAvailability = previous })
 			required := ""
 			if test.required != "" {
 				required = "1"
@@ -68,9 +72,14 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 			}
 
 			if test.measure || test.required != "" {
-				database := Open(t)
 				tracer := NewXidTracer()
-				traced := &store.Store{Pool: Traced(t, database.Pool, tracer, nil)}
+				// The required row's Measure stops at xidUnjudgedGapsProblem, before it reads its
+				// pool, so that row opens no database: its Measure is given a nil pool, and its
+				// operation, which would begin on that pool, never runs.
+				traced := &store.Store{}
+				if test.measure {
+					traced.Pool = Traced(t, openEmpty(t).Pool, tracer, nil)
+				}
 				stopping := &stoppingTB{TB: t}
 				measured := make(chan *XidReport, 1)
 				go func() {
@@ -90,7 +99,9 @@ func TestXidGapJudgmentNeedsReadableThreadClocks(t *testing.T) {
 						}
 					})
 				}()
-				report, finished := <-measured
+				// The channel closes with no report when the operation stopped Measure.
+				report := testwait.Receive(t, "Measure to return or stop", measured)
+				finished := report != nil
 				stopped := stopping.stop()
 				switch {
 				case test.required != "" && (finished || !strings.Contains(stopped, XidRequireGapsEnv) || !strings.Contains(stopped, test.required)):
@@ -158,4 +169,18 @@ func TestARigProblemHidesNoViolation(t *testing.T) {
 		strings.Contains(err.Error(), "XID WINDOW VIOLATION") {
 		t.Errorf("a rig problem beside a window that keeps D6: verdict %v, want the problem alone, as no finding", err)
 	}
+}
+
+// openEmpty returns a store on a database of its own that carries no migration (Empty), its pool
+// closed after t ends: for a rig row whose statements read no table of the migrated schema - select
+// pg_current_xact_id(), select 1, tables of the row's own - so the row pays for no migration of a
+// schema it never reads.
+func openEmpty(t testing.TB) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), Empty(t))
+	if err != nil {
+		t.Fatalf("open a store on the empty database: %v", err)
+	}
+	testcleanup.Add(t, database.Pool.Close)
+	return database
 }

@@ -47,7 +47,7 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	})
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller's launch as %s = %d; body %s", session, status, body)
@@ -83,7 +83,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 		t.Fatalf("the controller was launched as %+v, want the controller role on no issue, no repository, with a boot token", launch)
 	}
 
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusConflict || !strings.Contains(string(body), "controller: daemon") {
 		t.Fatalf("the operator's controller secret = %d %s, want 409 naming controller: daemon", status, body)
 	}
@@ -94,7 +94,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	})
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller with its boot token = %d; body %s", status, body)
@@ -150,7 +150,7 @@ func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true); status != http.StatusOK {
+	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true); status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
 	for _, call := range rt.CallsOf("Spawn") {
@@ -228,7 +228,10 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 
 // A daemon-launched controller can fail forever when its stored session is lost with a reaped
 // volume. An operator can clear that stopped claim's recorded session; the keeper's next retry then
-// starts a fresh controller instead of resuming the abandoned session.
+// starts a fresh controller instead of resuming the abandoned session. The refused resumes fill
+// the controller's hour of failed launches, which the keeper's retry does not clear,
+// so the machines' clock moves an hour on when the keeper first finds
+// the claim failed, before its retry (keeperSawFailure.failed).
 func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -236,13 +239,17 @@ func TestForgetSessionLetsTheControllerKeeperSpawnFresh(t *testing.T) {
 	rt := fake.NewRuntime()
 	var record built
 	o := fakeRuntime(rt, &record)
-	o.orphanSweep, o.controllerRetry = 2*time.Second, 100*time.Millisecond
-	d := startDaemon(t, cfg, o)
+	clock := &hourClock{}
+	o.orphanSweep, o.controllerRetry, o.clock = 2*time.Second, 100*time.Millisecond, clock
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := claim.ControllerToken(project)
+	failedAt := &atomic.Int64{}
+	failedAt.Store(-1)
+	d := startDaemonLogging(t, cfg, o, slog.New(keeperSawFailure{Handler: quietLogger().Handler(), token: token,
+		spawns: func() int { return controllerSpawns(rt, token) }, failedAt: failedAt, failed: func() { clock.pass(time.Hour) }}))
 	launch := controllerLaunched(t, rt, token)
 	registeredLaunch(t, d, &record, launch, "ses_controller")
 	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
@@ -287,6 +294,8 @@ type keeperSawFailure struct {
 	spawns func() int
 	// failedAt is that count, -1 until the line is logged.
 	failedAt *atomic.Int64
+	// failed, where set, runs once, when the line is first logged: before the keeper's retry.
+	failed func()
 }
 
 func (h keeperSawFailure) Handle(ctx context.Context, r slog.Record) error {
@@ -302,7 +311,9 @@ func (h keeperSawFailure) Handle(ctx context.Context, r slog.Record) error {
 			return true
 		})
 		if token == string(h.token) && state == string(supervise.StateFailed) {
-			h.failedAt.CompareAndSwap(-1, int64(h.spawns()))
+			if h.failedAt.CompareAndSwap(-1, int64(h.spawns())) && h.failed != nil {
+				h.failed()
+			}
 		}
 	}
 	return h.Handler.Handle(ctx, r)
@@ -320,7 +331,10 @@ func (h keeperSawFailure) WithGroup(name string) slog.Handler {
 
 // A controller whose launches run out of their budget fails, as any claim does, and nothing in the
 // machine relaunches a failed claim. The keeper does: after its wait it retries the claim with fresh
-// budgets, so the project is never left without a controller for good.
+// budgets, so the project is never left without a controller for good. The refused launches fill
+// the controller's hour of failed launches, which the keeper's retry does not clear,
+// so the machines' clock moves an hour on when the keeper first finds
+// the claim failed, before its retry.
 func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -329,7 +343,8 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	refused := errors.New("the cluster refused the Sandbox")
 	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	o := fakeRuntime(rt, &built{})
-	o.orphanSweep, o.controllerRetry = 50*time.Millisecond, 200*time.Millisecond
+	clock := &hourClock{}
+	o.orphanSweep, o.controllerRetry, o.clock = 50*time.Millisecond, 200*time.Millisecond, clock
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +355,7 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	failedAt := &atomic.Int64{}
 	failedAt.Store(-1)
 	log := slog.New(keeperSawFailure{Handler: quietLogger().Handler(), token: token,
-		spawns: func() int { return controllerSpawns(rt, token) }, failedAt: failedAt})
+		spawns: func() int { return controllerSpawns(rt, token) }, failedAt: failedAt, failed: func() { clock.pass(time.Hour) }})
 	d := startDaemonLogging(t, cfg, o, log)
 	testwait.Eventually(t, "the controller's refused launches to fail its claim", func() bool {
 		return failedAt.Load() >= 0
@@ -428,11 +443,11 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_pod", OmpSessionFile: "/sessions/pod.jsonl",
-		AgentID: "ses_pod", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_pod", PluginContract: api.DaemonAPIVersion(),
 	}, false); status == http.StatusOK {
 		t.Fatalf("the stopped controller's launch registered = %d; body %s", status, body)
 	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true); status != http.StatusOK {
+	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true); status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
 }
@@ -464,7 +479,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	})
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: first.BootToken, SessionID: "ses_first", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_first", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_first", PluginContract: api.DaemonAPIVersion(),
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the controller's first launch = %d; body %s", status, body)
 	}
@@ -488,7 +503,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: first.BootToken, SessionID: "ses_stale", OmpSessionFile: "/sessions/stale.jsonl",
-		AgentID: "ses_stale", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_stale", PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != claim.InvalidBootToken.Status || !strings.Contains(string(body), claim.InvalidBootToken.Message) {
 		t.Fatalf("the first launch's boot token registered on the operator's daemon = %d %s, want %d %q",
@@ -594,7 +609,7 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusForbidden {
 		t.Errorf("the stopped controller's grant = %d %s, want 403", status, body)
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
@@ -604,7 +619,7 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: secret.Secret, SessionID: "ses_operator", OmpSessionFile: "/sessions/operator.jsonl",
-		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion(),
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the operator's controller = %d; body %s", status, body)
 	}
@@ -645,7 +660,7 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	if c := d.claim(token); c.State != string(supervise.StateRetired) || c.Session != "" {
 		t.Fatalf("the never-registered controller's claim is %s with session %q, want retired with none", c.State, c.Session)
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
@@ -659,7 +674,7 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	d = startDaemon(t, cfg, o)
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: secret.Secret, SessionID: "ses_operator", OmpSessionFile: "/sessions/operator.jsonl",
-		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion,
+		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion(),
 	}, false); status != http.StatusOK {
 		t.Fatalf("the operator's controller registering with the capability minted before the restart = %d %s, want 200", status, body)
 	}

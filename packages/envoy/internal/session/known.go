@@ -2,18 +2,23 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -22,8 +27,9 @@ import (
 // change or clean stop: the envoy_known_sessions bucket's TTL, and the window a record's own
 // last_seen is read against (KnownSessions.Get). It is well past the 72 hours Envoy keeps a
 // session's messages, so a suspended Legion session that resumes under the same id is still known
-// when its queued messages are delivered.
-const KnownSessionRetention = 30 * 24 * time.Hour
+// when its queued messages are delivered. It is the same retention interval the interest reaper
+// uses for a stopped session's subscriptions (store.StoppedInterestRetention).
+const KnownSessionRetention = store.StoppedInterestRetention
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
 // be skipped (KnownSessions.RecordWithin): a session heartbeats every 90 seconds, so an unchanged
@@ -53,12 +59,13 @@ const knownSessionSweepInterval = time.Hour
 // a store no delivery depends on. An attempt this wait gives up on costs nothing but a retry.
 const knownBucketOpenWait = 2 * time.Second
 
-// knownBucketServeWait is the wait every bucket call made after the open gets: the handle the
-// cache watcher reads and a write (RecordWithin) goes through, which its caller's own context
-// bounds besides (bus.Bounded). It is the 10 seconds the listener's other stores give their bucket
-// calls (store.Open, OpenSessionRegistry, kvwatch.Watcher.Rewatch): the short wait above is for
-// the attempt a start waits on, and giving a write or a watch that wait would make a cluster that
-// is merely slow look like one that refuses.
+// knownBucketServeWait is the wait every bucket call made after the open gets unless a test sets
+// another (WithKnownSessionServeWait), which no deployment does: the handle the cache watcher
+// reads and a write (RecordWithin) goes through, which its caller's own context and the connection
+// each call went out on bound besides (bus.BoundedOn). It is the 10 seconds the listener's other
+// stores give their bucket calls (store.Open, OpenSessionRegistry, kvwatch.Watcher.Rewatch): the
+// short wait above is for the attempt a start waits on, and giving a write or a watch that wait
+// would make a cluster that is merely slow look like one that refuses.
 const knownBucketServeWait = 10 * time.Second
 
 // knownBucketRetryFirst and knownBucketRetryMax are the waits between the attempts the store's
@@ -79,13 +86,20 @@ const (
 
 // KnownSession is one record of the envoy_known_sessions bucket, keyed by session id: a session
 // that registered within KnownSessionRetention, whether it is registered now or not. Its Topics
-// are the topics the session's interest row stores (store.Interest.Topics), which are the topics
-// its session consumer's filter holds: a registration drops every topic that reaches no session,
-// one no stream subject captures and no role lane (splitUncapturedTopics, cmd/listener/api.go),
-// so a record counts exactly the sessions a stored publish reaches.
+// are the topics the session's interest row stores (store.Interest.Topics), and its session
+// consumer's filter holds each of them a consumer can filter on (bus.CanFilterOn,
+// cmd/listener's sessionConsumerFilter), a topic no stream subject captures yet among them: such a
+// topic matches no stored publish until a subject captures it, and the consumer delivers each one
+// from then on. A record can still name a topic that filter's rule drops since it was written, the
+// notice lane of a controller role its session no longer holds among them, which no write rewrites
+// while the session is stopped, so a publish's count judges each record's topics by that rule
+// (cmd/listener's recipientCounts, store.LaneHolders.Keeps).
 //
-// The record holds nothing else, and not the client instance id in particular, which only a role
-// claim's arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// Beside those it holds the principal the session last registered as (Principal, with
+// PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
+// the handover passes and successor read that claim's record starts (cmd/listener's handover
+// gate), and nothing else: not the client instance id in particular, which only a role claim's
+// arbitration reads (cmd/listener/role_holder.go), and that reads the live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -94,7 +108,25 @@ type KnownSession struct {
 	// LastSeen is when the record was last written, in unix milliseconds, as
 	// SessionEntry.UpdatedAt is.
 	LastSeen int64 `json:"last_seen"`
+	// Principal is the principal of the credential the session last registered on
+	// (cmd/listener's requestPrincipal), in the form that names the credential's kind and scope
+	// beside the person or service (internal/ciphertoken's Caller.Principal and
+	// IdentityPrincipal), and empty for a credential that proves none, the shared token and an
+	// open /v1. The registration writes it (RecordRegistrationWithin), and every other write that
+	// carries none keeps the one the bucket holds (RecordWithin, TouchWithin).
+	Principal string `json:"principal,omitempty"`
+	// PrincipalRecorded says Principal is a registration's, none included: every registration of
+	// this build sets it, and every other write keeps it with the principal. A listener of an
+	// earlier build reads a record with both fields unknown and writes one without them, so a
+	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
+	// names none - until the session's next registration through this build, and the handover
+	// gate refuses it.
+	PrincipalRecorded bool `json:"principal_recorded,omitempty"`
 }
+
+// knownSessionKeys are KnownSession's JSON keys; any other key of a stored record is kept beside
+// the record (KnownSessions.unknown).
+var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 
 type KnownSessionsOption func(*knownSessionsOpts)
 
@@ -102,11 +134,20 @@ type knownSessionsOpts struct {
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
+	// clock arms the background repair's waits between attempts (repairUntilStopped): the wall
+	// clock (clock.Real) unless a test sets a fake (withKnownSessionTimers, export_test.go).
+	clock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
 	// (withKnownSessionRetry, export_test.go).
 	retryFirst time.Duration
 	retryMax   time.Duration
+	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
+	// knownBucketOpenWait unless a test or a test build sets another (WithKnownSessionOpenWait).
+	openWait time.Duration
+	// serveWait is the wait of every bucket call after the open (openKnownBucket),
+	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
+	serveWait time.Duration
 	// watch is what a test adds to the options the store's watcher is built with
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
@@ -131,8 +172,39 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 // both the refresh age and the retention against; time.Now unless a test sets it. One clock drives
 // all three, so a test that drives heartbeats through the listener's own write path controls the
 // throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
+// The background repair's waits between attempts run on the store's timer clock instead, the wall
+// clock unless a test sets a fake (withKnownSessionTimers).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
+}
+
+// WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
+// (openKnownBucket), knownBucketOpenWait unless a test or a test build sets another: a test whose
+// user may not open the bucket shortens it to read the store that did not open without waiting out
+// the production wait; a test whose rows need the bucket open sets the time left to its shared
+// give-up (cmd/listener's untilGiveUp(t) in known_session_hook_test.go and send_state_test.go's
+// openKnownSessionsOn), and cmd/listener/main.go passes storeRequestWait() for test builds (0 in
+// every deployed build, which keeps 2 s). A d of zero or less keeps knownBucketOpenWait. No
+// deployment sets it.
+func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {
+		if d > 0 {
+			o.openWait = d
+		}
+	}
+}
+
+// WithKnownSessionServeWait sets the wait every bucket call after the open gets, the JetStream
+// MaxWait openKnownBucket gives the bucket's handle, knownBucketServeWait unless a test sets it: a
+// test whose rows need each call answered sets the time left to its shared give-up, so a call the
+// server answers late is not ended at 10 s. A d of zero or less keeps knownBucketServeWait. No
+// deployment sets it.
+func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {
+		if d > 0 {
+			o.serveWait = d
+		}
+	}
 }
 
 // KnownSessions is a cache-backed view of the envoy_known_sessions bucket: every session that
@@ -152,27 +224,62 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 //
 // A store whose bucket is not open is the degraded listener: one whose NATS user may not open the
 // bucket keeps the store, which answers nothing and whose writes do nothing, and opens the bucket
-// as soon as an attempt of its own succeeds (repairUntilStopped). A nil *KnownSessions answers the
-// same way, for a listener that could not build a JetStream context at all and for a test that
-// builds the handlers without a store, so every method here is safe on a nil receiver and no call
-// site carries a nil check.
+// as soon as an attempt of its own succeeds (repairUntilStopped). A registration through it
+// records no principal (AdmitRegistration and RecordRegistrationWithin answer
+// ErrKnownSessionsUnavailable), which the registration route admits with a warning, and the claim
+// route refuses every handover while it reads ErrKnownSessionsUnavailable. A nil *KnownSessions
+// answers nothing and writes nothing too, and answers every write nil, a registration's included,
+// for a listener that could not build a JetStream context at all and for a test that builds the
+// handlers without a store, so every method here is safe on a nil receiver and no call site
+// carries a nil check.
 type KnownSessions struct {
 	now func() time.Time
-	log *slog.Logger
+	// clock arms the background repair's waits between attempts; nil, as in a store built from a
+	// struct literal, is the wall clock (repairUntilStopped).
+	clock envoyclock.Clock
+	log   *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open; retryFirst and retryMax are the waits between them, and
-	// watchOptions what a test adds to the watcher's options.
-	replicas     int
-	retryFirst   time.Duration
-	retryMax     time.Duration
-	watchOptions []kvwatch.Option
+	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
+	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
+	// retryMax are the waits between the attempts, and watchOptions what a test adds to the
+	// watcher's options. chunkBarrierWait bounds how long collectChunks waits for the copy to catch
+	// up with the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
+	replicas         int
+	openWait         time.Duration
+	serveWait        time.Duration
+	retryFirst       time.Duration
+	retryMax         time.Duration
+	watchOptions     []kvwatch.Option
+	chunkBarrierWait time.Duration
 
-	// mu guards records and topics, which are kept in step: every record the copy stores or
-	// removes for the bucket's sake is indexed or unindexed through its rows (newKnownSessions),
-	// and the sweep removes from both.
+	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
+	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
+	// kept or dropped, through its rows (newKnownSessions) and the write-through (writeRecord), and
+	// the sweep removes from records, topics and unknown alike. chunks is the copy of the bucket's
+	// chunks (kvchunk.Chunks), fed and swept by the same reads as records: the copy joins a record
+	// stored in chunks from it, and the sweep collects from it the chunks no record names. markers
+	// is the chunk keys the watcher delivered as removed, which the marker pass purges
+	// (purgeChunkMarkers).
 	mu      sync.RWMutex
-	records kvwatch.Copy[KnownSession]
+	records kvwatch.Copy[knownRow]
+	chunks  *kvchunk.Chunks
+	markers *kvchunk.Markers
 	topics  *store.TopicMatcher
+	// unknown holds the JSON of every key a record the copy holds carries that KnownSession does
+	// not name - a field a newer build writes - for each record that carries one, by session id.
+	// writeWithin writes them back beside the known fields (store.EncodeKeeping), so a rewrite
+	// through this build (RecordWithin, TouchWithin) keeps them while pods of two builds take
+	// turns writing one session's record during a roll, as a registration keeps a newer build's
+	// keys of its session entry (SessionEntry.unknown). They are kept here rather than in a field
+	// of KnownSession because nearly no record carries any: a field would widen every slot of the
+	// copy's map by 8 bytes, 1 MiB over the 100,000 records
+	// TestKnownSessionsMemoryForAHundredThousandRecords holds. A value is never modified once
+	// decoded, so a write may carry it as it stands.
+	unknown map[string]map[string]json.RawMessage
+	// markerPurgeFailed is set once a marker pass that failed has been logged, so a NATS user
+	// without STREAM.PURGE on the bucket says so once per process rather than every pass, and
+	// cleared by a pass that purged.
+	markerPurgeFailed atomic.Bool
 
 	// openMu guards conn, watcher, asked and covered. The watcher is installed when the bucket
 	// opens, which is at OpenKnownSessions for a listener whose user may open it and at a later
@@ -225,31 +332,43 @@ type KnownSessions struct {
 func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 	s := &KnownSessions{
 		now:          opts.now,
+		clock:        opts.clock,
 		log:          opts.log,
 		replicas:     opts.replicas,
+		openWait:     opts.openWait,
+		serveWait:    opts.serveWait,
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		topics:       store.NewTopicMatcher(),
+		chunks:       kvchunk.NewChunks(opts.now),
+		markers:      kvchunk.NewMarkers(),
 		conn:         conn,
 		wake:         make(chan struct{}, 1),
 		stopped:      make(chan struct{}),
 	}
-	s.records = kvwatch.NewCopy(kvwatch.Rows[KnownSession]{
-		Decode:  decodeKnownSession,
-		Stored:  func(key string, record KnownSession) { s.topics.Set(key, record.Topics) },
-		Removed: func(key string, _ KnownSession) { s.topics.Remove(key) },
+	s.records = kvwatch.NewCopy(kvwatch.Rows[knownRow]{
+		Decode: s.decodeKnownLocked,
+		Stored: func(key string, row knownRow) { s.topics.Set(key, row.Topics) },
+		Removed: func(key string, _ knownRow) {
+			s.topics.Remove(key)
+			delete(s.unknown, key)
+		},
 	})
 	return s
 }
 
-// decodeKnownSession is the record a put of the bucket leaves in the copy.
-func decodeKnownSession(entry kvwatch.Entry) (KnownSession, bool, error) {
-	var record KnownSession
-	if err := json.Unmarshal(entry.Value, &record); err != nil {
-		return KnownSession{}, false, err
+// keepUnknown records unknown as the keys this build does not name of the record the copy holds
+// for key, none when it is nil. The caller holds mu.
+func (s *KnownSessions) keepUnknown(key string, unknown map[string]json.RawMessage) {
+	if unknown == nil {
+		delete(s.unknown, key)
+		return
 	}
-	return record, true, nil
+	if s.unknown == nil {
+		s.unknown = map[string]map[string]json.RawMessage{}
+	}
+	s.unknown[key] = unknown
 }
 
 // OpenKnownSessions opens the envoy_known_sessions bucket, creating it with a 30-day TTL
@@ -269,6 +388,8 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		now:        time.Now,
 		retryFirst: knownBucketRetryFirst,
 		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
 	}
 	for _, o := range options {
 		o(&opts)
@@ -276,11 +397,11 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	// A connection that gives no JetStream context can open nothing, now or later. It is this
 	// function's one error, read here so the caller is answered it rather than meeting it on
 	// every attempt; each attempt builds a context of its own, on the connection it runs against.
-	if _, err := knownJetStream(conn); err != nil {
+	if _, err := knownJetStream(conn, opts.openWait); err != nil {
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := openKnownBucket(ctx, conn, opts.replicas)
+	kv, err := openKnownBucket(ctx, conn, opts.replicas, opts.openWait, opts.serveWait)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
@@ -292,18 +413,13 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	return s, nil
 }
 
-// knownJetStream is the JetStream context one attempt to open the bucket asks through: its
-// requests wait knownBucketOpenWait rather than the 10 seconds nats.go gives its own by default.
-func knownJetStream(conn *nats.Conn) (nats.JetStreamContext, error) {
-	return conn.JetStream(nats.MaxWait(knownBucketOpenWait))
-}
-
 // openKnownBucket makes one attempt to open the bucket on conn, creating it with the retention
 // and the copies the deployment asks for when it is not there.
 //
-// The attempt asks for the bucket with one request first, waiting knownBucketOpenWait, and only a
-// bucket the server says it does not hold goes through bus.EnsureKeyValue's create. That function
-// sends a lookup the server leaves unanswered again until ctx ends or the start's hang guard
+// The attempt asks for the bucket with one request first, waiting openWait (knownBucketOpenWait
+// unless a test or a test build set another, WithKnownSessionOpenWait), and only a bucket the
+// server says it does not hold goes through bus.EnsureKeyValue's create. That function sends a
+// lookup the server leaves unanswered again until ctx ends or the start's hang guard
 // passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
 // whose grant does not carry the bucket would cost an attempt that whole wait rather than one
 // send; the one request costs a denied attempt what it costs, the wait, and a granted one an
@@ -311,13 +427,14 @@ func knownJetStream(conn *nats.Conn) (nats.JetStreamContext, error) {
 // the same way, so an election slower than a few of these 2 s sends opens the bucket on this
 // attempt rather than leaving the store to write nothing until a retry does.
 //
-// The handle it returns is opened on a context with the wait every other store of the listener
-// gives its bucket calls, since the store's writes and its cache watcher go through that handle
-// and must not give up on a cluster that is merely slow: a write is bounded by its caller's own
-// context (RecordWithin, bus.Bounded), and the open's short wait is for the attempt a start waits
-// on, not for the work that follows it.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
-	opening, err := knownJetStream(conn)
+// The handle it returns is opened on a context waiting serveWait (knownBucketServeWait, the wait
+// every other store of the listener gives its bucket calls, unless a test set another,
+// WithKnownSessionServeWait), since the store's writes and its cache watcher go through that
+// handle and must not give up on a cluster that is merely slow: a write is bounded by its caller's
+// own context (RecordWithin, bus.BoundedOn), and the open's short wait is for the attempt a start
+// waits on, not for the work that follows it.
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -333,7 +450,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.Ke
 	} else if err != nil {
 		return bus.KeyValue{}, err
 	}
-	serving, err := conn.JetStream(nats.MaxWait(knownBucketServeWait))
+	serving, err := conn.JetStream(nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -421,8 +538,9 @@ const (
 // refuses, as one `envoy nats async error` at ERROR for the permissions violation
 // (internal/bus/connect.go); this loop writes nothing beside it.
 func (s *KnownSessions) repairUntilStopped() {
+	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
 	for wait := s.retryFirst; ; {
-		timer := time.NewTimer(wait)
+		timer := clk.NewTimer(wait)
 		select {
 		case <-s.stopped:
 			timer.Stop()
@@ -431,7 +549,7 @@ func (s *KnownSessions) repairUntilStopped() {
 		case <-s.wake:
 			timer.Stop()
 			wait = s.retryFirst
-		case <-timer.C:
+		case <-timer.C():
 		}
 		result, err := s.retryRepair()
 		if err != nil {
@@ -499,7 +617,7 @@ func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error)
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := openKnownBucket(ctx, conn, s.replicas)
+		kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
 		if err != nil {
 			return repairNothing, err
 		}
@@ -675,20 +793,32 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	if !s.Opened() {
 		return KnownSession{}, false
 	}
-	return s.cached(sessionID)
+	row, ok := s.cached(sessionID)
+	return row.KnownSession, ok
 }
 
-// cached is the record the copy holds for sessionID within the retention, whether or not the
-// store answers: what a write compares against and a clean stop rewrites. Callers hold no lock.
-func (s *KnownSessions) cached(sessionID string) (KnownSession, bool) {
+// cached is the row the copy holds for sessionID within the retention, whether or not the store
+// answers (cachedKeeping, without the keys it keeps): the record Get answers and the one a clean
+// stop rewrites (TouchWithin). Callers hold no lock.
+func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
+	row, _, ok := s.cachedKeeping(sessionID)
+	return row, ok
+}
+
+// cachedKeeping is the row the copy holds for sessionID within the retention, whether or not the
+// store answers, with the keys of its record this build does not name (unknown): what a write
+// (writeWithin) compares against for its throttle, replaces, deleting the chunks of its layout
+// that no other record names (ownLayout), and carries those keys onto the record it writes.
+// Callers hold no lock.
+func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]json.RawMessage, bool) {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	record, ok := s.records.Get(sessionID)
-	if !ok || record.LastSeen < cutoff {
-		return KnownSession{}, false
+	row, ok := s.records.Get(sessionID)
+	if !ok || row.LastSeen < cutoff {
+		return knownRow{}, nil, false
 	}
-	return record, true
+	return row, s.unknown[sessionID], true
 }
 
 // MatchEach calls visit with each record whose topics match topic (routing.Match's rules), once
@@ -711,71 +841,180 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	s.topics.Match(topic, func(key string) {
-		if record, ok := s.records.Get(key); ok && record.LastSeen >= cutoff {
-			visit(record)
+		if row, ok := s.records.Get(key); ok && row.LastSeen >= cutoff {
+			visit(row.KnownSession)
 		}
 	})
 }
 
 // RecordWithin writes record, stamped with the store's clock, its bucket write waiting no longer
-// than ctx (bus.Bounded): an HTTP route passes its request's own context. A record whose content
-// equals the one the store holds is not written while that one is younger than
+// than ctx, nor past the loss of the connection it goes out on (bus.BoundedOn): an HTTP route
+// passes its request's own context. A record whose content equals the one the store holds is not
+// written while that one is younger than
 // KnownSessionRefreshAge, so a session's 90-second heartbeat costs one write per refresh age
 // rather than one per heartbeat. What that skip compares is this listener's own copy of the record
-// (cached), never the bucket: the record as this listener's watcher last delivered it, or as this
-// listener's own write left it (store.Registry.UpsertWithin, by contrast, reads the stored row). A
-// record another listener wrote is therefore compared as this listener's watcher last delivered
-// it: the throttle holds across every listener that serves the session once each one's watcher
-// has delivered the others' writes, and a write made before that compares an older copy, which
-// costs at most one write of a record the bucket already holds.
+// (cachedKeeping), never the bucket: the record as this listener's watcher last delivered it, or
+// as this listener's own write left it (store.Registry.UpsertWithin, by contrast, reads the stored
+// row). A record another listener wrote is therefore compared as this listener's watcher last
+// delivered it: the throttle holds across every listener that serves the session once each one's
+// watcher has delivered the others' writes, and a write made before that compares an older copy,
+// which costs at most one write of a record the bucket already holds.
+//
+// RecordWithin ignores the record's Principal and PrincipalRecorded, and writes the ones the
+// bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
+// session it took the role from - are no registration and know no principal, which is a
+// registration's alone to write, fenced on its admission (RecordRegistrationWithin). A write that
+// keeps the stored principal reads the record from the bucket's stream leader and writes over that
+// very revision (a compare-and-swap), so a registration another listener wrote a moment before -
+// which this listener's copy may not hold yet - is never written back over with the principal it
+// replaced; a write another one beat reads the leader again, up to knownKeepAttempts times. A
+// leader read that did not answer writes nothing and is the error: the principal this listener's
+// copy names can be one a later registration replaced, and no write may put it back.
+//
+// A record whose encoding is past one NATS message is written in chunks and a manifest naming
+// them (kvchunk.Write), and the chunks of the record it replaces, as this listener's copy holds
+// it, are deleted once it lands; the store's sweep collects what a write that stopped part way
+// left (collectChunks). That copy, not the bucket stream's leader, decides the delete:
+// internal/bus/kv_leader_read.go names it among the deletes a copy decides, and why it is safe.
 //
 // A store whose bucket is not open writes nothing and answers nil, as a nil store does: its
 // reads answer no record either, so nothing it could write would be read.
 func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) error {
-	return s.writeWithin(ctx, record, true)
+	return s.writeWithin(ctx, record, true, nil)
 }
 
-// writeWithin is the write both of this store's write paths make. throttled is RecordWithin's
-// skip of an unchanged record younger than the refresh age; TouchWithin passes false, since a
-// clean stop is one write per session lifetime and the whole point of it is to move last_seen.
+// writeWithin is the write every one of this store's write paths makes. throttled is
+// RecordWithin's skip of an unchanged record younger than the refresh age; TouchWithin passes
+// false, since a clean stop is one write per session lifetime and the whole point of it is to move
+// last_seen. admission is a registration's (RecordRegistrationWithin), whose write is fenced on
+// it and records the record's principal; every other write passes nil, a write that keeps the
+// stored principal: the principal the bucket holds, whatever principal the record carries
+// (RecordWithin, TouchWithin), so no write but a registration's ever writes a principal.
 //
-// No caller fails its request over what this answers: a registration and a subscription change
-// (RecordWithin) and a clean stop (TouchWithin) each answer whatever the write did, and the error
-// is for the call site's WARN.
-func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, throttled bool) error {
+// A write that keeps the stored principal skips an unchanged record on this listener's copy
+// alone, since it changes no principal. A registration's skip is confirmed by its admission,
+// which found the record naming its principal at the bucket's leader (Admission), and by one more
+// leader read that finds the record still at the admission's revision (leaderAt): the copy can
+// be behind a registration of the session as another principal through another listener, made
+// before the admission or after it, and skipping on it alone would answer the registration as
+// recorded while that principal stands as the one the session last registered as. That costs each
+// heartbeat the copy throttles one leader read. A skip the leader does not confirm, or does not
+// answer for, is the registration's compare-and-swap write instead.
+//
+// A registration's write is one compare-and-swap at its admission's revision: a write another one
+// beat writes nothing and is ErrPrincipalUnrecorded and ErrRecordWrittenSince
+// (RecordRegistrationWithin). A write that keeps the stored principal reads the record from the
+// bucket's leader, writes the principal the leader holds over that very revision, and reads the
+// leader again after a write another one beat, up to knownKeepAttempts times.
+//
+// It answers nil for a record written, a skip, a store whose bucket is not open and a record that
+// names no session, so a nil answer is no promise of a record; and otherwise the write's failure.
+// RecordRegistrationWithin says what a registration's failure is read as, and cmd/listener's
+// answerRegistration how the registration route answers it. A subscription change (RecordWithin)
+// and a clean stop (TouchWithin) each answer whatever the write did, and the error is for the call
+// site's WARN.
+func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, throttled bool, admission *Admission) error {
 	watcher := s.watch()
 	if watcher == nil || record.SessionID == "" {
 		return nil
 	}
 	now := s.now()
+	// The keys this write carries that this build does not know - a newer build's fields
+	// (unknown) - come from this listener's copy of the record (cachedKeeping), while the revision
+	// the write lands at is not the copy's: it is the admission's, or the one the bucket's leader
+	// answered. A copy behind another listener's write that added such keys carries none of them,
+	// and this write drops them. A record the copy does not hold yet carries none, as in the
+	// throttle below.
+	held, unknown, holds := s.cachedKeeping(record.SessionID)
+	if admission == nil && holds {
+		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded
+	}
 	record.LastSeen = now.UnixMilli()
-	buf, err := json.Marshal(record)
+	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
 		return err
 	}
-	if held, ok := s.cached(record.SessionID); throttled && ok && now.UnixMilli()-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
+	if throttled && holds && now.UnixMilli()-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
 		// What the skip asks is whether this write would store the record already there, so it
 		// compares the two encodings rather than the fields one by one: a field added to
 		// KnownSession, and the difference between a null and an empty list, are then covered by
 		// the encoding itself. The stored record is stamped with this write's last_seen, the one
 		// field a write of unchanged content would move.
-		unchanged := held
+		unchanged := held.KnownSession
 		unchanged.LastSeen = record.LastSeen
-		stored, err := json.Marshal(unchanged)
+		stored, err := store.EncodeKeeping(unchanged, unknown)
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
 	kv, epoch := watcher.Handle()
-	revision, answered, err := bus.Bounded(ctx, func() (uint64, error) { return kv.Put(record.SessionID, buf) })
-	if !answered {
-		return fmt.Errorf("write the known-session record of %s: %w", record.SessionID, err)
+	if admission != nil {
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record, buf, unknown, held.stored(), func(value []byte) (uint64, error) {
+			return kv.Update(record.SessionID, value, admission.revision)
+		})
+		if err != nil {
+			return err
+		}
+		if !written.Stored {
+			// The message names no principal: the route answers it to the registering caller.
+			return fmt.Errorf("%w: %w (session %s, revision %d), and nothing is written over it, so register again", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		}
+		return nil
 	}
-	if err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		stored, err := kv.ReadFromLeader(ctx, record.SessionID)
+		if err != nil {
+			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
+		}
+		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
+		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
+			return err
+		}
+		head := func(value []byte) (uint64, error) {
+			if stored.Kind == bus.LeaderAbsent {
+				return kv.Create(record.SessionID, value)
+			}
+			return kv.Update(record.SessionID, value, stored.Revision)
+		}
+		written, err := s.writeRecord(ctx, watcher, kv, epoch, record, buf, unknown, held.stored(), head)
+		if err != nil {
+			return err
+		}
+		if written.Stored {
+			return nil
+		}
+		// Another write of the record landed between the leader read and this write.
+		if attempt == knownKeepAttempts {
+			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", record.SessionID, knownKeepAttempts)
+		}
+	}
+}
+
+// writeRecord writes record, encoded as buf, under its session id through kv with head, the write
+// of the record's head - a compare-and-swap, or a put (kvchunk.Write) - and replaced the layout of
+// the record head replaces, and puts a record the bucket stored in the copy, with unknown, the
+// keys of it this build does not name that buf carries (store.EncodeKeeping). A head the bucket
+// refused as a compare-and-swap another write beat stores nothing, and is Written.Stored false
+// with no error.
+func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, record KnownSession, buf []byte,
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(value []byte) (uint64, error)) (kvchunk.Written, error) {
+	// A chunked record's manifest carries the record with the topics it can fit in place of its
+	// full list (store.ChunkedRecordView), which a listener of an earlier build reads as this
+	// session: such a listener does not join chunks, and would otherwise know nothing of a
+	// session whose topics outgrew one message.
+	view := func(room int) ([]byte, error) {
+		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
+			seen := record
+			seen.Topics = topics
+			return json.Marshal(seen)
+		})
+	}
+	written, err := kvchunk.Write(ctx, kv, record.SessionID, buf, view, s.ownLayout(record.SessionID, replaced), head, s.now, s.logger(), knownRecord)
+	if err != nil || !written.Stored {
+		return written, err
 	}
 	// Write through, as the session registry's Put does: the next heartbeat then finds this
 	// record whether or not the watcher has delivered it back yet, so the throttle holds from the
@@ -784,16 +1023,24 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	// newer revision another listener wrote - a re-registration of the same session through that
 	// listener - and putting this record back over it would answer the older one until the next
 	// write of the key. A write through a handle on a bucket since recreated is dropped there too.
+	// A record the copy takes holds the keys this write carried.
 	s.mu.Lock()
-	s.records.Put(watcher, epoch, record.SessionID, record, revision)
+	if s.records.Put(watcher, epoch, record.SessionID, newKnownRow(record, written.Layout), written.Revision) == kvwatch.Applied {
+		s.keepUnknown(record.SessionID, unknown)
+	}
 	s.mu.Unlock()
-	return nil
+	return written, nil
 }
+
+// knownKeepAttempts bounds the writes over the revision the bucket's leader held that a write which
+// keeps the stored principal makes (writeWithin) when another write of the record lands between
+// each one's read of the leader and its own write.
+const knownKeepAttempts = 3
 
 // TouchWithin moves sessionID's record to now, keeping its content, which is what a clean stop
 // writes: the session stopped, and a publish must still count it as a recipient of the topics it
-// followed. A session the store holds no record of writes nothing, since a stop carries no topics
-// of its own to record.
+// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session the
+// store holds no record of writes nothing, since a stop carries no topics of its own to record.
 //
 // The write is made whatever the refresh-age throttle would say. A live session rewrites its
 // record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost
@@ -808,7 +1055,7 @@ func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string) error
 	if !ok {
 		return nil
 	}
-	return s.writeWithin(ctx, held, false)
+	return s.writeWithin(ctx, held.KnownSession, false, nil)
 }
 
 // Rewatch moves the cache's watcher and the handle the store writes through to conn
@@ -930,55 +1177,40 @@ func (s *KnownSessions) cutoff() int64 {
 	return s.now().Add(-KnownSessionRetention).UnixMilli()
 }
 
-// knownCache is the store as the cache its watcher feeds (kvwatch.Cache). The hooks are its own
-// type's, not the store's methods, so nothing but the watcher calls them.
-type knownCache struct{ s *KnownSessions }
-
-// BeginRead starts a read of the bucket (kvwatch.Copy.BeginRead). Every record stays through it.
-func (c knownCache) BeginRead(read kvwatch.Read) {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	c.s.records.BeginRead(read)
-}
-
-// Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could
-// not decode, which removed the session's record.
-func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	if err := c.s.records.Delivered(entry); err != nil {
-		c.s.logger().Warn("known session store evicted a malformed record",
-			slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
-	}
-}
-
-// CompleteRead removes every record the read found no evidence of, and its topics from the index:
-// the bucket no longer holds that session's record.
-func (c knownCache) CompleteRead(kvwatch.Read) {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	c.s.records.CompleteRead()
-}
-
-// sweepUntilStopped runs the one periodic pass until the store is stopped.
+// sweepUntilStopped runs the store's two periodic passes until the store is stopped. Every hour:
+// the sweep of the records that aged out, then the collection of the chunks no record names
+// (collectChunks). Every kvchunk.MarkerGrace: the purge of the chunk markers past that grace
+// (purgeChunkMarkers), so the bucket holds a chunk key's marker for at most two of those periods
+// rather than for its 30-day MaxAge. Each of their bucket calls waits no longer than the store's
+// stop. A pass that failed is logged, and the next pass tries again.
 func (s *KnownSessions) sweepUntilStopped() {
 	ticker := time.NewTicker(knownSessionSweepInterval)
 	defer ticker.Stop()
+	markerTicker := time.NewTicker(kvchunk.MarkerGrace)
+	defer markerTicker.Stop()
+	ctx, cancel := s.untilStopped()
+	defer cancel()
 	for {
 		select {
 		case <-s.stopped:
 			return
 		case <-ticker.C:
 			s.sweep()
+			if collected, err := s.collectChunks(ctx); err != nil {
+				s.logger().Warn("the known-session store could not collect the chunks no record names",
+					slog.Int("chunks_collected", collected), slog.String("error", err.Error()))
+			}
+		case <-markerTicker.C:
+			_, _ = s.purgeChunkMarkers(ctx)
 		}
 	}
 }
 
 // sweep drops every record that has aged out of KnownSessionRetention, giving back the strings and
-// topic lists it held and the index nodes its topics alone kept. The bucket's TTL removes such a
-// record with no record of the removal a watcher delivers, so nothing else would ever drop it. The
-// copy keeps the key's revision in its fence (kvwatch.Copy.Remove) until a completed read finds
-// the bucket no longer holds the key.
+// topic lists it held, the keys of it this build does not name, and the index nodes its topics
+// alone kept. The bucket's TTL removes such a record with no record of the removal a watcher
+// delivers, so nothing else would ever drop it. The copy keeps the key's revision in its fence
+// (kvwatch.Copy.Remove) until a completed read finds the bucket no longer holds the key.
 func (s *KnownSessions) sweep() {
 	cutoff := s.cutoff()
 	s.mu.Lock()
@@ -987,6 +1219,7 @@ func (s *KnownSessions) sweep() {
 		if record.LastSeen < cutoff {
 			s.records.Remove(key)
 			s.topics.Remove(key)
+			delete(s.unknown, key)
 		}
 	}
 }

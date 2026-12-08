@@ -1,0 +1,97 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "textcheck",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/envoy/internal/textcheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "textcheck_test",
+    srcs = [
+        "agent_secrets_env_analyzer_test.go",
+        "agent_secrets_env_reads_test.go",
+        "agent_secrets_invocations_test.go",
+        "broker_route_callers_test.go",
+        "claims_doc_test.go",
+        "container_runtime_test.go",
+        "environment_reads_test.go",
+        "file_copy_test.go",
+        "host_picks_test.go",
+        "lock_wait_reads_test.go",
+        "parallel_rule_test.go",
+        "readme_commands_test.go",
+        "refusal_codes_test.go",
+        "server_origins_test.go",
+        "test_executables_test.go",
+        "test_support_test.go",
+        "visible_markdown_copy_test.go",
+        "visible_markdown_test.go",
+        "without_jit_test.go",
+    ],
+    # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
+    # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's, and the
+    # census of the key-set routes' callers, which walks packages/, is
+    # textcheck_packages_walk_test's (both below).
+    args = [
+        "-test.skip",
+        "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+    ],  # keep
+    data = [
+        "//:docs/kubernetes.md",  # keep
+        "//packages/daemon:tree",  # keep
+        "//packages/daemon/internal/prompts:files_all_any_md",  # keep
+        "//packages/daemon/internal/textcheck:visible_markdown_test.go",  # keep
+        "//packages/envoy:tree",  # keep
+        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
+        "//packages/envoy/internal/cipher/oauth:claims_doc_extract.txt",  # keep
+        "//packages/envoy/loadtest:README.md",  # keep
+        "//skills:tree",  # keep
+    ],
+    embed = [":textcheck"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testparallel",
+    ],
+)
+
+# The tests of this package that run the host's go (test_support_test.go: go list ./... from
+# packages/envoy, and go list over the fixture modules it writes; agent_secrets_env_reads_test.go:
+# go list -deps ./cmd/cipher from packages/envoy), outside the sandbox: go needs
+# its module cache, its build cache and the network for a module the cache lacks, which .bazelrc's
+# ci config passes through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which
+# every runfiles entry is, so go list runs in the checkout the runfiles link to. The module check
+# also walks the whole repository from its runfiles and parses every Go file, so its data is the
+# whole tree (//:tree), which holds what that go list reads too. Job text-checks runs it with the
+# package's other tests, which read only textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_go_list_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+    ],
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The census of the key-set routes' callers (broker_route_callers_test.go), which parses the
+# broker's route table, walks packages/ from its runfiles and reads every Go and TypeScript file of
+# it: its data is the whole tree (//:tree). Job text-checks runs it with the package's other tests,
+# which read only textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_packages_walk_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut$$",
+    ],
+    data = ["//:tree"],
+)

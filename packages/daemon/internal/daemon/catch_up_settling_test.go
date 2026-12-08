@@ -22,8 +22,9 @@ import (
 // the notice and has answered nothing, the hook runs to completion, which is where a lane meets
 // the daemon — the publish is outside every transaction of the row's run. The publish is then
 // given answer, nil for the delivery; a kept publish (PublishKept) is answered the same way and
-// never kept.
+// never kept. Its role read is fakeRoleListener's.
 type hookPublisher struct {
+	fakeRoleListener
 	mu        sync.Mutex
 	hook      func() error
 	answer    error
@@ -31,8 +32,8 @@ type hookPublisher struct {
 	delivered []outboxPublish
 }
 
-func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) error {
-	return p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload})
+func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
+	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: payload})
 }
 
 func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
@@ -83,16 +84,21 @@ func (p *hookPublisher) ranHook(t *testing.T) {
 // the launch took its turn at the machine's gate, so the row is due at now.
 func keptCatchUp(t *testing.T, pool *store.Pool, records record.Store, root string, launch uint64, now time.Time) {
 	t.Helper()
-	ctx := context.Background()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := queueKeptCatchUp(context.Background(), pool, records, root, launch, now); err != nil {
+		t.Fatalf("queue the catch-up of %s for launch %d: %v", root, launch, err)
+	}
+}
+
+// queueKeptCatchUp queues keptCatchUp's catch-up and answers its error rather than failing a test,
+// for a caller that runs inside a row's run (lapsingCatchUp.drop).
+func queueKeptCatchUp(ctx context.Context, pool *store.Pool, records record.Store, root string, launch uint64, now time.Time) error {
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, root)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %w", root, err)
 		}
-		return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, launch, "", now, time.Time{})
-	}); err != nil {
-		t.Fatalf("queue the catch-up of %s for launch %d: %v", root, launch, err)
-	}
+		return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, launch, "", now)
+	})
 }
 
 // leaseCatchUp leases the one catch-up of root the outbox holds, as a lane does before it runs it
@@ -127,10 +133,13 @@ func leaseCatchUp(t *testing.T, pool *store.Pool, records record.Store, root str
 	return leased, notice
 }
 
-// catchUpRows is every catch-up notice of root the outbox holds, oldest first.
-func catchUpRows(t *testing.T, pool *store.Pool, root string) []record.OutboxRow {
+// catchUpRows is every catch-up notice of root the outbox holds, oldest first, read through db: a
+// pool, or a transaction that reads its own writes.
+func catchUpRows(t *testing.T, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, root string) []record.OutboxRow {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
+	rows, err := db.Query(context.Background(), `select id, kind, issue, payload from outbox
 		where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up' order by id`, string(record.OutboxKindNotice), root)
 	if err != nil {
 		t.Fatalf("read the catch-ups of %s: %v", root, err)
@@ -196,9 +205,9 @@ func keepDecision(t *testing.T, pool *store.Pool, records record.Store, issue, r
 // A ready's drop of the root's queued catch-ups (Store.DropCatchUps) leaves the one catch-up that
 // is publishing what it named: the drop would release its decisions and the fresh catch-up, written
 // in the same transaction, would name them again, telling the architect that already has the
-// publish in its hands a person's decision twice. A catch-up under a live lease that carries kept
-// decisions is left for its own ending to settle — here the publish, which forgets exactly what it
-// named — and the fresh catch-up names only what nobody claims.
+// publish in its hands a person's decision twice. A catch-up carrying kept decisions while a row of
+// its telling holds a claim is left for its own ending to settle — here the publish, which forgets
+// exactly what it named — and the fresh catch-up names only what nobody claims.
 func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -224,11 +233,11 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, 2, "", now, time.Time{})
+			return workflow.QueueCatchUp(ctx, tx, records, config.DesignGateRootIssues.Steps(), *stored, 2, "", now)
 		})
 	}}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
 
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the publishing catch-up: %v", err)
@@ -291,7 +300,7 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 		},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
 
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the catch-up whose receipt timed out: %v", err)
@@ -349,7 +358,7 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	publisher := &hookPublisher{answer: fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
 	if err := runner.notice(ctx, leased, payload); err != nil {
 		t.Fatalf("run the catch-up whose last receipt timed out: %v", err)
 	}
@@ -406,7 +415,8 @@ func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 			}
 			payload.Resends = len(noticeReholdDelays)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: &hookPublisher{}, supervisor: sup, project: "legion", now: func() time.Time { return now }}
+				notices: &hookPublisher{}, supervisor: sup, project: "legion", now: func() time.Time { return now },
+				engine: wakeEngine(records, nil, func() time.Time { return now })}
 			reported := reportedNotice{issue: "LEGION-1", notice: payload, row: leased.ID, architect: token}
 			if err := runner.reholdNotice(ctx, reported, notify.ReasonReceiptTimeout, "ses-architect"); err != nil {
 				t.Fatalf("answer the late report of the spent copy: %v", err)

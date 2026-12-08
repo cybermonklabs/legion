@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -24,7 +24,8 @@ import (
 // names an id holds the one it names, and a repeat live carries is kept for its first holder
 // alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
-	spec, _, _ := docstest.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
+	t.Parallel()
+	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
 
 	// The ask each case below starts from, as the document holds it before the upload: the id is
 	// the document's, and state is the only server attribute it names.
@@ -221,7 +222,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, frag, live := writeLiveDocument(t, parsed)
-		if got := fmt.Sprint(live.Children[1].Attrs["answer"]); got != "Ship REST first." {
+		if got := fmt.Sprint(live.Children[1].Attrs.Block["answer"]); got != "Ship REST first." {
 			t.Fatalf("the live ask holds answer %q, want the one it was written with", got)
 		}
 		markdown, err := Render(live)
@@ -346,7 +347,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		repeated, _ := storedBlockID(parsed.Children[0])
-		parsed.Children[1].Attrs[BlockIDAttr] = repeated
+		parsed.Children[1].Attrs.BlockID = Some(repeated)
 		doc, frag, live := writeLiveDocument(t, parsed)
 		if id, _ := storedBlockID(live.Children[1]); id != repeated {
 			t.Fatalf("live's second paragraph has id %q, want the repeat %q", id, repeated)
@@ -406,6 +407,7 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 // block the document holds. docs' test of the same name holds the same rule through the document
 // upload path and the store: the parent tuples a one-item edit of a 1,980-item list appends.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
+	t.Parallel()
 	const listDocument = "Opening paragraph.\n\n- Alpha item\n- Beta item\n- Gamma item\n\nClosing paragraph.\n"
 
 	t.Run("a list whose one item's text changed keeps its id", func(t *testing.T) {
@@ -566,7 +568,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := text.Extract(stored, "")
+		found := text.Extract(stored, text.Origins{})
 		if len(found) != 1 || found[0].Kind != "block" {
 			t.Fatalf("the markdown the upload stored holds %d references (%v), want the one block reference:\n%s", len(found), found, stored)
 		}
@@ -593,6 +595,7 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 // `---`, `***` and `___` all read as the one hr node (parseBlock), so an upload rewriting one
 // leaves it unchanged, and it keeps its id as every unchanged block does.
 func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
+	t.Parallel()
 	const document = "---\ntitle: Alpha\n---\n\nOpening paragraph.\n\n- Alpha item\n- Beta item\n\nClosing paragraph.\n"
 	const old, edited = "title: Alpha", "title: Beta"
 	doc, frag, live, markdown := liveMarkdown(t, document)
@@ -688,7 +691,7 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 		}
 		if a.Type != "doc" && !isInlineNodeType(a.Type) {
 			blocks++
-			if idA, _ := storedBlockID(a); idA != fmt.Sprint(b.Attrs[BlockIDAttr]) {
+			if idA, _ := storedBlockID(a); idA != b.ID() {
 				changedIDs = append(changedIDs, fmt.Sprint(path))
 			}
 		}

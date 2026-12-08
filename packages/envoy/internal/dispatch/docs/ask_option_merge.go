@@ -2,7 +2,6 @@ package docs
 
 import (
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 
@@ -175,8 +174,6 @@ func pairedAskOptions(held, options []model.AskOption) []int {
 	return pairs
 }
 
-// heldAskOptions is the option each item of a list holds, as parseAskBlock reads it
-// (optionOfItem).
 func heldAskOptions(items []*pmdoc.Node) []model.AskOption {
 	held := make([]model.AskOption, len(items))
 	for index, item := range items {
@@ -216,8 +213,6 @@ func refuseLostOptionWords(current askBlock, edit AskBlockEdit) error {
 			continue
 		}
 		paired[option.held] = struct{}{}
-		// An item the merge keeps whole is written back as it is, and one holding nothing has
-		// no line to lose: the rewrite writes one and deletes nothing.
 		if option.whole || len(option.held.Children) == 0 {
 			continue
 		}
@@ -263,8 +258,8 @@ func restoreOptionItems(parsed, list *pmdoc.Node, merged []mergedOption) (*pmdoc
 		}
 	}
 	if list != nil {
-		if id, _ := list.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
-			parsed.Attrs[pmdoc.BlockIDAttr] = id
+		if id := list.ID(); id != "" {
+			parsed.Attrs.BlockID = pmdoc.Some(id)
 		}
 	}
 	return parsed, nil
@@ -292,9 +287,6 @@ func refuseDroppedOptionItem(list, item *pmdoc.Node, option model.AskOption) err
 	}
 }
 
-// optionOfItem is the option parseAskBlock reads in a list item: the text of its first block, cut
-// at the first ": " into a label and a description, both trimmed, and no description where the
-// text holds no ": ".
 func optionOfItem(item *pmdoc.Node) model.AskOption {
 	if len(item.Children) == 0 {
 		return model.AskOption{}
@@ -306,8 +298,6 @@ func optionOfItem(item *pmdoc.Node) model.AskOption {
 	return model.AskOption{Label: strings.TrimSpace(label), Description: strings.TrimSpace(description)}
 }
 
-// itemContent is what a list item holds under its line: every block after the first, which a
-// rewrite of that line keeps and a drop would delete.
 func itemContent(item *pmdoc.Node) []*pmdoc.Node {
 	if len(item.Children) == 0 {
 		return nil
@@ -332,8 +322,7 @@ func holdsOnlyItsOptionLine(item *pmdoc.Node) bool {
 	if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
 		return false
 	}
-	attrs := maps.Clone(item.Attrs)
-	delete(attrs, "checked")
+	attrs := item.Attrs.WithoutTaskChecked()
 	return rendersTheSame(itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
 		Type:     "list_item",
 		Attrs:    attrs,
@@ -388,8 +377,6 @@ func refuseRewrittenOptionLine(line *pmdoc.Node, option model.AskOption) error {
 	}
 }
 
-// optionLine is the plain line parseAskBlock reads an option back from: `Label: Description`, or
-// a bare `Label` where it has no description.
 func optionLine(option model.AskOption) string {
 	if option.Description == "" {
 		return option.Label

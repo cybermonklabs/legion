@@ -1,21 +1,24 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // knownRig is a listener's routes over one NATS server with the known-session store on a clock the
@@ -25,9 +28,10 @@ type knownRig struct {
 	kv nats.KeyValue
 }
 
-func setupKnownRig(t *testing.T) *knownRig {
+// setupKnownRig is a knownRig over newKnownSessionRig, with options on the listener's client.
+func setupKnownRig(t *testing.T, options ...bus.ConnectOption) *knownRig {
 	t.Helper()
-	rig := &knownRig{knownSessionRig: newKnownSessionRig(t)}
+	rig := &knownRig{knownSessionRig: newKnownSessionRig(t, options...)}
 	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
@@ -76,7 +80,12 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 // stream subject captures, a team topic among them, so the record counts exactly the sessions a
 // stored publish reaches.
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
-	rig := setupKnownRig(t)
+	t.Parallel()
+	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
+	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
+	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_registered", []string{team, "notifications.github.sjawhar.legion.pr.1"})
 
@@ -103,8 +112,8 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 	if record.Title != "a known session" || !slices.Equal(record.Capabilities, []string{"aside"}) {
 		t.Errorf("record = %#v, want the registration's title and capabilities", record)
 	}
-	if record.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("record.LastSeen = %d, want the write's clock %d", record.LastSeen, rig.clock.UnixMilli())
+	if record.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("record.LastSeen = %d, want the write's clock %d", record.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if got := knownMatchedIDs(rig.known, team); !slices.Equal(got, []string{"ses_registered"}) {
 		t.Errorf("MatchEach of the team topic = %v, want the session just registered", got)
@@ -119,7 +128,12 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 // would skip, and a `last_seen` minutes before the stop is what a send to the stopped session
 // would then answer.
 func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
-	rig := setupKnownRig(t)
+	t.Parallel()
+	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
+	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
+	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_stopping", []string{team})
 	registered, ok := rig.known.Get("ses_stopping")
@@ -127,7 +141,7 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 		t.Fatal("the registration wrote no known-session record")
 	}
 
-	rig.clock = rig.clock.Add(time.Minute)
+	rig.clock.Advance(time.Minute)
 	rig.stop(t, "ses_stopping")
 
 	stopped, ok := rig.known.Get("ses_stopping")
@@ -137,8 +151,8 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	if !slices.Equal(stopped.Topics, registered.Topics) {
 		t.Errorf("the stopped record's topics are %v, want the registered %v", stopped.Topics, registered.Topics)
 	}
-	if stopped.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the stopped record's last_seen = %d, want the stop's clock %d", stopped.LastSeen, rig.clock.UnixMilli())
+	if stopped.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the stopped record's last_seen = %d, want the stop's clock %d", stopped.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if stopped.LastSeen <= registered.LastSeen {
 		t.Errorf("the stop left last_seen at %d, want it past the registration's %d", stopped.LastSeen, registered.LastSeen)
@@ -153,7 +167,12 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 // writes the key took, and the heartbeats run through the registration route itself on a clock
 // this test moves.
 func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
-	rig := setupKnownRig(t)
+	t.Parallel()
+	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
+	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
+	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	topics := []string{"notifications.team.deploy-squad"}
 	const heartbeats = 100
 	// 100 heartbeats five seconds apart span 8m15s, inside the refresh age, as a session's own
@@ -164,7 +183,7 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	}
 	for i := range heartbeats {
 		if i > 0 {
-			rig.clock = rig.clock.Add(step)
+			rig.clock.Advance(step)
 		}
 		rig.subscribe(t, "ses_heartbeat", topics)
 	}
@@ -190,7 +209,14 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 // filter to what is left. Neither waits on the other, so the record is right whatever the consumer
 // call did.
 func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
-	rig := setupKnownRig(t)
+	t.Parallel()
+	// The listener client's own timers, the routes and the session delivery's consumer calls are
+	// held to the give-up (heldToTheGiveUp), so no bucket call, record write, route budget or consumer
+	// call the row needs answered ends on the machine's clock: the refollow's filter fence among them.
+	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.consumers.clock = heldToTheGiveUp(t)
 	kept, dropped := "notifications.team.deploy-squad", "notifications.team.other-squad"
 	rig.subscribe(t, "ses_refollow", []string{kept, dropped})
 	registered, ok := rig.known.Get("ses_refollow")
@@ -204,7 +230,7 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 		t.Fatalf("ses_refollow's entry is %#v, want one that records consumer delivery", entry)
 	}
 
-	rig.clock = rig.clock.Add(session.KnownSessionRefreshAge + time.Minute)
+	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
 	body, err := json.Marshal(map[string]any{"session_id": "ses_refollow", "topics": []string{dropped}})
 	if err != nil {
 		t.Fatal(err)
@@ -221,8 +247,8 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	if !slices.Contains(after.Topics, kept) {
 		t.Errorf("the record's topics are %v, want the topic the session still follows", after.Topics)
 	}
-	if after.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the record's last_seen = %d, want the unsubscribe's clock %d", after.LastSeen, rig.clock.UnixMilli())
+	if after.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the record's last_seen = %d, want the unsubscribe's clock %d", after.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if filter := rig.filters(t, "ses_refollow"); slices.Contains(filter, dropped) {
 		t.Errorf("the consumer filter %v still holds the unsubscribed %q", filter, dropped)
@@ -233,7 +259,17 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 // that route is the unsubscribe's other call site, and a record left naming the topics the
 // session no longer follows would keep telling a publish that it gets the message.
 func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testing.T) {
-	rig := setupKnownRig(t)
+	t.Parallel()
+	// The listener client's own timers and the routes are held to the give-up (heldToTheGiveUp), so
+	// no bucket call, record write or route budget the row needs answered ends on the machine's clock.
+	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	// The admin interests route reads the routes' clock once, as it is mounted
+	// (registerV1Routes), and the rig mounted its routes before the hold above: the DELETE below
+	// goes through routes mounted now, so its budget is armed on the held clock too.
+	held := http.NewServeMux()
+	registerV1Routes(held, rig.deps, "test-machine", rig.harness.config.logger)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_admin_removed", []string{team})
 	registered, ok := rig.known.Get("ses_admin_removed")
@@ -244,9 +280,9 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 		t.Fatalf("the registered record's topics are %v, want the team topic the removal will take", registered.Topics)
 	}
 
-	rig.clock = rig.clock.Add(session.KnownSessionRefreshAge + time.Minute)
+	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
 	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
+	held.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/ses_admin_removed: status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -258,8 +294,8 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	if len(after.Topics) != 0 {
 		t.Errorf("the record's topics are %v, want none: the route removed every interest the session had", after.Topics)
 	}
-	if after.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the record's last_seen = %d, want the removal's clock %d", after.LastSeen, rig.clock.UnixMilli())
+	if after.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the record's last_seen = %d, want the removal's clock %d", after.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if got := knownMatchedIDs(rig.known, team); len(got) != 0 {
 		t.Errorf("the team topic still matches %v, so a publish on it would count a session that no longer follows it", got)
@@ -268,31 +304,63 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 
 // A listener with no known-session store - one whose connection gave no JetStream context, which
 // runs on a nil store - answers a registration and a clean stop 200: the routes that write a
-// record carry no check of their own for the store.
+// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
+// with its own timers held to the give-up (bus.WithClock(heldToTheGiveUp(t))), its start's hang
+// guard (startGuardAtGiveUp) among them, and the routes held so too, so neither the registration
+// nor the stop ends at a bound on the machine's clock.
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
-	rig := newSessionConsumerRig(t)
+	t.Parallel()
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newSessionConsumerRigOn(t, client, url)
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
 	if rig.deps.known != nil {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}
 	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
-	stopSession(t, rig.mux, "ses_degraded", "")
+	rig.deregister(t, "ses_degraded", "")
 }
+
+// deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
+// bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
+// per client. The server drops that request, so it ends at whatever wait it is given, and the row
+// reads the server's refusal of it rather than the wait's end.
+const deniedBucketOpenWait = 50 * time.Millisecond
 
 // A listener whose NATS user may not open the bucket yet carries neither recipient count, as one
 // with no store at all does (TestAListenerWithNoKnownSessionStoreCarriesNeitherCount): the count
 // it could make is the live sessions alone, and the records that make it whole are the ones its
 // grant does not let it read. This is a listener whose hub's grant does not carry the bucket, and
-// the store it holds there is open for business in every way but the bucket.
+// the store it holds there is open for business in every way but the bucket. The store reports
+// the bucket not open, and the listener's connection reports the server's refusal of the store's
+// request for it, so the bucket is shut by the grant and not by the short wait the request is
+// given (deniedBucketOpenWait).
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+	connectionLog := &cmdtest.LockedBuffer{}
+	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
+	// harness's stores opened on it end their bucket calls when the server answers them. The store's
+	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
+	// which no clock of the module reaches.
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)),
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
-	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1))
+	storeLog := &cmdtest.LockedBuffer{}
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
+		session.WithKnownSessionOpenWait(deniedBucketOpenWait))
 	if err != nil {
 		t.Fatalf("open the known-session store over a bucket the grant does not carry: %v", err)
 	}
@@ -300,18 +368,25 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if known.Opened() {
 		t.Fatal("the bucket opened under a grant that does not carry it, so this test says nothing about a listener that cannot open it")
 	}
+	if logged := storeLog.String(); !strings.Contains(logged, "the known-session bucket is not open") {
+		t.Fatalf("the store did not report its bucket not open; its log:\n%s", logged)
+	}
+	lookup := "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
+	testwait.Next(t, "the listener's connection to report the server's refusal of the store's request "+lookup, connectionLog.Stream(), func(line string) bool {
+		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, "Permissions Violation for Publish") && strings.Contains(line, lookup)
+	})
 
 	harness := newListenerDeliveryHarnessOn(t, client)
 	deps := harness.publishDeps(t)
 	deps.known = known
-	recipients, connected := recipientCounts(deps, "notifications.team.deploy-squad", "ses_sender")
+	recipients, connected := recipientCounts(t.Context(), deps, "notifications.team.deploy-squad", "ses_sender", deps.client.PublishTakesJetStream(t.Context(), "notifications.team.deploy-squad"))
 	if recipients != nil || connected != nil {
 		t.Errorf("the counts are %v and %v, want both left out while the bucket is not open", recipients, connected)
 	}
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(context.Background(), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

@@ -31,15 +31,16 @@ func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg)
 	return subscriber, received
 }
 
-// awaitWritten waits until nats.go has written everything conn had buffered into its socket.
+// awaitWritten waits until nats.go has written everything conn had buffered into its socket,
+// bounded only by the test binary's deadline (testwait.Until).
 func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 	t.Helper()
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, what+" written into the socket", func() bool {
+	testwait.Until(t, what+" written into the socket", func() (int, bool) {
 		buffered, err := conn.Buffered()
 		if err != nil {
 			t.Fatalf("read what nats.go holds of %s: %v", what, err)
 		}
-		return buffered == 0
+		return buffered, buffered == 0
 	})
 }
 
@@ -97,6 +98,7 @@ func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *n
 // The negative control is a close that does not read the mark: the second subtest fails with the
 // marker received.
 func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T) {
+	t.Parallel()
 	const subject = "testbus.reset.marker"
 	marker := []byte("unconfirmed-marker")
 	for _, marked := range []bool{false, true} {
@@ -140,6 +142,7 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 // socket still sent, a subscriber of the row's own has not received the marker. The negative control
 // is a close that does not read the failed write: the marker arrives.
 func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
+	t.Parallel()
 	const subject = "testbus.write-failed.marker"
 	marker := []byte("write-failed-marker")
 	relay := testnats.StartStallRelay(t, testnats.URL(t))
@@ -180,14 +183,11 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 			}
 		}
 	}()
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "a write of the stalled socket failed at its deadline", func() bool {
-		return writeFailedOn(dialer)
+	testwait.Until(t, "a write of the stalled socket to fail at its deadline", func() (bool, bool) {
+		failed := writeFailedOn(dialer)
+		return failed, failed
 	})
-	select {
-	case <-gaveUp:
-	case <-time.After(30 * time.Second):
-		t.Fatal("control: nats.go did not give the stalled connection up within 30 s of its failed write")
-	}
+	testwait.Receive(t, "control: nats.go to give the stalled connection up after its failed write", gaveUp)
 	if receivedOnceSettled(t, relay, subscriber, received, marker) {
 		t.Fatal("the socket whose write failed sent the marker once the link moved: its close was not a reset")
 	}
@@ -242,10 +242,12 @@ func stalledPeer(t *testing.T) (address string, accept func() net.Conn) {
 }
 
 // queueMarker writes a 64 KiB filler and then marker on conn, each write into the kernel's send queue,
-// so the marker waits there behind the stalled peer's full window.
+// so the marker waits there behind the stalled peer's full window. The writes' deadline is
+// testwait.Context's, the test binary's deadline less testwait's margin.
 func queueMarker(t *testing.T, conn net.Conn, marker []byte) {
 	t.Helper()
-	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	deadline, _ := testwait.Context(t).Deadline()
+	if err := conn.SetWriteDeadline(deadline); err != nil {
 		t.Fatalf("set the write deadline: %v", err)
 	}
 	for _, write := range [][]byte{make([]byte, 64<<10), marker} {
@@ -256,12 +258,14 @@ func queueMarker(t *testing.T, conn net.Conn, marker []byte) {
 }
 
 // closeSendsMarker closes conn and reports whether the peer then reads marker: a normal close sends
-// what the kernel still held, and a reset discards it.
+// what the kernel still held, and a reset discards it. The peer's read deadline is
+// testwait.Context's, the test binary's deadline less testwait's margin.
 func closeSendsMarker(t *testing.T, conn, peer net.Conn, marker []byte) bool {
 	t.Helper()
 	// A reset closes the socket before severableConn closes it again, which answers that it is closed.
 	_ = conn.Close()
-	if err := peer.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	deadline, _ := testwait.Context(t).Deadline()
+	if err := peer.SetReadDeadline(deadline); err != nil {
 		t.Fatalf("set the peer's read deadline: %v", err)
 	}
 	// A reset ends the read with an error once the peer has read what it had queued; a read that
@@ -275,14 +279,16 @@ func closeSendsMarker(t *testing.T, conn, peer net.Conn, marker []byte) bool {
 
 // A socket the dialer hands out while a write is marked is marked too, so its close is a reset. This
 // is the mark that covers each socket nats.go dials to reconnect (severableDialer.Dial). End to end it
-// is a safeguard: the bus refuses a publish while nats.go reconnects (ReconnectBufSize -1, nats.go
+// is needed: the bus refuses a publish made while nats.go reconnects (ReconnectBufSize -1, nats.go
 // v1.55.0 :2426 and :4758), and nats.go drops what it had buffered for the old socket as it binds the
-// new one (bindToNewConn, :2336), so a hand-back cannot reach a socket dialed after its mark. The row
+// new one (bindToNewConn, :2336), but a publish that waits for nats.go's lock while a reconnect attempt
+// holds it (doReconnect, :3375-3632) is written on the new socket once that attempt succeeds. The row
 // dials a stalled peer (stalledPeer), queues a marker behind the full window, and closes the socket.
 // Two subtests: with nothing marked (the control), the close is normal and the peer reads the marker;
 // with a write marked before the dial, the close is a reset and the peer never reads it. The negative
 // control is a dial that does not take the dialer's mark: the second subtest fails.
 func TestASocketDialedWhileAWriteIsMarkedIsResetAtClose(t *testing.T) {
+	t.Parallel()
 	marker := []byte("dialed-while-marked")
 	for _, marked := range []bool{false, true} {
 		name := "nothing marked"
@@ -325,6 +331,7 @@ func TestASocketDialedWhileAWriteIsMarkedIsResetAtClose(t *testing.T) {
 // The negative control is a confirm that clears the marks whatever came after the flush began: the
 // second and third subtests fail.
 func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
+	t.Parallel()
 	marker := []byte("confirmed-or-not")
 	for _, tc := range []struct {
 		name    string
@@ -380,6 +387,7 @@ func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
 // negative control is a ConfirmMarked that answers true whenever its flush answers, whatever the
 // marks: the first half fails and the second stays quiet.
 func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)

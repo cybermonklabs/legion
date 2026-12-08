@@ -194,6 +194,8 @@ func pointerRowsOf(t *testing.T, database *store.Store, artifactID string) []poi
 // an attribute node it holds gone, each stop answering, so the link they limited is listed with no
 // limit, as the installed schema, which declares no such attribute, lists it.
 func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	database, service := blockIndexService(t)
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
@@ -270,6 +272,8 @@ func requirePointerTargets(t *testing.T, database *store.Store, stage, nodeID, a
 // the attribute does not allow writes its version and stores the pointer, which the graph does not
 // list until its target has an allowed type.
 func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	database, service := blockIndexService(t)
 	seedPointerAttribute(t, database, "claim", "serves", []string{"requirement"})
@@ -310,6 +314,8 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 // The reconciliation indexes a document's pointers as its version write did: re-indexing the same
 // version leaves every block_refs row as it was, the pointer's targets included.
 func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
 	database, service := blockIndexService(t)
 	writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nA requirement.\n:::\n")
@@ -362,6 +368,8 @@ func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) 
 // version write, which indexes the tree, and the reconciliation, which reads the version's markdown
 // back (no paragraph's or list item's id is written there), store the same rows.
 func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	const (
 		r1 = "dispatch://CORE-1/artifact/target#b-r1"
 		r2 = "dispatch://CORE-1/artifact/target#b-r2"
@@ -379,7 +387,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			markdown: "Per " + r1 + ".\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				paragraph := holderOf(t, service, checks, "Per ")
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = paragraph
+				tree.Children[1].Attrs.BlockID = pmdoc.Some(paragraph)
 				return paragraph
 			},
 			want: func(id string) []string { return []string{"mentions " + id + " CORE-1/target#r1"} },
@@ -388,7 +396,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a claim, then a claim",
 			markdown: claimPointing("c1", r1, "It holds.") + "\n" + claimPointing("c2", r2, "So does this."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "c1"
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r1"} },
@@ -399,8 +407,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				// The list item's id is not written in markdown, so the claim's value changes too,
 				// which the version must write.
-				tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr] = "c1"
-				tree.Children[1].Attrs["serves"] = []any{r2}
+				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
+				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r2"} },
@@ -462,6 +470,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 // holds a space keeps its pointer on both. An id holding U+0000 is written U+FFFD, as markdown reads
 // that character, and both paths list the claim's pointer under the id as written.
 func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	const r1 = "dispatch://CORE-1/artifact/target#b-r1"
 	for _, test := range []struct{ name, id, written string }{
 		{name: "an id holding a space", id: "a b", written: "a b"},
@@ -473,7 +483,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", claimPointing("c1", r1, "It holds."))
 			editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children[0].Attrs[pmdoc.BlockIDAttr] = test.id
+				tree.Children[0].Attrs.BlockID = pmdoc.Some(test.id)
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -513,7 +523,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("version 2 of checks.md = %q, which does not read back: %v", markdown, err)
 			}
-			if id := read.Children[0].Attrs[pmdoc.BlockIDAttr]; id != test.written {
+			if id, held := read.Children[0].Attrs.BlockID.Get(); !held || id != test.written {
 				t.Fatalf("version 2 of checks.md = %q, whose claim reads back with id %q, want %q", markdown, id, test.written)
 			}
 		})

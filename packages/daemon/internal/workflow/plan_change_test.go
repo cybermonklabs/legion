@@ -50,11 +50,12 @@ func planID(key string, generation uint64, version int) string {
 	return fmt.Sprintf("plan:%s:%d:%s:%d", key, generation, planArtifact, version)
 }
 
-// mustTake fails unless result is a plan taken: no refusal, and spent.
+// mustTake fails unless result, what applied what names, is taken: spent, with no refusal, and no
+// duplicate of a fact applied before.
 func mustTake(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent || result.Duplicate {
-		t.Fatalf("%s = %+v, want it taken", what, result)
+		t.Fatalf("%s = %+v (refusal %+v), want it taken", what, result, result.Refusal)
 	}
 }
 
@@ -121,8 +122,8 @@ func stepsOfTask(stored *record.StoredPlan, task string) []string {
 	return words
 }
 
-// processed says whether the fact id is marked applied, so that the same id given again is
-// answered as a duplicate.
+// processed says whether the fact id is marked applied. A release before answers a marked id given
+// again as a duplicate; this one applies a PlanGiven whatever its mark (intake's factApplies).
 func processed(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	t.Helper()
 	var marked bool
@@ -132,15 +133,16 @@ func processed(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	return marked
 }
 
-// assertPlanRefusal fails unless result is exactly want, left unspent so the same id applies
-// when given again (its processed mark gone), and key stands at generation as before stood.
+// assertPlanRefusal fails unless result is exactly want, left unspent with its processed mark gone,
+// which only a release before reads (this one applies a PlanGiven whatever its mark, intake's
+// factApplies), and key stands at generation as before stood.
 func assertPlanRefusal(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, generation uint64, id string, result intake.Result, want *intake.Refusal, before planStanding) {
 	t.Helper()
 	if !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the plan = %+v, want the refusal %+v", result.Refusal, want)
 	}
 	if !result.Unspent || processed(t, pool, id) {
-		t.Fatalf("the refused plan %s is spent (unspent %v), want it unspent and unmarked so the same version applies when given again", id, result.Unspent)
+		t.Fatalf("the refused plan %s is spent (unspent %v), want it unspent and unmarked, so a release before applies the same version when given again", id, result.Unspent)
 	}
 	if after := planStandingOf(t, pool, engine, key, generation); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the refused plan changed %s:\n before %+v\n after  %+v", key, before, after)
@@ -166,6 +168,7 @@ func architectOf(t *testing.T) claim.Token {
 // The twin: a root given no plan opens to planning, the first of the default steps, in the rows of
 // the task default that its first step writes.
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
+	t.Parallel()
 	t.Run("a root at admitted takes it, and its gate opens to the plan's first step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -184,7 +187,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if !got.GivenAt.Equal(want.GivenAt) {
 			t.Fatalf("version 1 was given at %s, want the engine's clock %s", got.GivenAt, want.GivenAt)
 		}
-		if got.GivenAt = want.GivenAt; got != want {
+		if got.GivenAt = want.GivenAt; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the version in force = %+v, want %+v", got, want)
 		}
 		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
@@ -198,7 +201,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the plan moved %s or queued %d outbox rows, want only the plan stored", root.Key, after.outbox-before.outbox)
 		}
 
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
 			t.Fatalf("%s after its gate opened stands in %s, want implementing, the first step of its owner's plan", root.Key, issue.Phase)
 		}
@@ -260,7 +263,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		if got := stepsOfTask(given.plan, "a"); !slices.Equal(got, []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}) {
 			t.Fatalf("the steps of a, whose block names none, = %v, want the default steps", got)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Planning {
 			t.Fatalf("%s after its gate opened stands in %s, want planning, the first of the default steps", root.Key, issue.Phase)
 		}
@@ -281,7 +284,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		}
 		node := record.PlanRecord{ID: PlanID(root.Key, root.Generation), Generation: root.Generation, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 2},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
+			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
 		if nodes := planWrites(t, pool, root.Key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
 			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the newest %+v", root.Key, nodes, node)
 		}
@@ -299,7 +302,7 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		reason := "LEGION-208 started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing."
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, result, &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Reason: reason}}}, before)
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing {
 			t.Fatalf("%s after its implementation was ready stands in %s, want testing, today's line", root.Key, issue.Phase)
 		}
@@ -336,29 +339,28 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 
 		result := applyFacts(t, pool, engine)(id, ownersPlan(t, member.Key, member.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer")))
 
-		assertPlanRefusal(t, pool, engine, member.Key, member.Generation, id, result, &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
-			Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}, before)
+		assertPlanRefusal(t, pool, engine, member.Key, member.Generation, id, result, lingeringPlan(), before)
 	})
 }
 
-// running is the refusal of a version that changes or removes task a while it runs.
+// runningRefusal is the refusal of a version that removes task a while it runs, or changes its
+// steps.
 func runningRefusal() *intake.Refusal {
-	reason := "task a is running: stop it with stop_task before you change it."
-	return &intake.Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + reason,
-		Reasons: []plan.Refusal{{Task: "a", Reason: reason}}}
+	return intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
 }
 
-// A later version changes only a task that waits or is stopped. While
-// task a runs, a version that changes its steps, or only its text, is refused naming a, and writes
-// nothing. A version that leaves a's block as it is, and changes only the prose outside it, is
-// taken, a goes on at its step, and the run's plan node is written again at that version. A
-// version at or below the one in force, and a version of another document, are refused. A version
-// given while a is stopped that leaves its block as it is
+// A later version changes a task that waits or is stopped, and of a running task its text alone
+// (TestALaterVersionChangesTheTextOfARunningTaskAlone). While task a runs, a version that changes
+// its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
+// changes only the prose outside it, is taken, a goes on at its step, and the run's plan node is
+// written again at that version. A version at or below the one in force, and a version of another
+// document, are refused. A version given while a is stopped that leaves its block as it is
 // is taken and a stays stopped; one with other steps is taken, and starts a again at its first
 // step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
 // started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
 // A version that changes a task that is done, or one whose issue left the workflow, is refused.
-func TestALaterVersionChangesOnlyAWaitingOrStoppedTask(t *testing.T) {
+func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
+	t.Parallel()
 	t.Run("while a runs, then after it is stopped", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -367,15 +369,12 @@ func TestALaterVersionChangesOnlyAWaitingOrStoppedTask(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		built := givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")
 		mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, built)))
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 		before := planStandingOf(t, pool, engine, key, gen)
 		id := planID(key, gen, 2)
 		assertPlanRefusal(t, pool, engine, key, gen, id,
 			apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))), runningRefusal(), before)
-		id = planID(key, gen, 3)
-		assertPlanRefusal(t, pool, engine, key, gen, id,
-			apply(id, ownersPlan(t, key, gen, 3, givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer"))), runningRefusal(), before)
 
 		// The control: the same block, with only the prose outside it changed, which no
 		// plan.Plan holds, is taken, and a goes on at its step.
@@ -393,15 +392,16 @@ func TestALaterVersionChangesOnlyAWaitingOrStoppedTask(t *testing.T) {
 		}
 		node := record.PlanRecord{ID: PlanID(key, gen), Generation: gen, Source: record.PlanSourceOwner,
 			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 4},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "tester", "reviewer"}}}}
+			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}}
 		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
 			t.Fatalf("the plan nodes of %s after version 4 = %+v, want the newest %+v", key, nodes, node)
 		}
 
-		// Version 3, refused while a ran, is now below the version in force.
-		id = planID(key, gen, 3)
-		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 3, built)), &intake.Refusal{Status: 409, Code: "PLAN_VERSION_OLD",
-			Message: "the plan in force of LEGION-208 is version 4, and Legion takes only a later version: version 3 changed nothing."}, kept)
+		// Version 2, refused while a ran, is now below the version in force.
+		id = planID(key, gen, 2)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))),
+			&intake.Refusal{Status: 409, Code: "PLAN_VERSION_OLD",
+				Message: "the plan in force of LEGION-208 is version 4, and Legion takes only a later version: version 2 changed nothing."}, kept)
 		other := ownersPlan(t, key, gen, 5, built)
 		other.Plan.ArtifactID = "0b6a2d4e-9f1c-4c3a-8e5d-7a6b5c4d3e2f"
 		otherID := fmt.Sprintf("plan:%s:%d:%s:%d", key, gen, other.Plan.ArtifactID, 5)
@@ -495,17 +495,20 @@ func TestALaterVersionChangesOnlyAWaitingOrStoppedTask(t *testing.T) {
 	})
 }
 
-// A version refused because its task ran leaves its fact unspent, so the owner's same call after
-// stop_task, which the route names by the same id (issue, generation, document, version), applies
-// and is taken, rather than answered as a duplicate that took nothing.
+// A version refused because its task ran is judged again when the owner's same call comes after
+// stop_task, which the route names by the same id (issue, generation, document, version): the
+// workflow judges every PlanGiven whatever its id's mark (intake's factApplies), so it is taken,
+// rather than answered as a duplicate that took nothing. The refusal leaves the id unmarked, which
+// only a release before reads.
 func TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	apply := applyFacts(t, pool, engine)
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))))
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	id, version2 := planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
 	if result := apply(id, version2); !reflect.DeepEqual(result.Refusal, runningRefusal()) || processed(t, pool, id) {
@@ -540,7 +543,7 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	steps := make([]record.PlanStep, len(defaults))
 	for i, step := range defaults {
 		steps[i] = record.PlanStep{Issue: key, Generation: generation, Task: plan.DefaultTask, Position: i + 1, Role: step.Role,
-			AgentKey: step.Key, Type: builtinDeployment.Roles[step.Role].Type}
+			AgentKey: step.Key, Type: record.BuiltinDeployment.Roles[step.Role].Type}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
@@ -561,6 +564,7 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // twin: an issue that started its work before Legion took plans, which stands in planning with no
 // plan rows, takes no plan, and stays where it stands.
 func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T) {
+	t.Parallel()
 	t.Run("the stopped task default is replaced by a, which starts at its first step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -568,14 +572,14 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		root := stepRoot(t, pool, phase.Admitted)
 		key, gen := root.Key, root.Generation
 		seedDefaultPlan(t, pool, key, gen)
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Planning {
 			t.Fatalf("%s on the default steps after its gate opened stands in %s, want planning", key, issue.Phase)
 		}
 		id, version1 := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
 
 		before := planStandingOf(t, pool, engine, key, gen)
-		reason := "task default is running: stop it with stop_task before you change it."
+		reason := plan.RunningTaskChanged(plan.DefaultTask).Reason
 		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: plan.DefaultTask, Reason: reason}}}, before)
 
@@ -583,8 +587,8 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
 		held := issueOf(t, pool, engine, key)
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped}) {
-			t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for the stopped task", key, held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+			t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for the stopped task since %s", key, held.Phase, held.Hold, stepClock)
 		}
 		if stops := superviseRowsOf(t, pool, key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RolePlanner || stops[0].Generation != gen {
 			t.Fatalf("the step stops = %+v, want one of the planner", stops)
@@ -694,7 +698,8 @@ func walkStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 }
 
 // The walk of the version an owner gave holds to its end, and holds the same across a boot. The
-// issue walks the line of version 1, implementing, reviewing, retro, merging and done, and its
+// issue walks the line of version 1, implementing, reviewing, merging, with the retro beside it,
+// and, at its merge, verifying, where it waits for the checks of its goal with its task done; its
 // run's plan holds version 1 alone at each move. With the daemon booted in the middle of the walk,
 // the engine built again on the same store, the walk is the same. The control: version 2 given
 // while the task waits, before its first step, is taken, and the walk starts planning. The twin:
@@ -703,17 +708,17 @@ func walkStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // prove, since the route alone reads Dispatch's versions: api's TestAVersionNobodyGaveChangesNothing,
 // beside TestRegisterPlanTakesAPlanAndRefusesWithReasons.
 func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
+	t.Parallel()
 	const merged = "merge-42"
 	versionOne := []string{"implementer/implementation", "reviewer/review"}
 	want := []walkStanding{
 		{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning, []string{"1 owner"}, versionOne},
-		{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning, []string{"1 owner"}, versionOne},
-		{phase.Done, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone, []string{"1 owner"}, versionOne},
+		{phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone, []string{"1 owner"}, versionOne},
 	}
-	// walk gives version 1 and walks the issue to done, building the engine again after the move
-	// bootAfter (none for -1). It answers where the run stood after each move.
+	// walk gives version 1 and walks the issue to its merge, building the engine again after the
+	// move bootAfter (none for -1). It answers where the run stood after each move.
 	walk := func(t *testing.T, bootAfter int) []walkStanding {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -722,10 +727,9 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 		mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(key, gen, 1),
 			ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 		moves := []func(){
-			func() { move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{}) },
-			func() { move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{}) },
-			func() { move(t, pool, engine, key, TriggerReviewApproved, "", record.PhaseRow{}) },
-			func() { move(t, pool, engine, key, TriggerRetroCompleted, "", record.PhaseRow{}) },
+			func() { move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}) },
+			func() { move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{}) },
+			func() { move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{}) },
 			func() {
 				if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: merged}); result.Refusal != nil {
 					t.Fatalf("the merge was refused: %+v", result.Refusal)
@@ -765,7 +769,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 		mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "planner", "implementer", "tester"))))
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		got := walkStandingOf(t, pool, engine, key, gen)
 		if wantAt := (walkStanding{phase.Planning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"1 owner", "2 owner"},
 			[]string{"planner/planning", "implementer/implementation", "tester/testing"}}); !reflect.DeepEqual(got, wantAt) {
@@ -779,7 +783,7 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 		// It stands in planning with no plan rows, as an issue whose planning started before
 		// Legion took plans stands: every first step of this release writes them (planFirstStep).
 		root := stepRoot(t, pool, phase.Planning)
-		move(t, pool, engine, root.Key, TriggerPlannerCompleted, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, walkStanding{phase: phase.Implementing}) {
 			t.Fatalf("%s with no plan rows stands at %+v after planning, want implementing with no plan rows", root.Key, got)
 		}
@@ -819,158 +823,34 @@ func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 	return rows
 }
 
-// The owner of an issue changes where an orphan is admitted again as a root of its own, and a plan
-// that an earlier owner gave is then passed over at the issue's first step (StartFirstPhase's
-// gateOpened), never in silence: one log line for each version passed over, naming the issue, the
-// generation, the version, its document, its giver and the plan the first step runs; one
-// plan-not-taken notice to the issue's architect that names the same; and no row of the old plan
-// left in the three plan tables, so its walk never reads it, also where it stood at the issue's
-// own generation: the first step stores the project's default steps in their place. The owner is
-// any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan for an
-// issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
-// control); each is carried to the issue's generation and its first step starts, and nobody is
-// told or logged. The twin: an issue given no plan starts planning on the default steps, with no
-// notice and no log line.
-func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
-	const notTaken = "workflow: a plan of an earlier owner is not taken"
-	earlier, owner := architectOf(t), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
-	give := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, generation uint64, version int, by claim.Token, words ...string) {
-		t.Helper()
-		fact := ownersPlan(t, key, generation, version, givenTask(t, "Build the widget.", words...))
-		fact.GivenBy = by
-		mustTake(t, fmt.Sprintf("version %d of %s at generation %d by %s", version, key, generation, by), applyFacts(t, pool, engine)(planID(key, generation, version), fact))
+// The held plan a later version is compared with is the stored rows read back as task blocks
+// (record.PlanTask.Block), each with what its block said: its merges, its parent and its owner. So
+// a running task whose block says merges="true", names a parent and names an owner takes a later
+// version that changes its text alone, as any running task does (plan.RunningChange).
+//
+// The fault it catches is a field of the row lost on the way to the held plan, under which the
+// held task differs from the later version beside its text and the version is refused as a change
+// of the running task (its controls: Block without Merges, without ParentRef, without OwnerRole).
+func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	task := func(text string) plan.Task {
+		task := givenTask(t, text, "implementer", "tester", "reviewer")
+		task.Merges, task.ParentRef, task.Owner = true, "dispatch://LEGION-208/spec#b-r1", "architect"
+		return task
 	}
-	// passedOver fails unless the first step logged the one line of a version passed over and told
-	// the one plan-not-taken notice whose reason is reason.
-	passedOver := func(t *testing.T, pool *pgxpool.Pool, logged string, line, reason string) {
-		t.Helper()
-		if strings.Count(logged, notTaken) != 1 || !strings.Contains(logged, line) {
-			t.Fatalf("the log =\n%s\nwant the one line %s", logged, line)
-		}
-		want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: reason}}
-		if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
-		}
+	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, task("Build the widget."))))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if running := planStandingOf(t, pool, engine, key, gen).task(t); running.State != record.TaskRunning {
+		t.Fatalf("task a after the gate opened = %+v, want it running", running)
 	}
-	// kept fails unless the first step told and logged nothing of a plan not taken, and key holds
-	// rows after it.
-	kept := func(t *testing.T, pool *pgxpool.Pool, logged, key string, rows [3]int) {
-		t.Helper()
-		if strings.Contains(logged, notTaken) {
-			t.Fatalf("the log =\n%s\nwant no plan of an earlier owner", logged)
-		}
-		if got := noticesOf(t, pool, key, "plan-not-taken"); len(got) != 0 {
-			t.Fatalf("the plan-not-taken notices = %+v, want none", got)
-		}
-		if got := planRowsOf(t, pool, key); got != rows {
-			t.Fatalf("the plan rows of %s after its first step = %v, want %v", key, got, rows)
-		}
+	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, task("Build the widget, and its manual."))))
+	if kept := planStandingOf(t, pool, engine, key, gen).task(t); kept.State != record.TaskRunning || kept.BlockText != "Build the widget, and its manual." ||
+		!kept.Merges || kept.ParentRef != "dispatch://LEGION-208/spec#b-r1" || kept.OwnerRole != "architect" {
+		t.Fatalf("task a after version 2 = %+v, want it running with version 2's text, its merges, its parent and its owner", kept)
 	}
-
-	t.Run("the plan of the architect of the tree the issue left is not taken: the first step runs the default steps", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-209")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		if got := issueOf(t, pool, engine, "LEGION-209").Phase; got != phase.Planning {
-			t.Fatalf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
-		}
-		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
-			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
-		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
-			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
-		}
-	})
-
-	t.Run("the earlier owner's plan at the issue's own generation is not walked either", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		give(t, pool, engine, "LEGION-209", 1, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-209")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		if got := issueOf(t, pool, engine, "LEGION-209").Phase; got != phase.Planning {
-			t.Fatalf("LEGION-209 after its first step stands in %s, want planning, the first of the default steps", got)
-		}
-		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=1 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
-			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
-		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
-			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
-		}
-	})
-
-	t.Run("the new owner's plan given before the first step runs, and the log line and the notice name it", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-209")
-		give(t, pool, engine, "LEGION-209", 1, 2, owner, "implementer", "tester")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		runs := "version 2 of document " + planArtifact + ", given by " + string(owner)
-		passedOver(t, pool, logged.String(),
-			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="%s"`, notTaken, planArtifact, earlier, runs),
-			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs "+runs+". To run a plan it did not take, give it again with register_plan as your own.")
-		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 2} {
-			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want the new owner's alone: one version, one task, two steps", got)
-		}
-	})
-
-	t.Run("a sub-architect's plan for an issue of its tree is the owner's: carried, and nobody told", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		give(t, pool, engine, "LEGION-210", 0, 1, owner, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-210", "LEGION-208")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-210")
-
-		assertWalksAt(t, pool, engine, "LEGION-210", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		kept(t, pool, logged.String(), "LEGION-210", [3]int{2, 2, 4})
-	})
-
-	t.Run("control: the tree root architect's plan for its child is the owner's: carried, and nobody told", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		kept(t, pool, logged.String(), "LEGION-209", [3]int{2, 2, 4})
-	})
-
-	t.Run("the twin: an issue given no plan starts planning on the default steps, with no notice and no log line", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-209", "LEGION-209")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		if got := issueOf(t, pool, engine, "LEGION-209").Phase; got != phase.Planning {
-			t.Fatalf("LEGION-209 given no plan after its first step stands in %s, want planning, the first of the default steps", got)
-		}
-		kept(t, pool, logged.String(), "LEGION-209", [3]int{1, 1, 5})
-	})
 }

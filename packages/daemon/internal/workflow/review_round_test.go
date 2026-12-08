@@ -78,9 +78,10 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 // raised since) names no entry, `none`, since no review of that entry moves the commit. A task of
 // any other role names neither (TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry).
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
+	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"
 	both := []string{withCommit, withNone}
-	resume := "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Resume the existing phase work."
+	resume := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
 	for _, tc := range []struct {
 		name string
 		// rows is each kind of row the path is run for: one that holds a commit, one that holds
@@ -100,7 +101,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 			name: "a transition's start of the first round", rows: []string{withNone}, raises: true,
 			walk: func(t *testing.T, _ bool) (*pgxpool.Pool, string) {
 				pool, _, _ := reviewRoundOne(t)
-				return pool, "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Handoff: test version 1 (dispatch handoff-read --issue LEGION-208 --phase test --version 1)." +
+				return pool, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." + handoffPartOf(t, "LEGION-208", "test", 1) +
 					" Tester's verdict: pass. Pull request: #42."
 			},
 		},
@@ -113,7 +114,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 						t.Fatalf("the %s's row holds the task %q, want round 2's task with no sentence of the review round: only the reviewer is told them", role, task)
 					}
 				}
-				return pool, "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Handoff: test version 2 (dispatch handoff-read --issue LEGION-208 --phase test --version 2)." +
+				return pool, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing." + handoffPartOf(t, "LEGION-208", "test", 2) +
 					" Tester's verdict: pass. Pull request: #42."
 			},
 		},
@@ -126,7 +127,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					readmitsTheTree(t, pool, engine, engine.now().Add(time.Hour))
 					outboxRan(t, pool)
 					promotesTheReviewer(t, pool, engine, engine.now().Add(time.Hour))
-					return pool, "Continue child. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Resume the existing phase work."
+					return pool, "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
 				}
 				// A carried hand-over keeps its rows and the commit with them (admit's readmit
 				// returns before the clear), and its promotion raises the reviewer's entry.
@@ -136,7 +137,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				carried.Generation++
 				seedIssue(t, pool, *carried)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.StartPromotedWorker(ctx, tx, *carried, claim.RoleReviewer)
+					return engine.startPromotedOn(ctx, tx, *carried, claim.RoleReviewer)
 				})
 				return pool, resume
 			},
@@ -148,7 +149,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 				outboxRan(t, pool)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.SendOwedEntry(ctx, tx, *issue, claim.RoleReviewer, row)
+					return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, row)
 				})
 				return pool, strings.TrimSuffix(row.EntryTask, reviewedPartOf(commitNamed(row))+reviewEntryPartOf(row.Entry))
 			},
@@ -162,7 +163,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				seedIssue(t, pool, *held)
 				outboxRan(t, pool)
 				apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
-				return pool, "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Pull request: #42. Reason: the claim failed."
+				return pool, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42. Reason: the claim failed."
 			},
 		},
 		{
@@ -189,7 +190,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 				outboxRan(t, pool)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.repairSilence(ctx, tx, *issue, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
+					return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
 						intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
 						reviewTestedAt.Add(2*time.Hour))
 				})
@@ -220,9 +221,9 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				}
 				outboxRan(t, pool)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.SendOwedEntry(ctx, tx, *issue, claim.RoleReviewer, row)
+					return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, row)
 				})
-				return pool, "Continue child. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Resume the existing phase work."
+				return pool, "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."
 			},
 		},
 	} {
@@ -310,6 +311,7 @@ func wakesTheReviewerInRoundTwoNaming(kind string) func(t *testing.T, noCommit b
 // nothing to it. Each case moves the row's commit by hand, to a commit the stored task does not
 // name.
 func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// walk takes LEGION-208 to a round of the reviewer, its entry raised and its task stored.
@@ -348,7 +350,7 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 			}
 			outboxRan(t, pool)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.SendOwedEntry(ctx, tx, *issue, claim.RoleReviewer, row)
+				return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, row)
 			})
 			if delivered := deliveredTask(t, pool, tc.name); delivered != stored {
 				t.Fatalf("the owed entry is delivered as %q, want the stored task %q word for word: the row's commit moved to %s since", delivered, stored, tc.moved)
@@ -367,6 +369,7 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 // the row's. Round 2's row holds headOne, the commit round 1's review read; round 1's holds none,
 // so a reason that ends with a commit's sentence there stands just before the daemon's `none`.
 func TestATaskWhoseTextQuotesTheRoundsSentencesIsStillGivenThem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// firstRound is whether the retry is of the reviewer's first round, whose row holds no
@@ -401,7 +404,7 @@ func TestATaskWhoseTextQuotesTheRoundsSentencesIsStillGivenThem(t *testing.T) {
 			outboxRan(t, pool)
 			reason := tc.reason(row.Entry)
 			apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: reason})
-			before := "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Pull request: #42. Reason: " + reason + "."
+			before := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42. Reason: " + reason + "."
 			want := before + reviewedPartOf(commit) + reviewEntryPartOf(row.Entry)
 			if delivered := deliveredTask(t, pool, tc.name); delivered != want {
 				t.Fatalf("the retry is delivered as %q, want %q: the task's text, then the daemon's sentence naming %s, then its sentence naming entry %d",
@@ -419,8 +422,11 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 	outboxRan(t, pool)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{issue: *issue, root: *issue, role: claim.RoleReviewer,
-			run: record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}}, row)
+		owner, err := engine.ownerOn(ctx, tx, *issue, claim.RoleReviewer, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}})
+		if err != nil {
+			return err
+		}
+		_, err = engine.startSuspendedOwner(ctx, tx, owner, row)
 		return err
 	})
 }
@@ -431,6 +437,7 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 // review read headOne. The number is read from the task the reviewer was delivered, as the agent
 // reads it.
 func TestAReviewOfTheEntryTheBootsResumeNamesRecordsItsHead(t *testing.T) {
+	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)
 	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
@@ -458,8 +465,8 @@ func TestAReviewOfTheEntryTheBootsResumeNamesRecordsItsHead(t *testing.T) {
 const aKindStillToCome = pods.WakeDelivery
 
 // wakeKinds is each kind of wake that brings a released role back (wake.go): the CI settlement,
-// the role message, the agent message, the backstop, and any other.
-var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, aKindStillToCome}
+// the role message, the agent message, the followed-topic message, the backstop, and any other.
+var wakeKinds = []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, aKindStillToCome}
 
 // releasesTheReviewer leaves LEGION-208's reviewer claim as an idle release leaves a pod's claims
 // (seedReleasedClaim): suspended with the source `released`, serving the issue's generation, under
@@ -477,8 +484,8 @@ func releasesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 
 // wakes brings LEGION-208's released role back by a wake of kind and answers the task that wake
 // gives it (WakeTask): a CI settlement of the pull request at head, a message published to the
-// role's topic, a message sent to session, the backstop running out, and any other kind through
-// the one act every wake performs (wakeReleased).
+// role's topic, a message sent to session, a message on a topic session follows, the backstop
+// running out, and any other kind through the one act every wake performs (wakeReleased).
 func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, session, head, kind string) string {
 	t.Helper()
 	apply, token := applyFacts(t, pool, engine), string(wakeToken(t, role))
@@ -493,17 +500,29 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	case pods.WakeAgentMessage:
 		apply("wake-agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: reviewTestedAt, Report: "report-agent"})
 		return WakeTask(kind, session, StoppedByRelease)
+	case pods.WakeFollowedTopic:
+		const topic = "notifications.team.review"
+		apply("wake-followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, Topic: topic, At: reviewTestedAt, Report: "report-followed"})
+		return WakeTask(kind, topic, StoppedByRelease)
 	case pods.WakeBackstop:
 		id := armBackstop(t, pool, role, reviewTestedAt)
 		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: role})
 		return WakeTask(kind, fmt.Sprintf("the backstop armed for LEGION-208's %s came due", role), StoppedByRelease)
 	}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		released, found, err := engine.cfg.Pods.ReleasedClaimOfRole(ctx, tx, "LEGION-208", role)
+		token, err := claim.NewToken("legion", "LEGION-208", role)
+		if err != nil {
+			return err
+		}
+		released, found, err := engine.cfg.Pods.ReleasedClaimOfToken(ctx, tx, "LEGION-208", token)
 		if err != nil || !found {
 			return fmt.Errorf("read the released %s claim: found %t, %v", role, found, err)
 		}
-		woken, err := engine.wakeReleased(ctx, tx, released, kind, "its detail", engine.now())
+		issue, err := engine.store.Issue(ctx, tx, released.Issue)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read the released %s claim's issue: found %t, %v", role, issue != nil, err)
+		}
+		woken, err := engine.wakeReleased(ctx, tx, issue, released, kind, "its detail")
 		if err == nil && !woken {
 			err = fmt.Errorf("the %s wake of the %s took no wake", kind, role)
 		}
@@ -538,12 +557,13 @@ func wakesTheReviewerInRoundTwo(kind string) func(t *testing.T) (*pgxpool.Pool, 
 // where its row holds no commit or no entry's task and `none` for both outside reviewing, and
 // gives them to no other role. The controls are its three other cases: a woken role that is not
 // the reviewer, given the wake's task alone; a woken reviewer whose row the generation's clear
-// left with no task and no commit (record.Store.ClearGeneration); and a woken reviewer whose issue
+// left with no task and no commit (Engine.ClearGeneration); and a woken reviewer whose issue
 // has left reviewing, whose row still holds both, whose wake is delivered once the issue is back
 // in reviewing. The last two end with ` Last reviewed commit: none. Review entry: none.`, and the
 // start row of each of the three carries the fact the claim's send reads, so a wake queued outside
 // reviewing is sent as it stands, ending with the daemon's sentences.
 func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
+	t.Parallel()
 	for _, kind := range wakeKinds {
 		t.Run(kind, func(t *testing.T) {
 			pool, wake := wakesTheReviewerInRoundTwo(kind)(t)
@@ -591,8 +611,9 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 			name: "a woken reviewer whose row the clear left with no task", role: claim.RoleReviewer, after: reviewedPartOf("none") + noEntryPart,
 			walk: func(t *testing.T) (*pgxpool.Pool, *Engine) {
 				pool, engine, _ := reviewRoundTwo(t)
+				issue := issueRecord(t, pool, "LEGION-208")
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return record.NewStore().ClearGeneration(ctx, tx, "LEGION-208", engine.now())
+					return engine.ClearGeneration(ctx, tx, *issue, engine.now())
 				})
 				if row := reviewerRow(t, pool); row.EntryTask != "" || row.ReviewedHead != "" || row.Entry < 2 {
 					t.Fatalf("after the clear the reviewer's row holds entry %d, the task %q and the commit %q, want an entry and neither", row.Entry, row.EntryTask, row.ReviewedHead)
@@ -649,6 +670,7 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 // which is what a woken reviewer that followed a task naming no entry got. Round 2 here stands at
 // headTwo, and round 1's review read headOne.
 func TestAWokenReviewersReviewOfTheEntryItsWakeNamesMovesTheCommit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// namesEntry is whether the review's footer names the entry the wake's task names.

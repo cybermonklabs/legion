@@ -18,6 +18,7 @@ import (
 // only the block readers read it. A `~` written `\&#126;` reads otherwise for a reason of its own
 // (dispatch://INFRA-536) and is left out.
 func TestTildeRunsReadAsTheEngineReadsThem(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		markdown, want string
 		blocks         bool
@@ -173,15 +174,15 @@ func markedSummary(nodes []*Node) string {
 		case "text":
 			part = fmt.Sprintf("%q", node.Text)
 		case "image":
-			part = fmt.Sprintf("image %q", node.Attrs["alt"])
+			part = fmt.Sprintf("image %q", attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
 		case "footnote_reference":
-			part = fmt.Sprintf("footnote %q", node.Attrs["label"])
+			part = fmt.Sprintf("footnote %q", attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value())
 		default:
 			part = node.Type
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {
-				part += fmt.Sprintf(" link(%s)", mark.Attrs["href"])
+				part += fmt.Sprintf(" link(%s)", attrsOf[LinkAttrs](mark.Attrs.Core).Href.Value())
 				continue
 			}
 			part += " " + mark.Type

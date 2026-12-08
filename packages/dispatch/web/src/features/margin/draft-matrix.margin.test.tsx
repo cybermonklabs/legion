@@ -1,17 +1,15 @@
 /**
- * The draft matrix, margin thread row (INFRA-1503).
+ * The draft matrix, margin thread row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. A margin thread's reply has no other composer for its own controls to
- * carry the draft to, so its Cancel reply and Escape end the reply and keep the draft for the
- * thread, which the closed card says (`keptReply`); an anchored composer's Close asks `Discard
- * draft?` first, and only Discard drops what the reader wrote. Each cell writes a draft in one
- * state, typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and
- * asserts where the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. A margin thread's reply has no other
+ * composer for its own controls to carry the draft to, so its Cancel reply and Escape end the reply
+ * and keep the draft for the thread, which the closed card says (`keptReply`); an anchored
+ * composer's Close asks `Discard draft?` first, and only Discard drops what the reader wrote. Each
+ * cell writes a draft in one state, typed and never sent, refused by Dispatch, or stopped by the
+ * reader, makes one move, and asserts where the text ends.
  *
  * Host: the issue's margin (`Margin`, `useMarginSheet`, `CommentsTab`): a thread's reply in the
  * desktop list, where opening one thread closes the other, and in the phone's full-screen thread
@@ -103,7 +101,7 @@
  * margin, in the shell - are `REASONS` in `draft-matrix.margin.coverage.ts`, which holds each
  * census item this file answers for to a test above or to one of them.
  */
-import { expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -138,7 +136,8 @@ import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";
-import { buildIssuePath } from "../refs/routes";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { marginComposeSendKey, marginReplySendKey, useMargin } from "./margin-context";
 import {
   DESKTOP_WIDTH,
@@ -148,6 +147,12 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const HOST = "margin thread";
 
@@ -541,9 +546,10 @@ for (const held of HELD) {
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
-      // A second for the compose the margin shows on arrival; none on screen reads as absent.
+      // The compose the margin shows on arrival, waited for until the row's deadline (setup.ts's
+      // budget); none on screen by then reads as absent.
       const field = await screen
-        .findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }, { timeout: 1_000 })
+        .findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" })
         .catch(() => null);
       expect({
         note: field === null ? "none" : noteIn(field.closest("form") ?? field),
@@ -600,14 +606,27 @@ const IN_A_KEPT_LINE = { found: "in a line saying it is kept for its words" } as
  * Where the reader finds, on CORE-1's spec, the draft written for `MARK_ANCHOR`'s words once no
  * compose the reader opened holds it: the compose holding its text, with that compose's words
  * and note; else a line saying it is kept for those words that shows its text (`IN_A_KEPT_LINE`);
- * else nowhere. Waits a second for the compose the margin shows on arrival; none on screen reads
- * as absent.
+ * else nowhere. Read once the margin has arrived on the document, which its card list says by no
+ * longer being `aria-busy`: by then the arrival (`useMarginSheet`), the only code that brings a
+ * compose back with nothing the reader pressed, has shown the compose it brings back, so a kept
+ * line drawn before that compose cannot be read in its place. Then waits, until the row's
+ * deadline (setup.ts's budget), for either place to hold the text: past the arrival each is where
+ * the draft stays, since a kept line is drawn only while no compose is, and the draft of a
+ * compose that ends with no arrival after it (its issue's closing) reaches its line a commit
+ * after the compose goes. Neither by then reads as nowhere.
  */
 async function foundBack(): Promise<Record<string, string>> {
-  await screen.findByRole("textbox", { name: "Comment" }, { timeout: 1_000 }).catch(() => null);
-  const back = composesOnScreen().find((compose) => compose.text === BODY);
-  if (back !== undefined) return { found: "in a compose", ...back };
-  return keptLineHoldingTheDraft() ? IN_A_KEPT_LINE : { found: "nowhere on screen" };
+  await waitFor(() =>
+    expect(
+      within(screen.getByTestId("margin-sheet")).getByLabelText("Margin review items")
+    ).not.toHaveAttribute("aria-busy")
+  );
+  return await waitFor((): Record<string, string> => {
+    const back = composesOnScreen().find((compose) => compose.text === BODY);
+    if (back !== undefined) return { found: "in a compose", ...back };
+    if (keptLineHoldingTheDraft()) return IN_A_KEPT_LINE;
+    throw new Error("no compose and no kept line on screen holds the draft");
+  }).catch(() => ({ found: "nowhere on screen" }));
 }
 
 /** Where `foundBack` should find the draft when the send that holds it, if any, shows `note`: a
@@ -634,16 +653,20 @@ for (const held of HELD) {
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
       await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
-      // A second for the compose the margin shows on arrival; none on screen reads as absent.
-      await screen.findByRole("textbox", { name: "Comment" }, { timeout: 1_000 }).catch(() => null);
-      const back = composeShown();
+      // The compose the margin shows on arrival, waited for until the row's deadline (setup.ts's
+      // budget); none on screen by then reads as absent, and fails here, on its own diff, before
+      // the next selection is pressed.
+      await screen.findByRole("textbox", { name: "Comment" }).catch(() => null);
+      expect(composeShown(), "the compose back at its words on CORE-1's spec").toEqual(
+        backAtItsWords(held)
+      );
       await page.user.click(screen.getByRole("button", { name: "Compose on another selection" }));
       await screen.findByText(ANOTHER_ANCHOR.quote);
       const elsewhere = composesOnScreen()
         .filter((compose) => compose.text === BODY && compose.quote !== MARK_ANCHOR.quote)
         .map((compose) => compose.quote)
         .join(", ");
-      expect({ back, elsewhere }).toEqual({ back: backAtItsWords(held), elsewhere: "" });
+      expect(elsewhere, "a compose at other words holding the draft").toBe("");
     } finally {
       page.restore();
     }
@@ -821,17 +844,16 @@ for (const { button, field, name } of [
  *  compose's words, text and note. On a phone the margin is a panel over the document
  *  (`MarginSheet`'s compact sheet), and while it is closed the stylesheet hides what is in it.
  *  That stylesheet is not loaded here, so a compose in a closed panel is still in the document,
- *  and only the panel's being open puts the compose in front of the reader. Waits a second for
- *  the panel the margin opens on arrival; none open reads as closed. */
+ *  and only the panel's being open puts the compose in front of the reader. Waits until the
+ *  row's deadline (setup.ts's budget) for the panel the margin opens on arrival; none open by
+ *  then reads as closed. */
 async function composeOnPhone(): Promise<{
   note: Held | "none";
   panel: string;
   quote: string;
   text: string;
 }> {
-  const panel = await screen
-    .findByRole("dialog", { name: "Review panel" }, { timeout: 1_000 })
-    .catch(() => null);
+  const panel = await screen.findByRole("dialog", { name: "Review panel" }).catch(() => null);
   return {
     ...composeShown(),
     panel: panel === null ? "closed, so the reader has to open it" : "open",

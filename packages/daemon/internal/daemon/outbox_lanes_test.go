@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -35,7 +36,8 @@ import (
 // observe — Dispatch writes, publishes, Spawn calls, the rows left, the log — never on time.
 
 // runLanes starts runner.Run on clock and waits for its boot sweep to arm the first sweep timer,
-// so every row a test writes after it is one the boot sweep never saw. It returns the stop that
+// for the runner's own interval (sweepInterval), so every row a test writes after it is one the
+// boot sweep never saw. It returns the stop that
 // cancels Run and waits for it to return, run at cleanup too; the stop first runs every release
 // given, since a lane blocked in a gated call would hold Run's join forever.
 func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()) func() {
@@ -59,7 +61,7 @@ func runLanes(t *testing.T, runner *outbox, clock *heldClock, releases ...func()
 	}
 	t.Cleanup(stop)
 	testwait.Eventually(t, "Run armed its sweep", func() bool {
-		live, _ := clock.armed(outboxLease)
+		live, _ := clock.armed(runner.sweepInterval())
 		return live == 1
 	})
 	return stop
@@ -135,7 +137,7 @@ type gatedPublisher struct {
 	gate *gate
 }
 
-func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) error {
+func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
 	g.gate.enter()
 	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
 }
@@ -156,14 +158,20 @@ type postingDispatch struct {
 func (d *postingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *postingDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *postingDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *postingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
-func (d *postingDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, errors.New("postingDispatch takes no status")
 }
-func (d *postingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+func (d *postingDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *postingDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("postingDispatch takes no hand-over")
@@ -210,6 +218,9 @@ func (d *postingDispatch) PutStep(context.Context, string, string, dispatch.Step
 func (d *postingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
 }
+func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
@@ -238,12 +249,15 @@ type laneBoard struct {
 func (d *laneBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *laneBoard) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *laneBoard) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *laneBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *laneBoard) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.failures > 0 {
@@ -254,8 +268,11 @@ func (d *laneBoard) SetStatus(_ context.Context, _ string, status string) (dispa
 	d.landed = append(d.landed, status)
 	return dispatch.Issue{}, nil
 }
-func (d *laneBoard) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+func (d *laneBoard) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+func (d *laneBoard) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("laneBoard takes no hand-over")
@@ -284,6 +301,9 @@ func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, er
 func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error             { return nil }
 func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
 func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
@@ -338,7 +358,7 @@ func microClock() *heldClock {
 // outboxIDs is every row's id, in id order.
 func outboxIDs(t *testing.T, pool *store.Pool) []int64 {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "select id from outbox order by id")
+	rows, err := pool.Query(context.Background(), "select id from outbox where "+notStateRows+" order by id")
 	if err != nil {
 		t.Fatalf("list outbox rows: %v", err)
 	}
@@ -928,7 +948,8 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
+	logs := &testlog.Buffer{}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil))}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
 	<-entered
@@ -967,6 +988,11 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one", got)
 	}
+	// The run ended 60 s after its claim, past the claim's own lease, but within the lease its last
+	// renewal committed: the lane logs no line of a run past its lease.
+	if lines := loggedMessages(t, logs.String(), ranPastItsLeaseLine); len(lines) != 0 {
+		t.Fatalf("the lane logged %d lines of a run past its lease for a row whose renewals kept its lease live: %v", len(lines), lines)
+	}
 }
 
 // A row whose runner died mid-run — leased by a token nobody holds — runs again once the lease has
@@ -995,6 +1021,36 @@ func TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart(t *testing.T
 	clock.advance(outboxLease)
 	fireSweep(t, clock)
 	testwait.Eventually(t, "the row ran after its lease lapsed", func() bool {
+		return client.count() == 1 && outboxRows(t, pool) == 0
+	})
+}
+
+// An outbox given a sweep interval of its own (sweepEvery, which a whole daemon takes from
+// overrides.outboxSweep) arms each sweep for that interval, and the sweep it fires finds a lapsed
+// lease as the daemon's would: a whole-daemon test that lets a lease lapse behind the daemon waits
+// that interval for the row, not outboxLease of the wall clock.
+func TestRunSweepsAtTheOutboxsOwnInterval(t *testing.T) {
+	t.Parallel()
+	const every = 5 * time.Second
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := microClock()
+	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), sweepEvery: every}
+	runLanes(t, runner, clock)
+	if _, armed := clock.armed(outboxLease); armed != 0 {
+		t.Fatalf("sweep timers armed for outboxLease = %d, want none: the outbox names an interval of its own", armed)
+	}
+
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
+	if _, err := pool.Exec(context.Background(), "update outbox set lease_token = 'a-runner-that-died', lease_until = $1", clock.Now().Add(every/2)); err != nil {
+		t.Fatalf("leave a lease nobody holds on the row: %v", err)
+	}
+	clock.advance(every)
+	if fired := clock.fire(every); fired != 1 {
+		t.Fatalf("sweep timers fired = %d, want the one Run armed", fired)
+	}
+	testwait.Eventually(t, "the row ran at the sweep after its lease lapsed", func() bool {
 		return client.count() == 1 && outboxRows(t, pool) == 0
 	})
 }

@@ -1,5 +1,10 @@
 package textcheck
 
+// The credential-argument check reads every text file of the repository
+// but docs/plans and docs/superpowers, which the text_checks filter leaves out with two `!`
+// patterns (credential_check_reads says how the read is written).
+//ci:reads ** !docs/plans/** !docs/superpowers/** internal/textcheck/credential_argument_test.go's credentialTextFiles lists the repository's files with git ls-files under ../../../.. but docs/plans and docs/superpowers, and TestNoTextGivesACredentialAsACommandArgument reads each of them
+
 import (
 	"bytes"
 	"errors"
@@ -237,7 +242,7 @@ func (h held) expands(word string) bool {
 // that stands outside quotes and outside a `$(…)`, so a quoted body with blanks in it, or with a
 // `$(cat "…")` inside its quotes, is one word.
 func shellWord(s string) string {
-	var open []byte // each '\'', '"' or '(' this word is inside, innermost last
+	var open []byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		inner := byte(0)

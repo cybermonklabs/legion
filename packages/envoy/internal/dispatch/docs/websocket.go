@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -46,11 +45,11 @@ type ownerVerifiedContextKey struct{}
 // committed live write, whose transaction held that lock until it committed; the block-id
 // backfill, which is a command run against a database nobody is serving from; or one of a
 // comment's anchor operations under WithCommentMarks, whose caller holds the owner's lock and
-// decided under it that the comment is written. Their injections skip the issue read in
-// allowInject - for the settlement that read would be a second pooled connection taken while
-// its transaction is open (store.ErrNestedAcquire), for its warm-up a refusal its closed issue
-// does not make (a closed issue's document settles as an open one's does), for the publish a
-// read other writers' connections can starve (see publishLiveUpdate), for the backfill a
+// decided under it that the comment is written, or deleted. Their injections skip the issue
+// read in allowInject - for the settlement that read would be a second pooled connection taken
+// while its transaction is open (store.ErrNestedAcquire), for its warm-up a refusal its closed
+// issue does not make (a closed issue's document settles as an open one's does), for the publish
+// a read other writers' connections can starve (see publishLiveUpdate), for the backfill a
 // question already answered, and for a comment's anchor a refusal its closed issue does not make.
 type ownerVerifiedToken struct{ _ byte }
 
@@ -66,19 +65,29 @@ func isOwnerVerified(ctx context.Context) bool {
 type commentMarksContextKey struct{}
 
 // WithCommentMarks marks ctx as a comment's writes to the document its anchor is in, made by a
-// caller holding the document owner's lock in its joined transaction that decided there
-// the comment is written. A closed issue still takes a comment, so its document still takes
-// that comment's anchor: the comment mark MarkQuote places and VerifyMark reads, the version
-// SnapshotVersion pins the anchor to, the margin record ProjectMark writes, and the
-// SuggestionKind read of the thread root a reply projects. Each of those, and only those, runs
-// owner-verified under this context (commentMarkOperation). A suggestion's mark, a content edit,
-// a named version or a rebuild made under the same context is still refused on a closed issue.
+// caller whose joined transaction holds the document owner's lock (store.LockOwner) and decided
+// under it that the comment is written, or that the body its author wrote there is that author's
+// to replace or to withdraw. A closed issue still takes a comment, and takes its author's
+// correction of it, so its document still takes the writes that comment makes there. Every
+// operation that takes its context through commentMarkOperation runs owner-verified under this
+// context. For a comment's anchor that is the comment mark MarkQuote places and VerifyMark reads,
+// the version SnapshotVersion pins the anchor to, the margin record ProjectMark writes, and the
+// SuggestionKind read a projection makes - of the thread root a reply projects, and of the
+// comment's own mark where an edit projects it.
+//
+// For the delete of a comment it is also the reject of the comment's pending suggestion
+// (RejectDeletedCommentSuggestion) and the version that settles the document without an insert's
+// words (SettleVersion). A closed issue still takes that delete, so its document takes that
+// reject, which carries the suggestion's text out of it with the comment's body, and that version,
+// which holds the document without it. Every other way a suggestion's mark is placed or settled,
+// and a content edit, a named version or a rebuild made under this context, is still refused on a
+// closed issue.
 func WithCommentMarks(ctx context.Context) context.Context {
 	return context.WithValue(ctx, commentMarksContextKey{}, true)
 }
 
-// commentMarkOperation is ctx for one of the comment anchor operations WithCommentMarks names:
-// owner-verified when the caller marked ctx, unchanged otherwise.
+// commentMarkOperation is ctx for an operation WithCommentMarks says runs owner-verified under the
+// caller's mark: owner-verified when the caller marked ctx, unchanged otherwise.
 func commentMarkOperation(ctx context.Context) context.Context {
 	if commentMarks(ctx) {
 		return withOwnerVerified(ctx)
@@ -94,12 +103,12 @@ func commentMarks(ctx context.Context) bool {
 	return marked
 }
 
-// commentMarkAnchor is whether ctx is one of the comment anchor operations WithCommentMarks
-// names, inside the operation that made it owner-verified (commentMarkOperation): the reads and
-// writes a closed issue's document takes for a comment, and no other caller's. It is the one
-// test of that, which the three decisions a closed issue turns share - the fork a comment's mark
-// is written on (closedIssueCommentMark), the tree its mark_id is verified against and the
-// version its anchor is pinned to (closedIssueCommentAnchor).
+// commentMarkAnchor is whether ctx is inside an operation commentMarkOperation made owner-verified
+// under the caller's mark (WithCommentMarks): the reads and writes a closed issue's document takes
+// for a comment, and no other caller's. It is the one test of that, which the three decisions a
+// closed issue turns share - the fork a comment's mark is written on (closedIssueCommentMark), the
+// tree its mark_id is verified against and the version its anchor is pinned to
+// (closedIssueCommentAnchor).
 func commentMarkAnchor(ctx context.Context) bool {
 	return commentMarks(ctx) && isOwnerVerified(ctx)
 }
@@ -236,15 +245,14 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 	return a.StoreUpdateContext(context.Background(), room, update)
 }
 
-// StoreUpdateContext stores a room's update, which ygo's persistence worker hands on one call per
-// update, in order: it appends, in one transaction under the document's advisory lock, every
-// update of the same room instance its update observer recorded before this one and no writer has
-// stored yet, this one, and the run of updates the room recorded after it that its batch takes
-// (roomBatchThrough), in the room's commit order, each with the in-flight credit and the class its
-// observer recorded (AppendRoomFlush, flushRun). So the order ygo's persistence hands updates on
-// in never decides the order they are stored in, and an update another writer stored first is
-// skipped. It returns nil only once the update is durable, by its own transaction or by one that
-// stored it first, so ygo's flush still means every update it held is stored.
+// StoreUpdateContext stores a room's update, which ygo's persistence hands it. For an update with
+// a class, it runs a batch (AppendRoomFlush, flushRun): one transaction under the document's
+// advisory lock over the run of the same room instance's updates whose classes are not marked
+// stored, recorded up to the position its batch runs through (roomBatchThrough), in the room's
+// commit order, each with the in-flight credit and the class its observer recorded. So the order
+// of the calls does not decide the order the updates are stored in. Whether a committed
+// transaction holds the update once the call returns is StoreUpdateStored's report, which this
+// call leaves out (room_appends.go, "The report").
 //
 // Unless something waits on the room, the call lingers for the room's queue to fill before its
 // batch goes, at most roomAppendLinger from the update's recording (room_appends.go).
@@ -269,23 +277,59 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // is closed (settleRoomWithin).
 //
 // A replaced history fails the room, as any failed append does: the room reloads from the store,
-// which is the close-and-reload a replaced history needs (plan D3.3), and the browser resends the
-// update to the reloaded room. A refused update on a closed issue is dropped and closes the room
-// for its issue (refuseClosedIssueAppend), so its browsers reconnect read-only. Either is decided
-// under the document's advisory lock, so it is never this process's own write in flight, and
-// needs no room-sync lane to run.
+// which is the close-and-reload a replaced history needs (plan D3.3).
+// A refused update on a closed issue - refused with its whole run, or cut from the run whose
+// prefix this call stored (RoomFlush.cut) - is not stored, and this call calls
+// refuseClosedIssueAppend for the update's room instance. Either is decided under the document's
+// advisory lock, so it is never this process's own write in flight, and needs no room-sync lane
+// to run.
 //
-// An update that never reaches the store - its room failed, or a live write, a settlement or a
-// catch-up already made it durable - lands its credit here instead: the room drops it with the
-// update, which the browser resends. Whichever way the append ends, the update leaves its
-// instance's unstored updates once it has.
+// Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
+// leaves its instance's unstored updates.
+//
+// It is StoreUpdateStored's call and returns that call's error: nil both for an update the call
+// reports stored and for one it reports not stored with no error, which only StoreUpdateStored's
+// report tells apart. ygo's persistence calls StoreUpdateStored in its place, since the service
+// answers a browser's edit once what the room integrated of it is stored (New,
+// Server.AnswerOnceStored).
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
+	_, err := a.StoreUpdateStored(ctx, room, update)
+	return err
+}
+
+var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
+
+// StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
+// transaction holds update once the call returns (websocket.PersistenceAdapterStored): ygo answers
+// a browser's edit 1 only once what the room integrated of it is reported stored
+// (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo hands the room's
+// persistence only what a commit integrated, and storeParked stores the parked bytes on their
+// own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo answers such a
+// frame on the room's integrated commits alone. StoreUpdateStored reads, in this order, since a
+// repair's class is marked stored before the repair's transaction commits and a discarded slot is
+// a writer's transaction that stored nothing:
+//
+//   - the room has failed as the call starts: the update is dropped (dropUpdate), not stored;
+//   - the update took a suppression slot its writer discarded (a failed block-ID backfill, a
+//     settlement that did not store its stamp), or the room has failed by the time its slot wait
+//     ends, a failure purging the room's slots, a repair's among them: not stored;
+//   - the update's class is marked stored, by a committed batch, a joined flush, a settlement, a
+//     live write, a catch-up or a repair, or a writer's slot took an update with no class: stored;
+//   - an update with no class is appended on its own: stored once that append commits, not stored
+//     when the gate refuses it for a closed issue or the append fails;
+//   - a fresh copy cannot decode the update, which fails the room: not stored;
+//   - before its batch, after any linger and any test hold, the room has failed: not stored; or
+//     another writer stored the class meanwhile: stored;
+//   - the batch is refused whole for a closed issue, or fails: not stored; it commits with the
+//     update's class in its cut (RoomFlush.cut): not stored; it commits otherwise: the class's
+//     stored mark, which a run that held nothing of the class leaves false (flushRun).
+//
+// A report of not stored comes with a nil error, but for a failed append and an update a fresh
+// copy cannot decode: those fail the room (failRoom) and return the error.
+func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
-		// The failed room's update is dropped and its browser resends it to the room that
-		// replaces this one, but its class is taken all the same, so the work the record counts
-		// for it ends here (dropUpdate).
 		a.dropUpdate(room, update)
-		return nil
+		return false, nil
 	}
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {
@@ -293,16 +337,28 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	}
 	defer class.instance.unlistUnstored(class)
 	defer class.credit.landed()
-	// The update's suppression slot is consumed whatever its class says, since slots are taken in
-	// order. The class decides when the observer recorded one: a published write's and a
-	// repair's are queued stored, and a browser update whose bytes match a repair's - a deletion
-	// leaves an update that carries no struct, only its own deletes, so a browser's deletion of
-	// the items a repair deleted leaves the repair's bytes - takes that repair's slot while its own
-	// class is not stored, and is stored all the same; the repair's own update then finds its
-	// class stored.
-	suppressed := a.service.consumeSuppressedPersistence(room, update)
-	if class.stored.Load() || (suppressed && !found) || a.service.roomFailed(room) {
-		return nil
+	// The update's suppression slot is consumed whatever its class says, so the slot leaves the
+	// queue with its own writer's update and no later update waits on a slot whose update has gone
+	// by. Each update takes the slot of the writer whose update it is, wherever that slot stands
+	// (consumeSuppressedPersistence). The class decides what is stored: a published write's and a
+	// repair's are queued stored, so neither is stored here. The one exception to taking a
+	// writer's own slot is a browser update whose bytes match a repair's - a deletion leaves an
+	// update that carries no struct, only its own deletes, so a browser's deletion of the items a
+	// repair deleted leaves the repair's bytes - which takes that repair's slot while its own class
+	// is not stored, and is stored all the same; the repair's own update then finds its class
+	// stored.
+	taken, discarded := a.service.consumeSuppressedPersistence(room, update)
+	// A repair's class is queued stored as the room takes its update, before the repair's
+	// transaction commits (classifyDrained), so its stored mark is read only once neither of these
+	// says that no transaction holds the update: a slot its writer discarded, having stored
+	// nothing, and a failed room. A room's failure marks the room failed before it purges the
+	// room's slots (failRoomLocked, purgeSuppressedPersistence), so an update whose repair's slot
+	// the failure let go finds no slot and finds the room failed.
+	if discarded || a.service.roomFailed(room) {
+		return false, nil
+	}
+	if class.stored.Load() || (taken && !found) {
+		return true, nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
 	if !found {
@@ -315,14 +371,9 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 			Observed:       class.observed,
 		}}
 		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
-			if errors.Is(err, ErrIssueClosed) {
-				a.service.refuseClosedIssueAppend(room, class.instance)
-				return nil
-			}
-			a.service.failRoom(room, err)
-			return err
+			return false, a.service.appendFailed(room, class.instance, err)
 		}
-		return nil
+		return true, nil
 	}
 	// The call's own update must read back into a fresh copy before its batch is stored, as an
 	// append of updates the store is handed checks (AppendUpdatesWithCredit): one the room took
@@ -333,7 +384,7 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	// finds its class stored and decodes nothing.
 	if err := crdt.ApplyUpdateV1(newDocumentCopy(), update, nil); err != nil {
 		a.service.failRoom(room, err)
-		return err
+		return false, err
 	}
 	through, wake, wait := a.service.roomBatchThrough(room, class, true)
 	if wake != nil {
@@ -343,22 +394,21 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		case <-timer.C:
 		}
 		timer.Stop()
-		// Another writer may have stored the update while it lingered (a settlement, a live
-		// write, a peer's batch): there is nothing left for this call to store, and its batch
-		// must not meet the gate for it, which refuses a room behind the head.
-		if a.service.roomFailed(room) || class.stored.Load() {
-			return nil
-		}
 		through, _, _ = a.service.roomBatchThrough(room, class, false)
+	}
+	// The room may have failed, or another writer stored the update (a settlement, a live write,
+	// a peer's batch), while the call lingered or was held, or as it read its batch's position:
+	// there is nothing left for this call to store, and its batch must not meet the gate for it,
+	// which refuses a room behind the head.
+	if a.service.roomFailed(room) {
+		return false, nil
+	}
+	if class.stored.Load() {
+		return true, nil
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
-		if errors.Is(err, ErrIssueClosed) {
-			a.service.refuseClosedIssueAppend(room, class.instance)
-			return nil
-		}
-		a.service.failRoom(room, err)
-		return err
+		return false, a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -366,7 +416,24 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	if class.cursor.takeReplaced() {
 		a.service.closeRoomOnReplacedHistory(room, class.instance)
 	}
-	return nil
+	if slices.Contains(flush.cut, class) {
+		a.service.refuseClosedIssueAppend(room, class.instance)
+		return false, nil
+	}
+	// A run that held nothing of the update's class (flushRun) left its mark false.
+	return class.stored.Load(), nil
+}
+
+// appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
+// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, and any
+// other error fails the room and is returned.
+func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+	if errors.Is(err, ErrIssueClosed) {
+		s.refuseClosedIssueAppend(room, instance)
+		return nil
+	}
+	s.failRoom(room, err)
+	return err
 }
 
 // Compact is ygo's room-close compaction: its persistence worker calls it as it exits, the server's
@@ -626,6 +693,15 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The clients the document's rebuilds retired, which the room refuses a browser update of
+	// (refuseRetiredClients). A rebuild that would retire more while this room is open is refused
+	// in the cases holdRoomForRebuild names, which also says what it does not fence: a rebuild that
+	// still runs replaces the history this load read, and the catch-up the room schedules closes
+	// the room for it (historyReplaced).
+	retired, err := readRetiredClients(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
@@ -653,10 +729,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	var askBlocks map[string]struct{}
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
-		slog.Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", renderErr)
 	case errors.Is(renderErr, ErrDocNewerContent):
 		// The room loads, so a write meets the document's own refusal rather than a failed room.
-		slog.Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", renderErr)
+		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", renderErr)
 	case renderErr != nil:
 		return renderErr
 	default:
@@ -732,13 +808,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	// The log is opened before the observer is registered and before ygo hands the room to anyone
-	// (above), so it holds every transaction the room commits from here on, in commit order. The
-	// replica's verdict starts as this load's rendering said, and the observer's renders move it
-	// on from the first update (renderedReplica.verdict).
+	// Before ygo hands out the room, open its commit log and install the note that advances
+	// the fragment generation (keepReplica). The load's rendering belongs to generation
+	// zero. The replica starts with its schema verdict and moves it on as it renders updates.
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
-	instance := s.keepInstance(room, doc, counted)
+	instance := s.keepInstance(room, doc, counted, retired)
 	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -759,10 +834,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
 			// A repair's update is classified like any other, and its class names the room
-			// instance it was made in: one that reaches the room's persistence outside its
-			// suppression slot, which another writer's update can take first
-			// (consumeSuppressedPersistence), is stored as any other update, and the room it was
-			// made in has to take that version in or stand behind the head for good.
+			// instance it was made in. A browser update carrying the repair's exact bytes can
+			// take the repair's slot first (consumeSuppressedPersistence); the repair's own update
+			// then finds its class queued stored (classifyDrained) and is not stored again: the
+			// repair's writer stores it (storeRepair).
 		} else if s.beforeObserveUpdate != nil {
 			s.beforeObserveUpdate(room)
 		}
@@ -805,10 +880,50 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // takes; an OnUpdate observer cannot, since it runs on the goroutine that committed, which can be
 // a settlement holding that lock.
 // An unbounded apply can fail after parking bytes, so its error does not skip the durable append.
+// An update carrying the history a rebuild replaced is refused before the apply, which then never
+// runs (refuseRetiredClients).
+// An update that reaches the hook once its socket's request context has ended is refused first,
+// and neither the apply nor the durable append runs (refuseClosedSocket). ygo drops a message
+// whose first frame arrives after the close. It reads whole a message whose first frame came
+// before the close, though, so such a message reaches this hook during the closing handshake.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	if refusal := refuseClosedSocket(info.Context); refusal != nil {
+		return refusal
+	}
+	if refusal := s.refuseRetiredClients(info); refusal != nil {
+		return refusal
+	}
 	err := apply()
 	s.storeParked(info.Room)
 	return err
+}
+
+// refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
+// has ended, and nil while that context is live. Dispatch ends the context only to close the
+// socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
+// schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// whileCallerResolves cancels it with no cause once that credential stops resolving for any other
+// reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
+// Each of these closes decides that the page writes nothing more, so an update that arrives after
+// it must not land.
+// The refusal is a *websocket.PeerClose with the code and reason of the cause's CloseCode. Those
+// are the code and reason of the close frame ygo sends for that cause (causeClose in the pinned
+// fork's provider/websocket/server.go). ygo closes a peer it refuses with the PeerClose's code, so
+// a refusal that comes before the cause's own close frame puts the same code on the wire, never
+// 4205. A cause with no CloseCode is the refusal itself, and ygo closes the peer with 4205 for it.
+// A nil context refuses nothing: only a direct call from outside ygo passes one.
+func refuseClosedSocket(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	cause := context.Cause(ctx)
+	var closer interface{ CloseCode() (int, string) }
+	if !errors.As(cause, &closer) {
+		return cause
+	}
+	code, reason := closer.CloseCode()
+	return &websocket.PeerClose{Code: code, Reason: reason}
 }
 
 // observeRoomUpdates drains replica's log and arms the settlement the drained updates owe. It runs
@@ -853,7 +968,7 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 	}
 }
 
-// storeParked appends, in the order the room committed them, the parked bytes its drains queued
+// storeParked appends the parked bytes its drains queued, taking them in the order they were queued
 // (classifyDrained), each on its own and gated on the cursor of the room instance that parked
 // it (AppendParkedUpdate). It stores them with no class, no credit and no settlement owed: they
 // changed nothing the room renders, and the commit that integrates them marks the document owed.
@@ -863,7 +978,10 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // already holds is skipped. The bytes are bounded by the room's pending queue (MaxPendingItems),
 // which refuses an update that would park past it, and a struct sent again parks only once, so a
 // peer that keeps sending what cannot integrate cannot grow the store past that bound per room
-// instance. An append that fails fails the room, as any of the room's appends does.
+// instance. The bytes carry no observed time, so the gate refuses them once the document's issue
+// is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
+// storeParked calls refuseClosedIssueAppend for the instance that parked them, as
+// StoreUpdateStored does for a refused browser update; any other failed append fails the room.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -879,9 +997,9 @@ func (s *Service) storeParked(room string) {
 		if s.roomFailed(room) {
 			continue
 		}
-		ctx := withRoomCursor(context.Background(), next.cursor)
+		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {
-			s.failRoom(room, fmt.Errorf("store the parked bytes of a document update: %w", err))
+			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		}
 	}
 }
@@ -917,7 +1035,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	if len(logged.Parked) > 0 && !published && !remote {
 		state := s.lockState(room)
-		state.parked = append(state.parked, parkedBytes{update: logged.Parked, cursor: &instance.cursor})
+		state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
 		s.unlockState(room, state)
 	}
 	if len(logged.Parked) > 0 && bytes.Equal(logged.Update, emptyUpdateV1) {

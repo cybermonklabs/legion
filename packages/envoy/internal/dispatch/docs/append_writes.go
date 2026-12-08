@@ -13,10 +13,11 @@ import (
 )
 
 // appendUpdateTxClass appends one update inside tx under the gate: a run of one
-// (appendUpdatesTx), with no credit and no flush gating it. The version returned is the one it
-// stored; a run of one is stored whole or refused.
-func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind) (persistence.Version, error) {
-	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false)
+// (appendUpdatesTx), with no credit and no flush gating it, owes saying whether it leaves the
+// document owing a settlement (appendWrites). The version returned is the one it stored; a run of
+// one is stored whole or refused.
+func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind, owes bool) (persistence.Version, error) {
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false, owes)
 	return version, err
 }
 
@@ -45,16 +46,17 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
-	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true)
+	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
 }
 
 // appendUpdatesTx appends updates inside tx under the gate, at consecutive versions from the head
 // it reads: the document's advisory lock where the caller holds none (roomLocked), the gate's read
 // (readAppendGate), a crashed prune's recovery where one stands, the gate's verdict (gateAppend)
-// and the append's writes (appendWrites), put on the transaction's write phase as one step
-// (write). It answers the first version the run stored and how many of the run it stored, which
-// the gate's prefix rule can leave short of the run it was handed.
-func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked bool) (persistence.Version, int, error) {
+// and the append's writes (appendWrites, owes saying whether they mark the document owing a
+// settlement), put on the transaction's write phase as one step (write). It answers the first
+// version the run stored and how many of the run it stored, which the gate's prefix rule can leave
+// short of the run it was handed.
+func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked, owes bool) (persistence.Version, int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -102,7 +104,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, tx, room, through, kind, updates, read, p.maxPendingItems)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -115,7 +117,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// path leaves them (appendRoomTx). A flush left short this way is failed by its caller, which
 	// rolls this prefix back with it (Service.flushThrough).
 	updates = updates[:admitted]
-	plan, err := p.appendWrites(ctx, tx, room, head, updates, true)
+	plan, err := p.appendWrites(ctx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -202,12 +204,10 @@ type appendPlan struct {
 	last       persistence.Version
 }
 
-// queue adds one statement to the plan, with what to say when it fails.
 func (p *appendPlan) queue(what, sql string, args ...any) {
 	p.add(writeStatement{sql: sql, args: args, what: what})
 }
 
-// add adds a statement a builder made (pendingAuthorsStatement, updateOwedStatement).
 func (p *appendPlan) add(statement writeStatement) {
 	p.statements = append(p.statements, statement)
 }
@@ -244,7 +244,9 @@ func (p *appendPlan) send(ctx context.Context, tx pgx.Tx) error {
 // owes is whether the document owes a settlement from these updates. It is false for a room's
 // parked bytes alone (AppendParkedUpdate), which change nothing a settlement reads and credit
 // nobody: they write no owed row and no pending authors, and the commit that later integrates
-// them marks the document owed itself.
+// them marks the document owed itself. It is false too for the seed of a document CreateDocument
+// creates whose tree needs no settlement (SeedText, withUnowedAppend), which credits nobody and
+// whose version its caller writes at the head it leaves, so nothing it appends is owed one.
 //
 // Each update's credit is taken here (UpdateCredit.take), so the caller holds the document's
 // advisory lock from before the gate until the transaction ends. The owed row is taken with the
@@ -337,7 +339,6 @@ type writeStatement struct {
 	what string
 }
 
-// exec runs the statement in tx.
 func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
 		return fmt.Errorf("%s: %w", s.what, err)
@@ -345,13 +346,10 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// write puts the statement on tx's write phase, so a transaction whose writes are queued runs it
-// in its own batch (writeExec), and one whose writes are not runs it at once.
 func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
 	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
-// queueWrite queues the statement on a write phase's batch, for a caller already building one.
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
 	b.Queue(s.what, s.sql, s.args...)
 }

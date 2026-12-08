@@ -40,7 +40,7 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		before, calls := h.stored(taker), broker.calls()
 		recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: takerBoot, SessionID: "ses_fresh", OmpSessionFile: holderFile,
-			AgentID: "agent-ses_fresh", PluginContract: DaemonAPIVersion,
+			AgentID: "agent-ses_fresh", PluginContract: DaemonAPIVersion(),
 		}, nil)
 		if recorder.Code != http.StatusConflict {
 			t.Errorf("%s registering a fresh id with %s's session file %s = %d, want 409; body %s", taker, holder, holderFile, recorder.Code, recorder.Body)
@@ -79,6 +79,9 @@ func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 		resumes := len(h.runtime.CallsOf("Resume"))
 
 		recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(taker)+"/resume", nil)
+		// The answer is given once the start is written launching, and the start goes on past
+		// it (startUnderWay), so the runtime's calls are read once it has ended.
+		startEnded(h, taker)
 		for _, call := range h.runtime.CallsOf("Resume")[resumes:] {
 			if call.Spec.ResumeSessionFile == holderFile {
 				t.Errorf("the runtime was asked to resume %s's session file %s for %s (resume answered %d %s)",

@@ -67,7 +67,7 @@ dir=$2
 
 # The constraint of FILE's `//go:build` line, trimmed, or nothing when it has none. The directive
 # binds only in the leading comment block, so the `package` clause ends the search.
-constraint_of() { # constraint_of FILE
+constraint_of() {
   awk '
     /^[[:space:]]*\/\/go:build/ {
       sub(/^[[:space:]]*\/\/go:build/, "")
@@ -83,7 +83,7 @@ constraint_of() { # constraint_of FILE
 # Whether CONSTRAINT names TAG as one of its terms. Every character a build tag cannot hold is a
 # separator, so `memory && linux`, `!memory` and `(memory || x)` all name `memory`, while
 # `memoryfoo` and `inmemory` name nothing.
-mentions_tag() { # mentions_tag CONSTRAINT TAG
+mentions_tag() {
   local -a terms
   local term
   read -ra terms <<<"${1//[^[:alnum:]_.]/ }"

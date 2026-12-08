@@ -1,0 +1,12 @@
+# The tar-check: lines of `sh tar-check.sh /out/tar kernel tar-stage-kernel` in the tar stage of packages/daemon/docker/worker.Dockerfile, on its static GNU tar 1.35+dfsg-4ubuntu0.4, captured from the worker-image build log https://github.com/cybermonklabs/legion/actions/runs/46677016518/job/142750989566 (head 841b54b7c669)
+tar-check: tar-stage-kernel create pass
+tar-check: tar-stage-kernel extract pass
+tar-check: tar-stage-kernel create-gzip pass
+tar-check: tar-stage-kernel extract-gzip pass
+tar-check: tar-stage-kernel create-nested pass
+tar-check: tar-stage-kernel list-nested pass
+tar-check: tar-stage-kernel tree-plain pass
+tar-check: tar-stage-kernel tree-gzip pass
+tar-check: tar-stage-kernel jail-rel pass
+tar-check: tar-stage-kernel jail-abs pass
+tar-check: tar-stage-kernel PASS

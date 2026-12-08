@@ -27,6 +27,10 @@ func (d *listingDispatch) ListIssues(context.Context, string, []string) ([]dispa
 	return d.summaries, nil
 }
 
+func (d *listingDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	return childrenIn(d.summaries, parent), nil
+}
+
 // A record written before the record carried the issue's repository is filled at boot from the
 // repository Dispatch resolves the issue to and that repository's default branch, GitHub read once
 // per repository. A record Dispatch resolves to none is left as it is, and the issue and the cause
@@ -58,7 +62,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 		w := seed(t)
 		client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}}
 		var logs bytes.Buffer
-		left, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, slog.New(slog.NewTextHandler(&logs, nil)))
+		left, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
 		if err != nil || !left {
 			t.Fatalf("backfill = left %t, %v; want the two Dispatch resolves none for left, and no error", left, err)
 		}
@@ -84,7 +88,7 @@ func TestTheBootFillsRecordsWithNoRepository(t *testing.T) {
 			{Key: "LEGION-7", ResolvedRepo: "acme/widgets"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}, {Key: "LEGION-12", ResolvedRepo: "acme/widgets"},
 		}}
 		var logs bytes.Buffer
-		if _, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		if _, err := backfillRepositories(context.Background(), w.pool, w.records, client, "LEGION", t.TempDir(), w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 			t.Fatalf("backfill: %v", err)
 		}
 		if unfilled := unfilledKeys(t, w); len(unfilled) != 0 {

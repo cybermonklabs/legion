@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -106,11 +109,12 @@ func testSpec() runtime.SpawnSpec {
 // operator's own attributes and this launch's issue and role (here no operator sets any, so it is
 // the launch's two alone), the caller's own variables sorted, then one `<NAME>_FILE` pointer
 // per secret — the boot token's first. PATH is never a pair: tmux would discard it (LEGION-91); the
-// shell command exports it. No other tool path is a pair: a pane finds its jj and its git on its
-// PATH, whose launcher directory holds a git wrapper where workerbin.Install writes one. No
-// secret value is in any pair. This pane's repository is one the project names, so it carries
-// LEGION_ISSUE_TRAILER beside its issue, the key its commits are stamped with; the pane below,
-// whose repository the project does not name, carries no such pair rather than an empty one.
+// shell command exports it. No other tool path is a pair: a pane's jj and its git are the launcher
+// directory's jj and git wrappers where workerbin.Install writes each, and the first jj and the
+// first git on that PATH otherwise. No secret value is in any pair. This pane's repository is one
+// the project names, so it carries LEGION_ISSUE_TRAILER beside its issue, the key its commits are
+// stamped with; the pane below, whose repository the project does not name, carries no such pair
+// rather than an empty one.
 func TestPanePairs(t *testing.T) {
 	spec := testSpec()
 	spec.IssueTrailer = spec.Issue
@@ -145,6 +149,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "GH_HOST=",
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
+		"-e", ghconfig.SessionRESTBudgetVariable + "=" + strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
 		"-e", "PI_CONFIG_FILES=",
 		"-e", "GIT_TERMINAL_PROMPT=0",
@@ -188,12 +193,13 @@ func TestPanePairs(t *testing.T) {
 	}
 	in.GHOwnersDir = runtime.GHConfigDir("/state", controller.Claim)
 	wantPairs := map[string]string{
-		"GH_CONFIG_DIR=":        in.GHOwnersDir + "/acme",
-		"GH_TOKEN=":             "",
-		"GITHUB_TOKEN=":         "",
-		"GH_HOST=":              "",
-		"LEGION_GH_OWNERS_DIR=": in.GHOwnersDir,
-		"LEGION_GH_PATH=":       "/usr/bin/gh",
+		"GH_CONFIG_DIR=":                         in.GHOwnersDir + "/acme",
+		"GH_TOKEN=":                              "",
+		"GITHUB_TOKEN=":                          "",
+		"GH_HOST=":                               "",
+		"LEGION_GH_OWNERS_DIR=":                  in.GHOwnersDir,
+		"LEGION_GH_PATH=":                        "/usr/bin/gh",
+		ghconfig.SessionRESTBudgetVariable + "=": strconv.Itoa(ghconfig.DefaultSessionRESTBudget),
 	}
 	found := map[string]bool{}
 	for _, pair := range panePairs(controller, in, secretFiles("/state", controller)) {
@@ -321,6 +327,8 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 	}{
 		{"no claim", func(s *runtime.SpawnSpec) { s.Claim = "" }, "spawn: no claim token"},
 		{"an XDG directory", func(s *runtime.SpawnSpec) { s.Env["XDG_CONFIG_HOME"] = "/home/me/.config" }, "spawn legion-omp-legion-43-tester: Env sets XDG_CONFIG_HOME, which the runtime sets itself"},
+		{"the session REST budget", func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
+			"spawn legion-omp-legion-43-tester: Env sets " + ghconfig.SessionRESTBudgetVariable + ", which the runtime sets itself"},
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
@@ -382,6 +390,7 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 	}{
 		{"an allow-listed variable", "HOME", "tmux runtime: provider key HOME is a variable every pane already carries"},
 		{"a variable the runtime sets", "LEGION_TREE", "tmux runtime: provider key LEGION_TREE is a variable every pane already carries"},
+		{"the session REST budget", ghconfig.SessionRESTBudgetVariable, "tmux runtime: provider key " + ghconfig.SessionRESTBudgetVariable + " is a variable every pane already carries"},
 		{"PATH", "PATH", "tmux runtime: provider key PATH is a variable every pane already carries"},
 		{"one whose pointer every pane carries", "LEGION_BOOT_TOKEN", "tmux runtime: provider key LEGION_BOOT_TOKEN would not reach OMP: every pane carries LEGION_BOOT_TOKEN_FILE"},
 		{"one a resumed Oh My Pi pane is told", "OMP_SESSION_EXCLUSIVE", "tmux runtime: provider key OMP_SESSION_EXCLUSIVE: the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"},
@@ -403,8 +412,8 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubCredential: staticCredential,
-				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
+				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			})
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("New = %v, want %q", err, tc.want)
@@ -438,8 +447,8 @@ func TestNewRefusesAProviderDispatchTokenOnlyWhenDispatchIsConfigured(t *testing
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubCredential: staticCredential,
-				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
+				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			}
 			if tc.dispatch {
 				opts.DispatchURL = "http://127.0.0.1:18766"
@@ -480,6 +489,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
+		GitHubSessionRESTBudget: 731,
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
@@ -488,6 +498,9 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	for i := 1; i < len(pairs); i += 2 {
 		name, _, _ := strings.Cut(pairs[i], "=")
 		told[name] = true
+	}
+	if got, ok := pairValue(pairs, ghconfig.SessionRESTBudgetVariable); !ok || got != "731" {
+		t.Errorf("the pane is told %s=%q (set: %t), want 731", ghconfig.SessionRESTBudgetVariable, got, ok)
 	}
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
@@ -538,6 +551,37 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 				t.Errorf("the pane was told %s %q, want %q", leakguard.CheckerVar, told, tc.want)
 			}
 		})
+	}
+}
+
+// No pane is told the bytecode pair of the shared check (leakguard.BytecodeCheckerVar): only a
+// pod's launcher tells it, of the pair its install built, and a pane has no such install. So no
+// launch spec, no operator's pane variable and no provider key may set it either: a pane's guard
+// holds the check it finds to whatever pair the name carries.
+func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
+	name := leakguard.BytecodeCheckerVar
+	spec := testSpec()
+	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
+		LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
+	for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
+		if strings.HasPrefix(pair, name+"=") {
+			t.Errorf("a pane is told %s, which only a pod's launcher tells", pair)
+		}
+	}
+	spec.Env[name] = "cpython-313:" + strings.Repeat("6f", 32)
+	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
+		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
+	}
+	if err, want := checkPaneEnv(map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil),
+		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
+		t.Errorf("checkPaneEnv with %s = %v, want %q", name, err, want)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("cpython-313:"+strings.Repeat("6f", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readProviderKeyNames(dir, true); err == nil || err.Error() != "tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told" {
+		t.Errorf("readProviderKeyNames with a key named %s = %v, want it refused", name, err)
 	}
 }
 

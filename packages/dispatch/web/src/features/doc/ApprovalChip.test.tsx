@@ -1,21 +1,36 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { ApprovalChip } from "./ApprovalChip";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** An approval as a case writes it for `artifact`, which gives it `carries_version` null: the
+ *  latest review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
+
+function artifact(approval: UncarriedApproval | undefined): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -29,17 +44,27 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
     session_id: null,
     slug: "design-notes",
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(
+  target: Artifact,
+  variant?: "header" | "list",
+  {
+    page = false,
+    ...options
+  }: Pick<ApprovalChipProps, "onReviewed"> & {
+    page?: boolean;
+  } = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} onReviewed={onReviewed} variant={variant} />
+      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
 }
@@ -65,7 +90,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -138,6 +163,20 @@ test("the longest awaiting label is the chip's whole text, with no title standin
   }
 });
 
+test("the issue page names the latest version in a stale chip's label without a title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    page: true,
+  });
+  try {
+    const label = "Approved v3 · latest v4";
+    const chip = screen.getByRole("button", { name: label });
+    expect(chip.textContent).toBe(label);
+    expect(chip).not.toHaveAttribute("title");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the header hides Approve for a current approval but offers Request changes", () => {
   const view = renderChip(artifact({ latest_version: 3, state: "approved", version: 3 }), "header");
   try {
@@ -163,6 +202,7 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -184,6 +224,51 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+// While a review the reader sent is out, the controls that would send another are held
+// (`held-press.ts`), never `disabled`, on every surface: a `disabled` control drops the focus the
+// reader's press left on it to the page's body, and the Inbox's reading column then loses the
+// place it hands that focus on from. Approve keeps the focus and sends nothing more, and Request
+// changes is held beside it. In the Request changes dialog, the reason box, Cancel and the
+// dialog's own Request changes are held while the change request is out.
+test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockImplementation(
+    () => written.promise
+  );
+  const approving = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    await pressHeld(user, approve, {
+      name: "Approve",
+      sent: () => createArtifactReview.mock.calls.length,
+    });
+    const requestChanges = screen.getByRole("button", { name: "Request changes" });
+    expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
+  } finally {
+    approving.unmount();
+  }
+  const changing = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste("Needs another pass");
+    await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
+      name: "the dialog's Request changes",
+      sent: () => createArtifactReview.mock.calls.length - 1,
+    });
+    expect(heldNotDisabled(box, "the reason box")).toBe(true);
+    const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+  } finally {
+    written.reject(new Error("the connection dropped"));
+    createArtifactReview.mockRestore();
+    changing.unmount();
   }
 });
 
@@ -224,6 +309,7 @@ test("approving again after a stopped approval and a change request goes under i
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -309,6 +395,7 @@ test("Request changes requires a reason before it can submit, then posts it", as
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -323,11 +410,11 @@ test("Request changes requires a reason before it can submit, then posts it", as
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const dialog = screen.getByRole("dialog", { name: "Request changes" });
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
-    expect(submit.hasAttribute("disabled")).toBe(true);
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
 
     await user.click(within(dialog).getByLabelText("Reason"));
     await user.paste("Needs another pass");
-    expect(submit).not.toHaveAttribute("disabled");
+    expect(submit).not.toHaveAttribute("aria-disabled");
 
     await user.click(submit);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
@@ -339,6 +426,42 @@ test("Request changes requires a reason before it can submit, then posts it", as
       },
       keyedAttempt
     );
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// An empty reason refuses the submit rather than greying it out: it stays in the tab order,
+// sends nothing, and the line under it - which is also its description - says what is missing.
+test("Request changes refused by an empty reason keeps focus, sends nothing and says why", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockResolvedValue({
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  });
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.click(submit);
+
+    expect(createArtifactReview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(submit);
+    const describedBy = submit.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe("Say what needs to change.");
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
@@ -408,12 +531,313 @@ test("a change request made with its answer lost closes the dialog, refuses noth
   }
 });
 
+test("an approval refused for the form of The Spec shows the refusal under the actions", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+    specFormRefusal()
+  );
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    const refusal = await screen.findByRole("alert");
+    expect(refusal.textContent).toBe(specFormRefusalBody.error);
+    expect(refusal.closest('[role="dialog"]')).toBeNull();
+    const requestChanges = screen.getByRole("button", { name: "Request changes" });
+    expect(
+      requestChanges.compareDocumentPosition(refusal) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// The refused approval is no failed request for changes: the dialog opens with the reason
+// Dispatch wrote for the author, and with no alert of its own before the person submits.
+test("Request changes after a form refusal opens with Dispatch's reason and no alert", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+    specFormRefusal()
+  );
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("disabled")
+    );
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const reason = within(dialog).getByLabelText("Reason") as HTMLTextAreaElement;
+    expect(reason.value).toBe(specFormRefusalBody.changes_reason);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// The refusal belongs to the approval, not to the header that shows it: a host that draws the
+// header again shows it again, with the focus on Approve and the reason in Request changes. The
+// control: a header drawn for a later version of the document shows no refusal, because the
+// findings are of the version that Dispatch read.
+test("a form refusal of Approve survives a redraw of the header, for the version it judged", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
+    specFormRefusal()
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const header = (drawing: number, latest: number) => (
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: latest, state: "awaiting" })}
+        key={drawing}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+  const view = render(header(1, 12));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await screen.findByRole("alert");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    view.rerender(header(2, 12));
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    expect((within(dialog).getByLabelText("Reason") as HTMLTextAreaElement).value).toBe(
+      specFormRefusalBody.changes_reason
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    view.rerender(header(3, 13));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// A press whose header the host draws again before Dispatch answers: the header drawn again takes
+// the focus the press owes, on Approve, the press of the refusal.
+test("a header drawn again while its Approve is out takes the focus when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(refused.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const header = (drawing: number) => (
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip
+        artifact={artifact({ latest_version: 12, state: "awaiting" })}
+        key={drawing}
+        variant="header"
+      />
+    </QueryClientProvider>
+  );
+  const view = render(header(1));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    view.rerender(header(2));
+    expect(document.activeElement).toBe(document.body);
+    refused.reject(specFormRefusal());
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus());
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// The control: after a form refusal the dialog still says so when its own request for changes is
+// refused. It sends a reason of its own, so it passes with the reason field empty or filled. A
+// 403, since a 5xx is tried again under its key and never reaches the dialog.
+test("a request for changes refused after a form refusal shows the dialog's own alert", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview")
+    .mockRejectedValueOnce(specFormRefusal())
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("disabled")
+    );
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const reason = within(dialog).getByLabelText("Reason");
+    await user.clear(reason);
+    await user.click(reason);
+    await user.paste("Needs another pass");
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview).toHaveBeenLastCalledWith(
+      "artifact-1",
+      { reason: "Needs another pass", state: "changes_requested" },
+      keyedAttempt
+    );
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        "Could not request changes. Try again."
+      )
+    );
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a request for changes the server records takes the form refusal away", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview")
+    .mockRejectedValueOnce(specFormRefusal())
+    .mockResolvedValueOnce({
+      actor: { id: "alice", kind: "user" },
+      artifact_id: "artifact-1",
+      ask_id: null,
+      carries_version: null,
+      content_sha256: null,
+      content_sha256_source: null,
+      created_at: "2026-09-11T00:00:00Z",
+      id: "review-1",
+      kind: "person",
+      reason: specFormRefusalBody.changes_reason,
+      state: "changes_requested",
+      version: 12,
+    });
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Request changes" })).not.toBeInTheDocument()
+    );
+    expect(createArtifactReview).toHaveBeenLastCalledWith(
+      "artifact-1",
+      { reason: specFormRefusalBody.changes_reason, state: "changes_requested" },
+      keyedAttempt
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// Each press of Approve is answered on its own: a second press that Dispatch refuses for another
+// reason leaves no refusal of the first press under the actions.
+test("a second approval takes the earlier form refusal away", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview")
+    .mockRejectedValueOnce(specFormRefusal())
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("disabled")
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+/** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
+ *  page draws them. */
+function renderChipInShell(target: Artifact) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ApprovalChip artifact={target} variant="header" />
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+}
+
+// The header shows a form refusal of Approve under the actions, and Dispatch refuses the same
+// document again until its text changes: the shell's corner lists no second copy of it with a
+// Retry that can only be refused. The control: Approve refused for another reason is the
+// corner's, with Retry, as before.
+test("a form refusal of Approve is the header's alone, and any other refusal stays in the corner", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = spyOn(api, "createArtifactReview")
+    .mockRejectedValueOnce(specFormRefusal())
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer" }));
+  const view = renderChipInShell(artifact({ latest_version: 12, state: "awaiting" }));
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(specFormRefusalBody.error);
+    await waitFor(() => {
+      const approve = screen.getByRole("button", { name: "Approve" });
+      expect(approve).not.toHaveAttribute("disabled");
+      expect(approve).not.toHaveAttribute("aria-disabled");
+    });
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    const corner = await screen.findByTestId("pending-writes");
+    expect(
+      within(corner).getByText("Not saved: Approval on Design notes — not a reviewer")
+    ).toBeTruthy();
+    expect(within(corner).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
+  } finally {
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
+// A browser takes the focus off a button that becomes `disabled` under it, which left a reader
+// who pressed Approve on the page itself when the refusal came. The press in flight holds the
+// button with `aria-disabled`, so the focus stays on it and the next Tab reaches Request
+// changes, the step the refusal names.
+test("Approve keeps the focus while its write is out", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
+  try {
+    const approve = screen.getByRole("button", { name: "Approve" });
+    await user.click(approve);
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(approve).toHaveAttribute("aria-disabled", "true"));
+    expect(approve).not.toHaveAttribute("disabled");
+    expect(document.activeElement).toBe(approve);
+    await user.click(approve);
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    answer.reject(specFormRefusal());
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+});
+
 test("clicking the chip opens a popover listing every review", async () => {
   const reviews: ArtifactReview[] = [
     {
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-10T00:00:00Z",
@@ -427,6 +851,7 @@ test("clicking the chip opens a popover listing every review", async () => {
       actor: { id: "bob", kind: "user" },
       artifact_id: "artifact-1",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",
@@ -466,6 +891,7 @@ test("a review the server records tells the host, once, that the document was re
     actor: { id: "alice", kind: "user" },
     artifact_id: "artifact-1",
     ask_id: null,
+    carries_version: null,
     content_sha256: null,
     content_sha256_source: null,
     created_at: "2026-09-11T00:00:00Z",
@@ -476,8 +902,10 @@ test("a review the server records tells the host, once, that the document was re
     version: 3,
   });
   let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", () => {
-    reviewed += 1;
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+    onReviewed: () => {
+      reviewed += 1;
+    },
   });
   try {
     expect(reviewed).toBe(0);
@@ -572,6 +1000,7 @@ test("a change request refused on one document posts none of its reason on the d
       actor: { id: "alice", kind: "user" },
       artifact_id: "artifact-2",
       ask_id: null,
+      carries_version: null,
       content_sha256: null,
       content_sha256_source: null,
       created_at: "2026-09-11T00:00:00Z",

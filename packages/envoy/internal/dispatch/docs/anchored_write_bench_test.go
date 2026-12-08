@@ -11,9 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // anchoredWriteSections is how many numbered sections the benchmark document holds, each with one
@@ -148,9 +150,9 @@ type anchoredWriteFixture struct {
 func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchoredWriteFixture {
 	b.Helper()
 	database := storetest.Open(b)
-	service := New(Deps{Store: database, Events: events.NewBroker(), ServerURL: "https://dispatch.example", Settle: time.Hour})
-	b.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(b, func() {
+		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shutdown anchored write benchmark service: %v", err)
 		}
 	})

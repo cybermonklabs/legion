@@ -1,3 +1,4 @@
+/** @stack real live delivery of writes made after the page loaded */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
@@ -16,6 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -522,7 +524,7 @@ test("live: a change committed while the first live socket fails to open is show
     const resumes: (string | undefined)[] = [];
     const refused = Promise.withResolvers<void>();
     const committed = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       opens += 1;
       if (opens === 1) {
         await route.close({ code: 1006, reason: "the opening handshake failed" });
@@ -655,10 +657,10 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     `/api/v1/issues/${issue.key}/events?limit=1&order=desc`,
     // The Conversation's live-agent query.
     `/api/v1/issues/${issue.key}/subscribers`,
-    // The header's read of the project's architecture sources: the `Components:` line offers
-    // its picker only when the project has one. The component tree itself,
-    // `/api/v1/projects/CORE/architecture`, is fetched only once the picker opens, never on
-    // load, which is why it is absent from this set.
+    // The header's read of the project's architecture sources: the Components row of its
+    // Details, mounted while Details is closed, offers its picker only when the project has one.
+    // The component tree itself, `/api/v1/projects/CORE/architecture`, is fetched only once the
+    // picker opens, never on load, which is why it is absent from this set.
     "/api/v1/projects/CORE/architecture-sources",
     // me/agents/state, whose unread replies the Agents badge counts on every page (the
     // sidebar's on desktop, the compact header's on phone).

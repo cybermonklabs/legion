@@ -11,7 +11,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -118,8 +117,8 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 
 // releaseRoleClaim reads role's claim and, when release authorises freeing it from sessionID
 // (RoleReleaseAuthority.frees), deletes it (releaseReadRoleClaim), the read and the delete each
-// waiting no longer than ctx (bus.Bounded). A claim the release does not authorise is left
-// exactly as it stands and is not an error: the session is removing its interests either way,
+// waiting no longer than ctx (bus.BoundedOn). A claim the release does not authorise is not
+// freed and is not an error: the session is removing its interests either way,
 // and a release from another process of that session id, or one that names no process at all,
 // says nothing about the claim the holder's own process still holds. Such a claim is marked
 // handed back where the release is its caller's hand-back of this very role
@@ -176,7 +175,7 @@ const roleClaimReleaseAttempts = 3
 // markRoleClaimHandedBack, which states the claims it marks). Nothing else of the record
 // changes, and a release that is not a hand-back of this role leaves the claim untouched.
 //
-// The delete is conditional on the revision read and waits no longer than ctx (bus.Bounded). A
+// The delete is conditional on the revision read and waits no longer than ctx (bus.BoundedOn). A
 // delete ctx abandoned may still land after this answer, and that is safe: it deletes only the
 // revision it read, the claim this release authorised, and a claim written since is kept.
 //
@@ -302,7 +301,7 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 		send: func(claim RoleClaim) (uint64, error) {
 			marked := claim
 			marked.HandedBack = true
-			data, err := json.Marshal(marked)
+			data, err := encodeRoleClaim(marked)
 			if err != nil {
 				return 0, err
 			}
@@ -350,7 +349,7 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 //
 // It makes no read of its own, so the reaper's pass, which weighed the holder in the claim its
 // scan carried, spends one bucket call on an expired claim, the conditional delete
-// (ReapRoleClaims). That delete waits no longer than ctx (bus.Bounded), the pass's loop context
+// (ReapRoleClaims). That delete waits no longer than ctx (bus.BoundedOn), the pass's loop context
 // there.
 //
 // The delete is conditional on the revision the caller's read returned, so a holder that claimed
@@ -372,7 +371,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
-	_, _, err := bus.Bounded(ctx, func() (struct{}, error) {
+	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
 		return struct{}{}, roles.Delete(role, nats.LastRevision(claim.Revision))
 	})
 	switch {
@@ -544,7 +543,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	}
 	defer undecodable.report(r.logger(), sessionID)
 	defer refusedKeys.report(r.logger(), sessionID)
-	claims, answered, err := bus.Bounded(ctx, func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
 		return fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}

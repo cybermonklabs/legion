@@ -86,10 +86,8 @@ func (credit *UpdateCredit) take() (authors map[string]model.Actor, lastActor *m
 	return credit.record.authors, credit.record.lastActor, true
 }
 
-// landed takes the credit out of F once its append has committed, or once the update will never
-// be appended: its authors are in R, on a version, or dropped with an update the room failed on,
-// which the browser resends. Its state may then be released (unlockState). A second call does
-// nothing.
+// landed takes the credit out of F; its state may then be released (unlockState). A second call
+// does nothing.
 func (credit *UpdateCredit) landed() {
 	if credit == nil {
 		return
@@ -389,6 +387,48 @@ func (capture authorCapture) withoutInflight(actor *model.Actor) authorCapture {
 	return capture
 }
 
+// roomAuthors is whom the capture read as the authors of the room's edits no version has listed -
+// the pending authors it read (rAuthors) and its in-flight credits (inflight) - without the
+// calling transaction's own credits or the version's writer, which authors lists beside them: the
+// authors a settlement of the same room state lists, whose person a version taking the room in
+// that settlement's place holds the room's removals as (holdRoomRemovals). The credits are read
+// under the room's state lock, as captureAuthors read them.
+func (capture authorCapture) roomAuthors() []model.Actor {
+	authors := make(map[string]model.Actor, len(capture.rAuthors))
+	for _, author := range capture.rAuthors {
+		mergeAuthor(authors, author)
+	}
+	if len(capture.inflight) > 0 {
+		capture.state.mu.Lock()
+		for _, record := range capture.inflight {
+			mergeAuthors(authors, record.authors)
+		}
+		capture.state.mu.Unlock()
+	}
+	return actorSlice(authors)
+}
+
+// pendingRoomAuthors is the authors of room's edits no version has listed that write's read of the
+// room holds, as a capture of that read lists them (authorCapture.roomAuthors): the pending authors
+// its transaction reads (transactionPendingAuthors) and the in-flight credits observed by the read
+// (liveWrite.forkSeq), none for a fork read from the store. An upload's version lists none of them
+// and clears them all (uploadCapture), so its write reads them first, for the room's removals
+// (holdRoomRemovals).
+func pendingRoomAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite) ([]model.Actor, error) {
+	authors, err := transactionPendingAuthors(ctx, tx, room)
+	if err != nil {
+		return nil, err
+	}
+	if write != nil && !write.cold && write.state != nil {
+		write.state.mu.Lock()
+		for _, record := range write.state.unconsumedInflightLocked(write.forkSeq) {
+			mergeAuthors(authors, record.authors)
+		}
+		write.state.mu.Unlock()
+	}
+	return actorSlice(authors), nil
+}
+
 // uploadCapture is an upload's capture over write: the in-flight credits observed by its read of
 // the room (liveWrite.forkSeq), and the updates the room instance it read held then
 // (liveWrite.forkHold) with the room's updates the write's transaction stored ahead of its own
@@ -443,8 +483,9 @@ func deleteCapturedPendingAuthors(ctx context.Context, tx pgx.Tx, room string, c
 
 // recordLatestEditSource records lastActor as the latest edit source on room's pending-settlement
 // row in tx, which holds the document's advisory lock, without moving the row's age: a committed
-// write, a seed, or a rebuild names who made the document's latest change. A person as lastActor
-// is also the document's latest person sender (last_person); a session leaves that as it is.
+// write, a seed that owes a settlement, or a rebuild names who made the document's latest change.
+// A person as lastActor is also the document's latest person sender (last_person); a session
+// leaves that as it is.
 func recordLatestEditSource(ctx context.Context, tx pgx.Tx, room string, lastActor *model.Actor) error {
 	person, setPerson := latestPersonOf(lastActor, false)
 	return markSettlementPending(ctx, tx, []string{room}, lastActor, true, false, person, setPerson)
@@ -680,11 +721,11 @@ type settlementRowFacts struct {
 //   - marked_at catches every append that leaves the document owing a settlement, which stamps
 //     it now() as it marks the document owed (updateOwedStatement, appendUpdateTxClass), so a row
 //     deleted and written again carries an age no reading of the row before it holds. An append
-//     that leaves nothing owed - parked bytes alone - writes no row, and nor does a prune: each
-//     moves the document's stored history and leaves standing the very row this write would put
-//     the source on;
+//     that leaves nothing owed - parked bytes alone, or a seed that owes no settlement - writes
+//     no row, and nor does a prune: each moves the document's stored history and leaves standing
+//     the very row this write would put the source on;
 //   - last_actor catches a write that names a newer edit source without moving that age: a
-//     committed write, a seed or a rebuild (recordLatestEditSource).
+//     committed write, a seed that owes a settlement or a rebuild (recordLatestEditSource).
 func (facts settlementRowFacts) unchangedSince(snapshot settlementRowFacts) bool {
 	return facts.present == snapshot.present && facts.markedAt.Equal(snapshot.markedAt) &&
 		facts.lastActor == snapshot.lastActor

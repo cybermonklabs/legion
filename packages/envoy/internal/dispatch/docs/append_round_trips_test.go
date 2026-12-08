@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A round trip is one exchange with Postgres: the client sends and waits for the server. It is
@@ -188,25 +188,27 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	return runs
 }
 
-// connOf waits up to within for a round trip naming room whose SQL holds statement, and returns
-// the connection it went on: the one the call that made it runs on, whose backend a lock wait
-// watches (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server
-// answers, so the connection is named while the call still waits on its lock. The caller resets
-// the recorder first, so the trip found is the call's own.
-func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, within time.Duration) *pgx.Conn {
+// connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
+// it went on: the one the call that made it runs on, whose backend a lock wait watches
+// (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
+// so the connection is named while the call still waits on its lock. The caller resets the
+// recorder first, so the trip found is the call's own. A result on answered, the call's, before
+// that trip is found fails the wait at once: a call that answered makes no more trips.
+func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
 		for _, trip := range r.recorded() {
 			if !trip.batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
-				return trip.conn
+				return trip.conn, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no round trip ran %q for document %s within %s", statement, room, within)
+		select {
+		case err := <-answered:
+			t.Fatalf("the call answered (%v) before the wait found a round trip running %q for document %s", err, statement, room)
+		default:
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return nil, false
+	})
 }
 
 // labelsOn names, in order, the round trips the recorder holds for conn, which is how far the
@@ -309,18 +311,9 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	artifactID := createDocument(t, database, "# First")
 	recorder := &roundTripRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	service := New(Deps{
-		Store:     traced,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(traced),
-		ServerURL: "https://dispatch.example",
-		Settle:    time.Hour,
-	})
-	t.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	deps := testServiceDeps(traced)
+	deps.Settle = time.Hour
+	service := newSeamService(t, deps)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, recorder
@@ -340,6 +333,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 // statement new to that connection, in a pipeline or beside it, adds a trip the list does not
 // hold and fails this test, as a fourth pipeline does.
 func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
+	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	// The first keystroke warms the room, the pool and the store's prepared statements; the
 	// second is the one measured.
@@ -387,6 +381,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 // together, since each takes the document's owner row first (lockArtifactOwner), while nothing
 // but this lock orders a live write against the room's worker.
 func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T) {
+	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	head := storedHead(t, service.store, artifactID)
 	ctx := context.Background()
@@ -400,12 +395,10 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 
 	// The keystroke's batch lingers for the room's next keystrokes before it goes
-	// (roomAppendLinger), so it reaches the lock a linger after the room applied it; roomWait
-	// covers that, as it covers the rest of the room's own work.
+	// (roomAppendLinger), so it reaches the lock a linger after the room applied it; testwait's
+	// one bound, which the wait below runs on, covers that, as it covers the room's other work.
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1, roomWait(t)); waiting < 1 {
-		t.Fatal("the keystroke's append never came to wait on the room's lock")
-	}
+	storetest.WaitForLockWaiters(t, holder, 1)
 	written := make(chan error, 1)
 	// The write's trips from here on are its own, so the first of them that takes the room's
 	// transaction-level lock names the connection it runs on (connOf).
@@ -421,8 +414,8 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	// that never waited at its read. The wait returns at once if the write answers without having
 	// queued, and the trips it has made say where it queued: its transaction, the document's
 	// owner row and the room's lock, with none of its append's.
-	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", roomWait(t))
-	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written, roomWait(t)); early {
+	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", written)
+	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
 		t.Fatalf("the live write answered %v before it queued behind the room's lock: it waited on no lock of the room", err)
 	}
 	for _, appended := range []string{"the append gate read", "the append's insert"} {
@@ -438,13 +431,8 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 		t.Fatalf("release the room's lock: %v", err)
 	}
 
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Fatalf("the live write: %v", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("the live write never finished once the room's lock was free")
+	if err := testwait.Receive(t, "the live write to finish once the room's lock was free", written); err != nil {
+		t.Fatalf("the live write: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
 	report := assertStoredOrder(t, service, artifactID)
@@ -477,8 +465,9 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 // read again, bounded by the ceiling. Run between the two gate reads instead, those two deletes
 // would open the window before the gate's verdict and before the decode a replaced history costs
 // it (gateAppend, storedHistoryHolds), which is Go work this transaction must not hold an xid
-// across (INFRA-636).
+// across.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	service, artifactID, recorder := tracedRoomService(t)
 	versioned := service.persistence.(*PgVersioned)
@@ -570,10 +559,11 @@ func appendXidWindowFailure(trips []roundTrip) string {
 
 // The guard's check fed round-trip sequences by hand, each a shape appendRoomTx does not send,
 // and the one it does. It needs no database: the check reads the SQL each trip carried and
-// nothing else. The gap INFRA-636 is about is among them - the commit sent a round trip after
-// the writes, which the append's own pipeline rules out - so the check is known to red on the
-// one fault this transaction's shape exists to keep out, and on what each red says.
+// nothing else. The gap this transaction's shape keeps out is among them - the commit sent a
+// round trip after the writes, which the append's own pipeline rules out - so the check is known
+// to red on the one fault this transaction's shape exists to keep out, and on what each red says.
 func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
+	t.Parallel()
 	lock := `select pg_advisory_lock(hashtext($1))`
 	unlock := roundTrip{sql: []string{`select pg_advisory_unlock(hashtext($1))`}}
 	insert := `insert into doc_updates (artifact_id, version, update) values ($1, $2, $3)`
@@ -625,6 +615,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 // commit would be a gap this guard must see. The call that asks whether an id was assigned
 // without assigning one is the near miss they must not drag in.
 func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
+	t.Parallel()
 	for sql, want := range map[string]bool{
 		`insert into doc_updates (artifact_id) values ($1)`:       true,
 		"update artifacts\n\t\tset title = $2\n\t\twhere id = $1": true,

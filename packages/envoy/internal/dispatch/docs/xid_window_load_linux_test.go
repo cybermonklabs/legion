@@ -1,4 +1,4 @@
-//go:build linux
+//go:build !race
 
 package docs
 
@@ -16,6 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rig reads the machine's load as the machine's, not as the code's gap (storetest.XidGap):
@@ -26,6 +28,7 @@ import (
 // the gap on the clock past the bound, so a run that loaded nothing cannot pass for one that read
 // the load away.
 func TestXidWindowRigReadsTheMachinesLoadAsTheMachines(t *testing.T) {
+	// Not parallel: its subject is the machine's load, which the package's other tests would add to.
 	storetest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name  string
@@ -123,7 +126,7 @@ func crowdACPU(t *testing.T) *crowdedCPU {
 	if cpu < 0 {
 		t.Fatalf("this thread may run on no CPU of %v", own)
 	}
-	t.Cleanup(crowded.stop)
+	testcleanup.Add(t, crowded.stop)
 	pinned := make([]time.Duration, 0, xidCrowdingProcesses)
 	for range xidCrowdingProcesses {
 		spinner := exec.Command("sh", "-c", fmt.Sprintf("while kill -0 %d 2>/dev/null; do :; done", os.Getpid()))
@@ -268,14 +271,19 @@ func threadCPU(t *testing.T) time.Duration {
 // any other rig problem, beside a violation too. The decision itself, xidRuntimeWaitProblem, is
 // proven with no clock or load by storetest's TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown
 // and TestAWaitOnAPHandedToALockedThreadDecidesNothing; that analyzeXidWindows applies it is shown
-// only by this arm's runs that reach the UNKNOWN branch, which log it: envoy-go-docs-finalizers
-// runs the docs package with -v, so its log says which branch ran. A receive on a channel the
-// code waits on for as long is a wait the code asked for (GoWaiting), and breaks D6. Each arm
+// only by this arm's runs that reach the UNKNOWN branch, which log it: envoy-go-alone's step "Test
+// the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs this
+// file's tests with -v, so its log says which branch ran. A receive on a channel the code waits on
+// for as long is a wait the code
+// asked for (GoWaiting), and breaks D6. Each arm
 // first holds that the wait happened: its gap, read off the thread's clocks alone, is over the
 // bound, and in the spinner arm the goroutine waited on the runtime past that 5 ms bound too. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
 func TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes(t *testing.T) {
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
+	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
+	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 	storetest.RequireXidGapJudgment(t)
 	for _, probe := range []struct {
 		name   string
@@ -331,15 +339,21 @@ const xidPlantedSleep = 8 * time.Millisecond
 // xidHandoffNice is the niceness the window's thread takes beside the crowding processes in
 // TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes: a weight low enough that, woken, it cannot
 // take the CPU from them, so it waits its turn on the run queue. SCHED_IDLE is lower still, and
-// needs no privilege either; niceness 19 is enough, its handoffs waiting 622 to 1,206 ms in 20 of 20
-// runs (2026-11-21).
-const xidHandoffNice = 19
+// needs no privilege either. The weight sets how long that turn takes, and the row asserts a wait
+// of 1 ms: at niceness 19 the handoffs waited 622 to 1,206 ms in 20 of 20 runs (2026-11-21), about
+// a thousand times that, and most of the row's time. So it is the lowest niceness of 5, 10 and 15
+// whose 20 runs at -count=20 all passed with the thread's and the runtime's waits each at least
+// 10 ms, ten times the row's floor: on a 4-CPU amd64 build-cluster pod at main (AMD EPYC 9B45, Job
+// legion-ci-infra6340-6pnvk, 2026-11-28), the smaller of the two waits was 23.966 to 57.752 ms at
+// niceness 5, 53.973 to 162.228 ms at 10, 168.316 to 551.988 ms at 15 and 216.972 to 1,368.981 ms
+// at 19, every run passing at each; at niceness 0 it fell to 9.812 ms.
+const xidHandoffNice = 5
 
 // A system call the code makes after the runtime hands its goroutine back is the code's time, and
 // no wait for a CPU around it is taken out of it. With one P, the window's goroutine yields behind
 // a spinning goroutine while its thread is pinned to a CPU other processes crowd, so when the
-// runtime hands the goroutine back the woken thread waits its turn on that CPU, at niceness 19
-// for a second, all of it runnable on the runtime too; then the goroutine sleeps 8 ms in a system
+// runtime hands the goroutine back the woken thread waits its turn on that CPU, at niceness
+// xidHandoffNice, all of it runnable on the runtime too; then the goroutine sleeps 8 ms in a system
 // call (nanosleep). The gap must read at least the 8 ms made, and break D6. A formula that took a
 // run-queue wait out of the gap wherever the clocks put it read one such gap at 0.225 ms made (a
 // tester's run, 2026-11-21), a D6 break unseen: the wait the trace tied to no handoff came out of
@@ -351,6 +365,9 @@ const xidHandoffNice = 19
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
 // it.
 func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
+	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
+	// (requireMeasuredAlone) It also sets GOMAXPROCS to 1 inside the operation itself.
 	storetest.RequireXidGapJudgment(t)
 	_, database, tracer := xidService(t)
 	crowded := crowdACPU(t)
@@ -375,7 +392,7 @@ func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
 				return nil
 			})
 		}()
-		if err := <-failed; err != nil {
+		if err := testwait.Receive(t, "the window's goroutine to end its transaction", failed); err != nil {
 			t.Fatal(err)
 		}
 	})

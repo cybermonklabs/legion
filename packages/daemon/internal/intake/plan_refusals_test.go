@@ -10,15 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// inPlanningB is an issue's row of the experiment planning, drawn into its arm b, whose issues run
+// the project's default steps: the group the refusals below name.
+var inPlanningB = record.Assignment{Experiment: "planning", Unit: "issue", Variant: "b", Mode: "random", Plan: "default"}
+
 // The refusals of register_plan and stop_task that the workflow answers, each with its exact
 // words: the route and the workflow name them through these constructors, so an owner reads the
 // same text whichever of the two refused, and a change of a word is a change of this test.
 func TestThePlanRefusalsSayWhy(t *testing.T) {
+	t.Parallel()
 	accepting := func(starts int64) record.StepEntry {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
-	running := RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running: stop it with stop_task before you change it."}); running != want {
+	running := plan.RunningTaskChanged("a")
+	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
+		"Stop it with stop_task before you change any other part of it or remove it."}); running != want {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
@@ -32,7 +38,8 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks (a, b), and this release runs one task for each issue. " +
-				"This release of Legion does not carry it out yet. task a is running: stop it with stop_task before you change it.",
+				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text. " +
+				"Stop it with stop_task before you change any other part of it or remove it.",
 			Reasons: reasons}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
@@ -65,6 +72,13 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Reasons: []plan.Refusal{{Reason: "LEGION-208 started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing."}}}},
 		{"a plan given at a generation the issue has left", PlanStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_STALE_GENERATION",
 			Message: "the plan was given for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Give the plan again. This plan changed nothing."}},
+		{"a plan of an issue whose group runs the default steps", PlanNotTaken("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_NOT_TAKEN", Message: "LEGION-208 is in the variant b of the experiment planning, whose issues run the project's default steps. " +
+				"Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
+				"This plan changed nothing."}},
+		{"a stop of a task of an issue whose group runs the default steps", TaskNotStopped("LEGION-208", inPlanningB), Refusal{Status: http.StatusConflict,
+			Code: "PLAN_NOT_TAKEN", Message: "LEGION-208 is in the variant b of the experiment planning, whose issues run the project's default steps. " +
+				"Legion takes no stop of its tasks from its owner. This stop changed nothing."}},
 		{"a stop asked at a generation the issue has left", TaskStaleGeneration("LEGION-208", 1, 2), Refusal{Status: http.StatusConflict, Code: "TASK_STALE_GENERATION",
 			Message: "the stop was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Ask for the stop again if the task of this run must stop. This stop changed nothing."}},
 		{"a request of an architect that is no architect of the issue's tree now", IssueOutsideTree("LEGION-209", "legion-legion-legion-210-architect", "stop_task"), Refusal{Status: http.StatusForbidden,
@@ -107,6 +121,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 }
 
 func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
+	t.Parallel()
 	entry := record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}}
 	for _, stale := range []struct {
 		name string
@@ -132,6 +147,7 @@ func TestStaleEntryRefusalsNameARecordedCountZeroRun(t *testing.T) {
 }
 
 func TestStaleEntryRefusalsNameAZeroEntryAsNoRun(t *testing.T) {
+	t.Parallel()
 	for _, stale := range []struct {
 		name string
 		make func(record.StepEntry) *Refusal

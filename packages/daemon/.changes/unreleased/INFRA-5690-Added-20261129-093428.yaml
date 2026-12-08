@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+  `runtime.kubernetes.sandbox.microvm` takes two optional keys.
+  `runtime_class` names the RuntimeClass every microVM pod runs under, an issue pod's and the controller's, and is `microvm` when left out; a blank value, or one that is not a string, is refused.
+  `default_memory` is the memory, in MiB, that each microVM pod's guest boots with before the pod's own limit is added, 256 when left out, which the pod asks Kata for with the annotation `io.katacontainers.config.hypervisor.default_memory`; a value that is not a whole number above 0 is refused.
+  No gVisor pod, image probe pod or repository cache pod carries either.
+  Both are part of each microVM pod's recorded shape, so a change of either replaces each microVM issue pod when it drains, and the controller's pod at its next launch that installs nothing; the upgrade to this release does the same once for every microVM pod built before it.
+  `legion state` shows both.
+  The RuntimeClass `microvm` reserves 130Mi of fixed overhead, less than the default guest memory, so name a class whose overhead leaves room for `default_memory`, or the node can kill the whole microVM under memory pressure (docs/kubernetes.md, Pods in microVMs).
+  A daemon before this release refuses both keys, so remove them from `legion.yaml` before a rollback.
+
+  In a microVM pod, role-init no longer does the two things the guest refused.
+  It runs in a user, mount and IPC namespace of its own, with no PID namespace and no `/proc` of its own, which the guest kernel refused, and puts its home layer on a 256 MiB memory filesystem of its own, since the overlay's upper and work directories failed with `EACCES` on the pod's volume.
+  What a role writes under its home, outside its own config home, lasts one generation and counts against the pod's memory.
+  A stop ends every process of the role and no other: role-init is the child subreaper of the role's processes and signals each of them, and the launcher kills whatever is left in the role's user namespace once role-init is gone.
+  A start whose role-init's user namespace the launcher cannot open is refused with the open's error, once the launcher has killed role-init and every process it started, since no sweep could end that role's processes.
+  The cache trimmer's deleter works in such a pod, and so does the launcher's workspace read (`legion launcher workspace-read`), which the read is told with `--microvm`: it runs with no PID namespace of its own and keeps the container's `/proc`, as a role does, and once it ends the launcher kills whatever it left in its user namespace.
+  The memory guard's classifier no longer gives the launcher's own processes, or any other process outside every role, to a role.
+  A role still cannot open another role's or the launcher's `/proc/<pid>/root`, `cwd`, `fd`, `environ` or `mem`, nor trace it, but it can signal every process of the pod and read every process's command line.
+  gVisor pods are unchanged.
+
+  A microVM pod's guest has no Yama, so there the launcher's check of a role that uses the session writer token (`session_database.writer_audience`) takes an agent that is not dumpable in place of `ptrace_scope`: it admits the agent's connection only while the agent is not dumpable, and refuses it otherwise, naming the owners of `/proc/<pid>/status` and `/proc/<pid>`, which differ only for a process that is not dumpable.
+  The launcher names pi-legion's preload, `/opt/legion/pi-legion/preload/not-dumpable.ts`, to every generation it starts under role-init in a microVM pod (`LEGION_AGENT_PRELOAD`), and `legion worker-shim` starts the agent alone with `--preload=<that path>` added to `BUN_OPTIONS`, after any options already set, and its own pid in `LEGION_NOT_DUMPABLE_PARENT`.
+  Bun runs the preload in the agent before Oh My Pi's own code, which opens the session connection before it loads any plugin, and the preload makes the agent not dumpable, so no command the agent runs can trace it, read its memory or take its descriptors.
+  Every process that runs the preload drops its option and the variable from its environment, so the agent's commands find neither; a Bun child that Oh My Pi starts with no environment of its own still runs it, stays dumpable, and is raised to `oom_score_adj` 1000 as any command.
+  gVisor pods keep the Yama check and no preload.
+  An earlier release's launcher requires Yama in a microVM pod too, and refuses every such generation there.
+time: 2026-11-29T09:34:28Z
+custom:
+  Issue: INFRA-5690

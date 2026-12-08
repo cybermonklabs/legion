@@ -1,16 +1,10 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import type { InboxRoute } from "../refs/routes";
+import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
+import type { InboxRoute } from "./inbox-route";
 
 /**
  * The Inbox as a peek over whatever page is open (LEGION-547): the same list, cards and actions
@@ -24,13 +18,13 @@ import { Inbox } from "./Inbox";
  * `keymapScope={DIALOG_SCOPE}` puts its j/k/Enter/Escape bindings on the scope a dialog anywhere
  * on the stack exclusively consults, instead of the standalone page's `inbox` scope, which a
  * dialog's keydown handling never reaches. `pane={false}` is the third: a peek is a strip beside
- * the page it covers, not a two-column reader, so it keeps the card in the row at every width -
- * the Inbox the page itself shows below 1280 px. The rows scroll in this `aside` rather than in
- * the window, so it is also the box the Inbox's viewport anchor is given (`scroller`): without
- * it the anchor compensates a removed row with `window.scrollBy`, which moves nothing here, and
- * the row the reader's hand is on jumps by a card's height. What the reader's browser keeps -
- * the thread order, and which bands they folded - is theirs rather than the address's, so the
- * drawer and the page agree.
+ * the page it covers, not a reader of one row at a time, so it keeps the card in the row at every
+ * width, where the Inbox page lists short rows and opens one row's view. The rows scroll in this
+ * `aside` rather than in the window, so it is also the box the Inbox's viewport anchor is given
+ * (`scroller`): without it the anchor compensates a removed row with `window.scrollBy`, which
+ * moves nothing here, and the row the reader's hand is on jumps by a card's height. What the
+ * reader's browser keeps - the thread order, and which bands they folded - is theirs rather than
+ * the address's, so the drawer and the page agree.
  */
 export function InboxDrawer({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -54,19 +48,9 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
         ref={dialog.containerRef}
         role="dialog"
       >
-        <div className={`mb-4 flex items-center justify-between border-b pb-3 ${borderDefault}`}>
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Inbox</h2>
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-            onClick={onClose}
-            ref={closeButtonRef}
-            type="button"
-          >
-            Close
-          </button>
-        </div>
         <Inbox
           filter={filter}
+          header={{ closeRef: closeButtonRef, kind: "drawer", onClose }}
           keymapScope={DIALOG_SCOPE}
           onFilterChange={setFilter}
           pane={false}

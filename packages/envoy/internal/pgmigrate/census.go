@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
 // CensusTableLimit is the largest pg_total_relation_size (table, indexes and TOAST) of an
@@ -29,12 +32,18 @@ import (
 // table above the limit is also admitted, table by table, where every statement of the migration
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
-// whatever the table holds and fires no event trigger, on a table whose every enabled trigger is
-// one a person has reviewed (reviewedTriggers); an earlier pending migration that can create or
-// alter an event trigger unseen voids it too, since such a statement can also change the table
-// the census read. Sizes and lock holders are still reported, holders still refuse, and
-// no table above the limit is counted: an exact count that large during a deploy is load for
-// nothing.
+// whatever the table holds and fires no event trigger, where each of the table's enabled triggers
+// is on reviewedTriggers or, on graph_tuples, the census proves that none of its three question
+// triggers runs for the writes (questionTupleTriggers), which it proves only where each statement
+// of the migration is a bounded insert into graph_tuples none of whose rows they run for, a
+// bounded write of another ordinary table (an update of it by its primary key sets no column of
+// the key and none a foreign key references, so it starts no ON UPDATE action) or a timeout
+// setting, and no earlier pending migration names graph_tuples but in such an insert, names a
+// relation that a statement of the migration names but in a bounded write of it, or makes code
+// (questionTriggersUnfired). An earlier pending migration that can create or alter an event
+// trigger unseen voids it too, since such a statement can also change the table the census read.
+// Sizes and lock holders are still reported, holders still refuse, and no table above the limit is
+// counted: an exact count that large during a deploy is load for nothing.
 const CensusTableLimit int64 = 1 << 30
 
 // BoundedWriteRows is the most rows a bounded write may insert or update (boundedWrites): an
@@ -66,9 +75,21 @@ const BoundedWriteRows = 1000
 const CensusLongTransaction = time.Minute
 
 // CensusStatementTimeout bounds each statement the census runs, the migrations' own censuses
-// included. A read of a touched table that outlasts it refuses that table, like one that waits
-// out LockTimeout.
+// included, so a census a deployment waits on ends rather than hangs. It is also the bound of each
+// read of a touched table's size and rows, unless CensusOptions.TableReadTimeout gives another,
+// and a read that outlasts it refuses that table, like one that waits out LockTimeout.
 const CensusStatementTimeout = time.Minute
+
+// censusSettings are the settings Census gives its transaction, local to it: statement_timeout at
+// CensusStatementTimeout and lock_timeout at l's Timeout, the runner's own, which bound how long
+// each statement runs and waits for a lock, and the text settings (textSettings says why each
+// matters), which make Postgres read the census's text as Load's check read it (censusTokens).
+func (l Locking) censusSettings() []setting {
+	return withTextSettings(
+		setting{"statement_timeout", millisecondsSetting(CensusStatementTimeout)},
+		setting{"lock_timeout", l.timeoutSetting()},
+	)
+}
 
 // The SQLSTATEs the census tells apart, beside lock.go's lockNotAvailable.
 const (
@@ -77,12 +98,33 @@ const (
 	queryCanceled   = "57014"
 )
 
-// CensusOptions are the census's bounds. A zero field takes its package constant
-// (CensusTableLimit, CensusLongTransaction, CensusStatementTimeout); tests set smaller ones.
+// CensusOptions are the census's bounds and the triggers it has reviewed. A zero TableLimit,
+// LongTransaction or TableReadTimeout takes its package constant (CensusTableLimit,
+// CensusLongTransaction, CensusStatementTimeout), and tests set smaller ones; a nil
+// reviewedTriggers takes the package's list, and a test can give a longer one; a nil readThrough
+// reads the census's transaction itself.
 type CensusOptions struct {
-	TableLimit       int64
-	LongTransaction  time.Duration
-	StatementTimeout time.Duration
+	TableLimit      int64
+	LongTransaction time.Duration
+	// TableReadTimeout is the statement timeout of the two reads of a touched table, its size and
+	// its row count (censusTable), past which the census refuses the table. It bounds those two
+	// reads and, after reads that answered, the rollback that ends their savepoint, which fails
+	// the census by name if it outlasts it; after a read whose Scan fails in the client, the
+	// savepoint's deferred rollback also starts under it, and the census returns the read's error.
+	// Every other statement the census sends once it has set its bounds (censusSettings), a
+	// catalog read, a migration's census or a holder's diagnosis, runs under
+	// CensusStatementTimeout whatever this is, so a test that shortens it to time out a read it
+	// holds puts none of them under its shorter bound.
+	TableReadTimeout time.Duration
+	// reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit
+	// beside; nil takes the package's reviewedTriggers. A test that reviews its own fixture's
+	// trigger gives it here, so the review holds for that test's census alone.
+	reviewedTriggers []reviewedTrigger
+	// readThrough is what Census reads its transaction through, given the transaction it began;
+	// nil reads the transaction itself. A test whose census must meet a lock holder no test can
+	// start on demand, such as an autovacuum, wraps the transaction in a spy that answers the
+	// read of a table's lock holders (spyTx, lockHoldersQuery).
+	readThrough func(pgx.Tx) pgx.Tx
 }
 
 // TableCensus is one table a pending migration touches.
@@ -106,8 +148,9 @@ type TableCensus struct {
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
 	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers, which run for each row those writes write, each of them on reviewedTriggers since
-	// the census does not read their bodies, and the report names them.
+	// triggers that are on reviewedTriggers, whether or not those writes run them, without the
+	// question triggers of graph_tuples the census proves run for none of them
+	// (questionTupleTriggers). The report names them.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -171,6 +214,14 @@ func (r *Report) refusals() int {
 // Refused reports whether anything refuses the pending migrations.
 func (r *Report) Refused() bool { return r.refusals() > 0 }
 
+// Census is the zero Locking's Census, production's: its reads take LockTimeout, and its judgement
+// of a migration's lock holders the bounds production's runner sets (LockTimeout,
+// FirstLockTimeout on a transactional migration's first-locked tables, and IndexBuildLockTimeout
+// for a non-transactional migration).
+func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, versionTable string, options CensusOptions) (*Report, error) {
+	return Locking{}.Census(ctx, conn, migrations, versionTable, options)
+}
+
 // Census reads, in one repeatable-read read-only transaction on conn, what a deployment must know
 // before the migrations the database has not applied run: for each pending migration the tables
 // it locks above ACCESS SHARE (CensusTables), with their total size, row count and the sessions
@@ -185,12 +236,14 @@ func (r *Report) Refused() bool { return r.refusals() > 0 }
 //     catalog or the transaction's own settings, or take a lock, and read no existing row
 //     (tableSizeExemption), or it is a marked single concurrent index build, or every statement
 //     of it that touches the table is a bounded write of that table (boundedWrites); or a table
-//     the census cannot read within LockTimeout or the statement timeout;
-//   - a lock holder on a touched table that would hold the migration past LockTimeout
-//     (holderRefusal): a transaction at least LongTransaction old, one whose age Postgres hides
-//     from the census's role or does not record (track_activities off), or an autovacuum Postgres
-//     will not cancel or may not; each such refusal carries the holder's diagnosis
-//     (holderDiagnosis);
+//     the census cannot read within l's Timeout or the statement timeout;
+//   - a lock holder that can block the migration: a transaction at least LongTransaction old,
+//     one whose age Postgres hides or does not record, or an autovacuum Postgres may not cancel.
+//     The bound is l's firstLockTimeout (FirstLockTimeout) on a transactional migration's
+//     first-locked tables and l's IndexBuildTimeout on a non-transactional migration's table.
+//     Otherwise it is l's Timeout or the migration's own SET LOCAL lock_timeout, including for
+//     conflicting locks on a TOAST table that ALTER TABLE locks to set or reset storage options
+//     (lockBounds, holderRefusal). Each refusal carries the holder's diagnosis (holderDiagnosis);
 //   - a census that answers non-zero, or that fails or answers anything but one integer - one that
 //     names a table or column the database does not have included, even behind an earlier pending
 //     migration that may create it, since the census cannot tell that from a typo without applying
@@ -211,44 +264,52 @@ func (r *Report) Refused() bool { return r.refusals() > 0 }
 // create or enable an event trigger that the census does not see, or that does not parse, no
 // later one is exempt from the limit (laterExemptionsOff).
 //
-// It returns an error only when the census itself could not be taken: a connection whose
-// search_path names no schema that exists among them, where current_schema() is null, so neither
-// versionTable nor any table is found, and a populated database would read as fresh, while the
-// runner can create nothing on that connection; or a catalog read of the classifier that fails
-// with an error that is not Postgres's (tableSizeExemption). It writes nothing: the transaction is
-// read-only, and a migration's census is sent through the extended protocol, so it cannot end that
-// transaction with a statement of its own (readCensus). What the report holds is counts, sizes,
-// versions, file names, session metadata, lock modes and SQLSTATEs, the names of the enabled
-// triggers of a table admitted for bounded writes, a refusing holder's query text only with its
-// literals, numbers and comments taken out (redactedQuery), and Postgres's own message only where
-// it points into the census's own text (censusCount).
-func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, versionTable string, options CensusOptions) (*Report, error) {
+// It returns an error only when the census itself could not be taken: a Locking whose Timeout
+// Postgres cannot take as lock_timeout (timeoutRefusal), which it refuses before it begins its
+// transaction, since it would read under no bound at all, or under another than the one its
+// refusals name, or, above 2147483647 ms, not at all, as Postgres refuses that lock_timeout;
+// a connection whose search_path names no schema that exists among them, where current_schema()
+// is null, so neither versionTable nor any table is found, and a populated database would read
+// as fresh, while the runner can create nothing on that connection; or a catalog read of the
+// classifier that fails with an error that is not Postgres's
+// (tableSizeExemption). It writes nothing: the transaction is read-only, and a migration's census
+// is sent through the extended protocol, so it cannot end that transaction with a statement of
+// its own (readCensus). What the report holds is counts, sizes, versions, file names, session
+// metadata, lock modes and SQLSTATEs, the names of the enabled triggers of a table admitted for
+// bounded writes, a refusing holder's query text only with its literals, numbers and comments
+// taken out (redactedQuery), and Postgres's own message only where it points into the census's
+// own text (censusCount).
+func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, versionTable string, options CensusOptions) (*Report, error) {
+	if err := l.timeoutRefusal(); err != nil {
+		return nil, fmt.Errorf("census: %w", err)
+	}
 	if options.TableLimit == 0 {
 		options.TableLimit = CensusTableLimit
 	}
 	if options.LongTransaction == 0 {
 		options.LongTransaction = CensusLongTransaction
 	}
-	if options.StatementTimeout == 0 {
-		options.StatementTimeout = CensusStatementTimeout
+	if options.TableReadTimeout == 0 {
+		options.TableReadTimeout = CensusStatementTimeout
+	}
+	if options.reviewedTriggers == nil {
+		options.reviewedTriggers = reviewedTriggers
 	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("census: begin read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if options.readThrough != nil {
+		tx = options.readThrough(tx)
+	}
 	// The census resolves names under the values that RESET gives session_authorization, role
 	// and search_path (resetSettings), the values Exec and ExecNonTransactional apply each
 	// migration under, whatever the connection's session carries.
 	if _, err := tx.Exec(ctx, resetLocal); err != nil {
 		return nil, fmt.Errorf("census: set session_authorization, role and search_path to their reset values: %w", err)
 	}
-	// The text settings (textSettings says why each matters) make Postgres read the census's text
-	// as Load's check read it (censusTokens).
-	set, args := setConfig(true, withTextSettings(
-		setting{"statement_timeout", strconv.FormatInt(options.StatementTimeout.Milliseconds(), 10) + "ms"},
-		setting{"lock_timeout", lockTimeoutSetting},
-	))
+	set, args := setConfig(true, l.censusSettings())
 	if _, err := tx.Exec(ctx, set, args...); err != nil {
 		return nil, fmt.Errorf("census: set timeouts and text settings: %w", err)
 	}
@@ -260,7 +321,7 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 		return nil, fmt.Errorf("census: the connection's search_path names no schema that exists, so current_schema() is null: the census would find neither %s nor any table, and the runner can create neither; name an existing schema in the search_path", versionTable)
 	}
 	report := &Report{VersionTable: versionTable, TableLimit: options.TableLimit, LongTransaction: options.LongTransaction}
-	recorded, err := recordedVersions(ctx, tx, versionTable)
+	recorded, err := RecordedVersions(ctx, tx, versionTable)
 	if err != nil {
 		return nil, err
 	}
@@ -294,10 +355,55 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 	// The catalog the classifier reads holds what every pending migration's names resolve to until
 	// one of them holds a statement not known to leave the names as they are; tableSizeExemption's
 	// laterReadsOff says it does, and from there on no migration reads the catalog for what a name
-	// resolves to. The classifier still reads in tx, for every migration, whether a relation that a
+	// resolves to. For every migration, the classifier can still ask whether a relation that a
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
+	// pendingMigration is a pending migration with its statements as parseStatements read them,
+	// parsed false where they do not parse, so the loop below classifies it without parsing again.
+	type pendingMigration struct {
+		migration  *Migration
+		statements []statement
+		parsed     bool
+	}
+	var pending []pendingMigration
+	names := make(map[string]struct{})
+	for i := range migrations {
+		migration := &migrations[i]
+		if recorded[migration.Version] {
+			continue
+		}
+		statements, parsed := parseStatements(migration.SQL)
+		pending = append(pending, pendingMigration{migration: migration, statements: statements, parsed: parsed})
+		for _, s := range statements {
+			for _, relation := range s.names.relations {
+				if relation.Schemaname != "pg_catalog" {
+					names[relation.Relname] = struct{}{}
+				}
+			}
+		}
+	}
+	// catalogRelations holds this call's answers of Catalog read 7 that answered, by relation name,
+	// for the classifiers this call builds. The names the pending migrations' statements give are
+	// read ahead of the loop, in one read, from the names parseStatements found. The read takes
+	// each unqualified name without resolving it, and the census reads in one repeatable-read,
+	// read-only snapshot, so reading a name ahead changes no answer. A batch Postgres refuses
+	// leaves nothing kept, and catalogRelation reads each name alone, as it reads any name the
+	// read-ahead did not cover, through the same query.
+	catalogRelations := make(map[string]catalogRelationAnswer, len(names))
+	if len(names) > 0 {
+		batch := slices.Collect(maps.Keys(names))
+		classify := &classifier{ctx: ctx, census: tx}
+		found, err := classify.readCatalogRelations(batch, func(name string, answer catalogRelationAnswer) {
+			catalogRelations[name] = answer
+		})
+		if err != nil {
+			return nil, fmt.Errorf("census: read the catalog for the pending migrations' relation names: %w", err)
+		}
+		if !found {
+			clear(catalogRelations)
+		}
+	}
 	// laterEventTrigger is why the first pending migration that can create or enable an event
 	// trigger that the census does not see, or that does not parse, stops the exemptions
 	// (laterExemptionsOff), with its words naming that migration; the zero value until one does.
@@ -305,20 +411,24 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 	// as an enabled one does, so no later migration is exempt from the limit.
 	var laterEventTrigger exemptionsOff
 	// changedBy names, by table, the first pending migration that touches the table with anything
-	// but bounded writes: after it, the keys, rules and triggers the census reads of the table are
-	// not certain to be the ones a later migration's writes meet, so no later migration is admitted
-	// for bounded writes of it (boundedWrites).
+	// but bounded writes or a concurrent index build (ConcurrentIndex), or a catalog-only
+	// migration that only adds plain columns (addsPlainColumns) or only references the table by
+	// its primary key (referencedByItsPrimaryKey): after it, the keys, rules and triggers the
+	// census reads of the table are not certain to be the ones a later migration's writes meet,
+	// so no later migration is admitted for bounded writes of it (boundedWrites). None of the
+	// three left out changes what boundedWrites decides by, of what it reads of the table
+	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
+	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
-	for _, migration := range migrations {
-		if recorded[migration.Version] {
-			continue
-		}
-		entry := MigrationCensus{Migration: migration}
+	for _, p := range pending {
+		migration := p.migration
+		entry := MigrationCensus{Migration: *migration}
 		var catalog pgx.Tx
 		if catalogTrusted {
 			catalog = tx
 		}
-		classified, err := tableSizeExemption(ctx, tx, catalog, migration.SQL)
+		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
+		classified, err := classify.tableSizeExemption(p.statements, p.parsed)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)
 		}
@@ -339,8 +449,10 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 		} else if kinds != "" {
 			entry.exemptionVoided = fmt.Sprintf("its statements are only %s, which would exempt it from the limit, but %s them", kinds, runsCode)
 		}
+		// A marked concurrent drop is exempt as catalog-only work instead (TableSizeExemption,
+		// catalogOnlyDrop), so only a build takes this exception.
 		if migration.NonTransactional {
-			if _, err := concurrentIndex(migration.SQL); err == nil {
+			if statement, err := concurrentIndexOf(classified.statements); err == nil && !statement.Drop {
 				if runsCode == "" {
 					entry.ConcurrentIndex = true
 				} else {
@@ -353,7 +465,7 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read.
-		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy}
+		writes := &writeReading{c: &classifier{ctx: ctx, census: tx, catalog: catalog}, statements: classified.statements, changedBy: changedBy, reviewed: options.reviewedTriggers, migration: migration.Name, earlier: report.Pending}
 		switch {
 		case classified.statements == nil:
 		case classified.laterExemptionsOff.does != "":
@@ -370,23 +482,53 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 		if len(report.Pending) == 0 && len(unrecorded) > 0 {
 			entry.refuse("%s records no version, yet the database holds %s: the runner would apply every migration from this one over it", versionTable, someTables(unrecorded))
 		}
-		bound, err := lockBoundOf(ctx, tx, &entry)
+		text := readMigration(migration.SQL)
+		matches := matchedTouches(text.code)
+		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys)
 		if err != nil {
 			return nil, err
 		}
-		text := readMigration(migration.SQL)
-		tables, err := censusTables(ctx, tx, text, matchedTouches(text.code), keys)
+		tables, err := censusTables(ctx, tx, text, matches, keys)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
 		keys = append(keys, addedForeignKeys(text.code)...)
 		for _, table := range tables {
-			if err := censusTable(ctx, tx, table, options, bound, &entry, writes); err != nil {
+			if err := l.censusTable(ctx, tx, table, options, bounds, &entry, writes); err != nil {
 				return nil, err
 			}
 		}
+		if err := censusToastLocks(ctx, tx, p.statements, bounds.statements, options.LongTransaction, &entry); err != nil {
+			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
+		}
+		// A concurrent index build (ConcurrentIndex) is a single non-unique index: it changes none of
+		// the keys, the rules, the row-level security, the children and the triggers a later
+		// migration's bounded writes are judged by (boundedTableQuery), so it leaves a table
+		// unchanged for them. So does a migration the census exempts from the limit as catalog-only
+		// (TableSizeExemption, which no event trigger can run code on) and that only adds plain
+		// columns (addsPlainColumns): a nullable column with no default and no constraint is in no
+		// primary key, no foreign key references it, and it adds no rule, row-level security, child
+		// table or trigger. A column with a default is not plain: an insert that leaves the column out
+		// runs its default for each row, as a trigger does, and the census does not read it.
+		// A catalog-only migration whose foreign keys reference a table by its primary key, and that
+		// touches the table in no other way (referencedByItsPrimaryKey), leaves it unchanged for
+		// them too: the key's columns are ones an update may not set anyway, and the triggers
+		// Postgres makes for the key are internal, which the census leaves out. It is judged only
+		// where the migration's own statements leave the catalog reads on (readsOff) and Census
+		// gives it a catalog, in which referencedByItsPrimaryKey reads the primary key.
+		plainColumns := entry.TableSizeExemption != "" && classified.addsPlainColumns
+		judgeKeys := entry.TableSizeExemption != "" && !classified.readsOff
 		for _, table := range entry.Tables {
-			if table.Exists && table.Through == "" && table.BoundedWrites == 0 && changedBy[table.Name] == "" {
+			if table.Exists && table.Through == "" && table.BoundedWrites == 0 && !entry.ConcurrentIndex && !plainColumns && changedBy[table.Name] == "" {
+				if judgeKeys {
+					referenced, err := writes.referencedByItsPrimaryKey(text.code, table.Name)
+					if err != nil {
+						return nil, fmt.Errorf("census: %s: read the foreign keys to %s: %w", migration.Name, table.Name, err)
+					}
+					if referenced {
+						continue
+					}
+				}
 				changedBy[table.Name] = migration.Name
 			}
 		}
@@ -425,43 +567,124 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 }
 
 // lockBound is how long a pending migration waits for a lock: a lock_timeout it waits under, as
-// Postgres takes it, and whether Postgres cancels an autovacuum holding that lock first. Where the
-// migration waits under several, it is the first Postgres would not cancel an autovacuum within,
-// or the last when it would within all of them.
+// Postgres takes it, whether Postgres cancels an autovacuum holding that lock first, and whether
+// it is the bound of the runner's first lock (ofFirstLock) rather than of the migration's own
+// statements. Where the migration's statements wait under several, it is the first Postgres would
+// not cancel an autovacuum within, or the last when it would within all of them.
 type lockBound struct {
 	setting           string
 	cancelsAutovacuum bool
+	ofFirstLock       bool
 }
 
-// lockBoundOf reads entry's migration's lockBound. Postgres cancels an autovacuum holding a lock a
-// session waits for once that session has waited deadlock_timeout, so it does inside a lock_timeout
-// longer than deadlock_timeout, or none (0). Each lock_timeout the migration waits under
-// (migrationLockTimeouts) is set in a savepoint, so Postgres reads it as the migration's own SET
-// would and the census keeps its own. A value set_config refuses - one the migration would fail
-// on, or SET syntax such as DEFAULT that set_config does not take - is refused: the census cannot
-// judge the migration's lock holders against it.
-func lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBound, error) {
+// lockBounds holds the bounds against which Census judges lock holders on a pending migration's
+// touched tables: statements is the bound of the migration's own statements (lockBoundOf), and,
+// for a transactional migration that first-locks at least one existing table, firstLock is the
+// bound of the runner's first lock (l's firstLockTimeout; FirstLockTimeout says why) and
+// firstLocked holds those tables' OIDs from firstLockTables, the same function Locking.Exec
+// calls. Non-transactional migrations, whose statements' bound is the index build's, and tables
+// the runner does not first-lock (such as a table a foreign key reaches from rows the migration
+// writes) are judged against statements.
+type lockBounds struct {
+	statements  lockBound
+	firstLock   lockBound
+	firstLocked map[uint32]bool
+}
+
+// forTable returns the lockBound against which a lock holder on the table with catalog oid is
+// judged: firstLock where the runner first-locks that table before the migration's statements run
+// (FirstLockTimeout says why that bound alone matters there), and statements otherwise.
+func (b lockBounds) forTable(oid uint32) lockBound {
+	if b.firstLocked[oid] {
+		return b.firstLock
+	}
+	return b.statements
+}
+
+// readLockBound checks whether Postgres cancels an autovacuum holding a lock waited on under
+// setting, by setting lock_timeout in a savepoint and comparing it with deadlock_timeout.
+func readLockBound(ctx context.Context, tx pgx.Tx, setting string) (cancels bool, pgErr *pgconn.PgError, err error) {
+	nested, err := tx.Begin(ctx)
+	if err != nil {
+		return false, nil, fmt.Errorf("savepoint: %w", err)
+	}
+	_, err = nested.Exec(ctx, "select set_config('lock_timeout', $1, true)", setting)
+	if err == nil {
+		err = nested.QueryRow(ctx, `
+			select l.setting::bigint = 0 or d.setting::bigint < l.setting::bigint
+			from pg_settings l, pg_settings d
+			where l.name = 'lock_timeout' and d.name = 'deadlock_timeout'
+		`).Scan(&cancels)
+	}
+	if rollback := nested.Rollback(ctx); err == nil {
+		err = rollback
+	}
+	if errors.As(err, &pgErr) {
+		return false, pgErr, nil
+	}
+	return cancels, nil, err
+}
+
+// lockBoundsOf reads the migration's lockBounds, given code, matches and keys as firstLockTables
+// takes them: its own statements' bound (lockBoundOf) and, for a transactional migration, the
+// runner's first-lock bound and table set (firstLockTables, as Locking.Exec reads them).
+// FirstLockTimeout says why a holder of a first-locked table is judged against the first lock's
+// bound alone.
+func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, code string, matches []touch, keys []foreignKey) (lockBounds, error) {
+	statements, err := l.lockBoundOf(ctx, tx, entry)
+	if err != nil {
+		return lockBounds{}, err
+	}
+	bounds := lockBounds{statements: statements}
+	tables, err := firstLockTables(ctx, tx, entry.Migration, code, matches, keys)
+	if err != nil {
+		return lockBounds{}, fmt.Errorf("census: %s: %w", entry.Migration.Name, err)
+	}
+	if len(tables) == 0 {
+		return bounds, nil
+	}
+	setting := l.firstLockTimeoutSetting()
+	cancels, pgErr, err := readLockBound(ctx, tx, setting)
+	if pgErr != nil {
+		entry.refuse("the census could not set lock_timeout to %q, the runner's first-lock timeout (SQLSTATE %s), so it cannot judge the sessions holding its tables against it", setting, pgErr.Code)
+		return bounds, nil
+	}
+	if err != nil {
+		return lockBounds{}, fmt.Errorf("census: %s: read its first-lock timeout: %w", entry.Migration.Name, err)
+	}
+	bounds.firstLock = lockBound{setting: setting, cancelsAutovacuum: cancels, ofFirstLock: true}
+	bounds.firstLocked = make(map[uint32]bool, len(tables))
+	for _, table := range tables {
+		bounds.firstLocked[table.OID] = true
+	}
+	return bounds, nil
+}
+
+// lockBoundOf reads entry's migration's statements' lockBound. Postgres cancels an autovacuum
+// holding a lock a session waits for once that session has waited deadlock_timeout, so it does
+// inside a lock_timeout longer than deadlock_timeout, or none (0). Each lock_timeout the migration
+// waits under is set in a savepoint, so Postgres reads it as the migration's own SET would and the
+// census keeps its own: for a non-transactional migration, l's IndexBuildTimeout, under which
+// ExecNonTransactional runs its concurrent build or drop and the drop of a build's leftover, and
+// which no SET of the migration's can replace, since ExecNonTransactional refuses any text but
+// that one build or drop; for a transactional one, each of migrationLockTimeouts. A value
+// set_config refuses - one the migration would fail on, or SET syntax such as DEFAULT that
+// set_config does not take - is refused: the census cannot judge the migration's lock holders
+// against it.
+func (l Locking) lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBound, error) {
+	var settings []string
+	if entry.Migration.NonTransactional {
+		settings = []string{l.indexBuildTimeoutSetting()}
+	} else {
+		settings = l.migrationLockTimeouts(entry.Migration.SQL)
+	}
 	var bound lockBound
-	for _, setting := range migrationLockTimeouts(entry.Migration.SQL) {
+	for _, setting := range settings {
 		bound = lockBound{setting: setting}
-		nested, err := tx.Begin(ctx)
-		if err != nil {
-			return lockBound{}, fmt.Errorf("census: savepoint: %w", err)
-		}
-		_, err = nested.Exec(ctx, "select set_config('lock_timeout', $1, true)", setting)
-		if err == nil {
-			err = nested.QueryRow(ctx, `
-				select l.setting::bigint = 0 or d.setting::bigint < l.setting::bigint
-				from pg_settings l, pg_settings d
-				where l.name = 'lock_timeout' and d.name = 'deadlock_timeout'
-			`).Scan(&bound.cancelsAutovacuum)
-		}
-		if rollback := nested.Rollback(ctx); err == nil {
-			err = rollback
-		}
-		var pgErr *pgconn.PgError
+		cancels, pgErr, err := readLockBound(ctx, tx, setting)
+		bound.cancelsAutovacuum = cancels
 		switch {
-		case errors.As(err, &pgErr):
+		case pgErr != nil:
 			entry.refuse("the census could not set lock_timeout to %q, the value it sets (SQLSTATE %s), so it cannot judge the sessions holding its tables against it", setting, pgErr.Code)
 			return bound, nil
 		case err != nil:
@@ -473,12 +696,14 @@ func lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBo
 	return bound, nil
 }
 
-// migrationLockTimeouts are the lock_timeout settings a migration's statements wait under: Exec's
-// LockTimeout until the migration's first SET [LOCAL | SESSION] lock_timeout, then each value it
-// sets, as SET would give it to Postgres (a string literal's text, any other value as written). A
-// migration that sets its own before any other statement waits under that alone. Comments and
-// literals are read past as Postgres reads them (scanSQL), and a DO block's body is not read.
-func migrationLockTimeouts(sql string) []string {
+// migrationLockTimeouts are the lock_timeout settings a migration's statements wait under: the one
+// Exec of l sets, l's Timeout, until the migration's first SET [LOCAL | SESSION] lock_timeout, then
+// each value it sets, as SET would give it to Postgres (a string literal's text, any other value as
+// written). A migration that sets its own before any other statement waits under that alone.
+// Comments and literals are read past as Postgres reads them (scanSQL), and a DO block's body is
+// not read.
+func (l Locking) migrationLockTimeouts(sql string) []string {
+	pinned := l.timeoutSetting()
 	type token struct {
 		kind sqlTokenKind
 		text string
@@ -511,7 +736,7 @@ func migrationLockTimeouts(sql string) []string {
 			return
 		}
 		if !set && !defaulted {
-			settings = append(settings, lockTimeoutSetting)
+			settings = append(settings, pinned)
 			defaulted = true
 		}
 	}
@@ -528,13 +753,15 @@ func migrationLockTimeouts(sql string) []string {
 	})
 	end()
 	if len(settings) == 0 {
-		return []string{lockTimeoutSetting}
+		return []string{pinned}
 	}
 	return settings
 }
 
-// recordedVersions reads every version versionTable records; none when the table does not exist.
-func recordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
+// RecordedVersions reads every version versionTable records; none when the table does not exist.
+// The census reads it so, and so does a reader that holds a database to the migrations its binary
+// embeds (dispatch's store.UnappliedMigrations).
+func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool
 	if err := tx.QueryRow(ctx, "select to_regclass($1) is not null", versionTable).Scan(&exists); err != nil {
@@ -585,7 +812,7 @@ func someTables(names []string) string {
 // censusTable reads one touched table onto entry, with what it refuses. Its holders come from
 // pg_locks, which takes no lock. Its size and its rows each take ACCESS SHARE on it, so both wait
 // behind a session holding ACCESS EXCLUSIVE (another migration, an ALTER) and run in a savepoint:
-// a wait that outlasts LockTimeout, or a read that outlasts the statement timeout, leaves the
+// a wait that outlasts l's Timeout, or a read that outlasts TableReadTimeout, leaves the
 // transaction usable and is a refusal naming the holders, not an error. A table the migration
 // names above the limit is refused on its size, unless the migration is exempt from the limit
 // (entry.TableSizeExemption), or every statement of it that touches the table is a bounded write
@@ -594,7 +821,7 @@ func someTables(names []string) string {
 // key reaches has no limit, since the migration checks or acts on only the rows that key connects,
 // or, for a dropped table's key, changes only the catalog, and its rows are never counted. Every
 // refusal a holder causes carries that holder's diagnosis (holderDiagnosis).
-func censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options CensusOptions, bound lockBound, entry *MigrationCensus, writes *writeReading) error {
+func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options CensusOptions, bounds lockBounds, entry *MigrationCensus, writes *writeReading) error {
 	name := touched.Name
 	table := TableCensus{Name: name, Through: touched.Through}
 	defer func() { entry.Tables = append(entry.Tables, table) }()
@@ -609,45 +836,38 @@ func censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options C
 		return fmt.Errorf("census: look for %s: %w", name, err)
 	}
 	table.Exists = true
-	holders, err := lockHolders(ctx, tx, oid)
+	holders, err := lockHolders(ctx, tx, oid, lockHoldersQuery)
 	if err != nil {
 		return fmt.Errorf("census: read lock holders of %s: %w", name, err)
 	}
+	bound := bounds.forTable(oid)
 	for _, holder := range holders {
 		table.Holders = append(table.Holders, holder.Session)
 		if reason := holderRefusal(holder, name, pastFreezeAge, bound, options.LongTransaction); reason != "" {
 			entry.Refusals = append(entry.Refusals, reason+"; "+holderDiagnosis(ctx, tx, holder.PID))
 		}
 	}
+	// The two reads of the table run in a savepoint under TableReadTimeout, which set_config sets
+	// for that savepoint alone, and only where it differs from CensusStatementTimeout, the bound
+	// the transaction already holds: a census with no option sends the savepoint, the reads and
+	// the savepoint's end, as it did before the option. A read that fails at the server aborts the
+	// savepoint, and PostgreSQL gives the transaction back CensusStatementTimeout at once. Reads
+	// that answered end the savepoint with one checked rollback, which PostgreSQL starts under
+	// TableReadTimeout, since it arms each statement's timer from the setting in force when the
+	// statement starts; a rollback that outlasts it fails the census by name, and every statement
+	// after it, the catalog reads of boundedWrites among them, runs under CensusStatementTimeout.
 	nested, err := tx.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("census: savepoint: %w", err)
 	}
 	defer nested.Rollback(ctx)
-	err = nested.QueryRow(ctx, "select pg_total_relation_size($1::oid)", oid).Scan(&table.Bytes)
-	if err == nil && touched.Through == "" {
-		if table.Bytes > options.TableLimit {
-			if entry.TableSizeExemption == "" && !entry.ConcurrentIndex {
-				verdict, err := writes.boundedWrites(ctx, name, oid)
-				if err != nil {
-					return fmt.Errorf("census: read the writes of %s: %w", name, err)
-				}
-				if verdict.statements > 0 {
-					table.BoundedWrites, table.Triggers = verdict.statements, verdict.triggers
-					return nil
-				}
-				size, limit := sizesAbove(table.Bytes, options.TableLimit)
-				reason := fmt.Sprintf("%s is %s, above the %s a table a migration touches may be", name, size, limit)
-				if entry.exemptionVoided != "" {
-					reason += "; " + entry.exemptionVoided
-				}
-				if verdict.why != "" {
-					reason += "; " + boundedWritesRule + ", and " + verdict.why
-				}
-				entry.Refusals = append(entry.Refusals, reason)
-			}
-			return nil
+	if options.TableReadTimeout != CensusStatementTimeout {
+		if _, err := nested.Exec(ctx, "select set_config('statement_timeout', $1, true)", millisecondsSetting(options.TableReadTimeout)); err != nil {
+			return fmt.Errorf("census: set the statement timeout of the reads of %s: %w", name, err)
 		}
+	}
+	err = nested.QueryRow(ctx, "select pg_total_relation_size($1::oid)", oid).Scan(&table.Bytes)
+	if err == nil && touched.Through == "" && table.Bytes <= options.TableLimit {
 		err = nested.QueryRow(ctx, "select count(*) from "+relation).Scan(&table.Rows)
 	}
 	// The SQLSTATE and the holders the census already read, never Postgres's message: no text a
@@ -656,19 +876,43 @@ func censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options C
 	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
-		return nil
 	case errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable:
 		_ = nested.Rollback(ctx)
-		table.Unread = fmt.Sprintf("its lock was not granted within %s", LockTimeout)
-		entry.refuse("could not read %s within %s (SQLSTATE %s); %s%s", name, LockTimeout, pgErr.Code, lockedBy(table.Holders), holderDiagnoses(ctx, tx, table.Holders))
+		table.Unread = fmt.Sprintf("its lock was not granted within %s", l.timeout())
+		entry.refuse("could not read %s within %s (SQLSTATE %s); %s%s", name, l.timeout(), pgErr.Code, lockedBy(table.Holders), holderDiagnoses(ctx, tx, table.Holders))
 		return nil
 	case errors.As(err, &pgErr) && pgErr.Code == queryCanceled:
 		_ = nested.Rollback(ctx)
-		table.Unread = fmt.Sprintf("its read outlasted the %s statement timeout", options.StatementTimeout)
-		entry.refuse("could not read %s within the %s statement timeout (SQLSTATE %s); %s%s", name, options.StatementTimeout, pgErr.Code, lockedBy(table.Holders), holderDiagnoses(ctx, tx, table.Holders))
+		table.Unread = fmt.Sprintf("its read outlasted the %s statement timeout", options.TableReadTimeout)
+		entry.refuse("could not read %s within the %s statement timeout (SQLSTATE %s); %s%s", name, options.TableReadTimeout, pgErr.Code, lockedBy(table.Holders), holderDiagnoses(ctx, tx, table.Holders))
+		return nil
+	default:
+		return fmt.Errorf("census: read %s: %w", name, err)
+	}
+	if err := nested.Rollback(ctx); err != nil {
+		return fmt.Errorf("census: end the savepoint of the reads of %s: %w", name, err)
+	}
+	if touched.Through != "" || table.Bytes <= options.TableLimit || entry.TableSizeExemption != "" || entry.ConcurrentIndex {
 		return nil
 	}
-	return fmt.Errorf("census: read %s: %w", name, err)
+	verdict, err := writes.boundedWrites(ctx, name, oid)
+	if err != nil {
+		return fmt.Errorf("census: read the writes of %s: %w", name, err)
+	}
+	if verdict.statements > 0 {
+		table.BoundedWrites, table.Triggers = verdict.statements, verdict.triggers
+		return nil
+	}
+	size, limit := sizesAbove(table.Bytes, options.TableLimit)
+	reason := fmt.Sprintf("%s is %s, above the %s a table a migration touches may be", name, size, limit)
+	if entry.exemptionVoided != "" {
+		reason += "; " + entry.exemptionVoided
+	}
+	if verdict.why != "" {
+		reason += "; " + boundedWritesRule + ", and " + verdict.why
+	}
+	entry.Refusals = append(entry.Refusals, reason)
+	return nil
 }
 
 // tableQuery finds a touched table by name: its oid; its name as the row count names it; and
@@ -679,12 +923,73 @@ func censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTable, options C
 // would not find it without one, so a table the migration names with its schema (other.things) is
 // counted, where quoting the touched name as one identifier would name no table.
 const tableQuery = `
-	select c.oid, c.oid::regclass::text,
-		age(c.relfrozenxid) >= least(current_setting('autovacuum_freeze_max_age')::bigint, coalesce(
+	select c.oid, c.oid::regclass::text, ` + pastFreezeAgeSQL + `
+	from pg_class c where c.oid = to_regclass($1)`
+
+const pastFreezeAgeSQL = `age(c.relfrozenxid) >= least(current_setting('autovacuum_freeze_max_age')::bigint, coalesce(
 			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_freeze_max_age'), 2147483647))
 		or mxid_age(c.relminmxid) >= least(current_setting('autovacuum_multixact_freeze_max_age')::bigint, coalesce(
-			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_multixact_freeze_max_age'), 2147483647))
-	from pg_class c where c.oid = to_regclass($1)`
+			(select option_value::bigint from pg_options_to_table(c.reloptions) where option_name = 'autovacuum_multixact_freeze_max_age'), 2147483647))`
+
+// censusToastLocks checks the attached TOAST relations a storage-option ALTER TABLE can lock.
+// Even changing only the heap's fillfactor takes SHARE UPDATE EXCLUSIVE on TOAST. The runner's
+// first lock does not, so judge TOAST holders under the statements' bound.
+func censusToastLocks(ctx context.Context, tx pgx.Tx, statements []statement, bound lockBound, long time.Duration, entry *MigrationCensus) error {
+	var names []string
+	for _, s := range statements {
+		alter := s.tree.GetAlterTableStmt()
+		if alter.GetObjtype() != pg_query.ObjectType_OBJECT_TABLE {
+			continue
+		}
+		for _, item := range alter.GetCmds() {
+			subtype := item.GetAlterTableCmd().GetSubtype()
+			if subtype == pg_query.AlterTableType_AT_SetRelOptions || subtype == pg_query.AlterTableType_AT_ResetRelOptions {
+				names = append(names, rangeVarOf(alter.GetRelation()).sanitized())
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	type toastRelation struct {
+		oid           uint32
+		toast, parent string
+		pastFreezeAge bool
+	}
+	rows, err := tx.Query(ctx, toastRelationsQuery, names)
+	if err != nil {
+		return fmt.Errorf("read attached TOAST relations: %w", err)
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (toastRelation, error) {
+		var r toastRelation
+		err := row.Scan(&r.oid, &r.toast, &r.parent, &r.pastFreezeAge)
+		return r, err
+	})
+	if err != nil {
+		return fmt.Errorf("read attached TOAST relations: %w", err)
+	}
+	for _, r := range relations {
+		name := "TOAST relation " + r.toast + " (parent " + r.parent + ")"
+		holders, err := lockHolders(ctx, tx, r.oid, toastLockHoldersQuery)
+		if err != nil {
+			return fmt.Errorf("read lock holders of %s: %w", name, err)
+		}
+		for _, holder := range holders {
+			if reason := holderRefusal(holder, name, r.pastFreezeAge, bound, long); reason != "" {
+				entry.Refusals = append(entry.Refusals, reason+"; "+holderDiagnosis(ctx, tx, holder.PID))
+			}
+		}
+	}
+	return nil
+}
+
+// Match each parent once, even if several statements or different spellings name it.
+const toastRelationsQuery = `
+	select c.oid, c.oid::regclass::text, parent.oid::regclass::text, ` + pastFreezeAgeSQL + `
+	from pg_class parent join pg_class c on c.oid = parent.reltoastrelid
+	where parent.oid in (select to_regclass(name) from unnest($1::text[]) as names(name))
+	order by parent.oid`
 
 // lockHolder is a session holding a lock on a touched table. antiWraparound says whether an
 // autovacuum holder's activity text marks it as run to prevent wraparound, which autovacuum writes
@@ -700,24 +1005,14 @@ type lockHolder struct {
 // pg_locks, rather than taken from a copy an earlier read in the transaction left. One is an autovacuum worker when
 // pg_stat_activity says so, or, to a role without pg_read_all_stats, which sees no other role's
 // backend_type, when it runs as no role (a client session of another role shows its role); either
-// way only while every lock it holds on the table is the SHARE UPDATE EXCLUSIVE a vacuum or an
+// way only while every lock it reads for that holder is the SHARE UPDATE EXCLUSIVE a vacuum or an
 // analyze takes. A transaction's age is measured at the read (clock_timestamp()), not at the
 // census's own start, which can be minutes earlier.
-func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, error) {
+func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32, query string) ([]lockHolder, error) {
 	if err := freshActivity(ctx, tx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `
-		select a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
-			clock_timestamp() - a.xact_start,
-			coalesce(a.backend_type = 'autovacuum worker', a.usesysid is null) and bool_and(l.mode = 'ShareUpdateExclusiveLock'),
-			case when a.backend_type is not null then a.query like 'autovacuum: % (to prevent wraparound)' end
-		from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where l.granted and l.locktype = 'relation' and l.relation = $1
-			and l.database = (select oid from pg_database where datname = current_database())
-			and l.pid <> pg_backend_pid()
-		group by a.pid, a.usename, a.application_name, a.state, a.xact_start, a.backend_type, a.usesysid, a.query
-		order by 5 desc nulls last, 1`, oid)
+	rows, err := tx.Query(ctx, query, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -727,6 +1022,31 @@ func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, erro
 		return h, err
 	})
 }
+
+// lockHoldersQuery is lockHolders' read of the sessions holding a granted lock on the table $1,
+// one row a session, in the order of a lockHolder's fields: pid, user, application, state, the
+// transaction's age, whether it is an autovacuum, and whether its activity marks it
+// anti-wraparound.
+const lockHoldersQuery = lockHoldersSelect + lockHoldersGroup
+
+// These are the relation lock modes that conflict with SHARE UPDATE EXCLUSIVE. Ordinary access
+// and row locks on TOAST cannot block a storage-option change.
+const toastLockHoldersQuery = lockHoldersSelect + `
+		and l.mode in ('ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')` + lockHoldersGroup
+
+const lockHoldersSelect = `
+	select a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
+		clock_timestamp() - a.xact_start,
+		coalesce(a.backend_type = 'autovacuum worker', a.usesysid is null) and bool_and(l.mode = 'ShareUpdateExclusiveLock'),
+		case when a.backend_type is not null then a.query like 'autovacuum: % (to prevent wraparound)' end
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where l.granted and l.locktype = 'relation' and l.relation = $1
+		and l.database = (select oid from pg_database where datname = current_database())
+		and l.pid <> pg_backend_pid()`
+
+const lockHoldersGroup = `
+	group by a.pid, a.usename, a.application_name, a.state, a.xact_start, a.backend_type, a.usesysid, a.query
+	order by 5 desc nulls last, 1`
 
 // freshActivity discards the copy of pg_stat_activity the census's transaction holds. Postgres
 // reads every session's activity the first time a transaction asks for any of it and serves that
@@ -745,11 +1065,13 @@ func freshActivity(ctx context.Context, tx pgx.Tx) error {
 // holderRefusal says why a session holding a lock on table refuses the migration, or "" when it
 // does not: whether it would hold the migration's lock past the lock_timeout it waits under. An
 // autovacuum worker would not, however long it has run: Postgres cancels it once the migration has
-// waited deadlock_timeout for a lock it holds (bound says whether that is inside the migration's
-// lock_timeout), except an anti-wraparound one, which its activity says it is, or, where its
-// activity says nothing, which it may be while the table is past its freeze age (pastFreezeAge),
-// refusing a vacuum launched just before the table passed it too. Any other session might, when
-// its transaction is long open or the census cannot see how long.
+// waited deadlock_timeout for a lock it holds (bound says whether that is inside the relevant
+// lock_timeout — the runner's first-lock bound for a transactional migration's first-locked table,
+// or the migration's own lock_timeout otherwise), except an anti-wraparound one, which its
+// activity says it is, or, where its activity says nothing, which it may be while the table is
+// past its freeze age (pastFreezeAge), refusing a vacuum launched just before the table passed it
+// too. Any other session might, when its transaction is long open or the census cannot see how
+// long.
 //
 // When the census's role may see a session with track_activities off, Postgres reports its state
 // as disabled, its activity text empty and its transaction start unrecorded. Without the ordinary
@@ -771,7 +1093,11 @@ func holderRefusal(holder lockHolder, table string, pastFreezeAge bool, bound lo
 			}
 			return fmt.Sprintf("%s holds a lock on %s, which is past its freeze age, so it may be an anti-wraparound autovacuum, which Postgres does not cancel for the migration's lock; %s", holder.Session, table, unknown)
 		case !bound.cancelsAutovacuum:
-			return fmt.Sprintf("%s holds a lock on %s, and the server's deadlock_timeout is not shorter than the migration's lock_timeout of %s, so the migration would give up before Postgres cancels the autovacuum", holder.Session, table, bound.setting)
+			timeout, waiter := "the migration's lock_timeout", "the migration"
+			if bound.ofFirstLock {
+				timeout, waiter = "the runner's first-lock lock_timeout", "the first lock"
+			}
+			return fmt.Sprintf("%s holds a lock on %s, and the server's deadlock_timeout is not shorter than %s of %s, so %s would give up before Postgres cancels the autovacuum", holder.Session, table, timeout, bound.setting, waiter)
 		}
 		return ""
 	}
@@ -1178,7 +1504,7 @@ func (r *Report) Write(w io.Writer) {
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
 				}
-				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: %s; locks held by other sessions: %s\n",
+				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; reviewed enabled triggers: %s; locks held by other sessions: %s\n",
 					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)
 			case table.Bytes > r.TableLimit:
 				size, limit := sizesAbove(table.Bytes, r.TableLimit)

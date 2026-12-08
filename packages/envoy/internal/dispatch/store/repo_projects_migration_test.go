@@ -5,11 +5,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // repoProjectsDefaultVersion is the migration that adds a project's default repository and an
@@ -21,6 +22,7 @@ const repoProjectsDefaultVersion = 113
 // repository to a mapping of its project, is gone again: 20261112004945 drops it, and
 // TestMigrationLetsAnIssueNameAnyRepository proves that.
 func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
@@ -87,6 +89,7 @@ func censusCount(t *testing.T, store *Store, version int) int64 {
 // migration itself names the first 20 and the repair (detach a chain on the release still running)
 // and applies nothing.
 func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "DEEP", 34) // DEEP-34 is 33 links below DEEP-1
@@ -121,6 +124,7 @@ func TestMigrationRefusesAnIssueMoreThan32LinksBelowItsRoot(t *testing.T) {
 // A chain whose deepest issue sits exactly 32 links below its root is within the cap: the census
 // answers 0 and the migration applies.
 func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1
@@ -138,32 +142,27 @@ func isSQLState(err error, code string) bool {
 }
 
 // awaitMigrationLockWait waits until a backend of store's database other than the pool's own
-// poll waits on a lock: the migration, queued behind a writer's open transaction.
+// poll waits on a lock: the migration, queued behind a writer's open transaction. Its one bound is
+// the test binary's deadline less testwait's margin (testwait.Until).
 func awaitMigrationLockWait(t *testing.T, store *Store) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
 		var waiting int
 		if err := store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()
+			where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
 		`).Scan(&waiting); err != nil {
-			t.Fatalf("read pg_stat_activity: %v", err)
+			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the migration never waited on the writer's lock")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // A legacy release's create that commits while 0113 waits for its tables is counted: the
 // migration takes its tables' locks before it counts, so a row committed while it waits is in the
 // count, and an issue 33 links down refuses the migration as it would have before it began.
 func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, repoProjectsDefaultVersion-1)
 	seedChain(t, store, "EDGE", 33) // EDGE-33 is 32 links below EDGE-1, within the cap
@@ -187,14 +186,10 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	select {
-	case err := <-applied:
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(err.Error(), "EDGE-34") {
-			t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (23514)", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the migration never finished after the writer committed")
+	err = testwait.Receive(t, "the migration to end once the writer committed", applied)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(err.Error(), "EDGE-34") {
+		t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (23514)", err)
 	}
 	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
 		t.Fatalf("schema version = %d, want %d", got, repoProjectsDefaultVersion-1)

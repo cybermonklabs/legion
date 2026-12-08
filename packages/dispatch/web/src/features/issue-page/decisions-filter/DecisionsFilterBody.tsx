@@ -13,20 +13,27 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
+import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   focusVisibleRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
+import {
+  PublishedReferenceNames,
+  type PublishedReferences,
+  useKnownReferences,
+} from "../../refs/reference-names";
+import { parseNodeReference } from "../../refs/routes";
 import { focusOnDocument } from "../../shell/roving";
+import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { documentOfNode } from "../issue-artifacts";
-import { lineWords, type TreeNode } from "../issue-tree";
-import { chipWords } from "../node-row-chip";
+import type { TreeNode } from "../issue-tree";
+import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
 import { threadMarks } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
@@ -53,7 +60,6 @@ import {
   type DecisionsEntry,
   type DecisionsPart,
   type NamedEntry,
-  waitingOrder,
 } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -118,8 +124,16 @@ const NOTHING = (): void => {};
  * Shift+Tab from a row goes up to the Retry. So the foot's control takes no focus until those
  * reads have both answered: until then a row or a Retry may yet come to take it.
  *
+ * After those lines stands the outline's names line while the page's names reads stand failed
+ * (`namesLine`), with a Retry that asks those reads again: every reference a row draws waits on
+ * those names, so while they stand failed a reference in an entry's words is drawn as its address
+ * and a statement on a decision's "informs" line is named by nothing; the line says why. The
+ * names place no entry, so their line takes none away.
+ *
  * The reads are the seam's: the ones the page's tree is built from, under the keys it reads them
- * by (`useIssueTree.ts`), so the body costs no request of its own (R20).
+ * by (`useIssueTree.ts`), so the body costs no request of its own (R20), and the names its rows
+ * draw are the page's batched read's, which the body hands every row in the render that draws it
+ * (`published`), so no row reads a reference the page asks for.
  */
 export function DecisionsFilterBody({
   artifacts,
@@ -127,13 +141,14 @@ export function DecisionsFilterBody({
   holdsEscape,
   isClosed,
   issue,
+  namesLine,
   onRevealDrawn,
+  published,
   reader,
   request,
   reveal,
   root,
   view,
-  waitingPress,
 }: {
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
@@ -148,12 +163,25 @@ export function DecisionsFilterBody({
   /** Whether the issue is closed, which Keep and Change are refused on. */
   isClosed: boolean;
   issue: IssueDetails;
+  /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
+   *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
+   *  none while they do not stand failed. Every reference the rows draw waits on those names
+   *  (`published`), so while they stand failed each is drawn as its address; the line says why.
+   *  The body draws it over the list after the lines of its own reads, as the outline draws it
+   *  after the lines of the reads its rows come from. */
+  namesLine: OutlineReads["names"];
   /** Told whether the list draws the node the address names (`reveal`), where the page draws
    *  the outline in the view's place if it does not (`slots/view-decisions.tsx`): given only
    *  while every read the tree is built from holds its answer. The body tells it as soon as it
    *  can say, and again each time what it draws changes; the stage acts on the first of these
    *  for each following of an address that names a node beside the view (`slots/stage.tsx`). */
   onRevealDrawn?: (drawn: boolean) => void;
+  /** What the page publishes of its one batched names read (`useIssueTree.ts`'s `published`),
+   *  which the body hands every row it draws in the render that draws it
+   *  (`PublishedReferenceNames`), as the outline does (`IssueTree`'s `published`): a reference
+   *  the page is asking for waits on the page's answer from a row's first render, rather than
+   *  being read again by the row (R8). */
+  published: PublishedReferences;
   /** Who is reading, whose own answer carries the ink rule (R34). Another person's decision
    *  stands under "Your decisions" too, with that person's name on its row. */
   reader: string | undefined;
@@ -161,18 +189,14 @@ export function DecisionsFilterBody({
    *  asks (`outline-request.tsx`). Each ask is acted on once. */
   request?: OutlineRequest;
   /** The node the address names, which takes the focus once per address (R19): its own row, or
-   *  for a person's write-up of an answered question, which is no row here, the row of a
-   *  question it answers, where the list draws one. Undefined where the address names no node
-   *  or the tree holds none it names. */
+   *  for a write-up of an answered question - a `reading` node under it - which is no row here,
+   *  the row of the question it answers, where the list draws one. Undefined where the address
+   *  names no node or the tree holds none it names. */
   reveal?: string;
   /** The whole tree, which holds each ask and each decision and each statement a tie names. */
   root: TreeNode;
   /** The tree as the Decisions filter leaves it (`presetView`). */
   view: TreeNode;
-  /** The press of the header's count of what waits on the reader that turned this filter on
-   *  (`waiting.ts`'s `waitingPressOf`): each press puts the focus on the next thing that waits,
-   *  in the filter's order (R13, the tester's F12). */
-  waitingPress?: number;
 }): ReactNode {
   const navigate = useNavigate();
   const { failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
@@ -183,21 +207,24 @@ export function DecisionsFilterBody({
   const agentText = useAgentText();
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
-  // The name each statement takes on a decision's "informs" line: the words its one line is cut
-  // from (`lineWords`), its first block's, cut by G's `chipWords` (decision 83), which each row
-  // draws as it is, so a statement reads here as the outline's chip for it reads. Where the
-  // coverage read sent the server's reading of a statement they are that reading's words, so
-  // they draw none of the marks its author typed; and the tree already holds them, so a
-  // statement is named with no read of names to wait for. A statement drawn under two parents
-  // is one node, so its first placement in the page's reading order names it.
+  // The name each statement takes on a decision's "informs" line, as every chip of the page
+  // names a block (`chipName`), so a statement reads here as the outline's chip for it reads: by
+  // the line the names store projects beside its name from the reading the page published for
+  // it, its first block that holds words (`KnownReferences.lines`), cut to a chip's room, which
+  // each row draws as it is. One the store holds no line for yet is named by nothing until it
+  // does, as a chip draws nothing until its name comes. A statement drawn under two parents is
+  // one node, so its first placement in the page's reading order names it.
+  const { lines } = useKnownReferences();
   const statementNames = useMemo<ReadonlyMap<string, string>>(() => {
     const names = new Map<string, string>();
     for (const node of nodesInOrder(root)) {
-      if (node.type === "requirement" && !names.has(node.id))
-        names.set(node.id, chipWords(lineWords(node)));
+      const reference = node.type === "requirement" ? node.reference : undefined;
+      if (reference === undefined || names.has(node.id)) continue;
+      const line = lines.get(reference);
+      if (line !== undefined) names.set(node.id, chipName(parseNodeReference(reference), line));
     }
     return names;
-  }, [root]);
+  }, [lines, root]);
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const body = useRef<HTMLElement | null>(null);
@@ -352,34 +379,15 @@ export function DecisionsFilterBody({
     if (request.id !== undefined) goTo(request.id);
   }, [goTo, request, takeRequest]);
 
-  // The header's count of what waits on the reader puts the focus on a thing that waits, in
-  // this filter's order: each open question whose turn is the reader's, then each decision of
-  // the review list (R13). Each press goes to the next of them after the one the last press
-  // went to, and round to the first again, so a reader works down what waits with the one
-  // control (the tester's F12). The reads that hold it may still be out when the press lands,
-  // so the press is taken once the list holds something that waits.
-  const pressed = useRef<number | undefined>(undefined);
-  const went = useRef<string | undefined>(undefined);
-  const waiting = useMemo(() => waitingOrder(parts), [parts]);
-  useEffect(() => {
-    if (waitingPress === undefined || waitingPress === pressed.current) return;
-    if (waiting.length === 0) return;
-    pressed.current = waitingPress;
-    const next = waiting[(waiting.indexOf(went.current ?? "") + 1) % waiting.length];
-    if (next === undefined) return;
-    went.current = next;
-    goTo(next);
-  }, [goTo, waiting, waitingPress]);
-
   // An address that names an entry puts the focus on it, once per address (R19), and one that
   // names a node of another kind, a comment say, on that node's row, drawn first: the row is
   // not on the page until the reads that hold it have answered, so this looks again on every
-  // list the body draws, and unfolds the foot where the entry is one of its own. A person's
-  // write-up of an answered question is no entry (`writeUps`), so an address naming one puts the
-  // focus on the first row the list draws of a question it answers, and lands nowhere where the
-  // list draws none of them. A decision the list draws before the asks read has answered may
-  // yet turn out to be a write-up, which leaves the list once it does, so the address lands on
-  // no decision until the seam can tell.
+  // list the body draws, and unfolds the foot where the entry is one of its own. A write-up of an
+  // answered question - a `reading` node under it - is no entry (`writeUps`), so an address
+  // naming one puts the focus on the row the list draws of the question it answers, and lands
+  // nowhere where the list draws none. A reading the list draws before the asks read has
+  // answered may yet turn out to be a write-up, which leaves the list once it does, so the
+  // address lands on no reading until the seam can tell.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
@@ -392,7 +400,7 @@ export function DecisionsFilterBody({
       if (restated === undefined && partOf.get(reveal) === "agents") setFootShown(true);
       return;
     }
-    if (entry.kind === "decision" && writeUps === undefined) return;
+    if (entry.node.type === "reading" && writeUps === undefined) return;
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
     taken.current = reveal;
@@ -402,13 +410,13 @@ export function DecisionsFilterBody({
   // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
   // lands on it as the outline does. The list draws every node the tree holds that an address
   // names - an ask or a decision as an entry, a node of another kind as the row before the
-  // parts, a decision the decisions read holds no row for in the foot - but for a person's
-  // write-up of an answered question, which it draws only as the row of a question it answers,
-  // where the address lands as above. Under words that match none of those questions the list
-  // draws neither the write-up nor any question it answers, so the address would land nowhere
-  // here; the outline draws the write-up under the question it answers. It is said before the
-  // browser paints, so where the reads were held as the view was drawn, as on Back to its
-  // address, no list is painted in the outline's place.
+  // parts, a decision the decisions read holds no row for in the foot - but for a write-up of an
+  // answered question, which it draws only as the row of the question it answers, where the
+  // address lands as above. Under words that question does not hold the list draws neither the
+  // write-up nor its question, so the address would land nowhere here; the outline draws the
+  // write-up under the question it answers. It is said before the browser paints, so where the
+  // reads were held as the view was drawn, as on Back to its address, no list is painted in the
+  // outline's place.
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {
@@ -741,7 +749,21 @@ export function DecisionsFilterBody({
   };
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
-  return (
+  // The lines the body says over the list: each read that says which entries there are and
+  // stands refused, the decisions before the questions, then the names' line (`namesLine`), as
+  // the outline draws it after the lines of the reads its rows come from (`outline-reads.ts`'s
+  // `useOutlineReads`).
+  const failedLines = [
+    ...unreadable.map((read) => ({
+      failure: failures[read],
+      key: read,
+      message: REFUSED_READ_WORDS[read],
+      retry: () => retry(read),
+      retrying: retrying.includes(read),
+    })),
+    ...namesLine,
+  ];
+  const drawnBody = (
     // One landmark named by the filter, which is where a reader who knew the old tab's four
     // sections finds them (R19). It holds the tree's rows and the foot's control, so the keys
     // and the focus are read over the whole of it.
@@ -758,20 +780,21 @@ export function DecisionsFilterBody({
       onMouseDown={press.onMouseDown}
       ref={body}
     >
-      {/* Each read that stands refused, as the page's one line for a failed read draws it, the
-          decisions before the questions. The lines stand over the tree and never in it: a tree
-          holds rows and groups of rows alone. They stand in place of the entries the read would
-          give: the tree is built from the same reads (`useIssueTree.ts`), so a read that holds
-          nothing gives the list no entry of its own, and no part is drawn for it. Each line's
-          alert is keyed by its read's count of failures, so a run that ends with no new
-          refusal, cancelled or paused offline, says nothing again. */}
-      {unreadable.map((read) => (
+      {/* Each line, as the page's one line for a failed read draws it, in the order above. The
+          lines stand over the tree and never in it: a tree holds rows and groups of rows alone.
+          A refused read's line stands in place of the entries the read would give: the tree is
+          built from the same reads (`useIssueTree.ts`), so a read that holds nothing gives the
+          list no entry of its own, and no part is drawn for it. The names place no entry, so
+          their line takes none away. Each line's alert is keyed by its read's count of failures,
+          so a run that ends with no new refusal, cancelled or paused offline, says nothing
+          again. */}
+      {failedLines.map((line) => (
         <FailedReadLine
-          failure={failures[read]}
-          key={read}
-          message={REFUSED_READ_WORDS[read]}
-          onRetry={() => retry(read)}
-          retrying={retrying.includes(read)}
+          failure={line.failure}
+          key={line.key}
+          message={line.message}
+          onRetry={line.retry}
+          retrying={line.retrying}
         />
       ))}
       {/* The foot's rows stand after its control, outside this element, and are this tree's
@@ -906,6 +929,7 @@ export function DecisionsFilterBody({
       ) : null}
     </section>
   );
+  return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
 }
 
 /** The foot control's mark: a triangle that points right while the foot's decisions are folded
@@ -958,7 +982,7 @@ type DecisionsRead = ReturnType<typeof useDecisionsEntries>["unreadable"][number
  *  body has a line for it. */
 const REFUSED_READ_WORDS: Readonly<Record<DecisionsRead, string>> = {
   asks: STATE_LINES.asks_unreadable,
-  decisions: STATE_LINES.issue_decisions_unreadable,
+  "issue-decisions": STATE_LINES.issue_decisions_unreadable,
 };
 
 /** The row that holds the list's one tab stop, which `passFocus` and the foot's leave look for

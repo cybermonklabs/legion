@@ -35,9 +35,9 @@ func newSessionRegistry(t *testing.T) *session.SessionRegistry {
 	return sessions
 }
 
-// deliverThroughEntry resolves the way the listener's core path does: the caller reads the
+// deliverThroughEntry resolves the way the listener's topic fan-out does: the caller reads the
 // target's record (resolvedEntry) and hands it to session.Resolve, which reads no registry of its
-// own, under the core path's stream sequence of 0. Every topic these rows deliver is a session's
+// own, under the core path's stream sequence of 0. Every topic these rows resolve is a session's
 // agent subject, which the stream captures.
 func deliverThroughEntry(t *testing.T, sessions *session.SessionRegistry, item contracts.Envelope, interest store.Interest) error {
 	t.Helper()
@@ -45,6 +45,7 @@ func deliverThroughEntry(t *testing.T, sessions *session.SessionRegistry, item c
 }
 
 func TestDeliver_NoRegistryEntry(t *testing.T) {
+	t.Parallel()
 	sessions := newSessionRegistry(t)
 	interest := store.Interest{SessionID: "ses_ghost", Dir: "/test", MachineID: "m"}
 	item := newTestEnvelope("agent", "notifications.agent.ses_ghost", "test message")
@@ -57,9 +58,10 @@ func TestDeliver_NoRegistryEntry(t *testing.T) {
 
 // An entry the previous build wrote for a self-subscribed session names a session on the core
 // path: it holds no consumer of its own, and no subscription of its own takes its messages any
-// more. The resolution fails, which raises a delivery exception, rather than making the silent
-// skip that rule once made.
+// more. The resolution fails, which the fan-out counts as a failed delivery, rather than making
+// the silent skip that rule once made.
 func TestDeliver_NoSessionRecord_whenSessionIsOnlySelfSubscribed(t *testing.T) {
+	t.Parallel()
 	// Given
 	sessions := newSessionRegistry(t)
 	var entry session.SessionEntry
@@ -85,6 +87,7 @@ func TestDeliver_NoSessionRecord_whenSessionIsOnlySelfSubscribed(t *testing.T) {
 // A session whose entry records consumer delivery takes every stored message from its own
 // consumer, so the resolution succeeds and no other path delivers it.
 func TestDeliver_SkipsStoredTopics_whenSessionIsOnConsumerDelivery(t *testing.T) {
+	t.Parallel()
 	// Given
 	sessions := newSessionRegistry(t)
 	var entry session.SessionEntry
@@ -114,6 +117,7 @@ func TestDeliver_SkipsStoredTopics_whenSessionIsOnConsumerDelivery(t *testing.T)
 // consumer, so the resolution is that consumer's relay, and the same topic on a stream that does
 // not capture it is in no consumer, so nothing reaches the session on it.
 func TestResolve_JudgesTheCaptureItsCallerHandsIt(t *testing.T) {
+	t.Parallel()
 	sessions := newSessionRegistry(t)
 	var entry session.SessionEntry
 	if err := json.Unmarshal([]byte(`{"machine_id":"test-machine","delivery":"consumer","epoch":"e1"}`), &entry); err != nil {

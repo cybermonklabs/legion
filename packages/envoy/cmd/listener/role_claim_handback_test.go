@@ -10,19 +10,19 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -43,7 +43,8 @@ func newRoleClaimHandBackRig(t *testing.T, sessionID, role string) *roleClaimHan
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
+	holdDeliveryBounds(deps.delivery)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", logging.New("test"))
 	return &roleClaimHandBackRig{
@@ -109,24 +110,22 @@ func (r *roleClaimHandBackRig) send(method, target, body string) *httptest.Respo
 	return recorder
 }
 
-// stored is the role's claim as the bucket holds it now.
+// stored is the role's claim as the bucket holds it now, read with the test binary's deadline as
+// the read's only bound (testwait.Context).
 func (r *roleClaimHandBackRig) stored() store.RoleClaim {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, r.role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(r.t), r.role)
 	if err != nil {
 		r.t.Fatalf("read %s's claim: %v", r.role, err)
 	}
 	return claim
 }
 
-// topics is the session's interest record as the routes have left it.
+// topics is the session's interest record as the routes have left it, read with the test binary's
+// deadline as the read's only bound (testwait.Context).
 func (r *roleClaimHandBackRig) topics() []string {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	item, err := r.deps.registry.Get(ctx, r.session)
+	item, err := r.deps.registry.Get(testwait.Context(r.t), r.session)
 	if err != nil {
 		r.t.Fatalf("read %s's interest record: %v", r.session, err)
 	}
@@ -158,6 +157,7 @@ func (r *roleClaimHandBackRig) decodeLookup(status int, answer any) {
 // the very same route: without it a case that proved nothing - a route that renewed no claim at
 // all - would read as this defect fixed.
 func TestARegistrationAfterAHandBackThatFreedNoClaimRenewsTheRoleNoFurther(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_handing_role_back"
@@ -196,7 +196,7 @@ func TestARegistrationAfterAHandBackThatFreedNoClaimRenewsTheRoleNoFurther(t *te
 	for beat := range 2 {
 		for _, instance := range []string{holdingProcess, ""} {
 			rig.register(instance, rig.ownTopics())
-			if after := rig.stored(); after != stood {
+			if after := rig.stored(); !reflect.DeepEqual(after, stood) {
 				t.Fatalf("the claim after heartbeat %d by process %q is %+v, want it exactly as the hand-back left it, %+v: no registration renews a marked claim",
 					beat+1, instance, after, stood)
 			}
@@ -210,6 +210,7 @@ func TestARegistrationAfterAHandBackThatFreedNoClaimRenewsTheRoleNoFurther(t *te
 // about the lanes its session follows. What says a role was given up is the mark a hand-back
 // leaves on the claim, and nothing here has handed anything back.
 func TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_registering_any_topics"
@@ -220,6 +221,7 @@ func TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries(t *testing.T) 
 		"a registration that sent an empty one":   `"topics":[],`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newRoleClaimHandBackRig(t, sessionID, role)
 			rig.register(holdingProcess, rig.ownTopics())
 			rig.claim(holdingProcess)
@@ -244,6 +246,7 @@ func TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries(t *testing.T) 
 // written on, and the heartbeats that follow renew the new claim. It is how a holder takes back
 // a role it gave up without waiting out the role claim reaper.
 func TestAClaimGrantedAgainToTheProcessThatHandedTheRoleBackClearsTheMark(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_reclaiming_its_role"
@@ -274,6 +277,7 @@ func TestAClaimGrantedAgainToTheProcessThatHandedTheRoleBackClearsTheMark(t *tes
 // left out where the claim carries no mark, as client_instance_id is left out where the claim
 // names no process, so an absent field reads as "this claim is still its holder's".
 func TestTheRoleLookupReportsTheHandBackMark(t *testing.T) {
+	t.Parallel()
 	const (
 		role      = "legion-controller"
 		sessionID = "ses_looked_up_after_handback"
@@ -300,7 +304,7 @@ func TestTheRoleLookupReportsTheHandBackMark(t *testing.T) {
 		t.Fatalf("the lookup of a claim its holder handed back answers handed_back %v, want true", held.HandedBack)
 	}
 
-	if err := rig.deps.sessions.Delete(context.Background(), sessionID); err != nil {
+	if err := rig.deps.sessions.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("end %s's session: %v", sessionID, err)
 	}
 	var lapsed listenerwire.RoleRefusal

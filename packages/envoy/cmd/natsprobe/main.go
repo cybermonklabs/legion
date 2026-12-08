@@ -38,7 +38,10 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const (
@@ -53,10 +56,15 @@ const (
 const connectTimeout = 20 * time.Second
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	os.Exit(run(clock.Real(), nil, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+// run probes the hub as args ask, on c: the clock --wait runs on, and the one a session's
+// credential signs its connection's proof at (cipherclient.Config.Now). flushed, when it is not
+// nil, is called once the subscribe or publish has been flushed, with the error the connection
+// had recorded by then (nats.Conn.LastError), before --wait starts: a test's reading of what the
+// hub had answered when the wait began. It decides nothing; main passes nil.
+func run(c clock.Clock, flushed func(error), args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("natsprobe", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma separated")
@@ -87,13 +95,23 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return usage("--wait must be positive")
 	}
 
-	option, name, err := credential(getenv, *tokenFile, *googleAudience, *none)
+	// The rules Dial and Connect run, before any credential is read or dial made: nats.go's own
+	// refusal of a URL it cannot read quotes the URL whole, a credential in it included, and this
+	// one names the URL by its position in --servers, empty entries counted, which Check drops as
+	// nats.go does.
+	listed := strings.Split(*servers, ",")
+	urls, position, why := natsurl.Check(listed)
+	if why != "" {
+		fmt.Fprintf(stderr, "natsprobe: --servers: NATS server URL %d of %d cannot be read: %s\n", position, len(listed), why)
+		return exitUsage
+	}
+	option, name, err := credential(c, getenv, *tokenFile, *googleAudience, *none)
 	if err != nil {
 		fmt.Fprintf(stderr, "natsprobe: %v\n", err)
 		return exitFailed
 	}
 	refusals := make(chan error, 8)
-	nc, err := nats.Connect(*servers, option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
+	nc, err := nats.Connect(strings.Join(urls, ","), option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			select {
 			case refusals <- err:
@@ -115,7 +133,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			fmt.Fprintf(stderr, "natsprobe: %v; name the credential it does take: --no-credential, --service-token-file or --service-google-audience\n", err)
 			return exitFailed
 		}
-		fmt.Fprintf(stderr, "natsprobe: connect: %v\n", err)
+		// The failure by its class and the count of the servers tried, never nats.Connect's text:
+		// a dial's error names the server by the host and port its URL spells, and where a comma
+		// in a credential split --servers, that host or port is a piece of the credential, which
+		// natsurl.Check lets through when the part after the comma names a NATS scheme.
+		fmt.Fprintf(stderr, "natsprobe: connect: %s (tried the %d servers --servers names)\n", natsconn.ConnectionClass(err), len(urls))
 		return exitFailed
 	}
 	defer nc.Close()
@@ -132,14 +154,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		err = nc.Flush()
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "natsprobe: %v\n", err)
+		fmt.Fprintf(stderr, "natsprobe: %s\n", natsconn.ConnectionClass(err))
 		return exitFailed
+	}
+	if flushed != nil {
+		flushed(nc.LastError())
 	}
 	select {
 	case refused := <-refusals:
 		fmt.Fprintf(stdout, "refused: %s\n", serverText(refused))
 		return exitRefused
-	case <-time.After(*wait):
+	case <-c.After(*wait):
 		fmt.Fprintf(stdout, "served %s\n", subject)
 		return exitServed
 	}
@@ -147,15 +172,15 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 
 // credential is the option the probe connects with and the name it says it connects as: none for
 // none, a service's when a token file or a Google audience is named, and otherwise a session's,
-// traded from this machine's identity.
-func credential(getenv func(string) string, tokenFile, googleAudience string, none bool) (nats.Option, string, error) {
+// traded from this machine's identity, whose connection's proof is signed at c's present.
+func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudience string, none bool) (nats.Option, string, error) {
 	if none {
 		return func(*nats.Options) error { return nil }, "no credential", nil
 	}
 	if tokenFile != "" || googleAudience != "" {
-		reader := natscred.ServiceFile(tokenFile)
+		reader := natscred.ServiceFile(tokenFile, "--service-token-file")
 		if googleAudience != "" {
-			reader = natscred.ServiceGoogle(googleAudience)
+			reader = natscred.ServiceGoogle(googleAudience, "--service-google-audience")
 		}
 		token, err := reader.Read()
 		if err != nil {
@@ -189,7 +214,7 @@ func credential(getenv func(string) string, tokenFile, googleAudience string, no
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Now: c.Now,
 	})
 	if err != nil {
 		return nil, "", err

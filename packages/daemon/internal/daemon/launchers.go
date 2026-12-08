@@ -19,7 +19,7 @@ import (
 type launchReads struct {
 	launcher   tmux.Launcher
 	log        func(*slog.Logger)
-	invocation string // Oh My Pi's resolved invocation; "" for every other harness
+	invocation string
 }
 
 // launchResolver resolves one harness's launch from the configuration and the daemon's environment

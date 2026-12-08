@@ -1,18 +1,17 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { MarginProvider } from "../margin/margin-context";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
+import { AppProviders } from "./slots/stage-fixtures";
 import { nodesInOrder } from "./tree-keys";
 
 /**
@@ -63,11 +62,7 @@ test("the body and a second caller of the outline's reads send each read once an
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    } as never),
+    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
   };
@@ -82,16 +77,12 @@ test("the body and a second caller of the outline's reads send each read once an
   const body = spyOn(outlineReads, "useOutlineReads").mockImplementation(bodyReads(held));
   const draw = (second: boolean) => (
     <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <MarginProvider>
-            <ProvidersSlot issue={issue} route={route}>
-              <BodySlot issue={issue} route={route} />
-            </ProvidersSlot>
-            {second ? <SecondCaller held={held} issue={issue} /> : null}
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <AppProviders client={client}>
+        <ProvidersSlot issue={issue} route={route}>
+          <BodySlot issue={issue} route={route} />
+        </ProvidersSlot>
+        {second ? <SecondCaller held={held} issue={issue} /> : null}
+      </AppProviders>
     </MemoryRouter>
   );
   try {
@@ -137,15 +128,11 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
   const route = { key: issue.key, kind: "issue" } as const;
   return render(
     <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <MarginProvider>
-            <ProvidersSlot issue={issue} route={route}>
-              <SecondCaller held={held} issue={issue} />
-            </ProvidersSlot>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
+      <AppProviders client={client}>
+        <ProvidersSlot issue={issue} route={route}>
+          <SecondCaller held={held} issue={issue} />
+        </ProvidersSlot>
+      </AppProviders>
     </MemoryRouter>
   );
 }
@@ -167,11 +154,7 @@ test("the outline's reads are settled once each read and each document's blocks 
       spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
       spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
       spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-      spyOn(api, "getIssueDecisions").mockResolvedValue({
-        decisions: [],
-        document: null,
-        open_questions: [],
-      } as never),
+      spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
       spyOn(api, "listIssueMessages").mockReturnValue(messages.promise as never),
       spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
       spyOn(api, "getArtifactBlocks").mockImplementation(

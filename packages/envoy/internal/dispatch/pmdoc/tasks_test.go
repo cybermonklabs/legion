@@ -6,6 +6,7 @@ import (
 )
 
 func TestCountTasks(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		markdown string
@@ -37,9 +38,10 @@ func TestCountTasks(t *testing.T) {
 // A task item emptied of its text, as a browser leaves one it has just added, renders as a plain
 // `- ` (render.go), so the live tree's count agrees with its stored rendering's: zero.
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{
-		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": true, "spread": false}, Children: []*Node{{Type: "paragraph"}}},
-		{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": false, "spread": false}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
+		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
 	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
 		t.Fatalf("CountTasks = %+v, want 0/1: the empty checked item renders as a plain item", got)
@@ -57,12 +59,42 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
+// A task item emptied of its words that holds a block after it renders as a plain item too
+// (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
+// tasks it holds.
+func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
+		taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
+		taskItem(false, paragraph("S")),
+	)}}
+	want := TaskProgress{Done: 1, Total: 3}
+	if got := CountTasks(doc); got != want {
+		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+	}
+	markdown, err := Render(doc)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	back, err := ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("parse rendering %q: %v", markdown, err)
+	}
+	if got := CountTasks(back); got != want {
+		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
+	}
+	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
+	}
+}
+
 // A stored version whose table the Proof schema refuses still has its task items counted. The
 // shape is LEGION-130's stored spec on the first deploy: a code span holding bare pipes in a row
 // of a two-column table, which goldmark reads as six cells, so ParseRendering refuses the whole
 // document (markWideRows) and the reconciliation reported no progress at all for it; LEGION-36
 // and LEGION-179 failed the same way with three and five cells.
 func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
+	t.Parallel()
 	const markdown = "## Requirements\n\n" +
 		"| Requirement | Where it comes from |\n" +
 		"| :--- | :--- |\n" +
@@ -93,6 +125,7 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 // (the first version of this counter did not, and creation would have stored 1/2 where the
 // document holds 0/0). Markdown the reader cannot read at all is the error.
 func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
+	t.Parallel()
 	for _, markdown := range []string{
 		"A paragraph.\n",
 		"- one\n- two\n",
@@ -128,6 +161,7 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 // A document the Proof schema refuses for a block beside the list - an html block, an unknown
 // typed block - still has its task items counted, as the wide-row table is.
 func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, markdown, refusal string }{
 		{"html block", "<div>\nx\n</div>\n\n- [x] one\n- [ ] two\n", "block HTML"},
 		{"unknown typed block", ":::unknown{#b1}\nBody.\n:::\n\n- [x] one\n- [ ] two\n- [ ] three\n", "unknown typed block"},

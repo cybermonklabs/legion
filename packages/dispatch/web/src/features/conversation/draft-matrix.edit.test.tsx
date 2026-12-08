@@ -1,18 +1,17 @@
 /**
- * The draft matrix, comment edit row (INFRA-1503).
+ * The draft matrix, comment edit row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): a move of the host's carries nothing: the text stays with the address it
- * was written for, and is there when the reader comes back to it. An edit's address
- * is the comment it edits, and what the reader wrote there was written over one body of that
- * comment. A kept edit comes back in the field only while the comment still holds that body. If
- * another writer changed the comment meanwhile, the field shows the newer body, the kept edit is
- * offered beside it with words saying the comment changed since the edit was written, and nothing
- * is saved over the newer body until the reader presses. Each cell writes an edit in one state -
- * typed and never saved, refused by Dispatch, or stopped by the reader - takes it off the screen
- * with the host's move, leaves the comment's body as it was or has another writer change it,
- * comes back, and asserts what the editor holds and that no save went out meanwhile.
+ * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
+ * the text stays with the address it was written for, and is there when the reader comes back to
+ * it. An edit's address is the comment it edits, and what the reader wrote there was written over
+ * one body of that comment. A kept edit comes back in the field only while the comment still holds
+ * that body (`changedUnder` in `useKeptDrafts`). If another writer changed the comment meanwhile,
+ * the field shows the newer body, the kept edit is offered beside it with words saying the comment
+ * changed since the edit was written, and nothing is saved over the newer body until the reader
+ * presses. Each cell writes an edit in one state - typed and never saved, refused by Dispatch, or
+ * stopped by the reader - takes it off the screen with the host's move, leaves the comment's body
+ * as it was or has another writer change it, comes back, and asserts what the editor holds and that
+ * no save went out meanwhile.
  *
  * Hosts: a comment's thread card draws the editor (`ThreadCard`'s Edit, `MentionComposer`'s
  * `edit`) in the Conversation's list, in the Conversation's phone thread view, in the margin's
@@ -87,7 +86,7 @@
  * make - are `REASONS` in `draft-matrix.edit.coverage.ts`, which holds each census item this file
  * answers for to a test above or to one of them.
  */
-import { expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -120,7 +119,14 @@ import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { saveCommentEdit } from "./send-request";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** The send name of a comment's editor (`ThreadCard`'s `COMMENT_EDIT_SEND_KEY`). */
 const editKey = (id: string): MutationKey => ["comment-edit", id];

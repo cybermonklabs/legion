@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // refreshTermStatsPass runs one refresh of the project and answers what it did: whether it
@@ -320,13 +321,8 @@ func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
 	`, issue.Key); err != nil {
 		t.Fatalf("write a comment: %v", err)
 	}
-	select {
-	case result := <-srv.ensureSearchTermStats(project):
-		if result.Err != nil {
-			t.Fatalf("the check's refresh failed: %v", result.Err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the check's refresh did not end")
+	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(project)); result.Err != nil {
+		t.Fatalf("the check's refresh failed: %v", result.Err)
 	}
 	if queued := queuedChanges(t, database); queued != 0 {
 		t.Fatalf("%d changes are still queued after the check's refresh", queued)
@@ -549,7 +545,7 @@ func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "QUIET")
-	config, err := pgxpool.ParseConfig(fixture.database.Pool.Config().ConnString())
+	config, err := store.PoolConfig(fixture.database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("read the test database's connection string: %v", err)
 	}

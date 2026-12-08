@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -43,7 +44,7 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 		serve(recorder)
 		answered <- recorder
 	}()
-	waitFor(t, 3*time.Second, "the publish to go out on the frozen connection", func() bool {
+	waitFor(t, "the publish to go out on the frozen connection", func() bool {
 		return closing.Stats().OutMsgs > before
 	})
 	closing.Close()
@@ -51,7 +52,7 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 	select {
 	case recorder := <-answered:
 		return recorder
-	case <-time.After(15 * time.Second):
+	case <-time.After(listenerWaitBound(t)):
 		t.Fatal("the publish whose connection closed under it did not answer")
 		return nil
 	}
@@ -81,9 +82,10 @@ type ownCopyAnswer struct {
 // whole answered envelope with the copy the stream holds, so an answer that names the copy's
 // event_id over another body fails too.
 func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	topic := "notifications.team.own-copy-" + id.New()
-	key := publishDedupePrefix + uuid.NewString()
+	key := bus.PublishDedupePrefix + uuid.NewString()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// storedThen stores stored on topic under key's message id, as the stream holds the first
@@ -117,7 +119,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 	t.Run("control: the verdict names another request's copy, answered with duplicate and that copy", func(t *testing.T) {
 		item := envelope()
-		item.DedupeKey = publishDedupePrefix + uuid.NewString()
+		item.DedupeKey = bus.PublishDedupePrefix + uuid.NewString()
 		other := item
 		other.EventID = id.New()
 		duplicate, err := publishHeld(ctx, client, storedThen(other), &requestRecord{}, requestSender{source: item.Source, session: item.SourceSession}, &item)
@@ -155,15 +157,23 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
 		server, uri := testnats.Start(t)
-		d, now := stalledSessionsRigOn(t, uri)
+		// The row freezes the server and closes the connection under the send, so the client's own
+		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
+		// acknowledgement wait (a stored publish's bound and a publish window's wait for the stream)
+		// and the bus's request wait run on the machine's clock.
+		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithStartHangGuard(0), bus.WithPublishAcknowledgementClock(clock.Real()), bus.WithRequestWait(0))
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		now.advance(90 * time.Second)
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+		// The send is Dispatch's, from its own verified principal, the one caller whose send may
+		// carry source dispatch.
+		useDispatchPrincipal(d, rigDispatchPrincipal)
 		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
 		recorder := resendUnderClose(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
-			sendHandler(d, logging.New("test")).ServeHTTP(recorder, postJSON("/v1/messages/send", body))
+			request := postJSON("/v1/messages/send", body)
+			sendHandler(d, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		})
 		var answer ownCopyAnswer
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
@@ -193,6 +203,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 // no sequence or a copy that cannot be read, as the send and topic routes' does after a resend.
 // The controls are the same two verdicts on a send's first forward, which carry no code.
 func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
+	t.Parallel()
 	requireUnread := func(t *testing.T, what string, status int, retryAfter string, raw string, outcome any) {
 		t.Helper()
 		if status != http.StatusServiceUnavailable || retryAfter != "1" {

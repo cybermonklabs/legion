@@ -83,6 +83,7 @@ func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.Cont
 // records. They are one judgement (record.HeldList) over two candidate reads, and the point of
 // the comparison is that the two reads agree, so neither answer is copied from the other.
 func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
+	t.Parallel()
 	const parked, parkedMember = "LEGION-PARKED", "LEGION-PARKED-MEMBER"
 	const gated, gatedChild = "LEGION-GATED", "LEGION-GATED-CHILD"
 	const triaged, triagedMember = "LEGION-TRIAGED", "LEGION-TRIAGED-MEMBER"
@@ -113,8 +114,8 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	// registered, so its child waits for the gate.
 	seedSlotted(t, pool, gated, "B")
 	putIssue(t, pool, member(gatedChild, gated, phase.Admitted, "todo"))
-	// No subject stands for `at_work`, which an issue past its review reads where it is not held
-	// (record.HeldAtWork); this fixture builds none.
+	// No subject stands for `at_work`, which an issue in accepting, retro or merging reads where
+	// it is not held (record.HeldAtWork); this fixture builds none.
 	approved := 1
 	// A tree whose root a person took out of the workflow at triage, with a person's approval
 	// standing on its design gate. Its root stands at phase done, so the tick's live read leaves
@@ -140,6 +141,8 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	tick(t, pool, admission, "tick-held")
 
 	notice, _ := tickNoticeOf(t, pool, testProject)
+	// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
+	notice.Slots = nil
 	want := record.ControllerNotice{
 		Kind:             record.TickNotice,
 		OpenCapabilities: []string{"secrets"},
@@ -201,7 +204,8 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 // that issue and run, as a children-first wait is told once. A second tick over the same record
 // writes nothing more.
 func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
-	const root, stranded = "LEGION-OPEN", "LEGION-STRANDED"
+	t.Parallel()
+	const root, stranded = "LEGION-4010", "LEGION-4011"
 	pool := migratedPool(t)
 	var lines strings.Builder
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))

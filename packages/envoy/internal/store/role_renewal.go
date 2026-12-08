@@ -17,7 +17,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -104,7 +103,7 @@ type RoleRenewal struct {
 // session writes. The caller is a heartbeat and must not fail over any of them (subscribeHandler
 // logs and goes on).
 //
-// Each bucket call waits no longer than ctx (bus.Bounded): the route passes its request's own
+// Each bucket call waits no longer than ctx (bus.BoundedOn): the route passes its request's own
 // context. A write ctx abandoned may still land after this answer, which is safe - it is
 // conditional on the revision it read and renews that claim alone.
 //
@@ -162,7 +161,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 // claim reaper keeps an unmarked claim of a live holder), so the caller refuses the
 // registration rather than serve a session that still holds another project's role. A claim of
 // another session and a role no record claims are none of its business, and neither is an error.
-// Each bucket call waits no longer than ctx (bus.Bounded).
+// Each bucket call waits no longer than ctx (bus.BoundedOn; bus.Bounded for the fallback scan).
 func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID string, holds func(role string) bool) ([]string, error) {
 	if holds == nil {
 		return nil, nil
@@ -217,7 +216,7 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
 	)
-	claims, answered, err := bus.Bounded(ctx, func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
 	}
@@ -396,7 +395,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			renewed.RenewedAt = r.now().UnixMilli()
-			data, err := json.Marshal(renewed)
+			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return 0, err
 			}
@@ -509,14 +508,15 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 }
 
 // RecordRenewalFailures records cause as a renewal failure of every role sessionID may hold, for a
-// registration whose store work failed before its renewal could run: the interest record's read
-// or write, or the session entry's write. Such a registration renews nothing, so every claim it
-// would have renewed goes unrenewed as surely as one whose own read failed. The roles are the ones
-// the renewal would have weighed but for the record it never got (weighedRoles): the role claim
-// copy's for sessionID while it can be served, and the role topics of the session's cached
-// interest row (Cached), so a role the copy lost still gets its record when the registration's
-// own read of the interest record is what failed. It reads nothing from either bucket, since the
-// bus it would read is the one that just failed the registration.
+// registration that failed before its renewal could run: at its store work (the interest record's
+// read or write, or the session entry's write), or at a consumer call that failed because NATS is
+// reconnecting (cmd/listener's deliveryRefusal.unanswered). Such a registration renews nothing, so
+// every claim it would have renewed goes unrenewed as surely as one whose own read failed. The
+// roles are the ones the renewal would have weighed but for the record it never got
+// (weighedRoles): the role claim copy's for sessionID while it can be served, and the role topics
+// of the session's cached interest row (Cached), so a role the copy lost still gets its record
+// when the registration's own read of the interest record is what failed. It reads nothing from
+// either bucket, since the bus it would read is the one that just failed the registration.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	var topics []string
 	if row, ok := r.Cached(sessionID); ok {

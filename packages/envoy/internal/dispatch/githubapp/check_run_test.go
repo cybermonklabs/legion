@@ -1,0 +1,146 @@
+package githubapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// checkRunCommit is the commit the check runs below were made for.
+const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
+
+// CheckRun reads one check run by its id and answers its id, its name and its commit, the three
+// facts a job's result is held to.
+func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress"}`, checkRunCommit)
+	})
+
+	run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97)
+	if err != nil {
+		t.Fatalf("CheckRun: %v", err)
+	}
+	if sent := fake.last(t); sent.method != http.MethodGet || sent.path != "/repos/acme/web/check-runs/97" || sent.query != "" {
+		t.Fatalf("CheckRun asked for %s %s?%s, want GET /repos/acme/web/check-runs/97", sent.method, sent.path, sent.query)
+	}
+	if want := (CheckRun{ID: 97, Name: "go-checks (linux, 1.27)", HeadSHA: checkRunCommit}); run != want {
+		t.Fatalf("CheckRun = %+v, want %+v", run, want)
+	}
+}
+
+// GitHub's 404 for a check run is ErrRepositoryUnreadable, as every repository read's is: the
+// installation cannot see the run, which says nothing of whose it is.
+func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+
+	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrRepositoryUnreadable) {
+		t.Fatalf("CheckRun of a run GitHub answers 404 for: %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// An answer that is not the run asked for, or that names no name or no whole commit, is an
+// error and never a run: a result held to a run must be held to that run's own facts.
+func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
+	for name, body := range map[string]string{
+		"another id":     fmt.Sprintf(`{"id":98,"name":"go-checks","head_sha":%q}`, checkRunCommit),
+		"no name":        fmt.Sprintf(`{"id":97,"name":"","head_sha":%q}`, checkRunCommit),
+		"a short commit": `{"id":97,"name":"go-checks","head_sha":"0123456"}`,
+		"no commit":      `{"id":97,"name":"go-checks"}`,
+		"not JSON":       `<html>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
+			if run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); err == nil {
+				t.Fatalf("CheckRun of %s = %+v, want an error", body, run)
+			}
+		})
+	}
+}
+
+// A client with no App key answers ErrNoAppKey, as every read of this package does.
+func TestCheckRunWithNoAppKey(t *testing.T) {
+	var client *Client
+	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("CheckRun on a nil client: %v, want ErrNoAppKey", err)
+	}
+}
+
+// CreateCheckRun posts one completed run with its conclusion, its output and its external id, and
+// answers the id GitHub gave it; UpdateCheckRunOutput patches the run's output and nothing else.
+func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
+	var body map[string]any
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode the write: %v", err)
+		}
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		fmt.Fprint(w, `{"id":4242}`)
+	})
+	id, err := client.CreateCheckRun(context.Background(), "installation-token", "acme", "web", CheckRunPost{
+		Name: "merge-window", HeadSHA: checkRunCommit, Conclusion: "failure", Title: "Held by #7", Summary: "#9 waits for #7.", ExternalID: checkRunCommit,
+	})
+	if err != nil || id != 4242 {
+		t.Fatalf("CreateCheckRun = %d, %v; want 4242", id, err)
+	}
+	if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/check-runs" {
+		t.Fatalf("CreateCheckRun sent %s %s, want POST /repos/acme/web/check-runs", sent.method, sent.path)
+	}
+	completed, _ := body["completed_at"].(string)
+	delete(body, "completed_at")
+	want := map[string]any{"name": "merge-window", "head_sha": checkRunCommit, "status": "completed", "conclusion": "failure", "external_id": checkRunCommit,
+		"output": map[string]any{"title": "Held by #7", "summary": "#9 waits for #7."}}
+	if !reflect.DeepEqual(body, want) || completed == "" {
+		t.Fatalf("CreateCheckRun posted %v at %q, want %v and a completed_at", body, completed, want)
+	}
+	if err := client.UpdateCheckRunOutput(context.Background(), "installation-token", "acme", "web", 4242, "Held by #8", "#9 waits for #8."); err != nil {
+		t.Fatalf("UpdateCheckRunOutput: %v", err)
+	}
+	if sent := fake.last(t); sent.method != http.MethodPatch || sent.path != "/repos/acme/web/check-runs/4242" {
+		t.Fatalf("UpdateCheckRunOutput sent %s %s, want PATCH /repos/acme/web/check-runs/4242", sent.method, sent.path)
+	}
+	if want := map[string]any{"output": map[string]any{"title": "Held by #8", "summary": "#9 waits for #8."}}; !reflect.DeepEqual(body, want) {
+		t.Fatalf("UpdateCheckRunOutput patched %v, want %v", body, want)
+	}
+}
+
+// A write GitHub refuses, and a create it answers with no run id, is an error naming what GitHub
+// answered, never a run.
+func TestCheckRunWritesRefused(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+		names  string
+	}{
+		"a refusal":            {http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, "status 403"},
+		"an answer with no id": {http.StatusCreated, `{}`, "no run id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(answer.status)
+				fmt.Fprint(w, answer.body)
+			})
+			id, err := client.CreateCheckRun(context.Background(), "installation-token", "acme", "web", CheckRunPost{Name: "merge-window", HeadSHA: checkRunCommit, Conclusion: "success"})
+			if err == nil || !strings.Contains(err.Error(), answer.names) {
+				t.Fatalf("CreateCheckRun = %d, %v; want an error naming %q", id, err, answer.names)
+			}
+		})
+	}
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	if err := client.UpdateCheckRunOutput(context.Background(), "installation-token", "acme", "web", 4242, "t", "s"); err == nil || !strings.Contains(err.Error(), "status 404") {
+		t.Fatalf("UpdateCheckRunOutput of a run GitHub cannot find: %v, want an error naming status 404", err)
+	}
+}

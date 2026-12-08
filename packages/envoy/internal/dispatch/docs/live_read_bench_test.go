@@ -11,6 +11,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
@@ -20,7 +22,7 @@ import (
 // every peer's update waits for; the replica takes no document lock, since ygo hands the room's
 // update log each update under the lock its commit already holds.
 func BenchmarkLiveDocumentRead(b *testing.B) {
-	for _, size := range []int{51 << 10, 524 << 10} {
+	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
 		name := fmt.Sprintf("%dKiB", size>>10)
 		for _, read := range []struct {
@@ -85,10 +87,10 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 // is its transaction on the live document and the observer's whole turn with the replica
 // (renderedReplica.observe): the drain of the room's update log, the update applied to the
 // replica, and the render (renderDocumentForUpdate), which skips pmdoc.Read's copy since the tree
-// it renders never outlives the call. 120 keystrokes 20 ms apart on a 524 KiB document; each run
+// it renders never outlives the call. 120 keystrokes 20 ms apart on a 200 KiB document; each run
 // reports the latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
-	live := benchmarkLiveDocument(b, 524<<10)
+	live := benchmarkLiveDocument(b, 200<<10)
 	texts := paragraphTexts(live)
 	if len(texts) == 0 {
 		b.Fatal("the document holds no paragraph text")
@@ -136,11 +138,23 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					var reading sync.WaitGroup
 					if reader.read != nil {
 						reading.Go(func() {
+							// Back to back it reads again as soon as a read returns; a closed stop ends
+							// it before its next read.
 							for {
 								select {
 								case <-stop:
 									return
-								case <-time.After(every):
+								default:
+								}
+								if every > 0 {
+									testwait.Span(b, every, "the span is the benchmark's load, a reader's pause of the row's period between reads, "+
+										"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+										"because the latencies the benchmark reports are the real clock's")
+									select {
+									case <-stop:
+										return
+									default:
+									}
 								}
 								reader.read(service)
 							}
@@ -148,14 +162,16 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					}
 					latencies := make([]time.Duration, 0, 120)
 					for range 120 {
-						time.Sleep(20 * time.Millisecond)
+						testwait.Span(b, 20*time.Millisecond, "the span is the benchmark's load, a typist's 20 ms between keystrokes, "+
+							"not a wait for a fact; no state, synctest.Wait or later action stands in for it, "+
+							"because the latencies the benchmark reports are the real clock's")
 						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
 						replica.observe("bench")
 						latencies = append(latencies, time.Since(start))
 					}
 					close(stop)
-					reading.Wait()
+					testwait.Returns(b, "the reader beside the keystrokes to stop", reading.Wait)
 					slices.Sort(latencies)
 					for _, percentile := range []int{50, 90, 99, 100} {
 						at := min(len(latencies)*percentile/100, len(latencies)-1)
@@ -173,7 +189,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 func benchmarkReplica(b *testing.B, service *Service, live *crdt.Doc) *renderedReplica {
 	b.Helper()
 	log := live.OpenUpdateLog()
-	b.Cleanup(log.Close)
+	testcleanup.Add(b, log.Close)
 	replica := service.keepReplica(live, log, nil)
 	live.Transact(func(*crdt.Transaction) {})
 	replica.observe("bench")
@@ -186,18 +202,14 @@ func benchmarkReplica(b *testing.B, service *Service, live *crdt.Doc) *renderedR
 
 // benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,
 // marked paragraphs, lists, tables and code - after 2,000 keystrokes typed and deleted across it,
-// so its delete set is a document's that people have edited.
+// so its delete set is a document's that people have edited. A 524 KiB document of this markdown
+// passes the element limit of one document's markdown (pmdoc.MaxDocumentElements, 65,536
+// elements) and is refused ("document too large to store"), so the benchmarks ask for 200 KiB.
 func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder
 	for section := 0; markdown.Len() < size; section++ {
-		fmt.Fprintf(&markdown, "## Section %d\n\n", section)
-		fmt.Fprintf(&markdown, "Paragraph %d holds **bold text**, `inline code`, *emphasis* and a "+
-			"[link](https://example.com/%d) among the ordinary words a spec's paragraph runs to.\n\n",
-			section, section)
-		markdown.WriteString("- the first item\n- the second item with `code`\n- the third item\n\n")
-		fmt.Fprintf(&markdown, "| Column | Value |\n| --- | --- |\n| row %d | cell |\n| other | cell |\n\n", section)
-		markdown.WriteString("```go\nfunc example() int {\n\treturn 1\n}\n```\n\n")
+		writeProseSection(&markdown, section, "")
 	}
 	tree, err := pmdoc.Parse(markdown.String())
 	if err != nil {

@@ -43,6 +43,7 @@ func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[
 // the child starts, and the root, still at admitted with its row given back for the wait, has no
 // holder row: no work of its own has started to take a version.
 func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
@@ -146,11 +147,13 @@ func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) r
 }
 
 // A member's holder row is written at its first working phase's entry and at no later one: a
-// later entry's holder inherits what the issue's earlier holders took and is owed what was
+// later entry's agent inherits what the agent before it on its task took and is owed what was
 // approved since, so a second entry that wrote the gate's version again would hide that news from
 // the very holder it is owed to. The member here is a child, whose baseline is its tree root's gate,
-// which is the gate its work stands on.
+// which is the gate its work stands on. The later entry's agent, the tester, is fresh, so its own
+// record is written from the implementer's, which is read here.
 func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root, member := laterEntryRoot, laterEntryMember
 	engine, apply := seedTestedMember(t, pool, 3)
@@ -174,8 +177,10 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	if got := phaseOf(t, pool, member); got != phase.Testing {
 		t.Fatalf("%s = %s after the implementer's completion, want testing", member, got)
 	}
-	if got := toldVersions(t, pool, root); !reflect.DeepEqual(got, baseline) {
-		t.Fatalf("the told rows after a later entry = %v, want %v: the tester inherits what was taken and is owed the version since", got, baseline)
+	if got, held := holderRecords(t, pool, root, member)[claim.Agent(claim.RoleTester)]; !held ||
+		!reflect.DeepEqual(got.Versions, baseline[member+"/holder"]) {
+		t.Fatalf("the tester's record after a later entry = %v (held %t), want %v: the tester inherits what the implementer took and is owed the version since",
+			got.Versions, held, baseline[member+"/holder"])
 	}
 	// What that leaves owed is the version approved since, to the holder whose phase stands now.
 	news := owedNewsOf(t, pool, engine, root)
@@ -192,11 +197,12 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 // does not know (From nil), which the reconcile reads from Dispatch's review history. Without the
 // row, that entry would take the reopened version as its baseline and the news would be lost.
 func TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	root, member := laterEntryRoot, laterEntryMember
 	engine, apply := seedTestedMember(t, pool, 4)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().RaiseTold(t.Context(), tx, member, record.AudienceHolder, nil, engine.now())
+		return record.NewStore().RaiseTold(t.Context(), tx, member, record.AudienceHolder, "", nil, engine.now())
 	})
 
 	apply("test-0", laterEntryTesterFails)

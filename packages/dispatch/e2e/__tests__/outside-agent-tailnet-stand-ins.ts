@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   copyLeg,
   type LegRun,
+  legDirectories,
   publicRows,
   rowsOf,
   type Scratch,
@@ -33,7 +34,6 @@ import { closedPort } from "./outside-path-reach-fixtures";
  * writes the TSV and artifacts the workflow would. No listener is named but in the T5 row, so the
  * peer does not start, and P4, P5, P6 and T5 read UNKNOWN in every other run here. */
 
-/** The broker's refusal of a restricted member's enrollment, as the scratch helper prints it. */
 export const memberRefusal =
   "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
 export const fullLogin = "full@example.com";
@@ -79,7 +79,6 @@ export const writeIds = {
  *  operator. */
 export type FullGrants = "default" | "no-everyone" | "judged-only";
 
-/** The stand-in full member's list of credential grants, as the broker's compact JSON. */
 export function fullGrantsList(kind: FullGrants): string {
   const grant = (id: string, granted: string, operator: string, approver: string | null) => ({
     grant_id: id,
@@ -128,10 +127,8 @@ export interface StandIns {
   /** The verdicts of the public leg's revoke rows of the scratch login, in order: more than one is
    *  a retried revoke (default one PASS). */
   readonly revokeVerdicts?: readonly string[];
-  /** The public leg's own last word: its verdict row (none for "absent") and its exit. */
   readonly publicVerdict?: "PASS" | "FAIL" | "absent";
   readonly publicExit?: number;
-  /** P6's row as the public leg writes it, where it differs from a PASS. */
   readonly p6?: string;
   /** Where the pins come from: the deployment repository through `gh` (default), or local files.
    *  `moves` has the public leg change Dispatch's pin at that repository's main while it runs;
@@ -140,8 +137,9 @@ export interface StandIns {
   /** The commit the stand-in Dispatch's /healthz names: its pin's (default), another one, or its
    *  pin's on this process while `fleet_commit` names another. */
   readonly serving?: "pinned" | "other" | "split";
-  /** The T5 window: a scripted peer that sees the window open, an owner removal, and a public
-   *  T5-agent row whose last answered trade is `lastAnsweredAfter` s after the leg started. */
+  /** The T5 window: a scripted peer that sees the window open, an owner removal, a public leg that
+   *  ends once that removal is made, and a public T5-agent row whose last answered trade is
+   *  `lastAnsweredAfter` s after the leg started. */
   readonly window?: { readonly lastAnsweredAfter: number };
   /** How the public leg starts: the local command (default), or the workflow through `gh`, its
    *  other inputs those `OUTSIDE_WORKFLOW_INPUTS` holds (default the invite link alone), its
@@ -164,12 +162,8 @@ export interface StandIns {
     readonly verdict?: string;
     readonly exit?: number;
   };
-  /** A P row the public TSV holds twice, first with `first`'s verdict, then with `second`'s. */
   readonly duplicate?: { readonly name: string; readonly first: string; readonly second: string };
-  /** The verdict of a P or C row of the public TSV, by name, where it is not PASS. */
   readonly verdicts?: Readonly<Record<string, string>>;
-  /** With the T5 window's scripted peer: it is shown P4's ping and reply stamped this many ms ahead
-   *  of this box's clock, and the public TSV's P4 row is a PASS of that exchange. */
   readonly peerAheadMs?: number;
   /** T3's register sends the leg a TERM, as an operator's Ctrl-C or a killed job would, after the
    *  full member's helper was approved. */
@@ -195,31 +189,18 @@ export interface BrowserStandIns {
   readonly removeNothing?: boolean;
   /** The run never runs its step `The delisting window`: the step is skipped. */
   readonly noWindow?: boolean;
-  /** The seconds after the removal the run stamps the `at=` of T5-cookie and of T5-passkey
-   *  (default 1 and 2). */
   readonly cookieAfter?: number;
   readonly passkeyAfter?: number;
-  /** The exit each check records, by its name (default 0 each), and the checks whose `.code` the
-   *  run leaves out of their artifacts. */
   readonly codes?: Readonly<Record<string, number>>;
   readonly noCode?: readonly string[];
-  /** The verdicts of the driver's limit rows, in order (default one PASS); empty writes none. */
   readonly limits?: readonly string[];
-  /** OUTSIDE_PUBLIC_COMMAND set beside the workflow. */
   readonly publicCommand?: boolean;
-  /** No owner command is given: the leg makes each owner act with the owner's browser session,
-   *  which the stand-in Dispatch answers from the list the state keeps. */
   readonly ownerByCookie?: boolean;
-  /** The full member's list of credential grants the stand-in Dispatch answers (default
-   *  `default`). */
   readonly fullGrants?: FullGrants;
-  /** The verdicts of the driver's rows grants-list and grants-revoke (default both PASS); `none`
-   *  writes no outside-edge-grants.tsv. */
   readonly grantRows?: readonly [string, string] | "none";
 }
 
 export interface StandInRun extends LegRun {
-  /** Each request the stand-in Dispatch answered, `METHOD path`. */
   readonly seen: readonly string[];
   readonly state: string;
   readonly repo: Checkout;
@@ -227,7 +208,6 @@ export interface StandInRun extends LegRun {
 
 export interface Checkout {
   readonly dir: string;
-  /** A commit every image's commit holds. */
   readonly held: string;
   /** The commit every image is built from, a child of `held`. */
   readonly built: string;
@@ -352,8 +332,9 @@ esac
   // member kind and the canary's session and request with what canary-refusal holds. Each register
   // of T3's session leaves the operator it ran under in state/t3-operator. A machine login
   // completes once the stand-in Dispatch or the public leg marks its code approved, and where the
-  // state holds login-expires it ends as the real one ends a code nobody approved. Each call's
-  // words go to state/agent-secrets-calls.
+  // state holds login-expires it ends as the real one ends a code nobody approved, once nobody can:
+  // the public leg, its one approver, has gone past its approval to its revoke (state/revoked).
+  // Each call's words go to state/agent-secrets-calls.
   script(
     join(bin, "agent-secrets"),
     `#!/usr/bin/env bash
@@ -368,12 +349,13 @@ case $1 in
   machine)
     if [ "$2" = login ]; then
       echo "machine login code: $code"
-      if [ -f "$state/login-expires" ] && [ "$code" = TEST-0001 ]; then
-        sleep 1
-        echo 'agent-secrets machine login: expired' >&2
-        exit 1
-      fi
-      while [ ! -f "$state/approved-$code" ] && [ -e "$AGENT_SECRETS_HELPER_SOCK" ]; do sleep 0.1; done
+      while [ ! -f "$state/approved-$code" ] && [ -e "$AGENT_SECRETS_HELPER_SOCK" ]; do
+        if [ -f "$state/login-expires" ] && [ "$code" = TEST-0001 ] && [ -f "$state/revoked" ]; then
+          echo 'agent-secrets machine login: expired' >&2
+          exit 1
+        fi
+        sleep 0.1
+      done
       [ -f "$state/approved-$code" ] || exit 1
       printf '{"credential_id":"cred-%s"}\\n' "$(printf '%s' "$code" | tr 'A-Z' 'a-z')" >"$AGENT_SECRETS_MACHINE_FILE"
     elif [ "\${3:-}" = --json ]; then
@@ -442,7 +424,6 @@ export interface StandInDispatch {
 const standInDispatchFile = fileURLToPath(
   new URL("./outside-agent-stand-in-dispatch.ts", import.meta.url)
 );
-/** Every stand-in Dispatch started and not yet stopped. */
 const liveDispatches = new Set<number>();
 
 /** How many stand-in Dispatches run now: none once every run's preparation and run have ended,
@@ -535,9 +516,6 @@ export interface PreparedStandIn {
   readonly repo: Checkout;
 }
 
-/** The stand-in probe beside the tailnet leg for the T5 row: its scripted peer is ready at once
- *  and is shown the public leg's `t5-open`, and, where `aheadMs` is given, P4's ping and reply of
- *  nonce `example`, stamped that many ms ahead of this box's clock. */
 function standInPeerProbe(aheadMs: number | undefined): string {
   const exchange =
     aheadMs === undefined
@@ -701,9 +679,8 @@ export async function prepareStandIn(
   scratch: Scratch,
   standIns: StandIns
 ): Promise<PreparedStandIn> {
-  // The ports the broker and the listener are named at: refused, from a range the kernel hands no
-  // `port: 0` listener, each held by a UDP bind of this process so no other `closedPort` call gets
-  // it. A program that binds the number over TCP is not stopped; none of this suite does.
+  // The ports the broker and the listener are named at: refused, each held bound and never
+  // listening by this process (`closedPort`), so no other program can bind the number and answer.
   const brokerPort = await closedPort();
   const listenerPort = await closedPort();
   const state = scratch("state");
@@ -734,8 +711,6 @@ export async function prepareStandIn(
       "",
     ].join("\n")
   );
-  // The public leg's TSV: P1-P10 and C0-C7 PASS but where a row is given, its revocations, its
-  // verdict, and in the T5 row a T5-agent row whose last answered trade the public command stamps.
   const tab = "\t";
   const publicTsv = [
     ["row", "want", "got", "verdict"],
@@ -867,7 +842,14 @@ ${(standIns.revokeVerdicts ?? ["PASS"]).map((verdict) => `printf 'revoke-cred-%s
 : >'${state}/revoked'
 { printf 'the workflow note\\nlive window 2026-01-01T00:00:00Z 2026-01-01T00:00:09Z\\n'; cat '${state}/sweep-verdict'; } >"$out/restricted-sweep.log"
 echo ${standIns.sweep?.exit ?? 0} >"$out/restricted-sweep.exit"
-${standIns.window === undefined ? "" : "sleep 3"}
+${
+  standIns.window === undefined
+    ? ""
+    : `# The window stays open until the owner's removal, which ends a real run's, for at most 30 s.
+closes=$((SECONDS + 30))
+while [ ! -f '${state}/removed' ] && [ "$SECONDS" -lt "$closes" ]; do sleep 0.05; done
+[ -f '${state}/removed' ] || echo 'the stand-in public leg: no removal within 30 s of its window' >&2`
+}
 exit ${standIns.publicExit ?? 0}
 `
   );
@@ -894,8 +876,7 @@ exit ${standIns.publicExit ?? 0}
         browserRun?.run ?? publicLegCommand,
         browserRun !== undefined
       ),
-      HOME: scratch("home"),
-      ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
+      ...legDirectories(scratch),
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),
       ...(pinsLocal ? {} : { OUTSIDE_PINS_REPO: deployRepository }),
@@ -932,7 +913,6 @@ exit ${standIns.publicExit ?? 0}
             OUTSIDE_OWNER_REMOVE_COMMAND: `sh ${remove}`,
           }),
     };
-    // The browser gate runs with none of the agents' path's inputs, and starts the workflow alone.
     if (browserRun !== undefined) {
       for (const name of [
         "OUTSIDE_TAILNET_BROKER_URL",
@@ -951,7 +931,6 @@ exit ${standIns.publicExit ?? 0}
   }
 }
 
-/** The number of UNKNOWN rows the gate counted, from its `got`. */
 export function unknownsCounted(stdout: string): number {
   const counted = /(\d+) UNKNOWN/.exec(rowsOf(stdout).get("gate")?.got ?? "");
   return counted === null ? -1 : Number(counted[1]);

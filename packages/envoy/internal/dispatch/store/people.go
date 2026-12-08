@@ -37,10 +37,13 @@ func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRev
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
-// Record notes that email has signed in, keeping any membership it already holds.
+// Record notes that email has signed in, keeping any membership it already holds. Its error does
+// not name email: a header identity (identity.HeaderIdentity) passes the request's own header
+// value here, and the error reaches the operator's log through writeHandlerError, which writes no
+// value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	if _, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
-		return fmt.Errorf("record person %q: %w", email, err)
+		return fmt.Errorf("record the person a request names: %w", err)
 	}
 	return nil
 }
@@ -231,10 +234,8 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, 
 	return retired, failed, nil
 }
 
-// errNotRevoked is a refresh token stored in plain text that the sign-in pool did not revoke.
 var errNotRevoked = errors.New("the sign-in pool did not revoke the refresh token stored in plain text")
 
-// errNoSignInPool is a revocation asked of a store with no sign-in pool to revoke at.
 var errNoSignInPool = errors.New("no sign-in pool is configured (DISPATCH_SIGNIN_*) to revoke it at")
 
 // retire revokes plain, a refresh token email's row holds in plain text, at the sign-in pool, then

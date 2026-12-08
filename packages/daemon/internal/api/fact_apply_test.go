@@ -28,6 +28,7 @@ var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
 	testingPlace      = record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	acceptingPlace    = record.StepPlace{Task: "default", Kind: "step", Place: 5}
+	retroPlace        = record.StepPlace{Task: "default", Kind: "retro", Place: 0}
 )
 
 // streamWait is one wait for an agent's stream (Options.AwaitStream): the claim, and how many
@@ -55,7 +56,7 @@ func newAwaitRig(t *testing.T) *awaitRig {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true, RoleFor: phase.RoleFor,
+		Handlers: []intake.Handler{r.facts}, Dispatch: r.statuses, PluginRelaunchable: true,
 		Releaser: h.runtime, Trees: h.store, Tokens: handoffTokens{}, GitHubAPI: newHandoffGitHub(t).url,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AwaitStream: func(_ context.Context, token claim.Token) {
@@ -130,19 +131,30 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/exit":                  {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/turn-outcome":          {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/activity":              {none: "the claim's report to its own machine; " + noFact},
+		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
 		"POST /legion/v1/issues/status":                {none: controller},
-		"POST /legion/v1/claims/fresh-session":         {none: controller},
+		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
 		"POST /legion/v1/claims/compact":               {none: controller},
+		"POST /legion/v1/claims/fresh-session":         {none: controller},
+		"POST /legion/v1/agents/stop":                  {none: controller},
+		"POST /legion/v1/agents/suspend":               {none: controller},
+		"POST /legion/v1/agents/resume":                {none: controller},
+		"POST /legion/v1/agents/retry":                 {none: controller},
 		"POST /legion/v1/project/pause":                {none: controller},
 		"POST /legion/v1/project/resume":               {none: controller},
+		"POST /legion/v1/project/p0-bound":             {none: controller},
+		"POST /legion/v1/project/p0-bound/clear":       {none: controller},
 		"POST /legion/v1/waves/release": {none: "its own status writes name children not in the workflow yet, which no run is on, so they wait for nothing; " +
 			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
 		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
 		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
+		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
+			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
+		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
@@ -173,6 +185,26 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			}}}
+		}},
+		"POST /legion/v1/defects/report": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The implementer reports a defect in the retro it runs. The report ends no step, and
+			// it waits for the implementer's stream all the same, as every fact of an agent whose
+			// run the record holds open on the fact's issue does (apply).
+			seedIssueAt(t, r.h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, r.h, "LEGION-208", claim.RoleImplementer)
+			r.runs(t, "LEGION-208", retroPlace, implementer.token)
+			return []agentRequest{{implementer.token, func() *httptest.ResponseRecorder {
+				return reportDefectAs(r.h, implementer.grant(t), "LEGION-208", defectText, defectHead, "")
+			}}}
+		}},
+		"POST /legion/v1/defects/withdraw": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owning architect withdraws a defect while it runs the root's accepting.
+			seedIssueAt(t, r.h, "LEGION-208", phase.Accepting)
+			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
+			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
+				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
 			}}}
 		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
@@ -239,8 +271,12 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/claims/{token}/forget-session": {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/release-names":  {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/close":          {none: noRequester},
+		"POST /legion/v1/operator/intake/replay":                 {none: noRequester},
+		"POST /legion/v1/operator/intake/discard":                {none: noRequester},
 		"POST /legion/v1/operator/project/pause":                 {none: noRequester},
 		"POST /legion/v1/operator/project/resume":                {none: noRequester},
+		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
+		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}
 

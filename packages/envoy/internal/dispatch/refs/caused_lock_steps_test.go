@@ -17,13 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// causedLockWait bounds how long a step of the lock order test waits for the pass's backend to
-// queue behind a holder, and for Caused to finish once nothing holds it. Both are far above what
-// a pass over three blocks takes, so a step that runs out of either is the order being wrong, not
-// a slow machine.
-const causedLockWait = 20 * time.Second
 
 // The two versions every document of the lock order test is indexed at. The first holds three
 // paragraphs. The second keeps a's text, changes b's and drops c, so its pass writes the nodes of
@@ -64,6 +60,7 @@ var causedWriter = model.Actor{Kind: "user", ID: "alice"}
 // docs/block_index_fence_test.go runs Caused after the fenced writers it races, but holds no row
 // Caused takes and reads no step of it, so it proves nothing about which rows Caused locks.
 func TestCausedTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 
@@ -122,7 +119,7 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 		holder, release := beginCausedHolder(t, database)
 		insertCausedTuple(t, holder, tuple)
 		done := pass.causeInBackground(ctx)
-		if answer, early := storetest.WaitForQueuedBehind(t, holder, pass.pid, done, causedLockWait); early {
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, pass.pid, done); early {
 			t.Fatalf("Caused finished without waiting on the held copy of its %s tuple of %s: %v", tuple.Kind, tuple.FromID, answer)
 		}
 		running := causedStatement(t, database, pass.pid)
@@ -144,13 +141,8 @@ func TestCausedTakesTheStoreLockOrder(t *testing.T) {
 			}
 		}
 		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("Caused after the holder let go: %v", err)
-			}
-		case <-time.After(causedLockWait):
-			t.Fatalf("Caused did not finish within %s after the holder let go", causedLockWait)
+		if err := testwait.Receive(t, "Caused to commit once the holder let go", done); err != nil {
+			t.Fatalf("Caused after the holder let go: %v", err)
 		}
 	})
 	storetest.RequireNoMarkedCause(t, database, "the passes Caused committed")
@@ -170,7 +162,7 @@ func newCausedDocument(t *testing.T, database *store.Store, name, slug string) (
 		t.Fatalf("begin the index of version 1: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 1, first, causedFirstVersion.markdown, causedFirstVersion.blocks, nil, nil)
+	_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 1, first, causedFirstVersion.markdown, causedFirstVersion.blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index version 1 (won %v): %v", won, err)
 	}
@@ -231,14 +223,14 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 		t.Fatalf("begin the pass: %v", err)
 	}
 	pass := &causedPass{conn: conn, tx: tx, pid: conn.Conn().PgConn().PID()}
-	t.Cleanup(pass.close)
+	t.Cleanup(func() { pass.close(t) })
 	var open bool
 	if err := tx.QueryRow(ctx,
 		`select closed_at is null from issues where key = $1 for no key update`, document.issue).Scan(&open); err != nil {
 		t.Fatalf("take the document's owner row: %v", err)
 	}
 	_, won, write, err := IndexBlocks(ctx, tx, document.artifact, 2, at,
-		causedSecondVersion.markdown, causedSecondVersion.blocks, nil, nil)
+		causedSecondVersion.markdown, causedSecondVersion.blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index version 2 (won %v): %v", won, err)
 	}
@@ -273,14 +265,13 @@ func (p *causedPass) causeInBackground(ctx context.Context) chan error {
 }
 
 // close ends the pass and hands its connection back. A Caused still running is waited for
-// first: it runs on that connection, and the holders it may be queued behind are let go by
-// cleanups that run before this one.
-func (p *causedPass) close() {
+// first, through the shared wait on the test's goroutine: it runs on that connection, and the
+// holders it may be queued behind are let go by cleanups that run before this one. One that never
+// returns fails t by name, and the connection it still runs on is left to it.
+func (p *causedPass) close(t *testing.T) {
+	t.Helper()
 	if p.finished != nil {
-		select {
-		case <-p.finished:
-		case <-time.After(causedLockWait):
-		}
+		testwait.Receive(t, "the Caused still running in the background on the pass's connection to return", p.finished)
 	}
 	_ = p.tx.Rollback(context.Background())
 	p.conn.Release()
@@ -363,29 +354,13 @@ func insertCausedTuple(t *testing.T, holder pgx.Tx, tuple graphstore.Tuple) {
 // taken, and fails naming the statement it waits at.
 func requireCausedUnblocked(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, done chan error) {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(causedLockWait)
-	for {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("Caused while another transaction holds every other node row: %v", err)
-			}
-			return
-		default:
-		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
-		if err != nil {
-			t.Fatalf("inspect the locks Caused waits on: %v", err)
-		}
-		if queued {
-			t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
-				causedStatement(t, database, pid))
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Caused did not finish within %s while another transaction holds every other node row", causedLockWait)
-		}
-		time.Sleep(2 * time.Millisecond)
+	finished, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	if !early {
+		t.Fatalf("Caused queued behind the holder of the node rows its pass did not take, waiting on %q: it takes a node row after the project of the event that its pass did not take before its projection rows",
+			causedStatement(t, database, pid))
+	}
+	if finished != nil {
+		t.Fatalf("Caused while another transaction holds every other node row: %v", finished)
 	}
 }
 

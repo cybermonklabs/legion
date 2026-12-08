@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -48,9 +49,10 @@ func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats
 func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	cluster, reg := openReplicatedRegistry(t)
 	ctx := context.Background()
-	putRecord := func(t *testing.T, sessionID string) ([]byte, uint64) {
+	putRecord := func(t *testing.T, sessionID string) (Interest, []byte, uint64) {
 		t.Helper()
-		value, err := json.Marshal(Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.replicated"}})
+		row := Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.replicated"}}
+		value, err := json.Marshal(row)
 		if err != nil {
 			t.Fatalf("encode %s's record: %v", sessionID, err)
 		}
@@ -58,7 +60,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("put %s's record: %v", sessionID, err)
 		}
-		return value, revision
+		return row, value, revision
 	}
 	// claim claims role for sessionID and returns once every copy of the role claims holds the
 	// claim, so the reads after it, which any copy may answer, read it.
@@ -73,11 +75,11 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 
 	t.Run("a conditional delete of an interest record keeps the record", func(t *testing.T) {
 		const sessionID = "ses_replicated_interest_delete"
-		_, revision := putRecord(t, sessionID)
+		_, _, revision := putRecord(t, sessionID)
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
-		deleted, err := reg.deleteInterestAt(ctx, sessionID, revision)
+		deleted, err := reg.deleteInterestAt(ctx, sessionID, revision, kvchunk.Layout{})
 		if err != nil || deleted {
 			t.Fatalf("deleteInterestAt = %t, %v; want the record kept and no error", deleted, err)
 		}
@@ -91,13 +93,13 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 
 	t.Run("a conditional write of an interest record is refused for a plan over the new row", func(t *testing.T) {
 		const sessionID = "ses_replicated_interest_write"
-		value, revision := putRecord(t, sessionID)
+		row, value, revision := putRecord(t, sessionID)
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
-		_, _, took, err := reg.putInterestAt(ctx, sessionID, value, revision)
-		if err != nil || took {
-			t.Fatalf("putInterestAt took the write: %t, %v; want it refused and no error", took, err)
+		written, _, err := reg.putInterestAt(ctx, sessionID, row, value, revision, kvchunk.Layout{})
+		if err != nil || written.Stored {
+			t.Fatalf("putInterestAt took the write: %+v, %v; want it refused and no error", written, err)
 		}
 		if race.Lost() != 1 {
 			t.Fatalf("%d writes lost the race, want 1", race.Lost())
@@ -187,4 +189,50 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 			t.Fatalf("the role is held by %q, want %q", stored.HolderSessionID, holder)
 		}
 	})
+}
+
+// The role reaper's delete of a claim it cannot read that loses to a write of that claim still being
+// replicated, on a bucket of three copies, is read as the lost compare-and-swap it is: the bucket
+// answers it 10164, which nats.ErrKeyExists does not match. The pass keeps the claim, logs it as
+// rewritten since its scan, and counts it neither reaped nor skipped.
+func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
+	logs := captureRegistryLogs(t)
+	cluster, reg := openReplicatedRegistry(t)
+	_, role := testnats.LegacyKeys(bus.RoleClaimBucket, "u")
+	claim, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: time.Now().Add(-time.Hour).UnixMilli()})
+	if err != nil {
+		t.Fatalf("encode the claim an earlier listener stored: %v", err)
+	}
+	if _, err := reg.roleKV.Legacy().Put(role, claim); err != nil {
+		t.Fatalf("store the %d-byte role: %v", len(role), err)
+	}
+	// The pass scans the bucket, which any copy may answer, so every copy holds the claim first.
+	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
+	race := raceRoles(t, cluster, reg)
+
+	sweep, err := reg.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0)
+	if err != nil {
+		t.Fatalf("ReapRoleClaims: %v", err)
+	}
+	if want := (RoleClaimSweep{Reaped: 0, Skipped: 0}); sweep != want {
+		t.Fatalf("the pass = %+v, want %+v: a claim kept for a lost race is neither reaped nor skipped", sweep, want)
+	}
+	if race.Lost() != 1 {
+		t.Fatalf("%d deletes lost the race, want 1", race.Lost())
+	}
+	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
+	claims, err := reg.roleClaimsUntil(context.Background())
+	if err != nil {
+		t.Fatalf("scan the role claims: %v", err)
+	}
+	if len(claims) != 1 || claims[0].Role != role || claims[0].Claim.HolderSessionID != "ses_gone" {
+		t.Fatalf("the bucket holds %d claims after the pass, want only ses_gone's claim under the %d-byte role", len(claims), len(role))
+	}
+	const kept, failed = "role reaper kept a claim it cannot read, rewritten since its scan", "role reaper skipped a claim it cannot read whose delete failed"
+	if got := logLines(logs, kept); got != 1 {
+		t.Fatalf("the pass wrote %d %q lines, want 1; the log is:\n%s", got, kept, logs.String())
+	}
+	if got := logLines(logs, failed); got != 0 {
+		t.Fatalf("the pass wrote %d %q lines, want none; the log is:\n%s", got, failed, logs.String())
+	}
 }

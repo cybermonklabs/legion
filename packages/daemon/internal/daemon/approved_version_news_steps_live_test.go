@@ -172,16 +172,15 @@ func parentStart(root, child string) string {
 
 // reviewAsParent is the a4 step's parent's review of version 2 of child's Verification document,
 // which the proof makes in the place of root's architect once the child's architect has told that
-// parent of the version. It is what a live parent posts, through the live parent's own channels,
-// as the parent's prompt tells it to (skill://legion-architect/references/decomposition.md,
-// "Reviewing a child's spec"): a `dispatch comment` on the child as the parent's own session,
-// whose first two lines are those a live root architect wrote when it approved this version in a
-// run of this step, `Spec review of <child> v1 by <root>: approved` and `Verification document
-// v2`, with its reason after them; then an Envoy message from the parent's session to the role
-// topic of the child's architect, in the words a live parent published its verdict in, `<root>
-// review of <child>: <verdict>, spec v1 and Verification document v2`, naming the comment. The
-// comment is read back as an approval (sessionsApprovedReview), and a review that does not read as
-// one, or a message the listener refuses, fails the run's harness. It answers the comment's body.
+// parent of the version. The proof posts a `dispatch comment` on the child as the parent's own
+// session. Its first line follows skill://legion-architect/references/decomposition.md
+// ("Reviewing a child's spec"): it names the child and the root in words with a link to each
+// (sessionsParentReviewLine). Its second line is `Verification document v2`, followed by the
+// reason. The proof then sends an Envoy message from the parent's session to the role topic of the
+// child's architect in the parent's verdict form, `<root> review of <child>: <verdict>, spec v1
+// and Verification document v2`, naming the comment. If the comment does not read back as an
+// approval (sessionsApprovedReview) or the listener refuses the message, the run reports a
+// harness failure. It returns the comment's body.
 func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 	t := r.t
 	t.Helper()
@@ -189,10 +188,10 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 	if session == "" {
 		t.Fatalf("the architect of %s holds no session to post its review of %s as", root.key, child.key)
 	}
-	body := fmt.Sprintf("Spec review of %s v1 by %s: approved\nVerification document v2\n\n"+
+	body := fmt.Sprintf("%s\nVerification document v2\n\n"+
 		"I read version 2 of the Verification document against the root spec at its approved version 1. It changes one check, %s, from %q "+
 		"to %q. The check still serves the root's design, %q, narrows nothing of it and adds no scope.\n",
-		child.key, root.key, sessionsCheckID, sessionsCheck, sessionsCheckAgain, sessionsDesign)
+		sessionsParentReviewLine(child.key, root.key), sessionsCheckID, sessionsCheck, sessionsCheckAgain, sessionsDesign)
 	var posted struct {
 		ID string `json:"id"`
 	}
@@ -241,17 +240,19 @@ func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, memb
 	return ""
 }
 
-// Step off. Under gates.design off a root in implementing and its child in reviewing are each held
-// by a live worker, and the child has its own live architect, which its first phase start started,
-// as it starts every child's (workflow.Engine.StartFirstPhase). The root architect is asked to
-// write version 2 of the root's spec, which a deployment that gates nothing sends no news of: each
-// holder hears of it only from the architect, by its own envoy_publish to that holder's role
-// topic.
+// Step off. Under gates.design off a root in retro and its child in reviewing are each held by a
+// live worker, and the child has its own live architect, which its first phase start started, as
+// it starts every child's (workflow.Engine.StartFirstPhase). The root stands in retro, a phase the
+// wait on an open child does not hold: a root in planning through accepting with its child open
+// would be moved to awaiting_children at the first admission pass, its implementer stopped
+// (dispatch://INFRA-3320 R9). The root architect is asked to write version 2 of the root's spec,
+// which a deployment that gates nothing sends no news of: each holder hears of it only from the
+// architect, by its own envoy_publish to that holder's role topic.
 func (r *sessionsRun) off() (sessionsOutcome, string) {
-	root := &sessionsMember{phase: phase.Implementing, roles: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, tasks: map[claim.Role]string{}}
+	root := &sessionsMember{phase: phase.Retro, roles: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}, tasks: map[claim.Role]string{}}
 	child := &sessionsMember{phase: phase.Reviewing, roles: []claim.Role{claim.RoleArchitect, claim.RoleReviewer}, tasks: map[claim.Role]string{}}
 	r.tree(sessionsSpec("A reader that pages.", sessionsDesign+" The child issue builds the reader's fetch, and the root builds the cache in front of it.", sessionsLater), root, child)
-	root.tasks[claim.RoleImplementer] = holderStart(root.key, phase.Implementing)
+	root.tasks[claim.RoleImplementer] = holderStart(root.key, phase.Retro)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
 	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
@@ -260,7 +261,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 	}
 	r.deliver(root, claim.RoleArchitect, architectTask(
 		fmt.Sprintf("spec (document %s)", root.spec), root.key, sessionsDesign, sessionsDesignAgain,
-		fmt.Sprintf("%s, the root, in implementing, where its implementer holds it; %s, its child, in reviewing, where its reviewer holds it", root.key, child.key)))
+		fmt.Sprintf("%s, the root, in retro, where its implementer holds it; %s, its child, in reviewing, where its reviewer holds it", root.key, child.key)))
 	change := sessionsSpecChange
 	holders := []struct {
 		member *sessionsMember

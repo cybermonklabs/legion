@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,9 +21,9 @@ import (
 const SettingsChannel = "dispatch_delivery_settings"
 
 // settingsRetryInterval is how soon a SettingsCache reads delivery_settings again after a read
-// that failed. Only a failure arms it: a cache whose last read succeeded reads again on its wake
-// alone. It is the period the intake polled the row at before the cache, so no path reads it more
-// often than that did.
+// that failed, on the cache's clock (SettingsCache.clock). Only a failure arms it: a cache whose
+// last read succeeded reads again on its wake alone. It is the period the intake polled the row at
+// before the cache, so no path reads it more often than that did.
 const settingsRetryInterval = 30 * time.Second
 
 // SettingsCache holds the delivery settings both intakes route by, read from delivery_settings at
@@ -35,18 +37,45 @@ const settingsRetryInterval = 30 * time.Second
 type SettingsCache struct {
 	pool *store.Pool
 	wake <-chan struct{}
+	// log is where the cache writes a read that failed and a malformed deploy repository: the
+	// intakes' logger (intakeTuning.log), given at construction.
+	log *slog.Logger
+	// waiting is the intakes' settingsWaiting hook (intakeTuning.settingsWaiting), given at
+	// construction with the logger, which Run runs as it blocks in its wait; nil for a cache built
+	// with no tuning.
+	waiting *atomic.Pointer[func(retrying bool)]
+	// clock is the time Run's retry of a read that failed runs on (settingsRetryInterval): the
+	// intakes' clock (intakeTuning.clock), given at construction with the logger, which is
+	// clock.Real in production and may be a test's clocktest.Fake; clock.Real for a cache built with
+	// no tuning.
+	clock intakeClock
 
 	current atomic.Pointer[DeliverySettings]
 
-	mu sync.Mutex
-	// changed is closed by the next read that stores settings, and replaced by a fresh channel.
-	changed chan struct{}
+	// read is closed by the first read that answered (reload), and readOnce closes it once.
+	read     chan struct{}
+	readOnce sync.Once
 }
 
 // newSettingsCache builds a cache over pool's delivery_settings that reads again on each signal on
-// wake. It holds nothing until Run (or reload) has read the row.
-func newSettingsCache(pool *store.Pool, wake <-chan struct{}) *SettingsCache {
-	return &SettingsCache{pool: pool, wake: wake, changed: make(chan struct{})}
+// wake, logs to tuning's logger, arms its retry on tuning's clock and runs tuning's settingsWaiting
+// hook as it waits (startIntakes passes the intakes' tuning, intakeTuning.log, intakeTuning.clock
+// and intakeTuning.settingsWaiting); a nil tuning logs to the default logger as it is now, retries
+// on the real clock and runs no hook. It holds nothing until Run (or reload) has read the row.
+func newSettingsCache(pool *store.Pool, wake <-chan struct{}, tuning *intakeTuning) *SettingsCache {
+	cache := &SettingsCache{pool: pool, wake: wake, log: slog.Default(), clock: clock.Real(), read: make(chan struct{})}
+	if tuning != nil {
+		cache.log, cache.waiting, cache.clock = cmp.Or(tuning.log, cache.log), &tuning.settingsWaiting, tuning.clock
+	}
+	return cache
+}
+
+// Read returns a channel closed once the cache's first read of delivery_settings has answered,
+// whatever it found: settings, no row, or a deploy repository it refused. A read that failed is no
+// answer, and Run makes it again. The delivery intake binds its durable only after it (Intake.Run),
+// so a deployment with settings never routes an envelope by the nil the cache holds before then.
+func (c *SettingsCache) Read() <-chan struct{} {
+	return c.read
 }
 
 // Load returns the latest settings the cache read whose deploy repository is a well-formed
@@ -56,24 +85,22 @@ func (c *SettingsCache) Load() *DeliverySettings {
 	return c.current.Load()
 }
 
-// Changed returns a channel that is closed once the cache next stores settings. Taken before a
-// Load, it cannot miss a store that lands after that Load: the intake's bind waits on it for the
-// first settings.
-func (c *SettingsCache) Changed() <-chan struct{} {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.changed
-}
-
 // Run reads delivery_settings at once, then each time the wake is signalled, until ctx ends. A read
-// that fails is made again after settingsRetryInterval unless a wake comes first.
+// that fails is made again after settingsRetryInterval on the cache's clock unless a wake comes
+// first. Each time it blocks in that wait it runs its settingsWaiting hook first, when a test set
+// one, told whether the retry is armed.
 func (c *SettingsCache) Run(ctx context.Context) {
 	for {
 		var retry <-chan time.Time
-		var timer *time.Timer
+		var timer clock.Timer
 		if !c.reload(ctx) {
-			timer = time.NewTimer(settingsRetryInterval)
-			retry = timer.C
+			timer = c.clock.NewTimer(settingsRetryInterval)
+			retry = timer.C()
+		}
+		if c.waiting != nil {
+			if hook := c.waiting.Load(); hook != nil {
+				(*hook)(timer != nil)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -96,21 +123,19 @@ func (c *SettingsCache) reload(ctx context.Context) bool {
 	settings, err := GetSettings(ctx, c.pool)
 	switch {
 	case errors.Is(err, ErrNoSettings):
+		c.readOnce.Do(func() { close(c.read) })
 		return true
 	case err != nil:
 		if ctx.Err() == nil {
-			slog.Error("dispatch delivery: read settings for the intakes", "error", err)
+			c.log.Error("dispatch delivery: read settings for the intakes", "error", err)
 		}
 		return false
 	}
+	defer c.readOnce.Do(func() { close(c.read) })
 	if _, _, err := refs.SplitGitHubRepo(settings.DeployRepo); err != nil {
-		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
+		c.log.Error("dispatch delivery: deploy_repo setting", "error", err)
 		return true
 	}
 	c.current.Store(&settings)
-	c.mu.Lock()
-	close(c.changed)
-	c.changed = make(chan struct{})
-	c.mu.Unlock()
 	return true
 }

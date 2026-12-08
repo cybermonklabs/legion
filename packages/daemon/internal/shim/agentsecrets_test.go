@@ -8,16 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // fakeAgentSecrets is `agent-secrets` as the shim runs it: keygen writes key.pem and prints a
-// fixed thumbprint; renew records its invocation and either sleeps or exits the test-controlled
-// code; anything else fails.
+// fixed thumbprint; renew records its invocation, and, where fakeRenewRecordsEnv is set, in
+// renew.env the BUN_OPTIONS and LEGION_NOT_DUMPABLE_PARENT it was started with ("unset" for either
+// it was not), and either sleeps or exits the test-controlled code; anything else fails.
 const fakeThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
 const fakeRenewRestartDelay = 5 * time.Second
+
+// fakeRenewRecordsEnv, set in the shim's environment, has the fake renewer write renew.env.
+const fakeRenewRecordsEnv = "AGENT_SECRETS_TEST_RECORD_ENV"
 
 func writeFakeAgentSecrets(t *testing.T, dir string) string {
 	t.Helper()
@@ -29,6 +34,10 @@ case "$1" in
     umask 077; printf 'fake key\n' >"$3/key.pem"; printf '%s\n' "` + fakeThumbprint + `"; exit 0 ;;
   renew)
     shift; printf 'renew %s %s\n' "$$" "$*" >>"$AGENT_SECRETS_KEY_DIR/renew.log"
+    if [ -n "$` + fakeRenewRecordsEnv + `" ]; then
+      printf '%s|%s' "${BUN_OPTIONS-unset}" "${LEGION_NOT_DUMPABLE_PARENT-unset}" >"$AGENT_SECRETS_KEY_DIR/renew.env.tmp"
+      mv "$AGENT_SECRETS_KEY_DIR/renew.env.tmp" "$AGENT_SECRETS_KEY_DIR/renew.env"
+    fi
     if [ "$AGENT_SECRETS_TEST_RENEW_EXIT" = 76 ]; then
       printf 'agent-secrets renew: enrollment %s permanently refused by broker: HTTP 403 POD_TOKEN_REQUIRED: fake refusal\n' "$(cat "$AGENT_SECRETS_KEY_DIR/enrollment")" >&2
     fi
@@ -36,7 +45,7 @@ case "$1" in
     exec sleep 300 ;;
 esac
 `
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -82,7 +91,7 @@ func TestTheHelloCarriesTheKeyThumbprintAndTheProjectedToken(t *testing.T) {
 		t.Fatal("OMP was spawned before the hello was acked")
 	}
 	peer.send(t, shimwire.HelloAck{})
-	readyPID(t, peer.expectRaw(t, "fake_ready")) // the child, spawned on the ack
+	readyPID(t, peer.expectRaw(t, "fake_ready"))
 	r.stop(t)
 }
 
@@ -113,7 +122,7 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	clock := newClock()
 	r := run(t, cfg, clock)
 	peer := stub.accept(t)
-	peer.open(t) // hello2 read, acked, the child's first frame read back
+	peer.open(t)
 
 	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
@@ -124,7 +133,7 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	if info, _ := os.Stat(filepath.Join(keyDir, "enrollment")); info.Mode().Perm() != 0o600 {
 		t.Fatalf("enrollment file mode %v, want 0600", info.Mode().Perm())
 	}
-	clock.next(t, fakeRenewRestartDelay) // fake renewer wrote renew.log, exited, and asked for its retry
+	clock.next(t, fakeRenewRestartDelay)
 	raw, err := os.ReadFile(filepath.Join(keyDir, "renew.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +185,7 @@ func TestTransientRenewerExitRestarts(t *testing.T) {
 	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
 	clock.next(t, fakeRenewRestartDelay).elapse()
-	clock.next(t, fakeRenewRestartDelay) // second child exited and scheduled the next retry
+	clock.next(t, fakeRenewRestartDelay)
 	if r.log.count("renewer started") != 2 || r.log.count("restarting") != 2 {
 		t.Fatalf("transient renewer log:\n%s", r.log)
 	}
@@ -241,18 +250,14 @@ func TestKeygenFailureEndsTheShimBeforeAnyDial(t *testing.T) {
 	stub := listen(t, path)
 	o := newOMP(t)
 	cfg, _, _ := agentSecretsConfig(t, path, o)
-	if err := os.WriteFile(cfg.AgentSecrets.Binary, []byte("#!/bin/sh\necho 'keygen: disk full' >&2; exit 1\n"), 0o700); err != nil {
+	if err := execfile.Write(cfg.AgentSecrets.Binary, []byte("#!/bin/sh\necho 'keygen: disk full' >&2; exit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, cfg, newClock())
 	// The shim ends on its own once keygen fails, from inside connect(), before any dial: wait
 	// for that rather than cancelling, which would race the keygen subprocess and could end the
 	// shim for the wrong reason (its own signalled stop) instead of the keygen failure.
-	select {
-	case <-r.done:
-	case <-time.After(waitLimit):
-		t.Fatalf("the shim never exited; log:\n%s", r.log)
-	}
+	r.awaitExit(t)
 	if r.code != 1 || !strings.Contains(r.err(), "agent-secrets keygen") || !strings.Contains(r.err(), "disk full") {
 		t.Fatalf("exit %d, err %q; want 1 naming keygen and its stderr", r.code, r.err())
 	}

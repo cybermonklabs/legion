@@ -19,7 +19,6 @@ import (
 	"time"
 	"weak"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
@@ -28,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A room that only ever receives valid writes is never refused and never loses one while readers,
@@ -49,12 +48,13 @@ import (
 // replaced. Every load of the room is checked against the writes its earlier instances took
 // (watchRoomLoads), and the document the store holds at the end is the last one written.
 func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	loads := watchRoomLoads(service)
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	headers := http.Header{"X-Dispatch-User": []string{"alice"}}
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + artifactID
 
@@ -69,7 +69,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 				return
 			default:
 			}
-			connection, _, err := gws.DefaultDialer.Dial(wsURL, headers)
+			connection, _, err := documentDialer(t).Dial(wsURL, headers)
 			if err != nil {
 				continue
 			}
@@ -163,12 +163,12 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 				if err := version(); err != nil {
 					refuse("version %d: %v", round, err)
 				}
-				connection, response, err := gws.DefaultDialer.Dial(wsURL, headers)
+				connection, response, err := documentDialer(t).Dial(wsURL, headers)
 				if err != nil {
 					refuse("socket %d: response=%#v err=%v", round, response, err)
 					continue
 				}
-				connection.SetReadDeadline(time.Now().Add(time.Second))
+				connection.SetReadDeadline(socketDeadline(t))
 				if _, _, err := connection.ReadMessage(); err != nil {
 					refuse("socket %d: first frame %v", round, err)
 				}
@@ -222,12 +222,13 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 // and the store holds both writes' text. The write here waits inside its Apply while the peer
 // leaves and a read loads the room again (roomIdleTimeout).
 func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	t.Cleanup(httpServer.Close)
-	peer, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/ws/doc/"+artifactID, http.Header{"X-Dispatch-User": []string{"alice"}})
+	testcleanup.Add(t, httpServer.Close)
+	peer, response, err := documentDialer(t).Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/ws/doc/"+artifactID, http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err != nil {
 		t.Fatalf("connect peer: response=%#v err=%v", response, err)
 	}
@@ -317,6 +318,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 // a room its last browser left (roomIdleTimeout), and the document reads back what the API wrote.
 // An agent's edit of a document no room holds loads none at all (publishLiveWrite).
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	// Production waits roomIdleTimeout; two seconds keeps the test short, and ygo then sweeps
@@ -430,11 +432,13 @@ func (w *roomLoads) count() int {
 // goroutine and fires the observer there), and a third is the service projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
 func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
-	service, artifactID := newTestService(t)
+	// Not parallel: its fixed 2 s window gets too few projections beside other tests: 198 peer
+	// writes and 4 projections, under its bound of 5, in a run beside 25 others under -race.
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	mark := logs.Len()
 
 	var trees []*pmdoc.Node
 	for _, body := range []string{
@@ -494,7 +498,7 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 		t.Fatalf("%d peer writes and %d projections, too few to say anything", writes.Load(), projections.Load())
 	}
 
-	if logged := logs.String(); logged != "" {
+	if logged := logs.String()[mark:]; logged != "" {
 		t.Errorf("a healthy room under concurrent writes logged:\n%s", logged)
 	}
 	// Persistence can reach the room in a different order than the writes that made it
@@ -541,6 +545,8 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 // document, so a listing that held it past the room would keep that copy for a collection more
 // for every room the server evicts, and one that outlived the room would keep it for good.
 func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
+	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -609,6 +615,8 @@ func listedReplica(t *testing.T, service *Service, artifactID string) (weak.Poin
 // does not take. A running Dispatch process keeps one service for its whole life, so a record
 // the cleanup fails to take is one more for every room the process ever loads.
 func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
+	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
@@ -640,12 +648,10 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change. The read walks the replica
-// the room's update observer keeps (readLive), which every later read walks too, so a tree that held the
-// replica's own mark attributes or attribute values would carry its reader's edit into the next
-// read: a link reading back with the target the reader wrote, an answered ask with the choice it
-// wrote.
+// Reads of a resident room own their attribute values and mark slices. In particular,
+// converting []any to []string would hide a missing copy of an already typed list.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, `:::ask{#ask-1}
@@ -654,10 +660,10 @@ Which transport should we expose?
 * REST: Matches the existing platform
 :::
 
-see [link](https://a.example/) here
+See [link](https://example.com/) for details.
 `)
 	ctx := context.Background()
-	// The ask is answered as settlement answers it.
+	// Start the replica with a real room update. Wire updates decode arrays as []any.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		ask := doc.GetXmlFragment(fragmentName).Children()[0].(*crdt.YXmlElement)
 		transact(func(txn *crdt.Transaction) {
@@ -667,42 +673,64 @@ see [link](https://a.example/) here
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The answer's update made the room's replica, which the reads walk.
-	before, err := service.Text(ctx, artifactID)
+	_, listed := listedReplica(t, service, artifactID)
+	replica := listed.Value()
+	if replica == nil {
+		t.Fatal("resident replica was collected")
+	}
+	doc := heldReplica(t, replica)
+	children := doc.GetXmlFragment(fragmentName).Children()
+	ask := children[0].(*crdt.YXmlElement)
+	paragraph := children[1].(*crdt.YXmlElement)
+	doc.Transact(func(txn *crdt.Transaction) {
+		ask.SetAttributeValue(txn, "selected", []string{"REST"})
+		paragraph.SetAttributeValue(txn, "futureList", []any{"carried before"})
+	})
+	_, heldAsStringSlice := ask.GetAttributeValues()["selected"].([]string)
+	replica.mu.Unlock()
+	if !heldAsStringSlice {
+		t.Fatal("replica did not retain selected as []string")
+	}
+
+	live := service.srv.GetDoc(artifactID)
+	tree, err := service.liveTree(artifactID, live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := service.liveTree(artifactID, service.srv.GetDoc(artifactID))
+	selected, ok := pmdoc.AskOf(tree.Children[0]).Selected()
+	if !ok || !slices.Equal(selected, []string{"REST"}) {
+		t.Fatalf("first read selected = %v, want [REST]", selected)
+	}
+	selected[0] = "GraphQL"
+	link := tree.Children[1].Children[1]
+	if len(link.Marks) != 1 || link.Marks[0].Type != "link" {
+		t.Fatalf("first read's link marks = %v, want one link", link.Marks)
+	}
+	link.Marks[0].Attrs.Core = pmdoc.LinkAttrs{Href: pmdoc.Some("https://edited.example/")}
+	after, err := service.liveTree(artifactID, live)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := 0
-	var edit func(*pmdoc.Node)
-	edit = func(node *pmdoc.Node) {
-		if selected, ok := node.Attrs["selected"].([]any); ok && len(selected) > 0 {
-			selected[0] = "GraphQL"
-			edited++
-		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				mark.Attrs["href"] = "https://mutated.example/"
-				edited++
-			}
-		}
-		for _, child := range node.Children {
-			edit(child)
-		}
+	got, _ := pmdoc.AskOf(after.Children[0]).Selected()
+	if !slices.Equal(got, []string{"REST"}) {
+		t.Errorf("later read selected = %v after editing the first read, want [REST]", got)
 	}
-	edit(tree)
-	if edited != 2 {
-		t.Fatalf("edited %d values of the read's tree, want the ask's choice and the link's target", edited)
+	if got := after.Children[1].Children[1].Marks[0].Attrs.Core.(pmdoc.LinkAttrs).Href.Value(); got != "https://example.com/" {
+		t.Errorf("later read link = %q after editing the first read, want the original", got)
 	}
-	after, err := service.Text(ctx, artifactID)
+
+	// The undeclared list is private to pmdoc. Change the replica's value in the other
+	// direction and check that the tree already returned does not see the change.
+	doc = heldReplica(t, replica)
+	paragraph = doc.GetXmlFragment(fragmentName).Children()[1].(*crdt.YXmlElement)
+	paragraph.GetAttributeValues()["futureList"].([]any)[0] = "carried after"
+	replica.mu.Unlock()
+	token, err := after.TokenJSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after != before {
-		t.Fatalf("once a read's tree was edited the room reads\n%s\nwant\n%s", after, before)
+	if !strings.Contains(string(token), `"futureList":["carried before"]`) {
+		t.Errorf("earlier read lost the list it read before the replica changed: %s", token)
 	}
 }
 
@@ -713,13 +741,13 @@ func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    time.Hour,
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   time.Hour,
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := service.Shutdown(ctx); err != nil {
@@ -739,6 +767,7 @@ func newRetiringRoomService(t *testing.T) (*Service, *store.Store) {
 // goroutine. The test pauses the publish's commit in an observer, asks for the close there, and
 // lets the commit go on.
 func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		peer bool
@@ -778,7 +807,7 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			committed, proceed := make(chan struct{}), make(chan struct{})
 			var once, proceeded sync.Once
 			letGo := func() { proceeded.Do(func() { close(proceed) }) }
-			t.Cleanup(letGo)
+			testcleanup.Add(t, letGo)
 			load := service.srv.OnLoadDocument
 			service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 				if err := load(ctx, room, doc); err != nil {
@@ -803,12 +832,12 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 			}
 			if test.peer {
 				httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-				t.Cleanup(httpServer.Close)
-				peer, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/ws/doc/"+artifactID, http.Header{"X-Dispatch-User": []string{"alice"}})
+				testcleanup.Add(t, httpServer.Close)
+				peer, response, err := documentDialer(t).Dial("ws"+strings.TrimPrefix(httpServer.URL, "http")+"/ws/doc/"+artifactID, http.Header{"X-Dispatch-User": []string{"alice"}})
 				if err != nil {
 					t.Fatalf("connect peer: response=%#v err=%v", response, err)
 				}
-				t.Cleanup(func() { _ = peer.Close() })
+				testcleanup.Add(t, func() { _ = peer.Close() })
 				peer.SetReadDeadline(time.Now().Add(5 * time.Second))
 				if _, _, err := peer.ReadMessage(); err != nil {
 					t.Fatalf("peer's first frame: %v", err)
@@ -913,6 +942,9 @@ func TestAPublishSurvivesACloseOfItsRoomAskedForWhileItRuns(t *testing.T) {
 // commit returns either way. The longer the document, the longer its room's update observer
 // renders, and the wider that window.
 func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
+	// Not parallel: each trial orders its issue's close onto the owner lock before the write's
+	// commit by a 30 ms time.Sleep, which the load of the tests beside it could outlast, so a trial
+	// would pass without the interleaving it is for.
 	markdown := func(paragraphs int, tag string) string {
 		var text strings.Builder
 		for index := range paragraphs {
@@ -1133,11 +1165,12 @@ func parkedCommitTrial() (int, bool) {
 // exists to catch, and the case must report it and end rather than hold its package's cleanup:
 // storetest.Open closes the pool in a cleanup Go runs before it prints the subtest's result
 // (storetest.go:90), and the pool's Close waits for every connection in use, so a transaction
-// left open there costs the whole run its deadline - the -timeout .github/workflows/ci.yaml gives
-// envoy-go-race-docs and envoy-go-docs-finalizers - and prints no --- FAIL line at all. This runs
+// left open there costs the whole run its deadline - the -timeout envoy-go-race-docs gives it -
+// and prints no --- FAIL line at all. This runs
 // the case in a child process of this test binary with one trial's commit parked for good and
 // requires the child to print the case's own --- FAIL line inside a deadline of its own.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
 	}
@@ -1145,27 +1178,33 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		t.Skip("the child process runs the case, not this test")
 	}
 	// The child reports at the end of the parked trial's own guard, thirty seconds of it (the
-	// commit's ten, ten more for a late commit, ten for the close), with its own storetest
-	// template migration and database clone before that, and storetest's drop of that clone
+	// commit's ten, ten more for a late commit, ten for the close), with its storetest look for
+	// the server's template, which this process's TestMain already found or made, and its
+	// database clone before that, and storetest's drop of that clone
 	// after it: the parked commit's connection is still open on the clone, so the plain drop is
 	// answered 55006 and tried again for dropWindow, 15 s, before the drop is forced
-	// (storetest.go:132, :147-161), and Main waits for that drop before the binary exits
-	// (storetest.go:110). Both measurements take it in: 54.56 s in this package's issue pod
+	// (storetest's dropDatabase), and Main waits for that drop before the binary exits
+	// (storetest.Run). Both measurements take it in, with a template migration of the child's own
+	// besides, which it no longer makes: 54.56 s in this package's issue pod
 	// under -race and six busy loops on two CPUs, 47.75 s plain. The deadline is three times
 	// that worst measurement, so a slow runner cannot turn a reporting child into this row's red,
 	// and it is minutes below the deadline of any run that holds this package (the -timeout
-	// .github/workflows/ci.yaml gives envoy-go-docs-finalizers and envoy-go-race-docs), so a child
+	// envoy-go-race-docs gives it), so a child
 	// that truly wedges ends in this row's own failure rather than in the parent run's panic.
 	const childDeadline = 180 * time.Second
 	// -test.timeout arms only around the tests (testing.go, M.Run's startAlarm and stopAlarm), so
-	// the deadline above watches none of what the child does after them: storetest.Main's wait for
-	// those drops (storetest.go:110), the admin Exec that drops the template on
-	// context.Background(), the leak report. A child stuck in one of those would hold this row
-	// until the run that holds this package reached its own deadline, which is the end this row
-	// exists to prevent, so the child is bounded from here too. The margin over childDeadline is
-	// what that teardown is worth: the 15 s the plain drop is retried for, the forced drop behind
-	// it and the template drop after that, which a minute covers with room to spare while leaving
-	// this row minutes inside the shortest run that holds the package.
+	// the deadline above watches none of what the child does after them: storetest.Run's wait for
+	// the clone's drop, which the test's cleanup started, up to its bound
+	// (testdb.TeardownDeadline: testdb.TeardownGrace, 30 s, past the child's -timeout, counted
+	// from the start of its tests), its listing of the server's templates under that bound, then
+	// the leak report. A child stuck
+	// in one of those would hold this row until the run that holds this package reached its own
+	// deadline, which is the end this row exists to prevent, so the child is bounded from here too.
+	// The margin over childDeadline is what that teardown is worth: the 15 s the plain drop is
+	// retried for and the forced drop behind it, which a
+	// minute covers with room to spare; Run's own bound, 30 s past childDeadline and its read of
+	// what the drops wait on, ends inside it too, while leaving this row minutes inside the
+	// shortest run that holds the package.
 	const childTeardown = time.Minute
 	killing, cancelKilling := context.WithTimeout(context.Background(), childDeadline+childTeardown)
 	defer cancelKilling()

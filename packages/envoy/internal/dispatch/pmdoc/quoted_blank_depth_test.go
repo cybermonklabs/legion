@@ -16,6 +16,7 @@ import (
 // divergence this change closes. A reader that answers spread at every depth closes one and three
 // and breaks two, which is what this test is here to catch.
 func TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth(t *testing.T) {
+	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"
 	for _, test := range []struct {
 		name   string
@@ -41,7 +42,7 @@ func TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth(t *
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) holds no list inside its typed block", markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads the typed block's list spread=%t, want %t, as the browser editor's parser reads it at this depth",
 					markdown, spread, test.spread)
 			}

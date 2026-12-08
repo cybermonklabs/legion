@@ -24,6 +24,7 @@ import (
 // for any moved head, and a clean answer moves nothing either; in merging, the merge GitHub then
 // reports at the rebased head closes the issue.
 func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
+	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		Before: "head", Sender: "web-flow", HeadSHA: "rebased", Base: "main"}
 	for _, tc := range []struct {
@@ -81,8 +82,8 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					return
 				}
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "rebased"})
-				if got := issuePhase(t, pool); got != phase.Done {
-					t.Fatalf("after the merge at the rebased head the issue is in %s, want done", got)
+				if got := issuePhase(t, pool); got != phase.Verifying {
+					t.Fatalf("after the merge at the rebased head the issue is in %s, want verifying: its close waits for its checks", got)
 				}
 			})
 		}

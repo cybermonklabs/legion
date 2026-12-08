@@ -1,10 +1,5 @@
 import { DELIVERY_ATTEMPT_STATES } from "../../../packages/contracts/src/dispatch-api";
 
-// The comment delivery audit's three input files (#2366), read and checked: comments.csv,
-// receipts.tsv and receipts-counts.txt, as report.ts gives them. Every problem is pushed to the
-// caller's list; a row that cannot be read makes no model value.
-
-/** comments.csv's columns, in order: the contract in deliveryaudit/README.md. */
 const COMMENT_COLUMNS = [
   "comment_id",
   "event_id",
@@ -44,7 +39,6 @@ const RECEIPT_COLUMNS = [
   "target_ended_at",
 ] as const;
 
-/** The columns every row of one comment repeats. */
 const COMMENT_LEVEL_COLUMNS = [
   "event_id",
   "owner",
@@ -89,8 +83,6 @@ export class ReportRefusal extends Error {
     this.problems = problems;
   }
 }
-
-// ---------------------------------------------------------------- reading the files
 
 interface RawRecord {
   readonly fields: string[];
@@ -161,8 +153,6 @@ const TSV_ESCAPES: Readonly<Record<string, string>> = {
   "'": "'",
 };
 
-/** TSV with a header: one record a line, fields split by tabs, backslash escapes. A NULL
- *  (`\N`) reads as empty. */
 function tsvRecords(text: string): RawRecord[] {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -242,9 +232,6 @@ export type ReceiptCounts = { readonly from: string; readonly to: string } & {
   readonly [K in NumberKey]: number;
 };
 
-/** receipts-counts.txt: exactly one `<key>\t<value>` line for each of COUNT_KEYS, in order, and
- *  a newline at the end. `from` and `to` are `YYYY-MM-DDTHH:MM:SSZ`; every other value is a plain
- *  integer. Undefined, with a problem for each line that is not so. */
 export function parseCounts(text: string, problems: string[]): ReceiptCounts | undefined {
   const found: string[] = [];
   if (!text.endsWith("\n")) problems.push("receipts-counts.txt: the last line has no newline");
@@ -289,8 +276,6 @@ export function parseCounts(text: string, problems: string[]): ReceiptCounts | u
   } as ReceiptCounts;
 }
 
-/** A UTC time as microseconds since the epoch, or undefined when it is not `YYYY-MM-DD[T ]
- *  HH:MM:SS[.fraction][Z]`. A time with no `Z` is read as UTC. */
 function instant(value: string): number | undefined {
   const match = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?Z?$/.exec(value);
   if (match === null) return undefined;
@@ -310,7 +295,6 @@ export function compare(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** A comma-joined list of comments.csv, one element per mention attempt; empty for none. */
 function attempts(value: string): string[] {
   return value === "" ? [] : value.split(",");
 }
@@ -324,8 +308,6 @@ function mentionAttempts(row: CommentRow): { modes: string[]; envelopes: string[
     modes.length === 0 ? attempts(row.mention_envelope_ids) : row.mention_envelope_ids.split(",");
   return { modes, envelopes };
 }
-
-// ---------------------------------------------------------------- the model
 
 /** One row of receipts.tsv. */
 export interface Receipt {
@@ -374,7 +356,6 @@ export interface Comment {
   readonly publishedUs: number | undefined;
   readonly author: string;
   readonly shape: Shape;
-  /** Sorted by target. Empty for a comment with no target. */
   readonly pairs: readonly Pair[];
 }
 
@@ -467,8 +448,6 @@ export function commentsFrom(rows: readonly CommentRow[], problems: string[]): C
     if (group.length > 1 && seen.has("")) {
       problems.push(`comments.csv: comment ${id} has a row with no target beside rows with one`);
     }
-    // A shape or a mention mode that is none of the known ones is refused above, and makes no
-    // comment or pair.
     if (!isOneOf(SHAPES, first.shape)) continue;
     const pairs = group
       .flatMap((row): PairRow[] => {

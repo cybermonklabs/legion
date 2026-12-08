@@ -3,8 +3,10 @@ package cipherclient
 import (
 	"crypto/ecdsa"
 	"errors"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
 // ErrNoNonce is ConnectionProof's answer for a server that sent no nonce. A server sends a nonce
@@ -21,6 +23,12 @@ var ErrNoNonce = errors.New("brokerclient: the NATS server sent no nonce to sign
 // nonce, the nonce the server sent this one connection. A proof is good for that connection
 // alone: another connection is sent another nonce.
 func ConnectionProof(key *ecdsa.PrivateKey, accessToken, nonce string) (string, error) {
+	return ConnectionProofAt(key, accessToken, nonce, time.Now())
+}
+
+// ConnectionProofAt is ConnectionProof signed at at, the moment of the caller's own clock
+// (Client.Now), where ConnectionProof signs at the wall clock's.
+func ConnectionProofAt(key *ecdsa.PrivateKey, accessToken, nonce string, at time.Time) (string, error) {
 	switch {
 	case key == nil:
 		return "", errors.New("brokerclient: no key to prove for a NATS connection")
@@ -29,5 +37,5 @@ func ConnectionProof(key *ecdsa.PrivateKey, accessToken, nonce string) (string, 
 	case nonce == "":
 		return "", ErrNoNonce
 	}
-	return signProof(key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, nonce, tokenHash(accessToken))
+	return dpopproof.SignAt(key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, nonce, dpopproof.TokenHash(accessToken), at)
 }

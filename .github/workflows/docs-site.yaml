@@ -6,9 +6,10 @@ name: Docs site
 # held the two copies equal: a step changed in one copy alone made main build what no pull request
 # built.
 #
-# Three inputs carry the only difference between the callers. Two booleans each add one trailing
-# step that only docs-pages.yaml needs, and ci.yaml's `ci-ok-changes` adds the ci-ok report its own
-# jobs end with. Every other step is the same for both.
+# Three inputs carry the only difference between the callers. Two booleans add trailing steps that
+# only docs-pages.yaml needs, upload-pages-artifact the two uploads of the site and save-cache the
+# cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own jobs end
+# with. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -35,7 +36,9 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: Upload docs/site/dist as the run's github-pages artifact, for a deploy job to publish.
+        description: >-
+          Upload docs/site/dist twice: as the docs-site-dist artifact, which docs-pages.yaml's
+          site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
       save-cache:
@@ -44,18 +47,11 @@ on:
         default: false
       ci-ok-changes:
         description: >-
-          ci.yaml's `toJSON(needs.changes)`: end the job with ci-ok's report
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends, for its docs job. Empty for
           docs-pages.yaml, which reports nothing.
         type: string
         default: ""
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks the built site for (.github/scripts/check-private-names.sh's fifth rule). Both
-          callers pass it.
-        required: false
 
 env:
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -73,16 +69,21 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
-    # truncate. The step before it turns the service's crash safety off.
+    # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
-          --health-cmd "pg_isready -U postgres"
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -112,6 +113,7 @@ jobs:
       # docs/solutions/github/join-a-job-to-the-ci-router.md gives: off main by the prefix too, on
       # main by the exact key alone. The save-cache input names the one caller that writes the
       # entry, and that caller is docs-pages.yaml.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -137,7 +139,8 @@ jobs:
         # .github/ci-notes/dispatch-browser.md records against its step of this name, that
         # was `0 upgraded, 9 newly installed`, `Need to get 21.1 MB of archives`, plus 12.8 MB of
         # package indexes in `apt-get update`. The shots want none of it: they are taken in a
-        # headless Chromium (docs/site/media/shots.ts:51 and walkthrough.ts:266 call
+        # headless Chromium (`docs/site/media/shots.ts#chromium.launch()` and
+        # `docs/site/media/walkthrough.ts#chromium.launch()` call
         # `chromium.launch()` with no options) and compared against no committed baseline
         # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
         # the image already. With the apt call goes this step's removal of the runner image's
@@ -145,34 +148,18 @@ jobs:
         # intermittently failed `apt-get update` and took `--with-deps` down with it.
         run: bunx playwright install chromium
         working-directory: docs/site
-      # The service with crash safety off (fsync, full_page_writes, synchronous_commit), as the
+      # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
-      # waits for the runner's disk. With them on, a write a closed page left in flight can hold a
+      # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
       # table past the reset each shot set starts with (docs/site/media/shot-runner.ts), which
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
-      # holding user_document_reads while the disk was slow. A service container takes no server
-      # arguments, so `alter system` writes the three, as .github/scripts/pg-connection-ceiling.sh
-      # writes max_connections on a service, and a reload applies them: max_connections needs that
-      # script's restart, and these three need only the reload, synchronous_commit reaching every
-      # session that starts after it. The step reads them back from a new session and fails unless
-      # each is off.
-      - name: Turn crash safety off on the screenshots' Postgres
+      # holding user_document_reads while the disk was slow. This reads the settings back.
+      - name: Read the service's settings back
         timeout-minutes: 2
-        run: |
-          container="${{ job.services.postgres.id }}"
-          docker exec "$container" psql -U postgres -v ON_ERROR_STOP=1 -q \
-            -c 'alter system set fsync = off' \
-            -c 'alter system set full_page_writes = off' \
-            -c 'alter system set synchronous_commit = off' \
-            -c 'select pg_reload_conf()'
-          for _ in $(seq 1 20); do
-            settings=$(docker exec "$container" psql -U postgres -Atc \
-              "select current_setting('fsync') || ' ' || current_setting('full_page_writes') || ' ' || current_setting('synchronous_commit')")
-            [ "$settings" = "off off off" ] && break
-            sleep 0.5
-          done
-          echo "fsync, full_page_writes, synchronous_commit: $settings"
-          [ "$settings" = "off off off" ] || { echo "::error::the service's fsync, full_page_writes and synchronous_commit read '$settings' after the reload, not 'off off off'"; exit 1; }
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Take the screenshots
         run: bun run docs:media
         # A step of the run that hangs fails it within two minutes (STEP_TIMEOUT_MS in
@@ -216,11 +203,24 @@ jobs:
         run: |
           bun run docs:build
           ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt
-      # The built site goes to the private-names job below, which checks it for private names:
-      # that check reads the deployment's term list, and this job, which runs dependency code
-      # (Bun, Astro, the Go builds), holds none. Hidden files too, so the check reads every file
-      # the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # The built site, generated reference pages and copied media captions include no private
+      # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
+      # checks the sources, on a pull request and on a merge group alike. A pull request's own
+      # workflow files run this file, so the job holds no secret and the check runs public-only;
+      # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
+      # list too, in a job of its own. The check runs before both uploads below, so
+      # docs-pages.yaml's deploy publishes nothing it refused.
+      - name: Check the built site has no private name, internal host or tailnet host
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
+      # Only for a caller that publishes the site (docs-pages.yaml), so that its site_names job can
+      # scan what this job built with the deployment's term list: this job runs dependency code
+      # (Bun, Astro, the Go builds) and holds no list. Hidden files too, so that check reads every
+      # file the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
+      - if: inputs.upload-pages-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
           path: docs/site/dist
@@ -242,47 +242,9 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
-      # being ci.yaml's `ci-ok` job's own check run (.github/actions/ci-ok-report says how).
+      # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The built site, generated reference pages and copied media captions include no private
-  # deployment repository, company, internal host, Tailscale MagicDNS host or term of the
-  # deployment's own list. ci-job-lint.yaml's private-names job checks the sources, on a pull
-  # request and on a merge group alike. A job of its own, because it reads that list
-  # (PRIVATE_NAME_TERMS) and no job that runs dependency code holds it: this one checks out the
-  # .github cone for the script, downloads the site the build job uploaded, and runs that shell
-  # script alone. The callers' later jobs need the calling job, which is this one's too, so
-  # docs-pages.yaml's deploy publishes nothing this job refused.
-  private-names:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: docs-site-dist
-          path: docs/site/dist
-      # By the checkout's own path, the form every job that holds the list runs the check by.
-      - name: Check the built site has no private name, internal host, tailnet host, or term of the deployment's own list
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
-      # ci.yaml's call only, as the build job's report above.
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report

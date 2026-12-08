@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockRefRow is one block_refs row the backfill reads: the pair it holds, the block node it
-// is a link out of, the row's own dates and sequence, and whether the store holds that block's
-// node in a state other than gone (blockNodeStands).
 type blockRefRow struct {
 	artifactID, blockID string
 	address             string
@@ -47,6 +44,15 @@ type blockRefRow struct {
 // and that tuple's legacy_source_seq; a row with none takes the store's sentinel as its cause
 // and keeps no legacy sequence, exactly as the graph_edges arm over block_refs answers null
 // for it.
+//
+// A row of a document retired before the walk selects it (refs.DocumentRetired) is neither
+// written nor counted, as skipped or as remaining: a retired document takes no new version (docs'
+// retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a run that leaves
+// them naming no node reads complete. The walk's selection leaves them out
+// (BlockRefRowsStatement), and the batch's read again under the owner locks decides what is
+// written (HeldBlockRefRowsStatement), so the batch writes nothing of a document retired while the
+// run walks either; a row of such a document the selection read may still be counted skipped,
+// where its block's node does not stand.
 func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill, error) {
 	done := KindBackfill{Kind: "block_ref"}
 	after := []any{"", "", "", ""}
@@ -81,31 +87,18 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 		}
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from block_refs
-		where node_kind is null and octet_length(from_node) <= `+addressBound+`
-		  and octet_length(to_id) <= `+addressBound).Scan(&done.Remaining); err != nil {
+		select count(*) from block_refs r
+		where r.node_kind is null and octet_length(r.from_node) <= `+addressBound+`
+		  and octet_length(r.to_id) <= `+addressBound+`
+		  and not `+refs.DocumentRetired(`r.artifact_id`)).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the block references still naming no node: %w", err)
 	}
 	done.Complete = done.Remaining == 0
 	return done, nil
 }
 
-// readBlockRefRows reads one batch of the block references naming no node, by the key a row of
-// block_refs is keyed on past its artifact, so the walk never reads one row twice. Each row
-// carries whether its block's node stands (blockNodeStands), which is the guard
-// backfillBlockRefs skips a row by.
 func readBlockRefRows(ctx context.Context, database *store.Store, after []any) ([]blockRefRow, error) {
-	rows, err := database.Pool.Query(ctx, `
-		select r.artifact_id::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id,
-		       r.created_at, r.source_seq, coalesce(r.source_seq, $6),
-		       `+blockNodeStands(`r`)+`
-		from block_refs r
-		where r.node_kind is null and octet_length(r.from_node) <= `+addressBound+`
-		  and octet_length(r.to_id) <= `+addressBound+`
-		  and (r.from_node, r.kind, r.to_kind, r.to_id) > ($1, $2, $3, $4)
-		order by r.from_node, r.kind, r.to_kind, r.to_id
-		limit $5
-	`, after[0], after[1], after[2], after[3], backfillBatch, graphstore.NoEvent)
+	rows, err := database.Pool.Query(ctx, BlockRefRowsStatement, after[0], after[1], after[2], after[3], backfillBatch, graphstore.NoEvent)
 	if err != nil {
 		return nil, fmt.Errorf("read the block references naming no node: %w", err)
 	}
@@ -122,21 +115,62 @@ func readBlockRefRows(ctx context.Context, database *store.Store, after []any) (
 	return batch, rows.Err()
 }
 
+// BlockRefRowsStatement is readBlockRefRows' selection: at most $5 of the block references naming
+// no node whose two ends fit the store's bound and whose document is not retired
+// (refs.DocumentRetired), past the key ($1, $2, $3, $4), in key order, each with its source_seq, or
+// $6, the store's sentinel, where it has none, and whether its block's node stands.
+//
+// It leaves a retired document's rows out because the batch writes nothing of them: a walk that
+// listed them would take their documents' owner locks on every run only to read them retired, or
+// count them skipped where their blocks name no node. The filter only spares the walk those rows
+// and decides nothing: the selection reads before the batch holds any owner lock, so a retirement
+// can commit after it, and the batch's read again under the locks (HeldBlockRefRowsStatement) is
+// the one that leaves out a document retired meanwhile. The clause probes artifact_retirements'
+// primary key by each row's document, so each batch still reads block_refs_naming_no_node in its
+// order, from the key on (TestTheBackfillsWalksReadOnlyTheirBatch).
+//
+// Each batch reads block_refs_naming_no_node (migration 20261119021000) from the key on: that
+// index holds the rows this walk reads, keyed in its order, and its predicate is the walk's own
+// three clauses. With no index to serve both its clauses and its order, each batch read every row
+// still naming no node and sorted them, so a run took time growing with the square of the rows
+// (TestTheBackfillsWalksReadOnlyTheirBatch).
+var BlockRefRowsStatement = `
+		select r.artifact_id::text, r.block_id, r.from_node, r.kind, r.to_kind, r.to_id,
+		       r.created_at, r.source_seq, coalesce(r.source_seq, $6),
+		       ` + blockNodeStands(`r`) + `
+		from block_refs r
+		where r.node_kind is null and octet_length(r.from_node) <= ` + addressBound + `
+		  and octet_length(r.to_id) <= ` + addressBound + `
+		  and (r.from_node, r.kind, r.to_kind, r.to_id) > ($1, $2, $3, $4)
+		  and not ` + refs.DocumentRetired(`r.artifact_id`) + `
+		order by r.from_node, r.kind, r.to_kind, r.to_id
+		limit $5
+	`
+
 // blockNodeStands is the pointer pass's guard over the block_refs row at alias: the store holds
 // the node of the block the row is a link out of, in a state other than gone. It is the test
 // graph_edges' tuple arm makes of that node, read off graph_nodes alone, so the pass stamps a
 // pointer only where the tuple arm will answer it (backfillBlockRefs).
+//
+// It is a scalar subquery with a limit, which Postgres runs for each row by its key rather than
+// pulling it up into a join, so it reads graph_nodes by the row's node alone whatever the
+// statistics say. As an `exists`, which the planner makes a semi-join, the read again under the
+// locks (HeldBlockRefRowsStatement) was driven from graph_nodes by `kind = 'block'`, every block
+// node, once per batch: right after the block pass the statistics still count the few block nodes
+// there were before it, and on a seeded database of 270,564 blocks the pass took 1.5 ms a
+// reference, 76 s for 51,066 (TestTheHeldBlockRefReadProbesEachRowsBlockNode).
 func blockNodeStands(alias string) string {
-	return `exists (select 1 from graph_nodes block
+	return `coalesce((select true from graph_nodes block
 		where block.kind = '` + refs.BlockNodeKind + `' and block.id = ` + alias + `.from_node
-			and block.state <> '` + graphstore.StateGone + `')`
+			and block.state <> '` + graphstore.StateGone + `' limit 1), false)`
 }
 
-// writeBlockRefBatch appends the tuples of the rows of one batch that are still there and still
-// name no node, and names the block's node on each of them, in one transaction, and answers how
-// many rows it wrote, each of which is one tuple. The nodes are already there - the blocks ran
-// first - so this writes none, and the call still goes through the store's own writer, which is
-// what holds the two sides of a projection in one transaction.
+// writeBlockRefBatch appends the tuples of the rows of one batch that are still there, still
+// name no node and are rows of a document that is not retired, and names the block's node on each
+// of them, in one transaction, and answers how many rows it wrote, each of which is one tuple. The
+// nodes are already there - the blocks ran first - so this writes none, and the call still goes
+// through the store's own writer, which is what holds the two sides of a projection in one
+// transaction.
 //
 // The batch was read outside this transaction, so a version write may have deleted one of its
 // references since, and a version write that deletes a reference states its tuple retracted
@@ -146,6 +180,14 @@ func blockNodeStands(alias string) string {
 // it takes the locks a version write holds while it writes a document's references
 // (lockBlockDocuments), reads the batch's rows again under them (heldBlockRefRows), and writes
 // only the rows left.
+//
+// The same read again leaves out every row of a document that is retired by then
+// (HeldBlockRefRowsStatement), and that read is the one that decides: a retired document keeps
+// its rows as they stood, and the batch appends no tuple and names no node for any of them.
+// docs' RetireDocument takes the document's owner lock too (lockArtifactOwner), the lock
+// lockBlockDocuments holds by then, so a retirement that committed while the batch waited for that
+// lock is read there, and none commits until this transaction ends. The batch's own read, before
+// the locks, decides nothing (BlockRefRowsStatement).
 func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -207,11 +249,12 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 }
 
 // heldBlockRefRows reads again, under the locks lockBlockDocuments took, which rows of the batch
-// are still there, still name no node and are still links out of a block whose node stands
-// (blockNodeStands), locks each of them `for update` in key order, and answers them in the
-// batch's own order. The rest of a row is what the batch read: a version write keeps a surviving
-// row's dates and source_seq, and a row it inserts names its node (refs' queueBlockRefs), so a
-// row that still names no node is one no version has written since.
+// are still there, still name no node, are still links out of a block whose node stands
+// (blockNodeStands) and are rows of a document that is not retired, locks each of them `for
+// update` in key order, and answers them in the batch's own order (HeldBlockRefRowsStatement). The
+// rest of a row is what the batch read: a version write keeps a surviving row's dates and
+// source_seq, and a row it inserts names its node (refs' queueBlockRefs), so a row that still
+// names no node is one no version has written since.
 func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]blockRefRow, error) {
 	artifacts := make([]string, 0, len(batch))
 	blockIDs := make([]string, 0, len(batch))
@@ -225,17 +268,7 @@ func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]bl
 		toKinds = append(toKinds, row.toKind)
 		toIDs = append(toIDs, row.toID)
 	}
-	rows, err := tx.Query(ctx, `
-		select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id
-		from block_refs r
-		join unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
-			as p (artifact_id, block_id, kind, to_kind, to_id)
-			on r.artifact_id = p.artifact_id::uuid and r.block_id = p.block_id
-			and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id
-		where r.node_kind is null and `+blockNodeStands(`r`)+`
-		order by r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind
-		for update of r
-	`, artifacts, blockIDs, kinds, toKinds, toIDs)
+	rows, err := tx.Query(ctx, HeldBlockRefRowsStatement, artifacts, blockIDs, kinds, toKinds, toIDs)
 	if err != nil {
 		return nil, fmt.Errorf("read the block references of a batch again under their documents' locks: %w", err)
 	}
@@ -259,3 +292,28 @@ func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]bl
 	}
 	return held, nil
 }
+
+// HeldBlockRefRowsStatement is heldBlockRefRows' read of the rows of a batch, the document of $1
+// and the block, kind, far kind and far id of $2 to $5 beside it, that still name no node, are
+// still links out of a block whose node stands (blockNodeStands) and whose document is not retired
+// (refs.DocumentRetired), each locked `for update`, in key order.
+//
+// It is the read that decides whether the batch writes a retired document's rows, and it writes
+// none of them: a retired document keeps its rows as they stood when it was retired. It runs after
+// lockBlockDocuments took the documents' owner locks, the lock docs' RetireDocument takes
+// (lockArtifactOwner), in a statement of its own, whose snapshot is taken once those locks are
+// held: a retirement that committed before it is read, and one that has not waits for the batch's
+// transaction to end. The selection's own filter (BlockRefRowsStatement) was read before the
+// locks, so a document retired since passes it, and this read is what leaves it out.
+var HeldBlockRefRowsStatement = `
+		select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id
+		from block_refs r
+		join unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+			as p (artifact_id, block_id, kind, to_kind, to_id)
+			on r.artifact_id = p.artifact_id::uuid and r.block_id = p.block_id
+			and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id
+		where r.node_kind is null and ` + blockNodeStands(`r`) + `
+		  and not ` + refs.DocumentRetired(`r.artifact_id`) + `
+		order by r.artifact_id, r.block_id, r.to_kind, r.to_id, r.kind
+		for update of r
+	`

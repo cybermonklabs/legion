@@ -15,11 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rigLauncherHello is the hello role's launcher on the pod of sandbox name sends, with the token
-// the rig's role Secret holds.
+// rigLauncherHello is the hello role's launcher of this release on the pod of sandbox name sends,
+// with the token the rig's role Secret holds: it says that its guard acts again after a give-up.
 func rigLauncherHello(g *rig, name, podUID string, role claim.Role) shimwire.LauncherHello {
 	return shimwire.LauncherHello{Token: string(g.secret(roleSecretName(name, role)).Data[LauncherTokenFile]),
-		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role)}
+		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role), ActsAfterGiveUp: true}
 }
 
 // issueGuardSettings and controllerGuardSettings are a deployment's two memory guard blocks, every
@@ -68,6 +68,7 @@ func resolvedGuards(t *testing.T, g *rig, issue, controller runtime.Locator) (ma
 // the issue pods' settings and the controller's launcher with the controller pod's, and neither
 // ever with the other kind's. A refused hello is answered with the zero acknowledgement.
 func TestMemoryGuardTheResolverHandsEachPodKindItsOwnSettings(t *testing.T) {
+	t.Parallel()
 	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.MemoryGuard, o.ControllerMemoryGuard = &issueSettings, &controllerSettings
@@ -97,6 +98,7 @@ func TestMemoryGuardTheResolverHandsEachPodKindItsOwnSettings(t *testing.T) {
 // launchers with no settings, which they read as "run no guard", and still answers the other
 // kind's launchers with that kind's own settings; with both off, no launcher is handed any.
 func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
+	t.Parallel()
 	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
 	for _, tc := range []struct {
 		name              string
@@ -130,6 +132,7 @@ func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
 // to the other: a daemon restarted on a changed runtime.kubernetes.memory_guard.controller_pod
 // replaces no pod, and the settings reach the running pod's launcher on its next hello instead.
 func TestMemoryGuardAControllerPodSettingsChangeReplacesNoPod(t *testing.T) {
+	t.Parallel()
 	built := func(guard *shimwire.LauncherMemoryGuard) (*Runtime, podTemplate) {
 		t.Helper()
 		opts := goldenOptions()
@@ -142,8 +145,8 @@ func TestMemoryGuardAControllerPodSettingsChangeReplacesNoPod(t *testing.T) {
 	}
 	off, offTemplate := built(nil)
 	for _, guard := range []*shimwire.LauncherMemoryGuard{
-		{ActPercent: shimwire.MemoryGuardActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
-			WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault},
+		{ActPercent: shimwire.MemoryGuardControllerActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
+			WaitSeconds: shimwire.MemoryGuardControllerWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault},
 		&controllerGuardSettings,
 	} {
 		on, onTemplate := built(guard)
@@ -177,6 +180,7 @@ func TestMemoryGuardAControllerPodSettingsChangeReplacesNoPod(t *testing.T) {
 // in the project's sandbox, or the microVM case would prove nothing of a microVM controller. A
 // refused hello is told neither.
 func TestKernelKillsTheResolverTellsEveryLauncher(t *testing.T) {
+	t.Parallel()
 	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
 	for _, project := range []SandboxConfig{{Type: SandboxGVisor}, {Type: SandboxMicroVM, MicroVM: testMicroVM()}} {
 		for _, tc := range []struct {
@@ -227,6 +231,145 @@ func TestKernelKillsTheResolverTellsEveryLauncher(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The daemon's answer to every issue pod launcher's hello carries agentKills, its word that it
+// reads the guard's report of a role's agent (shimwire.MemoryKillCauseGuardAgent) and tells that
+// role, with the guard's settings and with the guard turned off alike, for each role; the
+// controller's launcher is answered without it, since its guard ends no agent. Both are read
+// through the resolver's own answer (launcherHelloAck). A gVisor project's issue pod is the one
+// whose guard ends an agent; a microVM project's issue pod is answered the member all the same,
+// which its launcher, running no guard, ignores. A refused hello is told nothing.
+func TestAgentKillsTheDaemonTellsEveryGVisorIssuePodLauncherAndNoControllerPod(t *testing.T) {
+	t.Parallel()
+	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
+	for _, project := range []SandboxConfig{{Type: SandboxGVisor}, {Type: SandboxMicroVM, MicroVM: testMicroVM()}} {
+		for _, tc := range []struct {
+			name              string
+			issue, controller *shimwire.LauncherMemoryGuard
+		}{
+			{"the guards on", &issueSettings, &controllerSettings},
+			{"the guards off", nil, nil},
+		} {
+			t.Run(string(project.Type)+"/"+tc.name, func(t *testing.T) {
+				g := newRig(t, nil, withOptions(func(o *Options) {
+					o.Sandbox, o.MemoryGuard, o.ControllerMemoryGuard = project, tc.issue, tc.controller
+				}))
+				controller := g.spawn(controllerSpec(t))
+				issue := g.spawn(workerSpec(t))
+				accept := g.r.LauncherResolver()
+				for _, role := range claim.Roles {
+					handler, ack, reason := accept(rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, role))
+					if handler == nil {
+						t.Fatalf("the issue pod's %s launcher was refused: %s", role, reason)
+					}
+					if !ack.AgentKills || !sameGuard(ack.MemoryGuard, tc.issue) {
+						t.Fatalf("the issue pod's %s launcher was answered agentKills=%t and the memory guard %s, want agentKills and %s",
+							role, ack.AgentKills, guardText(ack.MemoryGuard), guardText(tc.issue))
+					}
+				}
+				handler, ack, reason := accept(rigLauncherHello(g, controller.Sandbox.Name, controller.Sandbox.PodUID, claim.RoleController))
+				if handler == nil {
+					t.Fatalf("the controller's launcher was refused: %s", reason)
+				}
+				if ack.AgentKills || !sameGuard(ack.MemoryGuard, tc.controller) {
+					t.Fatalf("the controller's launcher was answered agentKills=%t and the memory guard %s, want no agentKills and the controller pod's %s",
+						ack.AgentKills, guardText(ack.MemoryGuard), guardText(tc.controller))
+				}
+				refused := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, claim.RoleTester)
+				refused.Token = "not-the-token"
+				if handler, ack, _ := accept(refused); handler != nil || ack.AgentKills {
+					t.Fatalf("a hello of the tester's launcher with a stale token was answered handler=%v ack=%+v, want refused with no agentKills", handler, ack)
+				}
+			})
+		}
+	}
+}
+
+// An issue pod launcher whose hello says that its guard acts again after a give-up is answered the
+// issue pods' settings (Options.MemoryGuard), and one whose hello does not those settings at the
+// act share for such an earlier launcher, in every role: where the file sets no act share
+// (Options.IssuePodsActPercentSet false), 85 against the issue pods' own, 75 at the settings the
+// loader settles, and where the file sets one, its 70 to both. The earlier launcher's floor, wait
+// and interval are MemoryGuard's whatever they are, so a caller that sets MemoryGuard alone has
+// every issue pod launcher answered its settings; where the issue pods' guard is off, neither
+// launcher is answered any. Every other member of the two answers is the same. The controller's
+// launcher is answered controller_pod's settings with the member and without it.
+func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *testing.T) {
+	t.Parallel()
+	settled := func(act int) *shimwire.LauncherMemoryGuard {
+		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: shimwire.MemoryGuardFloorDefault,
+			WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault}
+	}
+	// issueAt is issueGuardSettings, whose floor, wait and interval are no default's, at act.
+	issueAt := func(act int) *shimwire.LauncherMemoryGuard {
+		settings := issueGuardSettings
+		settings.ActPercent = act
+		return &settings
+	}
+	controllerSettings := controllerGuardSettings
+	trim := shimwire.LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
+	for _, tc := range []struct {
+		name                  string
+		guard                 *shimwire.LauncherMemoryGuard
+		actSet                bool
+		wantActs, wantEarlier *shimwire.LauncherMemoryGuard
+	}{
+		{"the file sets no act share", settled(shimwire.MemoryGuardIssueActDefault), false, settled(75), settled(85)},
+		{"the file sets 70", settled(70), true, settled(70), settled(70)},
+		{"MemoryGuard alone at numbers of no default", issueAt(70), false, issueAt(70), issueAt(85)},
+		{"the issue pods' guard off", nil, false, nil, nil},
+		{"the issue pods' guard off with an act share set", nil, true, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.MemoryGuard, o.IssuePodsActPercentSet, o.ControllerMemoryGuard, o.VolumeTrim = tc.guard, tc.actSet, &controllerSettings, &trim
+			}))
+			controller := g.spawn(controllerSpec(t))
+			issue := g.spawn(workerSpec(t))
+			accept := g.r.LauncherResolver()
+			answer := func(hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
+				t.Helper()
+				handler, ack, reason := accept(hello)
+				if handler == nil {
+					t.Fatalf("the %s launcher whose hello says actsAfterGiveUp=%t was refused: %s", hello.Role, hello.ActsAfterGiveUp, reason)
+				}
+				return ack
+			}
+			for _, role := range claim.Roles {
+				acts := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, role)
+				earlier := acts
+				earlier.ActsAfterGiveUp = false
+				toActs, toEarlier := answer(acts), answer(earlier)
+				for _, got := range []struct {
+					hello string
+					ack   shimwire.LauncherHelloAck
+					want  *shimwire.LauncherMemoryGuard
+				}{
+					{"says that it acts again after a give-up", toActs, tc.wantActs},
+					{"does not say that it acts again after a give-up", toEarlier, tc.wantEarlier},
+				} {
+					if !sameGuard(got.ack.MemoryGuard, got.want) {
+						t.Errorf("the issue pod's %s launcher whose hello %s was answered the memory guard %s, want %s",
+							role, got.hello, guardText(got.ack.MemoryGuard), guardText(got.want))
+					}
+				}
+				toActs.MemoryGuard, toEarlier.MemoryGuard = nil, nil
+				if want := (shimwire.LauncherHelloAck{VolumeTrim: &trim, KernelKills: true, AgentKills: true}); !reflect.DeepEqual(toActs, want) || !reflect.DeepEqual(toEarlier, want) {
+					t.Errorf("the issue pod's %s launcher was answered, beside its guard, %+v with the member and %+v without it, want %+v for both",
+						role, toActs, toEarlier, want)
+				}
+			}
+			for _, says := range []bool{true, false} {
+				hello := rigLauncherHello(g, controller.Sandbox.Name, controller.Sandbox.PodUID, claim.RoleController)
+				hello.ActsAfterGiveUp = says
+				if ack := answer(hello); !reflect.DeepEqual(ack, shimwire.LauncherHelloAck{MemoryGuard: &controllerSettings, KernelKills: true}) {
+					t.Errorf("the controller's launcher whose hello says actsAfterGiveUp=%t was answered %+v with the memory guard %s, want controller_pod's %+v and kernelKills alone",
+						says, ack, guardText(ack.MemoryGuard), controllerSettings)
+				}
+			}
+		})
 	}
 }
 
@@ -317,10 +460,11 @@ func nextMemoryKillCall(t *testing.T, calls <-chan memoryKillCall) memoryKillCal
 // under a bounded context, and a report the frame's own rule refuses is dropped with a warning
 // naming the launcher: the connection stays open after it, and the report after it is read.
 func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueRoleAndPod(t *testing.T) {
+	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, killed, nil, nil, slogTo(&logs))
-	session := launchers.accept(workerToken, testTree, rigNow, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
+	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
 	noGuard := memoryKillReport(1)
@@ -360,11 +504,12 @@ func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueR
 // receiver with the session's own token and pod, under a bounded context, and the issue pods'
 // receiver is not called: the controller's pod is of no issue, so there is no issue to name.
 func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWithTheSessionsOwnTokenAndPod(t *testing.T) {
+	t.Parallel()
 	var logs lockedLog
 	issueKilled, issueCalls := recordedMemoryKills()
 	controllerKilled, controllerCalls := recordedControllerMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
-	session := launchers.accept(controllerToken, "", rigNow, time.Time{}, shimwire.LauncherHello{PodUID: "pod-c", LauncherID: "l-c"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
+	session := launchers.accept(controllerToken, "", time.Time{}, shimwire.LauncherHello{PodUID: "pod-c", LauncherID: "l-c"})
 	w, done := serveLauncherPipe(t, session)
 
 	report := memoryKillReport(1)
@@ -394,13 +539,16 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 }
 
 // A report of a process the pod's kernel stopped reaches the daemon's receiver, which applies it
-// as the intake fact, with its cause as the launcher sent it; a report whose cause the frame's own
-// rule does not know is dropped with a warning naming the cause, and the connection stays open.
+// as the intake fact, with its cause as the launcher sent it, and so does the guard's report of a
+// role's agent, of cause guard-agent, which the receiver filters no more than the frame's own rule
+// does; a report whose cause the frame's own rule does not know is dropped with a warning naming
+// the cause, and the connection stays open.
 func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing.T) {
+	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, killed, nil, nil, slogTo(&logs))
-	session := launchers.accept(workerToken, testTree, rigNow, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
+	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
 	unknown := memoryKillReport(1)
@@ -412,6 +560,13 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 	if call := nextMemoryKillCall(t, calls); call != (memoryKillCall{issue: testTree, token: workerToken, podUID: "pod-1", report: kernel, bounded: true}) {
 		t.Fatalf("the receiver was called with %+v, want the session's %s, %s and pod-1 and the report %+v with its cause %q",
 			call, testTree, workerToken, kernel, kernel.Cause)
+	}
+	agent := memoryKillReport(2)
+	agent.Cause = shimwire.MemoryKillCauseGuardAgent
+	sendFrame(t, w, agent)
+	if call := nextMemoryKillCall(t, calls); call != (memoryKillCall{issue: testTree, token: workerToken, podUID: "pod-1", report: agent, bounded: true}) {
+		t.Fatalf("the receiver was called with %+v, want the session's %s, %s and pod-1 and the report %+v with its cause %q",
+			call, testTree, workerToken, agent, agent.Cause)
 	}
 	select {
 	case call := <-calls:
@@ -430,6 +585,7 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 // the launcher's frames after it are read. The other kind's receiver, which the runtime has, is
 // not called with it.
 func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		token   claim.Token
@@ -453,8 +609,8 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			} else {
 				controllerKilled, controllerCalls = recordedControllerMemoryKills()
 			}
-			launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
-			session := launchers.accept(tc.token, tc.issue, rigNow, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+			launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
+			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 			w, done := serveLauncherPipe(t, session)
 
 			sendFrame(t, w, memoryKillReport(1))

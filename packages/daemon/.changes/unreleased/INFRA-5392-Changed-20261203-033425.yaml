@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    A role may use separate clones of the issue's repository under `$TMPDIR` for independent slices of
+    its work, and pushes each clone's branch as soon as it builds, since the idle release keeps only
+    pushed work. The headless prompt no longer forbids a second workspace or keeps every repository
+    command inside `LEGION_WORKSPACE`, and the architect and merger prompts no longer forbid
+    `isolated` work.
+time: 2026-12-03T03:34:25Z
+custom:
+    Issue: INFRA-5392

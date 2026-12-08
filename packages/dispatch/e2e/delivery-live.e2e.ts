@@ -1,8 +1,16 @@
+/** @stack real `sql` writes delivered as live frames */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { PIPELINE_AT, seedDeliveryFixture, seedPipelineFixture } from "./delivery-seed";
+import {
+  PIPELINE_AT,
+  seedDeliveryFixture,
+  seededRunSha,
+  seedPipelineFixture,
+  shipAsALinearHistory,
+} from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -119,7 +127,7 @@ function watchDeliverySocket(page: Page): LiveSocket {
 async function deliveryTransport(page: Page): Promise<{ disconnect: () => Promise<void> }> {
   const routes: WebSocketRoute[] = [];
   let disconnected = false;
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (disconnected) {
       await route.close({ code: 1011, reason: "test network drop" });
       return;
@@ -254,7 +262,7 @@ test("a production job's success shows the deploy before its run ends", async ({
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
      ) VALUES (
-       'acme/widgets', 691, 'deploy', 'live691', now(), now(), null, null,
+       'acme/widgets', 691, 'deploy', '${seededRunSha("live", 691)}', now(), now(), null, null,
        'https://github.com/acme/widgets/actions/runs/691', 'main', 'push'
      )`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
@@ -271,6 +279,10 @@ test("a production job's success shows the deploy before its run ends", async ({
        SET completed_at = now(), conclusion = 'success'
        WHERE repo = 'acme/widgets' AND run_id = 691 AND name = 'widgets-release / widgets-release'`
     );
+    // The production job's success is the deploy the delivery timeline records, and the
+    // reconcile's attribution step stores it as #691's deploy; this harness runs no reconcile
+    // against GitHub, so the row writes both as the fixture does.
+    await shipAsALinearHistory();
 
     await expect(page.getByRole("button", { name: "Open deploy run #691" })).toBeVisible();
     expect(
@@ -441,7 +453,7 @@ test("the Pipeline page updates live", async ({ browser }) => {
       `INSERT INTO delivery_runs (
          repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
        ) VALUES (
-         'acme/widgets', 6907, 'deploy', 'pipeline6907', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
+         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
          'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
        )`,
       `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)

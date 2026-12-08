@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -38,6 +39,7 @@ func shortenResumeLookup(t *testing.T) {
 // refused before anything starts, even when a file of that name is on disk, and a session the table
 // holds starts with no file on disk at all.
 func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
+	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_test")
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
@@ -106,7 +108,7 @@ func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwi
 func resumesTold(t *testing.T, told string) []string {
 	t.Helper()
 	var said string
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
 		body, err := os.ReadFile(told)
 		if err != nil {
 			return false
@@ -134,6 +136,8 @@ func resumesTold(t *testing.T, told string) []string {
 // session answers that it holds no such session (shimwire.SessionGone), and one that cannot be
 // asked answers so (shimwire.SessionStoreUnreachable); neither starts a child.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
+	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
+	// parallel tests read.
 	const (
 		sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
 		folder   = sessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -221,6 +225,7 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 // A generation with no URL file is refused before it starts, naming the variable: the launcher
 // cannot look where Oh My Pi would.
 func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	command := g.childStart(3, filepath.Join(t.TempDir(), "marker"), nil)
 	command.ResumeFile = "/sessions/absent.jsonl"
@@ -239,6 +244,7 @@ func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 // container killed mid-write can leave, only decides the notice: the resume starts, told "false",
 // and the launcher logs the record.
 func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv(WorkspaceRecreatedVariable, "true")
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_recreated_test")
 	g := newRig(t)
@@ -290,10 +296,62 @@ func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSessio
 	}
 }
 
+// A reviewer's LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation), which
+// carries no creation record: the recreated notice of its resume reads the issue's workspace beside
+// it (workspace.IssueWorkspace), whose record provisioning writes, so a reviewer resumed in a pod
+// made after its session's last write is told the workspace was recreated, as every other role of
+// that pod is, and one resumed in the pod that wrote it is not.
+func TestAReviewersResumeIsToldWhetherItsIssuesWorkspaceWasRecreated(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	t.Setenv(WorkspaceRecreatedVariable, "true")
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_reviewer_recreated_test")
+	g := newRig(t)
+	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0004.jsonl")
+	written := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := ompsessions.Import(context.Background(), conn, sessionFile, []byte("{}\n"), written); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(state, repo, "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := workspace.ReviewLocation(state, repo, "ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{located.Dir, review} {
+		if err := os.MkdirAll(filepath.Join(dir, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"LEGION_WORKSPACE=" + review, ompsessions.DSNFileVariable + "=" + dsnFile}
+	if err := workspace.RecordCreated(located.Dir, written.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.toldRecreated(1, env, sessionFile); got != "false" {
+		t.Errorf("a reviewer resumed over an issue workspace older than the table's last write was told %q, want false", got)
+	}
+	if err := workspace.RecordCreated(located.Dir, written.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.toldRecreated(2, env, sessionFile); got != "true" {
+		t.Errorf("a reviewer resumed over an issue workspace recreated after the table's last write was told %q, want true", got)
+	}
+}
+
 // A session database that cannot be reached for a moment does not fail the launch: the lookup is
 // asked again after each backoff wait, reading the URL file afresh, until the table answers. One
 // that stays unreachable past resumeLookupTimeout refuses the start, naming how often it asked.
 func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T) {
+	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
+	// parallel tests read.
 	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_retry_test")
 	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0003.jsonl")
 	conn, err := ompsessions.Connect(context.Background(), dsnFile)
@@ -356,7 +414,8 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database's DSN does not parse")
 	}
 	password, _ := parsed.User.Password()
 	t.Setenv("PGPASSWORD", password)
@@ -375,6 +434,8 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 // holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
 // would reach no database at all.
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
+	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
+	// parallel tests read.
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	shortenResumeLookup(t)
@@ -452,6 +513,7 @@ func (s *identityStub) present() error {
 // here mints on demand instead. The agent's own client is Bun's, and pgx through the same socket
 // stands in for it, which is also the client the launcher itself looks a resume up with.
 func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_expiry_test"))
 	identity := &identityStub{}
 	identity.mint()
@@ -464,7 +526,7 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	child := publishedAll(t, marker)
 	endpoint := ompsessions.Endpoint{SocketDir: g.generationDir(2), Database: database.Name, User: database.User}
 	ask := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
 		defer cancel()
 		conn, err := ompsessions.ConnectURL(ctx, endpoint.ClientURL())
 		if err != nil {
@@ -497,6 +559,7 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 // the fixed root its own namespaces bind the role's private directory back at, and never the
 // launcher's path under the roles directory, where the socket is really bound.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
+	// Not parallel: it writes the package variable roleFixedRoot, which parallel tests read.
 	fixed := t.TempDir()
 	saved := roleFixedRoot
 	roleFixedRoot = fixed

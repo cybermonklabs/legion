@@ -41,7 +41,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	// read the issue after the fact was published, so it is fenced apart from them. The where clause
 	// skips a reading that would replace no value and raise no applied sequence, so the project and
 	// the row's sequence move only with one of those.
-	if _, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
+	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
@@ -75,9 +75,12 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		blockers, reading.Blockers.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
-		reading.Applied); err != nil {
+		reading.Applied)
+	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
+	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
+	noteRowsWritten(ctx, tag)
 	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
 }
 
@@ -107,6 +110,9 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	if err != nil {
 		return nil, false, fmt.Errorf("empty the Dispatch copy of %s: %w", project, err)
 	}
+	if len(removed) > 0 {
+		noteRecordWrite(ctx)
+	}
 	return removed, true, nil
 }
 
@@ -114,12 +120,14 @@ func (s *Postgres) PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder 
 	if seq <= 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
+	tag, err := tx.Exec(ctx, `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
 		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
 		where dispatch_claims.claim_seq < excluded.claim_seq`,
-		key, holder, seq); err != nil {
+		key, holder, seq)
+	if err != nil {
 		return fmt.Errorf("put the Dispatch claim of %s: %w", key, err)
 	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 
@@ -165,9 +173,8 @@ func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string
 // since an issue may wait on an issue of another project and a blocker whose row the judgement
 // cannot read counts as unfinished for ever (blockers.Blocked), which would hold its slot back
 // for good. The table is keyed by the issue alone, so a key names one row and project is the
-// row's own. DispatchIssues and DispatchChildren keep their project term: the first is the
-// daemon's listing of its own project, and a parent link cannot cross a project, so a child of
-// one is of that project too.
+// row's own. DispatchIssues keeps its project term, since it is the daemon's listing of its own
+// project; DispatchChildren names no project either, since a parent's children may be of any.
 func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -184,25 +191,38 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	return mirrored, nil
 }
 
-// DispatchChildren groups the mirror's children of each of parents under the parent they name. A
-// later step reads it to decide whether a parent's own first phase waits for a child of its own
-// that is still open, which is a question about every child Dispatch knows of, recorded here or
-// not, so it is the mirror that answers it rather than the daemon's records.
-func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, project string, parents []string) (map[string][]DispatchIssueRow, error) {
+// DispatchChildren groups the mirror's children of each of parents under the parent they name, in
+// every project. A later step reads it to decide whether a parent's own first phase waits for a
+// child of its own that is still open, which is a question about every child Dispatch knows of,
+// recorded here or not, so it is the mirror that answers it rather than the daemon's records. A
+// child of another project is a child as well: Dispatch takes a parent of any project, the
+// controller tick writes such a child's row under its own project (workflowRuntime.readObserved),
+// and the parent waits for it as for a child of its own (ChildOpen).
+func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
 	if len(parents) == 0 {
 		return children, nil
 	}
 	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key
-		where i.project = $1 and i.parent = any($2) order by i.key`, project, parents)
+		where i.parent = any($1) order by i.key`, parents)
 	if err != nil {
-		return nil, fmt.Errorf("read the Dispatch children of %v in %s: %w", parents, project, err)
+		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}
 	for _, row := range mirrored {
 		children[row.Parent] = append(children[row.Parent], row)
 	}
 	return children, nil
+}
+
+// HasDispatchChildren answers whether the mirror holds a child of parent, in any project as
+// DispatchChildren reads them, in one exists query.
+func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error) {
+	var has bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where parent = $1)`, parent).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s has a Dispatch child: %w", parent, err)
+	}
+	return has, nil
 }
 
 // queryDispatchIssues is every row of the copy query selects with args, in its order; an empty

@@ -41,13 +41,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// consumerFilterFenceWait bounds the calls the cases below make themselves: the delete whose
-// restore is held open over a registration, and the relay restart one of them drives.
-const consumerFilterFenceWait = 10 * time.Second
 
 // A registration's confirm keeps the topic a registration on another listener added while the
 // confirm was between its read of the bucket and its consumer call (confirmRegistered,
@@ -60,14 +58,18 @@ const consumerFilterFenceWait = 10 * time.Second
 // is made only once its registration has been answered 200 - its row, its entry and its own
 // confirm all behind it - so what that write carries is the older row's filter.
 func TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_confirm_fence"
 	const kept = "notifications.dispatch.issue.CONFIRMFENCEKEPT.>"
 	const added = "notifications.dispatch.issue.CONFIRMFENCEADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	filtered, stored := make(chan struct{}), make(chan struct{})
+	letStore := sync.OnceFunc(func() { close(stored) })
+	defer letStore()
 	var answered <-chan int
 	var onceFilter, onceBefore, onceAfter sync.Once
 	b.deps.consumers.afterRegisterFilter = func() {
@@ -79,13 +81,13 @@ func TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t 
 	a.deps.consumers.beforeRepairPlan = func() {
 		onceBefore.Do(func() {
 			answered = postAsync(b, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", kept, added))
-			<-filtered
+			testwait.Receive(t, "the other listener to write the consumer filter", filtered)
 		})
 	}
 	a.deps.consumers.afterRepairPlan = func() {
 		onceAfter.Do(func() {
-			close(stored)
-			if status := <-answered; status != http.StatusOK {
+			letStore()
+			if status := testwait.Receive(t, "the other listener's registration to answer", answered); status != http.StatusOK {
 				t.Errorf("the registration on the other listener answered %d, want 200", status)
 			}
 		})
@@ -113,6 +115,7 @@ func TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t 
 // nothing while a record stands, and the record it gives the consumer back from is the one that
 // write lands.
 func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
+	t.Parallel()
 	registering := newSessionConsumerRig(t)
 	deleting := newSessionConsumerRig(t)
 	const sessionID = "ses_restore_fence"
@@ -120,8 +123,7 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 	const added = "notifications.dispatch.issue.RESTOREFENCEADD.>"
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 
-	ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait*3)
-	defer cancel()
+	ctx := testwait.Context(t)
 	// The registration whose record and row the restore reads, and the record delete every
 	// delete of a consumer follows.
 	registering.subscribe(t, consumerRegistration(sessionID, "epoch-2", kept))
@@ -132,6 +134,7 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 	if err := deleting.deps.sessions.Delete(ctx, sessionID); err != nil {
 		t.Fatalf("delete the record of %s: %v", sessionID, err)
 	}
+	freezeRegistrationBudgets(registering.deps, deleting.deps)
 	raceTheDeleteWithARegistration(t, deleting.deps.consumers, func() {
 		if err := registering.harness.sessions.Put(sessionID, registered); err != nil {
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
@@ -162,6 +165,7 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 // stopped below stands for one that has not delivered that row yet, and its write is fenced on
 // the row it read.
 func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_refollow_fence"
@@ -169,8 +173,10 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t
 	const dropped = "notifications.dispatch.issue.REFOLLOWFENCEDROP.>"
 	const added = "notifications.dispatch.issue.REFOLLOWFENCEADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
-	unlock := a.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(a.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(a, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
 	// From here this listener's watch delivers nothing: its cache holds the row its own
@@ -188,7 +194,7 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t
 	}
 
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the unsubscribe to answer", answered); status != http.StatusOK {
 		t.Fatalf("the unsubscribe answered %d, want 200", status)
 	}
 	requireFilters(t, b, sessionID, kept, added)
@@ -210,6 +216,7 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t
 // refollow has read it. The fence then judges nothing and says so, and what stands on the
 // consumer, and what that line names as the revision written from, are the refollow's own read.
 func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_refollow_unjudged"
@@ -217,8 +224,10 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 	const dropped = "notifications.dispatch.issue.REFOLLOWUNJUDGEDDROP.>"
 	const added = "notifications.dispatch.issue.REFOLLOWUNJUDGEDADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
-	unlock := a.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(a.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(a, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	awaitLockUsers(t, &a.deps.consumers.locks, sessionID, 2)
 	// From here this listener's watch delivers nothing: its cache holds the row its own
@@ -241,7 +250,7 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 		once.Do(a.harness.client.Close)
 	}
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the unsubscribe to answer", answered); status != http.StatusOK {
 		t.Fatalf("the unsubscribe answered %d, want 200", status)
 	}
 	a.deps.consumers.afterStoredRowRead = nil
@@ -257,6 +266,7 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 // this listener's cache, which the watch stopped below stands for one that has not delivered that
 // row yet, and its write is fenced on the row it read (settleFilter).
 func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
+	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_restart_fence"
@@ -271,8 +281,7 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRe
 	}
 	requireFilters(t, b, sessionID, kept, added)
 
-	ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	_, pull, outcome := a.relays.restart(ctx, &relayRun{sessionID: sessionID})
 	if pull == nil {
 		t.Fatalf("the restart of %s pulled nothing, outcome %v", sessionID, outcome)
@@ -281,7 +290,7 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRe
 
 	requireFilters(t, b, sessionID, kept, added)
 	b.store(t, "notifications.dispatch.issue.RESTARTFENCEADD.comment")
-	b.awaitPending(t, sessionID, 1)
+	b.awaitHeld(t, sessionID, 1)
 }
 
 // A relay restart keeps that topic where the fence behind it can read the bucket no further
@@ -292,7 +301,9 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRe
 // through is closed once the restart has read the row, and the restart's own call is then the
 // only write of this loop's the consumer carries.
 func TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t *testing.T) {
+	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	a.relays.clock = clocktest.New(time.Unix(0, 0))
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_restart_unjudged"
 	const kept = "notifications.dispatch.issue.RESTARTUNJUDGEDKEPT.>"
@@ -313,8 +324,7 @@ func TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurthe
 		// consumer call built from it, which goes over the session-consumer connection.
 		once.Do(a.harness.client.Close)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	_, pull, outcome := a.relays.restart(ctx, &relayRun{sessionID: sessionID})
 	a.deps.consumers.afterStoredRowRead = nil
 	if pull == nil {
@@ -335,6 +345,7 @@ func TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurthe
 // newest row is the whole of the repair (fenceFilterWrite). This listener's watch is left
 // running: the row the fence corrects to is the bucket's, whatever the cache holds.
 func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_refollow_fence_write"
@@ -342,6 +353,7 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite
 	const dropped = "notifications.dispatch.issue.REFOLLOWWRITEDROP.>"
 	const added = "notifications.dispatch.issue.REFOLLOWWRITEADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	var once sync.Once
 	a.deps.consumers.afterStoredRowRead = func() {
@@ -361,19 +373,21 @@ func TestARefollowKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite
 // restart leaves on the consumer is the row it replaced, and the pass after it is what sets the
 // filter the newest row asks for (sessionRelays.settleFilter).
 func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsWrite(t *testing.T) {
+	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	a.relays.clock = clocktest.New(time.Unix(0, 0))
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_restart_fence_write"
 	const kept = "notifications.dispatch.issue.RESTARTWRITEKEPT.>"
 	const added = "notifications.dispatch.issue.RESTARTWRITEADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(b.deps)
 
 	var once sync.Once
 	a.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() { b.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, added)) })
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	_, pull, outcome := a.relays.restart(ctx, &relayRun{sessionID: sessionID})
 	a.deps.consumers.afterStoredRowRead = nil
 	if pull == nil {
@@ -383,7 +397,7 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsW
 
 	requireFilters(t, b, sessionID, kept, added)
 	b.store(t, "notifications.dispatch.issue.RESTARTWRITEADD.comment")
-	b.awaitPending(t, sessionID, 1)
+	b.awaitHeld(t, sessionID, 1)
 }
 
 // A consumer call whose answer did not come back is judged by the fence as a write that may
@@ -395,11 +409,13 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsW
 // row asks for; a loop that took the failure for "nothing landed" would leave the session with
 // no consumer at all.
 func TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_lost_answer_fence"
 	const kept = "notifications.dispatch.issue.LOSTANSWERKEPT.>"
 	const added = "notifications.dispatch.issue.LOSTANSWERADD.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(rig.deps)
 
 	var faulted sync.Once
 	rig.deps.consumers.consumers.SetCreateFault(func(string) error {
@@ -428,16 +444,15 @@ func TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved(t 
 // plans from a row nothing replaces, writes it, and reads the same revision back, which is where
 // the loop ends (fenceFilterWrite, filterFenceAttempts).
 func TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_converges"
 	const kept = "notifications.dispatch.issue.FENCEPASSKEPT.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	// Each pass of the repair runs a whole registration on b (the hook below), work of the test's
-	// own: the repair and both listeners' registrations are given the test's deadline
-	// (budgetsUntilTheDeadline), or three of b's registrations at a load of 1,270 to 1,760 spend
-	// the repair's 5 s and the fence ends one pass short, its row moved under 3 passes.
-	budgetsUntilTheDeadline(t, a, b)
+	// Each repair pass runs a registration on b. Keep both listeners' registration and
+	// consumer-call clocks still so the test's own work does not spend either budget.
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	topics, moves := []string{kept}, 0
 	a.deps.consumers.afterRepairPlan = func() {
@@ -469,13 +484,14 @@ func TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow(t *testing.T) {
 // holding the row of its last plan, one row behind the bucket: that window is what the line
 // reports, and what the heartbeat after it closes (fenceFilterWrite).
 func TestAFenceOutOfPassesNamesBothRevisionsAndLeavesTheFilterToTheNextHeartbeat(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_exhausted"
 	const kept = "notifications.dispatch.issue.FENCEOUTKEPT.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 	// As in TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow, each pass runs a registration on b.
-	budgetsUntilTheDeadline(t, a, b)
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	topics, passes := []string{kept}, 0
 	a.deps.consumers.afterRepairPlan = func() {
@@ -516,12 +532,14 @@ func TestAFenceOutOfPassesNamesBothRevisionsAndLeavesTheFilterToTheNextHeartbeat
 // as a write that did not land names a window the consumer is not in: it filters on the newest
 // row, which is what the line it would log says it does not.
 func TestACorrectivePassThatFindsTheConsumerAsTheRowAsksReportsNothingLeftBehind(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_already"
 	const kept = "notifications.dispatch.issue.FENCEALREADYKEPT.>"
 	const added = "notifications.dispatch.issue.FENCEALREADYADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	requireRestoreMakesACorrectivePass(t, a, sessionID, added, func() {
 		// The registration on the other listener that sets the consumer's filter to the newest
@@ -553,11 +571,13 @@ func TestACorrectivePassThatFindsTheConsumerAsTheRowAsksReportsNothingLeftBehind
 // the bucket while the restore holds it (session.SessionReaper.DeleteConsumer,
 // sessionDelivery.deleteAfterAnswer).
 func TestACorrectivePassThatFindsTheRecordDeletedPromisesNoHeartbeat(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_record_gone"
 	const kept = "notifications.dispatch.issue.FENCERECGONEKEPT.>"
 	const added = "notifications.dispatch.issue.FENCERECGONEADD.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(rig.deps)
 
 	registered, _ := requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
 		// The record delete of a reaper pass or a clean stop, landing between the restore's
@@ -603,11 +623,13 @@ func TestACorrectivePassThatFindsTheRecordDeletedPromisesNoHeartbeat(t *testing.
 // before the corrective pass plans: neither read answers, so that pass plans nothing, sends
 // nothing and leaves the first pass's filter standing (registeredTarget, registeredReadFailed).
 func TestACorrectivePassThatPlansNothingNamesTheWindowTheWriteBeforeItLeft(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_plans_nothing"
 	const kept = "notifications.dispatch.issue.FENCEPLANSNOTHINGKEPT.>"
 	const added = "notifications.dispatch.issue.FENCEPLANSNOTHINGADD.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
+	freezeRegistrationBudgets(rig.deps)
 
 	registered, movedTo := requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
 		// The connection this listener reads the record and the row through, closed before the
@@ -638,12 +660,14 @@ func TestACorrectivePassThatPlansNothingNamesTheWindowTheWriteBeforeItLeft(t *te
 // takes this listener's consumer lock, so both reach the server while the refollow holds it
 // (session.SessionReaper.DeleteConsumer, sessionDelivery.deleteAfterAnswer).
 func TestACorrectivePassThatFindsNoConsumerReportsNothingLeftBehind(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_consumer_gone"
 	const kept = "notifications.dispatch.issue.FENCECONSGONEKEPT.>"
 	const dropped = "notifications.dispatch.issue.FENCECONSGONEDROP.>"
 	const added = "notifications.dispatch.issue.FENCECONSGONEADD.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(rig.deps)
 
 	passes := 0
 	rig.deps.consumers.afterStoredRowRead = func() {
@@ -658,8 +682,7 @@ func TestACorrectivePassThatFindsNoConsumerReportsNothingLeftBehind(t *testing.T
 		case 2:
 			// The delete of the consumer, landing between the corrective pass's plan and the
 			// call it makes from it.
-			ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait)
-			defer cancel()
+			ctx := testwait.Context(t)
 			if _, err := rig.consumers.Delete(ctx, sessionID, nil); err != nil {
 				t.Errorf("delete the consumer of %s under its own refollow: %v", sessionID, err)
 			}
@@ -695,12 +718,14 @@ func TestACorrectivePassThatFindsNoConsumerReportsNothingLeftBehind(t *testing.T
 // beside this listener, and its registration of the same session writes such a record over
 // this one (sessionEntryFromSubscribe, registeredNoConsumerDelivery).
 func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftBehind(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_core_record"
 	const kept = "notifications.dispatch.issue.FENCECORERECKEPT.>"
 	const added = "notifications.dispatch.issue.FENCECORERECADD.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
 	registered := rig.entry(t, sessionID)
+	freezeRegistrationBudgets(rig.deps)
 
 	requireRestoreMakesACorrectivePass(t, rig, sessionID, added, func() {
 		// The record an earlier build writes for the same session, which records no consumer
@@ -745,11 +770,13 @@ func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftB
 // record and consumer stand throughout, which is the shape the lagging copy's answer has too,
 // and is why the loop ends on an answer below the revision it wrote rather than passing again.
 func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_row_gone"
 	const kept = "notifications.dispatch.issue.FENCEROWGONEKEPT.>"
 	const dropped = "notifications.dispatch.issue.FENCEROWGONEDROP.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(rig.deps)
 
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
@@ -784,6 +811,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 // same window, and the write lands all the same: it goes over the session-consumer connection.
 // The unsubscribe is answered 200, and the consumer is left filtering on the older row.
 func TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndTheError(t *testing.T) {
+	t.Parallel()
 	a := newSessionConsumerRig(t)
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_read_failed"
@@ -791,6 +819,7 @@ func TestAWriteThatLandedWhoseReadOfTheBucketFailsNamesTheSessionTheRevisionAndT
 	const dropped = "notifications.dispatch.issue.FENCEREADDROP.>"
 	const added = "notifications.dispatch.issue.FENCEREADADD.>"
 	a.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
+	freezeRegistrationBudgets(a.deps, b.deps)
 
 	var once sync.Once
 	a.deps.consumers.afterStoredRowRead = func() {
@@ -902,8 +931,9 @@ func requireFilterLineLogged(t *testing.T, rig *sessionConsumerRig, sessionID, m
 }
 
 // requireKeptTheBucketsRow fails the test unless the write writer names was built from the
-// revision the bucket answered when it read, and the consumer it left filters on topics and is
-// offered a message stored on message. The three cases whose fence reads the bucket no further
+// revision the bucket answered when it read, and the consumer it left filters on topics and
+// holds a message stored on message, pending or delivered (awaitHeld: a relay restart's pull may
+// still stand at the server and take it). The three cases whose fence reads the bucket no further
 // end this way: with no corrective pass behind it, what the consumer carries is that write's
 // own read, which is of the bucket and never of this listener's cache (storedTopics).
 func requireKeptTheBucketsRow(t *testing.T, rig *sessionConsumerRig, sessionID, writer string, wrote, newest uint64, message string, topics ...string) {
@@ -913,7 +943,7 @@ func requireKeptTheBucketsRow(t *testing.T, rig *sessionConsumerRig, sessionID, 
 	}
 	requireFilters(t, rig, sessionID, topics...)
 	rig.store(t, message)
-	rig.awaitPending(t, sessionID, 1)
+	rig.awaitHeld(t, sessionID, 1)
 }
 
 // requireRestoreMakesACorrectivePass drives the restore of sessionID's consumer that each
@@ -956,8 +986,7 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 			}
 		})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), consumerFilterFenceWait)
-	defer cancel()
+	ctx := testwait.Context(t)
 	// The record delete every delete of a consumer follows, with the record read first: the
 	// entry write of the registration that raced the delete puts it back from inside the
 	// restore's first pass (deleteConsumer, repairRegistered).
@@ -994,4 +1023,13 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		t.Fatalf("the restore made %d passes, want the write and the corrective pass over the row stored under it", passes)
 	}
 	return registered, movedTo
+}
+
+// freezeRegistrationBudgets keeps each listener's route and consumer-call deadlines from
+// advancing while a test holds a lock or runs a hook.
+func freezeRegistrationBudgets(listeners ...*listenerDeps) {
+	fake := clocktest.New(time.Unix(1, 0))
+	for _, d := range listeners {
+		d.clock, d.consumers.clock = fake, fake
+	}
 }

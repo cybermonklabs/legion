@@ -5,8 +5,7 @@ description: >-
   tests that run it; they refuse on GitHub Actions without one. Needs the repository checked out.
 
   It fetches the linux-x64 archive of that release from the address GitHub serves a release asset
-  at, which is no GitHub API call, and holds it to `ARG OMP_SHA256` of
-  packages/daemon/docker/worker.Dockerfile, the digest the worker image's tools stage checks the
+  at, which is no GitHub API call, and holds it to `packages/daemon/docker/worker.Dockerfile#ARG OMP_SHA256`, the digest the worker image's tools stage checks the
   same archive against, before it unpacks anything. The action reads no token. Until 2026-11-21 it
   ran `mise install <pin>`, whose github backend reads the release through the API with the run's
   GITHUB_TOKEN; that token's hourly budget is shared by every job of this repository's CI, and
@@ -15,8 +14,7 @@ description: >-
 
   A refusal names its cause and installs nothing: a pin of another shape, a Dockerfile with no
   digest, a fetch that fails, or an archive whose sha256 is not the pinned one. There is no other
-  source. curl tries a failed transfer three more times before the step refuses it, and whatever
-  it wrote is held to the digest after that, so a retry can never admit other bytes.
+  source. The download stops within 80 seconds.
 runs:
   using: composite
   steps:
@@ -46,7 +44,10 @@ runs:
         rm -rf "$dir" "$archive"
         mkdir -p "$dir"
         started=$(date +%s)
-        if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
+        # The release host can return HTTP 500 for about 7 s at a time.
+        # The retry delay lets the next attempt start after such a burst.
+        if ! timeout -k 5s 75s curl -fsSL --retry 3 --retry-all-errors --retry-delay 10 --max-time 40 \
+          -o "$archive" "https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz"; then
           echo "::error::install-omp: the release archive of $pin did not download, so nothing is installed" >&2
           rm -f "$archive"
           exit 1

@@ -32,8 +32,8 @@ func ownersPlan(issue string, generation uint64, version int, givenBy claim.Toke
 	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
 	tasks := []PlanTask{{
 		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
-		Needs: []string{"b"}, PartOf: "widgets", OwnerRole: "architect", Merges: true, StepsByDefault: true,
-		State: TaskWaiting,
+		Needs: []string{"b"}, PartOf: "widgets", ParentRef: "dispatch://ACME-1/spec#b-r1", OwnerRole: "architect", Merges: true,
+		StepsByDefault: true, State: TaskWaiting,
 	}}
 	steps := []PlanStep{
 		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
@@ -180,7 +180,10 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		if got := PhaseRowOf(rows, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row before the new generation runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
-		must(t, NewStore().ClearGeneration(ctx, tx, planIssue, planGivenAt))
+		// The clear is required to be handed a forget (KeptForget), which runs here over no
+		// decision and no queued request: the issue keeps and queues none.
+		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
@@ -268,6 +271,47 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	})
 }
 
+// A task keeps the parent its block names (PlanTask.ParentRef) across each write of the record: a
+// version's write reads back with it, a later version of the same task takes the later version's
+// parent, as it takes the rest of its block, and a carry to a new generation copies it, with or
+// without where the task stands. A later version is compared with the parent stored here
+// (workflow's heldPlan), so a write or a carry that dropped it would read as a parent removed.
+func TestAPlanTaskKeepsItsParentAcrossAWriteAndACarry(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	const moved = "dispatch://ACME-1/spec#b-r2"
+	v1, tasks1, steps1 := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	v2, tasks2, steps2 := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt.Add(time.Hour))
+	tasks2[0].ParentRef = moved
+	parentsOf := func(tx pgx.Tx, generation uint64) []string {
+		t.Helper()
+		var parents []string
+		for _, task := range readPlan(t, tx, planIssue, generation).Tasks {
+			parents = append(parents, task.Task+"="+task.ParentRef)
+		}
+		return parents
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v1, tasks1, steps1)
+		if got, want := parentsOf(tx, 1), []string{"a=" + tasks1[0].ParentRef}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the parents after version 1 = %v, want %v, as the version gave them", got, want)
+		}
+		putPlan(t, tx, v2, tasks2, steps2)
+		if got, want := parentsOf(tx, 1), []string{"a=" + moved}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the parents after version 2 = %v, want %v: a task the generation holds takes the later block's parent", got, want)
+		}
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for generation, carry := range map[uint64]string{2: "a carry of its run", 3: "a copy from its start"} {
+			if got, want := parentsOf(tx, generation), []string{"a=" + moved}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the parents after %s to generation %d = %v, want %v", carry, generation, got, want)
+			}
+		}
+	})
+}
+
 // The owners' newest plan is the newest plan in force that an owner of the issue gave, in any
 // generation, the generation 0 of a plan given before the daemon recorded the issue among them.
 // An owner is an architect of the issue's tree now (ArchitectOfTree): a plan another tree's
@@ -293,7 +337,7 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 		var got *StoredPlan
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			got, err = NewStore().OwnersNewestPlan(ctx, tx, issue)
+			got, err = OwnersNewestPlan(ctx, NewStore(), tx, issue)
 			must(t, err)
 		})
 		return got
@@ -346,11 +390,12 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 	})
 }
 
-// The plans a first step passes over are each plan of the issue in force whose giver is no
-// architect of the issue's tree now (ArchitectOfTree), with its version and its giver, in the order
-// they were given: a plan of the tree root's architect is not among them, nor a plan of a
-// sub-architect, nor a plan of the default steps, which nobody gave. Once the issue stands in a
-// tree of its own, each of those owners' plans is an earlier owner's.
+// The plans of earlier owners a first step passes over are each plan of the issue in force whose
+// giver is no architect of the issue's tree now (ArchitectOfTree), with its version and its giver,
+// in the order they were given: a plan of the tree root's architect is not among them, nor a plan
+// of a sub-architect, nor a plan of the default steps, which nobody gave. Once the issue stands in
+// a tree of its own, each of those owners' plans is an earlier owner's. (A first step in a group
+// that takes no plan passes its owner's plans over too, which workflow's passOverOwners reads.)
 func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -372,14 +417,14 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 		putPlan(t, tx, defaults, defaultTasks, nil)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := NewStore().PlansOfEarlierOwners(ctx, tx, issue)
+		got, err := PlansOfEarlierOwners(ctx, NewStore(), tx, issue)
 		must(t, err)
 		if want := []PlanVersion{earlier}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plans of earlier owners of %s in the tree %s = %#v, want the other tree's alone: %#v", key, planIssue, got, want)
 		}
 		alone := issue
 		alone.Tree = key
-		got, err = NewStore().PlansOfEarlierOwners(ctx, tx, alone)
+		got, err = PlansOfEarlierOwners(ctx, NewStore(), tx, alone)
 		must(t, err)
 		if want := []PlanVersion{earlier, bySub, own}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plans of earlier owners of %s in a tree of its own = %#v, want every owner's: %#v", key, got, want)
@@ -438,7 +483,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
 // (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
 // a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's restartTask). A stop
+// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {

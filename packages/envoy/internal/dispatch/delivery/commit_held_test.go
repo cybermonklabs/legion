@@ -18,6 +18,7 @@ import (
 // request GitHub answers 404 for is the error, never a no: Dispatch cannot tell it from a pull
 // request the App cannot reach.
 func TestPullRequestOpenOrMergedReadsTheStateGitHubAnswers(t *testing.T) {
+	t.Parallel()
 	fake := newFakeGitHub(t)
 	answers := map[string]string{
 		"1": `{"number":1,"state":"open","merged":false,"merged_at":null}`,
@@ -66,6 +67,7 @@ func TestPullRequestOpenOrMergedReadsTheStateGitHubAnswers(t *testing.T) {
 // they are handed under the pairs the boot read (Attributor), and ask GitHub nothing either. The
 // GitHub stand-in counts every request it receives, and answers none.
 func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
+	t.Parallel()
 	const sha = "6767676767676767676767676767676767676767"
 	pool, ctx := deliveryTestPool(t)
 	var requests atomic.Int32
@@ -104,10 +106,11 @@ func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
 		}
 	}
 	attributor := NewAttributor(renamesOf(t, ctx, pool))
+	now := time.Now()
 	for old, renamedTo := range renamed {
-		err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, old, 7, time.Now())
+		err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, old, 7, now)
 		refused("RefreshPullRequestHead", renamedTo, err)
-		_, _, err = attributor.ReadThroughCommitPulls(ctx, pool, client, nil, old, sha, time.Now())
+		_, _, err = attributor.ReadThroughCommitPulls(ctx, pool, client, nil, old, sha, now)
 		refused("ReadThroughCommitPulls", renamedTo, err)
 	}
 

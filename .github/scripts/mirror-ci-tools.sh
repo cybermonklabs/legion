@@ -113,13 +113,9 @@ cd "$script_dir/../.."
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$script_dir/ci-tools.sh"
 
-# The one manifest this run reads: the annotations below name this path, and the helper reads
-# the same file through this same seam.
 manifest=${CI_TOOLS_MANIFEST:-.github/ci-tools.yaml}
 CI_TOOLS_MANIFEST=$manifest
 
-# The media types of the copy. A row that pushes an archive whole pushes a gzipped tar layer, and
-# a row that pushes a member taken out of one pushes those bytes as they are.
 ARCHIVE_LAYER=application/vnd.oci.image.layer.v1.tar+gzip
 MEMBER_LAYER=application/octet-stream
 CONFIG_TYPE=application/vnd.oci.image.config.v1+json
@@ -160,8 +156,7 @@ registry_url=$(ci_tools_registry_url)
 # So the address's own path comes off here rather than staying in front of the location.
 # ghcr.io serves the API at its root, where the two readings are the same string; they differ
 # wherever CI_TOOLS_GHCR_BASE puts the package behind a path, which is the case
-# `an upload location written as a path, with the package behind a path of its own` of
-# .github/scripts/mirror-ci-tools.test.sh.
+# `.github/scripts/mirror-ci-tools.test.sh#an upload location written as a path, with the package behind a path of its own`.
 origin_scheme=${registry_url%%://*}
 origin_host=${registry_url#*://}
 origin_host=${origin_host%%/*}
@@ -355,7 +350,6 @@ for name in $rows; do
       ;;
   esac
 
-  # The title the copy carries: what a reader of the package sees the layer as.
   if [ -n "$member" ]; then
     media=$MEMBER_LAYER
     title=$(basename -- "$member")

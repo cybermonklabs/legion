@@ -6,11 +6,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/reearth/ygo/crdt"
 )
 
 func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("brown X brown Y brown\n")
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +47,7 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 }
 
 func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		markdown string
@@ -100,6 +103,7 @@ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 }
 
 func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		markdown string
@@ -122,6 +126,7 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 }
 
 func TestFindQuoteMissNamesThreeNearestBlocksInOrder(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("Closest rendered block.\n\nA distant block.\n\nClosest but later.\n\nClose enough.\n\nZebra.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +146,7 @@ func TestFindQuoteMissNamesThreeNearestBlocksInOrder(t *testing.T) {
 }
 
 func TestFindQuoteMissWithOneBlockNamesOne(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("Only block.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +162,7 @@ func TestFindQuoteMissWithOneBlockNamesOne(t *testing.T) {
 }
 
 func TestFindQuoteMatchesHeadingWrittenWithATXMarker(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("# Decisions needed\n\nDecisions needed\n\n## Decisions needed\n")
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +196,7 @@ func TestFindQuoteMatchesHeadingWrittenWithATXMarker(t *testing.T) {
 }
 
 func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("# Use `config` with care\n\nUse config with care in the body.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +216,96 @@ func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T
 	}
 }
 
+// A heading quote matches each heading, at any level, whose whole text is its title, so a title
+// that is only part of a longer heading matches nothing there, and two headings of one title are
+// still ambiguous. The range is the title's text inside the heading, without the whitespace at the
+// heading's edges.
+func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
+	backLinks := "# Back-links in issue specs\n\nA spec links back to its issue.\n\n## Back-link\n\nEach issue lists its specs.\n"
+	heading := func(level int, value string) *Node {
+		return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{{Type: "text", Text: value}}}
+	}
+	for _, test := range []struct {
+		name, markdown string
+		// doc is the document when no markdown writes it.
+		doc   *Node
+		quote string
+		// heading is the zero-based index, among the document's headings, of the one heading the
+		// quote matches, or -1 for none. matches is how many headings it matches when that is more
+		// than one: they are the document's first headings, in order.
+		heading, matches int
+	}{
+		{name: "the whole title of the shorter heading", markdown: backLinks, quote: "## Back-link", heading: 1},
+		{name: "the whole title under a marker of another level", markdown: backLinks, quote: "# Back-link", heading: 1},
+		{name: "the start of the longer heading's title", markdown: backLinks, quote: "# Back-links", heading: -1},
+		{name: "the end of the longer heading's title", markdown: backLinks, quote: "# issue specs", heading: -1},
+		{name: "a paragraph's text", markdown: backLinks, quote: "## Each issue lists its specs.", heading: -1},
+		{name: "two headings of one title at one level", markdown: "## Back-link\n\nText.\n\n## Back-link\n", quote: "## Back-link", matches: 2},
+		{name: "two headings of one title at two levels", markdown: "# Back-link\n\nText.\n\n## Back-link\n", quote: "## Back-link", matches: 2},
+		{
+			name:     "a whole title matched with its whitespace normalized beside part of a title matched exactly",
+			markdown: "# Design notes here\n\n## Design  notes\n", quote: "## Design notes", heading: 1,
+		},
+		{
+			name:  "a title between whitespace at the heading's edges",
+			doc:   &Node{Type: "doc", Children: []*Node{heading(2, "Back-link list"), heading(2, " Back-link ")}},
+			quote: "## Back-link", heading: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := test.doc
+			if doc == nil {
+				var err error
+				if doc, err = Parse(test.markdown); err != nil {
+					t.Fatal(err)
+				}
+			}
+			titles := headingTitles(doc)
+			got, err := FindQuote(doc, test.quote, nil, nil)
+			switch {
+			case test.matches > 0:
+				var ambiguous *ErrTargetAmbiguous
+				if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != test.matches {
+					t.Fatalf("FindQuote(%q) = %v, %v; want %d headings", test.quote, got, err, test.matches)
+				}
+				for index, candidate := range ambiguous.Candidates {
+					if candidate.Range != titles[index] {
+						t.Fatalf("candidate %d = %v, want heading %d's title %v", index, candidate.Range, index, titles[index])
+					}
+				}
+			case test.heading < 0:
+				if !errors.Is(err, ErrTargetNotFound) {
+					t.Fatalf("FindQuote(%q) = %v, %v; want ErrTargetNotFound", test.quote, got, err)
+				}
+			default:
+				if err != nil || got != titles[test.heading] {
+					t.Fatalf("FindQuote(%q) = %v, %v; want heading %d's title %v", test.quote, got, err, test.heading, titles[test.heading])
+				}
+			}
+		})
+	}
+}
+
+// headingTitles is the range of each top-level heading's text in doc, in document order, without
+// the whitespace at its edges. Each heading holds text alone.
+func headingTitles(doc *Node) []Range {
+	var titles []Range
+	pos := 0
+	for _, child := range doc.Children {
+		end := pos + nodeSize(child)
+		if child.Type == "heading" {
+			text := TextContent(child)
+			leading := len16(text) - len16(strings.TrimLeftFunc(text, unicode.IsSpace))
+			trailing := len16(text) - len16(strings.TrimRightFunc(text, unicode.IsSpace))
+			titles = append(titles, Range{From: pos + 1 + leading, To: end - 1 - trailing})
+		}
+		pos = end
+	}
+	return titles
+}
+
 func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("# A\n\ntext\n\n## A\n\n# B\n")
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +333,8 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	}
 }
 
-func TestListMarksAndMarkAttrs(t *testing.T) {
+func TestListMarksAndFindMarkAttrs(t *testing.T) {
+	t.Parallel()
 	doc, err := FromJSON(fixtureNamed(t, "marks").PMJSON)
 	if err != nil {
 		t.Fatal(err)
@@ -249,16 +347,17 @@ func TestListMarksAndMarkAttrs(t *testing.T) {
 	if got := ListMarks(doc); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListMarks = %v, want %v", got, want)
 	}
-	attrs, ok := MarkAttrs(doc, "proofSuggestion", "s1")
-	if !ok || attrs["kind"] != "replace" || attrs["by"] != "session:01a0" {
-		t.Fatalf("MarkAttrs = %v %v", attrs, ok)
+	attrs, ok := FindMarkAttrs(doc, "proofSuggestion", "s1")
+	if !ok || attrsOf[SuggestionMarkAttrs](attrs.Core).Kind.Value() != "replace" || attrs.By().Value() != "session:01a0" {
+		t.Fatalf("FindMarkAttrs = %v %v", attrs, ok)
 	}
-	if _, ok := MarkAttrs(doc, "proofComment", "nope"); ok {
+	if _, ok := FindMarkAttrs(doc, "proofComment", "nope"); ok {
 		t.Fatal("unknown id must not resolve")
 	}
 }
 
 func TestMarkRangeThenFindMark(t *testing.T) {
+	t.Parallel()
 	doc := crdt.New()
 	frag := doc.GetXmlFragment("prosemirror")
 	want, err := Parse("The quick brown fox.\n")
@@ -277,7 +376,7 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "a1", "by": "session:x"}})
+		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("a1"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +414,7 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 }
 
 func TestFindMarkSpansTextblocks(t *testing.T) {
+	t.Parallel()
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
 	tree, err := Parse("one\n\ntwo\n")
@@ -332,7 +432,7 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}})
+		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -351,8 +451,9 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 // Alice's over "brown fox". Whichever order the shared run lists them in, each reads as its own
 // whole text.
 func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	t.Parallel()
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	for name, shared := range map[string][]Mark{"bob first": {bob, alice}, "alice first": {alice, bob}} {
 		t.Run(name, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
@@ -366,12 +467,12 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			if got, quote, ok := FindMark(doc, "proofComment", "c2"); !ok || quote != "brown fox" || got != (Range{From: 7, To: 16}) {
 				t.Fatalf("FindMark(c2) = %v %q %t, want {7 16} \"brown fox\" true", got, quote, ok)
 			}
-			if attrs, ok := MarkAttrs(doc, "proofComment", "c2"); !ok || attrs["by"] != "user:alice" {
-				t.Fatalf("MarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
+			if attrs, ok := FindMarkAttrs(doc, "proofComment", "c2"); !ok || attrs.By().Value() != "user:alice" {
+				t.Fatalf("FindMarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
 			}
-			covering := AnchorMarksCovering(doc, Range{From: 7, To: 12})
-			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) {
-				t.Fatalf("AnchorMarksCovering(brown) = %v, want both comments", covering)
+			covering, spans := MarksCovering(doc, Range{From: 7, To: 12})
+			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
+				t.Fatalf("MarksCovering(brown) = %v, %v, want both comments and no span", covering, spans)
 			}
 			bobsRef := Marked{MarkRef{Type: "proofComment", ID: "c1"}, "user:bob"}
 			alicesRef := Marked{MarkRef{Type: "proofComment", ID: "c2"}, "user:alice"}
@@ -386,10 +487,11 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 // The server writing a second record mark of one type over text the first covers keeps both: each
 // is its own Y attribute key, and removing one leaves the other whole.
 func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
+	t.Parallel()
 	for _, markType := range []string{"proofComment", "proofSuggestion", "dispatchAsk"} {
 		t.Run(markType, func(t *testing.T) {
-			first := Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "user:bob"}}
-			second := Mark{Type: markType, Attrs: Attrs{"id": "m2", "by": "user:alice"}}
+			first := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "user:bob"}, false)}
+			second := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m2", "by": "user:alice"}, false)}
 			marked := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment) {
 				t.Helper()
 				doc := crdt.New()
@@ -474,6 +576,7 @@ func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
 }
 
 func TestSpliceInlineKeepsNeighbourMarks(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("Keep **this** and change that.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -500,6 +603,7 @@ func TestSpliceInlineKeepsNeighbourMarks(t *testing.T) {
 }
 
 func TestSpliceAcrossBlocksReplacesBlocks(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("# Title\n\nOne.\n\nTwo.\n\nThree.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -530,6 +634,7 @@ func TestSpliceAcrossBlocksReplacesBlocks(t *testing.T) {
 }
 
 func TestSpliceNestedTextblocks(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		markdown string
@@ -591,6 +696,7 @@ func TestSpliceNestedTextblocks(t *testing.T) {
 }
 
 func TestSpliceCrossListItemsReplacesOnlySelectedItems(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("- one\n- two\n- three\n")
 	if err != nil {
 		t.Fatal(err)
@@ -621,6 +727,7 @@ func TestSpliceCrossListItemsReplacesOnlySelectedItems(t *testing.T) {
 }
 
 func TestSpliceAcrossTextblocksKeepsPartialBoundaries(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("a b c\n\nd e f\n")
 	if err != nil {
 		t.Fatal(err)
@@ -736,6 +843,7 @@ func TestSpliceMatchesEngineReplaceRange(t *testing.T) {
 }
 
 func TestSpliceBlockReplacementDoesNotFlattenIntoParagraph(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("a b c\n")
 	if err != nil {
 		t.Fatal(err)
@@ -761,6 +869,7 @@ func TestSpliceBlockReplacementDoesNotFlattenIntoParagraph(t *testing.T) {
 }
 
 func TestSpliceDoesNotJoinTextblocksWithDifferentAttrs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		markdown string
@@ -818,6 +927,7 @@ func TestSpliceDoesNotJoinTextblocksWithDifferentAttrs(t *testing.T) {
 }
 
 func TestSpliceAtBlockBoundariesAndDeletes(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("One.\n\nTwo.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -868,6 +978,7 @@ func TestSpliceAtBlockBoundariesAndDeletes(t *testing.T) {
 }
 
 func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("```\ncode\n```\n\none\n\ntwo\n")
 	if err != nil {
 		t.Fatal(err)
@@ -886,7 +997,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: Attrs{"id": "code", "by": "session:x"}})
+		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("code"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -900,7 +1011,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "both", "by": "session:x"}})
+		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("both"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -919,6 +1030,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 // names the place for a person. A refusal of the mark itself (an unknown type, an empty range) is
 // not ErrMarkNotAllowed: no text a caller wrote causes it.
 func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("---\ntitle: Hello world\n---\n\n```\nrun the tests\n```\n\nIntro.\n")
 	if err != nil {
 		t.Fatal(err)
@@ -937,7 +1049,7 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 	mark := func(r Range, markType string) error {
 		var err error
 		state.Transact(func(txn *crdt.Transaction) {
-			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "session:x"}})
+			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "session:x"}, false)})
 		})
 		return err
 	}
@@ -984,6 +1096,7 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 // positions apart and the position halfway between them is as near each: the tie is a real one, not
 // one the fixture can miss.
 func TestNearestFirstListsEveryMatchInFindsOrderOfChoice(t *testing.T) {
+	t.Parallel()
 	doc, err := Parse("brown ones\n\nbrown two\n\nbrown three\n")
 	if err != nil {
 		t.Fatal(err)

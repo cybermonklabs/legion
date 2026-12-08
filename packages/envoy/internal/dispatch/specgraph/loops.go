@@ -7,20 +7,23 @@ import (
 	"strings"
 )
 
-// edge is one relation from a node to another: its target and the relation's name.
 type edge struct {
 	to, relation string
 }
 
-// findLoops is one cycle of each strongly connected part of the graph edges holds that holds a
-// cycle, ported from level_check.py's find_loops: Tarjan's strongly connected parts, then the
-// shortest cycle from the part's smallest id back to it, found breadth first with each node's
-// edges in (target, relation) order. Each cycle starts and ends at that smallest id, and the
-// cycles are sorted by it.
 func findLoops(edges map[string][]edge) [][]string {
 	for node := range edges {
 		slices.SortFunc(edges[node], func(a, b edge) int { return cmp.Or(cmp.Compare(a.to, b.to), cmp.Compare(a.relation, b.relation)) })
 	}
+	var loops [][]string
+	for _, part := range loopParts(edges) {
+		loops = append(loops, shortestCycle(edges, slices.Min(part), part))
+	}
+	slices.SortFunc(loops, func(a, b []string) int { return cmp.Compare(a[0], b[0]) })
+	return loops
+}
+
+func loopParts(edges map[string][]edge) [][]string {
 	index := map[string]int{}
 	low := map[string]int{}
 	onStack := map[string]bool{}
@@ -50,7 +53,9 @@ func findLoops(edges map[string][]edge) [][]string {
 					break
 				}
 			}
-			parts = append(parts, part)
+			if len(part) > 1 || slices.ContainsFunc(edges[node], func(e edge) bool { return e.to == node }) {
+				parts = append(parts, part)
+			}
 		}
 	}
 	for _, node := range slices.Sorted(maps.Keys(edges)) {
@@ -58,21 +63,28 @@ func findLoops(edges map[string][]edge) [][]string {
 			visit(node)
 		}
 	}
-
-	var loops [][]string
-	for _, part := range parts {
-		start := slices.Min(part)
-		if len(part) == 1 && !slices.ContainsFunc(edges[start], func(e edge) bool { return e.to == start }) {
-			continue
-		}
-		loops = append(loops, shortestCycle(edges, start, part))
-	}
-	slices.SortFunc(loops, func(a, b []string) int { return cmp.Compare(a[0], b[0]) })
-	return loops
+	return parts
 }
 
-// shortestCycle is the shortest path from start back to start inside part, as the list
-// start, relation, node, relation, …, start.
+func statementEdges(statements []Statement) map[string][]edge {
+	held := make(map[string]bool, len(statements))
+	for _, s := range statements {
+		held[s.ID] = true
+	}
+	edges := map[string][]edge{}
+	for _, s := range statements {
+		if held[s.Parent] {
+			edges[s.ID] = append(edges[s.ID], edge{to: s.Parent, relation: statementParent.member})
+		}
+		for _, id := range s.Serves {
+			if held[id] {
+				edges[s.ID] = append(edges[s.ID], edge{to: id, relation: statementServes.member})
+			}
+		}
+	}
+	return edges
+}
+
 func shortestCycle(edges map[string][]edge, start string, part []string) []string {
 	type step struct {
 		from, relation string
@@ -98,7 +110,6 @@ func shortestCycle(edges map[string][]edge, start string, part []string) []strin
 			}
 		}
 	}
-	// Walk back from the last node to start, then reverse.
 	path := []string{start, end.relation}
 	for node := end.from; node != start; node = previous[node].from {
 		path = append(path, node, previous[node].relation)
@@ -108,12 +119,11 @@ func shortestCycle(edges map[string][]edge, start string, part []string) []strin
 	return path
 }
 
-// loopDetail writes a cycle as the loop rule's Detail names it: "a -[parent]-> b -[serves]-> a".
 func loopDetail(cycle []string) string {
 	var b strings.Builder
-	b.WriteString(cycle[0])
+	b.WriteString(Cut(cycle[0]))
 	for i := 1; i+1 < len(cycle); i += 2 {
-		b.WriteString(" -[" + cycle[i] + "]-> " + cycle[i+1])
+		b.WriteString(" -[" + cycle[i] + "]-> " + Cut(cycle[i+1]))
 	}
 	return b.String()
 }

@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// detailDispatch answers GetIssue with each issue's detail as Dispatch shows it: in todo, handed
+// detailDispatch answers IssueRow with each issue's row as Dispatch shows it: in todo, handed
 // to Legion, at sequence seq, on its resolved repository, or, once withdrawn, moved to backlog with
 // the label off at the next sequence. It refuses the first failures reads with Dispatch's trouble,
 // and counts the reads.
@@ -39,7 +39,7 @@ type detailDispatch struct {
 	withdrawn atomic.Bool
 }
 
-func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *detailDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reads++
@@ -191,9 +191,9 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 }
 
 // A retained event of an issue the daemon has not recorded is applied with the repository
-// Dispatch resolves for it now, read from the issue's detail, and with the event's own actor. A
+// Dispatch resolves for it now, read from the issue's row, and with the event's own actor. A
 // read Dispatch fails leaves the event unapplied and retried, and the retry applies the issue as
-// that detail shows it, at its sequence; it is never applied with no repository, and never
+// that row shows it, at its sequence; it is never applied with no repository, and never
 // dropped for the boot snapshot to stand in for.
 func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *testing.T) {
 	t.Parallel()
@@ -347,13 +347,18 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 }
 
 // hangGuardAckWait is the AckWait of a test's intake consumers whose preparation reads the store:
-// a hang guard that only a hung read reaches. It is two minutes, or all that is left of the test
-// binary's deadline when that is sooner, so it is always longer than a row's own wait for the
-// event's effect, testwait.Eventually's minute or what is left of that deadline less a second: a
-// read that hangs fails the row by the row's own line, naming what it waited for, while the read
-// is still held, and never by the guard cutting the read and a nak bringing the event back.
+// a hang guard that only a hung read reaches. It is all that is left of the test binary's
+// deadline, and under -timeout 0, which sets none, testwait.Remaining's span no wait reaches, so
+// it is always longer than a row's own wait for the event's effect, testwait.Eventually, which
+// gives up 30 s before that deadline: a read that hangs fails the row by the row's own line,
+// naming what it waited for, while the read is still held, and never by the guard cutting the
+// read and a nak bringing the event back.
 func hangGuardAckWait(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 2*time.Minute, 0)
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return testwait.Remaining(t)
+	}
+	return time.Until(deadline)
 }
 
 // applyFunc is an intake.Handler of one function.

@@ -20,7 +20,7 @@
 // whole-daemon live proof.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonWithin), so the proof exercises the real configuration load,
+// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
 // the real store and its migrations, the real HTTP API, the real claim supervision, the real
 // openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
 // transports production has: the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the
@@ -119,6 +119,7 @@ type subArchitectLive struct {
 // TestEveryChildThatStartsRunsUnderItsOwnArchitectLive drives the seven steps of the proof
 // against one booted daemon.
 func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newSubArchitectLive(t)
 	r.step("release", r.releaseStep)
@@ -153,7 +154,7 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	r.logged = newRecordingLog(r.log())
-	r.d = startDaemonWithin(t, r.cfg, o, slog.New(r.logged), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.logged))
 	r.root = r.register(r.tree, claim.RoleArchitect, "ses_root_architect", 0)
 	r.note("registered and readied %s's architect as session %s", r.tree, r.root.session)
 	return r
@@ -183,6 +184,7 @@ func (r *subArchitectLive) seed() {
 	}); err != nil {
 		t.Fatalf("seed the live tree %s: %v", r.tree, err)
 	}
+	r.board.approve(subArchitectGate, approved, 1)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.tree, err)
 	}
@@ -858,7 +860,7 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	r.waitClaim(token, "with its shim connected", func(held api.OperatorClaim) bool { return held.State == string(supervise.StateShimConnected) })
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion,
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)
@@ -998,11 +1000,11 @@ func (c *subArchitectSession) complete(summary, handoffID string) (int, api.Fail
 
 // linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),
 // with the blocked_by links of each issue an event of the driver's gave it added to every read of
-// that issue, as Dispatch's own issue detail carries them (dispatch.Client.GetIssue). The board
-// keeps no links, and the daemon prepares a todo event of an unrecorded issue from Dispatch's
-// view of it rather than from the event (repositories.go's prepareIssue), so without them the
-// link the event carried would never reach the daemon's mirror. Every other request is the
-// board's own.
+// that issue the board answers, the daemon's read of the issue's row (dispatch.Client.IssueRow)
+// and the /api/v1 detail, as Dispatch's own reads of an issue carry them. The board keeps no
+// links, and the daemon prepares a todo event of an unrecorded issue from Dispatch's view of it
+// rather than from the event (repositories.go's prepareIssue), so without them the link the event
+// carried would never reach the daemon's mirror. Every other request is the board's own.
 type linkedDispatch struct {
 	board *liveDispatch
 	mu    sync.Mutex
@@ -1030,7 +1032,8 @@ func (d *linkedDispatch) of(key string) []string {
 func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key := issueOfDispatchPath(req.URL.Path)
 	blockers := d.of(key)
-	if req.Method != http.MethodGet || key == "" || req.URL.Path != "/api/v1/issues/"+key || len(blockers) == 0 {
+	issueRead := req.URL.Path == "/api/v1/issues/"+key || (req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
+	if req.Method != http.MethodGet || key == "" || !issueRead || len(blockers) == 0 {
 		d.board.ServeHTTP(w, req)
 		return
 	}

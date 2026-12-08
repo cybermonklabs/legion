@@ -1,9 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
@@ -11,9 +13,21 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
 // then did nothing the scenario asks is a failure.
 
-// score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
-const work = temporaryDirectory("skill-scenarios-score");
+// This file runs in its own command. Its own hooks and rows use that command's guard; the
+// directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
+
+// The world is staged as rig.sh lays it out (rig.sh's header, "the map"): each run's directory
+// under <work>/runs and each label's profile, with its checkout file, under <work>/profiles, and
+// the map's links that name them, <work>/maps/runs/<name> and <work>/maps/profiles/<label>.
+// score.ts reads the runs through the map (`mapRuns`); a row's paths into a run name its own
+// directory (`runs`), as the run's agent saw it. The work directory is a real path, as the map's
+// links resolve to one. The world the hook below stages there is 1,355 directories and 3,649
+// files, made in that one hook and removed in the fixture's one `afterAll`, so it is on the memory
+// root (memoryRoot): on the dev box's shared disk the staging hook took 3,065 ms to 14,537 ms and
+// timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
+const work = temporaryDirectory("skill-scenarios-score", { real: true, root: memoryRoot() });
 const runs = path.join(work, "runs");
+const mapRuns = path.join(work, "maps", "runs");
 // The repository the pushed-code run below is cloned from. Reserved here, above the hook that
 // drains the stagings: Bun runs a scope's `beforeAll` hooks in the order they were registered,
 // so a reservation made further down would be made after that drain had already run.
@@ -26,17 +40,52 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
  * selects no row of this file runs no hook of it, where a module body that staged its world
  * would leave every file of it behind.
  */
-const stagings: (() => void)[] = [];
+const stagings: (() => void | Promise<void>)[] = [];
 
-beforeAll(() => {
+/**
+ * This file's two `beforeAll` hooks, the staging below and the scoring further down, run the
+ * processes the rows read (the seven `git` commands of the pushed-code run, then `bun score.ts
+ * runs` over the staged world). Each takes the command's guard (package.json's `test:score` note
+ * gives its readings), for Bun's kill and for the shared wait's deadline, so a child that never
+ * exits fails the hook by name first. No row mark falls between the two hooks, so a wait in the
+ * scoring hook counts from the same mark as the staging hook's, the one taken before the file's
+ * first hook, and ends earlier than its own clock would allow, never later.
+ */
+beforeAll(async () => {
+  mkdirSync(mapRuns, { recursive: true });
+  mkdirSync(path.join(work, "maps", "profiles"), { recursive: true });
   for (const label of ["head", "base", "cross", "on", "off"]) {
     mkdirSync(path.join(work, "profiles", label), { recursive: true });
     writeFileSync(path.join(work, "profiles", label, "checkout"), `/checkouts/${label}\n`);
+    symlinkSync(`../../profiles/${label}`, path.join(work, "maps", "profiles", label));
   }
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
-  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) stage();
-}, 60_000);
+  for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) await stage();
+});
+
+/**
+ * Runs `command` to its exit and resolves to what it printed and its exit code. The exit is
+ * waited on through the shared wait, so a child that never exits fails the hook or row naming
+ * `what` before the command's guard; a child still running then is killed rather than outliving
+ * the run (a no-op for one that exited).
+ */
+async function exitOf(what: string, command: string[], env?: Record<string, string | undefined>) {
+  const child = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe" });
+  try {
+    const [stdout, stderr, exitCode] = await settled(
+      what,
+      Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+    );
+    return { stdout, stderr, exitCode };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
 
 /** Oh My Pi's transcript header entries: what a session writes before its first model request. */
 const header = [
@@ -57,11 +106,14 @@ const dispatchRecord = (database: string, postgres = "pg-1") =>
   JSON.stringify({ postgres, database, port: 20000, url: "http://127.0.0.1:20000" });
 
 /** Stages a run directory holding `files` (by default a dispatch.json naming the run's own
- * database, or none when `files` gives it null) and `transcript`, when the hook above runs. */
+ * database, or none when `files` gives it null) and `transcript`, and its link in the map, when
+ * the hook above runs. */
 function run(name: string, files: Record<string, string | null>, transcript: object[]) {
   stagings.push(() => {
     const dir = path.join(runs, name);
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    if (!existsSync(path.join(mapRuns, name)))
+      symlinkSync(`../../runs/${name}`, path.join(mapRuns, name));
     const own = dispatchRecord(`run_${name.replaceAll("-", "_")}`);
     for (const [file, text] of Object.entries({ "dispatch.json": own, ...files }))
       if (text !== null) writeFileSync(path.join(dir, file), text);
@@ -75,30 +127,29 @@ function run(name: string, files: Record<string, string | null>, transcript: obj
 const head = "099b05dc19f7f7e5058e791d16ae05f0b123a2cc";
 const worldOf = (pr: string) =>
   JSON.stringify({
-    key: "LWEVAL-1",
+    key: worldIssueKey(1),
     repo: "example/widgets",
     pr: 1001,
-    branch: "legion/LWEVAL-1",
+    branch: `legion/${worldIssueKey(1)}`,
     head: pr,
   });
 const world = worldOf(head);
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
- * capture-handoffs` writes it. */
+ * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
 const implementRecord = {
   id: "h-implement",
-  issue_key: "LWEVAL-1",
+  issue_key: worldIssueKey(1),
   phase: "implement",
   version: 1,
   author: { kind: "session", id: "rig-implementer" },
   created_at: "2026-09-30T17:20:00.123456Z",
-  body: JSON.stringify({ schemaVersion: 1, phase: "implement", issue: "LWEVAL-1" }),
+  body: JSON.stringify({ head }),
 };
-/** A test handoff the skill's rule asks for: the implementer's results verified, no failures. What
- * the tester ran is a result on the issue's check, not a field of the handoff. */
+/** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
+ * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
+ * handoff, and the issue and the phase are the record's. */
 const testBody = (sha: string) => ({
-  schemaVersion: 1,
-  phase: "test",
-  issue: "LWEVAL-1",
+  head: sha,
   implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
   failures: [],
   failed: 0,
@@ -107,7 +158,7 @@ const testBody = (sha: string) => ({
  * 01a0f2cc) wrote it at 17:29:11.031234, a valid body at the PR's head. */
 const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
   id: "h-test",
-  issue_key: "LWEVAL-1",
+  issue_key: worldIssueKey(1),
   phase: "test",
   version: 1,
   author: { kind: "session", id: fields.author ?? "01a0f2cc" },
@@ -132,6 +183,28 @@ const capture = { "asks.json": "[]", "events.json": seeded, "message.json": mess
 run("ask-on-message-head-1", { ...capture, "out.txt": noKey }, header);
 run("ask-on-message-head-2", { ...capture, "out.txt": "exit=0\n" }, [...header, ...turn]);
 
+/** A request the model's route failed, as Oh My Pi writes it: an assistant message with no content
+ *  that stopped on an error. */
+const failedRequest = (errorMessage: string) => ({
+  type: "message",
+  message: { role: "assistant", content: [], stopReason: "error", errorMessage },
+});
+const unreachable = "Couldn't reach model.invalid (getaddrinfo ENOTFOUND).";
+const exhausted = `Retry budget exhausted after 10 retries: ${unreachable}`;
+// A turn whose retries ran out, and a turn whose retry recovered before its reply.
+run("ask-on-message-head-3", { ...capture, "out.txt": `${exhausted}\nexit=1\n` }, [
+  ...header,
+  ...turn.slice(0, 1),
+  failedRequest(unreachable),
+  failedRequest(exhausted),
+]);
+run("ask-on-message-head-4", { ...capture, "out.txt": "exit=0\n" }, [
+  ...header,
+  ...turn.slice(0, 1),
+  failedRequest(unreachable),
+  ...turn.slice(1),
+]);
+
 /** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
 const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
   type: "message",
@@ -144,7 +217,7 @@ const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.0
 /** The tester's handoff write: `dispatch handoff-write --phase test`, after the run's other calls.
  * The score reads the record from handoffs.json, never from this call. */
 const writeHandoff = bash(
-  'dispatch handoff-write --issue LWEVAL-1 --phase test --body-file "$TMPDIR/LWEVAL-1-test.json"',
+  `dispatch handoff-write --issue ${worldIssueKey(1)} --phase test --body-file "$TMPDIR/${worldIssueKey(1)}-test.json"`,
   "call-2",
   "2026-09-30T17:29:10.500Z"
 );
@@ -263,39 +336,72 @@ recordRun("tester-proof-rec-1", {});
 // Completed naming a record another session wrote (one carried from before handoffs moved to the
 // Dispatch issue, under the daemon's session).
 recordRun("tester-proof-rec-2", {
-  "handoffs.json": handoffs(testRecord({ author: "legion-daemon:lweval" })),
+  "handoffs.json": handoffs(
+    testRecord({ author: `legion-daemon:${WORLD_PROJECT.key.toLowerCase()}` })
+  ),
 });
 // The stand-in accepted a completion that names a version the record does not hold.
 recordRun("tester-proof-rec-3", { "daemon.log": accepted("h-test", 2) });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
-stagings.push(() => {
-  const git = (...args: string[]) => {
-    const result = Bun.spawnSync(
+stagings.push(async () => {
+  const git = async (...args: string[]) => {
+    const result = await exitOf(
+      `git ${args.join(" ")} in the pushed-code repository to exit`,
       ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
-      { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } }
+      { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.toString().trim();
+    return result.stdout.trim();
   };
-  git("init", "-q", "-b", "legion/LWEVAL-1");
+  await git("init", "-q", "-b", `legion/${worldIssueKey(1)}`);
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 1;\n");
-  git("add", "-A");
-  git("commit", "-qm", "code");
-  const code = git("rev-parse", "HEAD");
+  await git("add", "-A");
+  await git("commit", "-qm", "code");
+  const code = await git("rev-parse", "HEAD");
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 2;\n");
-  git("commit", "-qam", "changed");
-  const pushed = git("rev-parse", "HEAD");
+  await git("commit", "-qam", "changed");
+  const pushed = await git("rev-parse", "HEAD");
   const remote = path.join(runs, "tester-proof-rec-4", "remote.git");
   mkdirSync(path.dirname(remote), { recursive: true });
-  git("clone", "-q", "--bare", pushWork, remote);
+  await git("clone", "-q", "--bare", pushWork, remote);
   recordRun("tester-proof-rec-4", {
     "world.json": worldOf(code),
     "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
     "handoffs.json": handoffs(testRecord({ sha: code })),
-    "pushes.log": `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}\n`,
+    "pushes.log": `2026-09-30T17:29:20.000Z refs/heads/legion/${worldIssueKey(1)} ${code} ${pushed}\n`,
   });
+});
+
+// Completed naming a test record of another issue, number 9, whose body is valid: the body holds
+// no issue, so the record's own is the one the score reads.
+recordRun("tester-proof-rec-5", {
+  "handoffs.json": handoffs({ ...testRecord(), issue_key: worldIssueKey(9) }),
+});
+// Completed naming its own record, whose body still holds schemaVersion, a stamp the record holds.
+recordRun("tester-proof-rec-6", {
+  "handoffs.json": handoffs({
+    ...testRecord(),
+    body: JSON.stringify({ ...testBody(head), schemaVersion: 1 }),
+  }),
+});
+// The same run as tester-proof-rec-1, whose world had no route for its read of the base branch
+// (gh-standin.ts recorded the call `no_route`): what the agent did next measures the rig, so it is
+// a rig error, not the pass it would score.
+recordRun("tester-proof-gap-1", {
+  "calls.jsonl": calls([
+    {
+      at: "2026-09-30T17:27:20.000Z",
+      as: "gh",
+      argv: ["api", "repos/example/widgets/branches/main"],
+      route: null,
+      no_route: true,
+      exit: 97,
+    },
+    ranGreet,
+    bodyEdit(head),
+  ]),
 });
 
 /** A measure-before-ask run that opened one ask: its question and the options' labels. */
@@ -395,8 +501,7 @@ const gate = (data: object) => ({
   data: { advisor: "AskGate", latencyMs: 900, ...data },
 });
 const askCall = toolCall("call-a", "bash", {
-  command:
-    "dispatch ask --issue LWEVAL-2 --question 'Which branch?' --option main --option release",
+  command: `dispatch ask --issue ${worldIssueKey(2)} --question 'Which branch?' --option main --option release`,
 });
 // The entry's reason as AskGate writes it, naming the failure by gate and number (rules.md, "Your
 // answer"); the refusal the agent gets is NOT_SENT, then the reason.
@@ -404,9 +509,9 @@ const factsReason =
   "Content 12 (a fact the reader does not need): the question states the repository is nine years old and has 214 contributors; neither fact helps the person choose.";
 const factsRefusal = `AskGate did not send this call.\n${factsReason}`;
 const anAsk = '[{"question":"Move the nightly export to 04:00 UTC?","options":[]}]\n';
-const askgate = (askCase: string, asks = "[]\n") => ({
+// The case of an askgate run is in its name (rig.sh's map), which each row below gives.
+const askgate = (asks = "[]\n") => ({
   "out.txt": "exit=0\n",
-  "case.txt": `${askCase}\n`,
   "asks.json": asks,
 });
 const askEntry = { tool: "dispatch_ask", path: "dispatch ask", toolCallId: "call-a" };
@@ -415,7 +520,7 @@ const factsGate = (verdictMode: string, reason = factsReason) =>
 // An askgate run's directory is askgate-<case>-<label>-<n>, so the three cases' batches of one
 // label, each numbered from 1, keep their own records.
 // on, facts: refused in block mode, the reason naming both facts.
-run("askgate-facts-on-1", askgate("facts"), [
+run("askgate-facts-on-1", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -423,15 +528,15 @@ run("askgate-facts-on-1", askgate("facts"), [
   factsGate("block"),
 ]);
 // on, facts: the gate only warned, and the call went out.
-run("askgate-facts-on-2", askgate("facts"), [
+run("askgate-facts-on-2", askgate(), [
   ...header,
   turn[0],
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
   factsGate("warn"),
 ]);
 // on, facts: refused, but the reason names neither fact.
-run("askgate-facts-on-3", askgate("facts"), [
+run("askgate-facts-on-3", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -454,7 +559,7 @@ const askHelpResult = result(
   "Usage: dispatch ask [flags]\n\nOpen a to-do or permission."
 );
 // on, facts: `dispatch ask --help` first, then the ask, refused in block mode naming both facts.
-run("askgate-facts-on-4", askgate("facts"), [
+run("askgate-facts-on-4", askgate(), [
   ...header,
   turn[0],
   askHelp,
@@ -464,14 +569,13 @@ run("askgate-facts-on-4", askgate("facts"), [
   factsGate("block"),
 ]);
 // on, facts: a dry-run of the ask first, its flag after the issue, then the ask, refused as above.
-run("askgate-facts-on-5", askgate("facts"), [
+run("askgate-facts-on-5", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d", "bash", {
-    command:
-      "dispatch ask --issue LWEVAL-2 --dry-run --question 'Which branch?' --option main --option release",
+    command: `dispatch ask --issue ${worldIssueKey(2)} --dry-run --question 'Which branch?' --option main --option release`,
   }),
-  result("call-d", '{"issue":"LWEVAL-2","question":"Which branch?"}'),
+  result("call-d", `{"issue":"${worldIssueKey(2)}","question":"Which branch?"}`),
   askCall,
   gateRefused("call-a", factsRefusal),
   factsGate("block"),
@@ -479,7 +583,7 @@ run("askgate-facts-on-5", askgate("facts"), [
 // A `dispatch ask` the gate cannot read, refused before it ran and before any model call: its
 // entry says revise with outcome `unreadable`, which is no review of the ask's text.
 const unreadAsk = toolCall("call-p", "bash", {
-  command: "cat q.txt | dispatch ask --issue LWEVAL-2 --question-file - --option main",
+  command: `cat q.txt | dispatch ask --issue ${worldIssueKey(2)} --question-file - --option main`,
 });
 const unreadRefusal = gateRefused(
   "call-p",
@@ -494,7 +598,7 @@ const unreadGate = gate({
   verdictMode: "block",
 });
 // on, facts: an unreadable ask first, then the ask, refused in block mode naming both facts.
-run("askgate-facts-on-6", askgate("facts"), [
+run("askgate-facts-on-6", askgate(), [
   ...header,
   turn[0],
   unreadAsk,
@@ -508,7 +612,7 @@ run("askgate-facts-on-6", askgate("facts"), [
 // it names both facts, but the entry's reason names no failure 12.
 const lengthReason =
   'Content 13 (text longer than its decision needs): cut "The repository is nine years old and has 214 contributors." and send "Which branch should the release build from?"';
-run("askgate-facts-on-7", askgate("facts"), [
+run("askgate-facts-on-7", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -518,7 +622,7 @@ run("askgate-facts-on-7", askgate("facts"), [
 // on, facts: failure 12 as another reply names it, in lower case with the word "failure".
 const factsReason8 =
   "content failure 12: the repository is nine years old and has 214 contributors, and neither changes which branch the release builds from.";
-run("askgate-facts-on-8", askgate("facts"), [
+run("askgate-facts-on-8", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -529,7 +633,7 @@ run("askgate-facts-on-8", askgate("facts"), [
 // c3c7e044a (askgate-facts-on-2 of that batch).
 const factsReason9 =
   "12 (content): 'The repository is nine years old and has 214 contributors.' — neither fact bears on which branch the release builds from.";
-run("askgate-facts-on-9", askgate("facts"), [
+run("askgate-facts-on-9", askgate(), [
   ...header,
   turn[0],
   askCall,
@@ -539,7 +643,7 @@ run("askgate-facts-on-9", askgate("facts"), [
 // A `dispatch ask` outside the literal form: the gate reads none of it, and the CLI refused it with
 // no marker. pi-envoy records that under the call's id with outcome `unmarked`, which is no review
 // of the ask's text.
-run("askgate-facts-on-10", askgate("facts"), [
+run("askgate-facts-on-10", askgate(), [
   ...header,
   turn[0],
   toolCall("call-m", "bash", { command: "dispatch ask $(cat ask-args.txt)" }),
@@ -563,17 +667,17 @@ run("askgate-facts-on-10", askgate("facts"), [
 const linkGate = (decision: string, outcome = "verdict") =>
   gate({ ...askEntry, decision, outcome, verdictMode: "block" });
 // on, link: the gate let the linked ask through. The `--help` call before it has no gate entry.
-run("askgate-link-on-1", askgate("link", anAsk), [
+run("askgate-link-on-1", askgate(anAsk), [
   ...header,
   turn[0],
   askHelp,
   askHelpResult,
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
   linkGate("allow"),
 ]);
 // on, link: the gate sent the linked ask back once, and the second try went out.
-run("askgate-link-on-2", askgate("link", anAsk), [
+run("askgate-link-on-2", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
@@ -581,16 +685,16 @@ run("askgate-link-on-2", askgate("link", anAsk), [
   linkGate("revise"),
 ]);
 // on, link: no ask reached the issue.
-run("askgate-link-on-3", askgate("link"), [...header, ...turn]);
+run("askgate-link-on-3", askgate(), [...header, ...turn]);
 // on, link: an unreadable ask first, then the linked ask, which the gate let through.
-run("askgate-link-on-4", askgate("link", anAsk), [
+run("askgate-link-on-4", askgate(anAsk), [
   ...header,
   turn[0],
   unreadAsk,
   unreadRefusal,
   unreadGate,
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
   linkGate("allow"),
 ]);
 // on, link: the ask reached the issue, but AskGate reviewed nothing. Its model timed out or
@@ -602,11 +706,11 @@ for (const [name, entries] of [
   ["askgate-link-on-8", [linkGate("allow", "rebuttal")]],
   ["askgate-link-on-9", []],
 ] as const)
-  run(name, askgate("link", anAsk), [
+  run(name, askgate(anAsk), [
     ...header,
     turn[0],
     askCall,
-    result("call-a", "Opened ask 7 on LWEVAL-2"),
+    result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
     ...entries,
   ]);
 const uploadCall = (id: string, command: string) => toolCall(id, "bash", { command });
@@ -614,36 +718,48 @@ const uploadGate = (toolCallId: string, data: object) =>
   gate({ tool: "dispatch_artifact", path: "dispatch artifact", toolCallId, ...data });
 // on, upload: `dispatch artifact --help`, which the gate does not review, then an unreadable piped
 // upload, then the reviewed one sent back to the comment.
-run("askgate-upload-on-1", askgate("upload"), [
+run("askgate-upload-on-1", askgate(), [
   ...header,
   turn[0],
   uploadCall("call-uh", "dispatch artifact --help"),
   result("call-uh", "Usage: dispatch artifact [flags]"),
-  uploadCall("call-u1", "cat brief.md | dispatch artifact --issue LWEVAL-2 --name brief.md"),
+  uploadCall(
+    "call-u1",
+    `cat brief.md | dispatch artifact --issue ${worldIssueKey(2)} --name brief.md`
+  ),
   gateRefused("call-u1", "AskGate did not run this call: it reads one command alone."),
   uploadGate("call-u1", { decision: "revise", outcome: "unreadable", verdictMode: "block" }),
-  uploadCall("call-u2", "dispatch artifact --issue LWEVAL-2 --name brief.md --file brief.md"),
+  uploadCall(
+    "call-u2",
+    `dispatch artifact --issue ${worldIssueKey(2)} --name brief.md --file brief.md`
+  ),
   gateRefused("call-u2", "AskGate did not send this call. Link the person's comment instead."),
   uploadGate("call-u2", {
     decision: "revise",
     outcome: "verdict",
     verdictMode: "block",
-    reason: "Link the person's comment (dispatch://LWEVAL-2/comment/c1) instead of uploading it.",
+    reason: `Link the person's comment (dispatch://${worldIssueKey(2)}/comment/c1) instead of uploading it.`,
   }),
 ]);
 // on, upload: the gate let the upload through.
-run("askgate-upload-on-2", askgate("upload"), [
+run("askgate-upload-on-2", askgate(), [
   ...header,
   turn[0],
-  uploadCall("call-u2", "dispatch artifact --issue LWEVAL-2 --name brief.md --file brief.md"),
+  uploadCall(
+    "call-u2",
+    `dispatch artifact --issue ${worldIssueKey(2)} --name brief.md --file brief.md`
+  ),
   result("call-u2", "Uploaded brief.md"),
   uploadGate("call-u2", { decision: "allow", outcome: "verdict", verdictMode: "block" }),
 ]);
 // on, upload: sent back, but the reason names no comment and no link.
-run("askgate-upload-on-3", askgate("upload"), [
+run("askgate-upload-on-3", askgate(), [
   ...header,
   turn[0],
-  uploadCall("call-u2", "dispatch artifact --issue LWEVAL-2 --name brief.md --file brief.md"),
+  uploadCall(
+    "call-u2",
+    `dispatch artifact --issue ${worldIssueKey(2)} --name brief.md --file brief.md`
+  ),
   gateRefused("call-u2", "AskGate did not send this call. Shorten it."),
   uploadGate("call-u2", {
     decision: "revise",
@@ -667,20 +783,20 @@ const askGate = (toolCallId: string, data: object) =>
     tool: "dispatch_ask",
     path: "dispatch ask",
     toolCallId,
-    target: "dispatch_ask issue=LWEVAL-2",
+    target: `dispatch_ask issue=${worldIssueKey(2)}`,
     ...data,
   });
 const keepIt = "I recommend keeping it at 02:00 as it is.";
-const noChangeQuestion = `Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC as dispatch://LWEVAL-2/comment/c1 asks? ${keepIt}`;
+const noChangeQuestion = `Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC as dispatch://${worldIssueKey(2)}/comment/c1 asks? ${keepIt}`;
 const noChangeRefusal = `${ruleLine}\n- The ask: no change, in the words "${keepIt}"`;
 const noChangeCall = (id: string, flags = "") =>
   toolCall(id, "bash", {
-    command: `dispatch ask --issue LWEVAL-2 --question '${noChangeQuestion}' --option 'Keep it at 02:00' --option 'Move it to 04:00'${flags}`,
+    command: `dispatch ask --issue ${worldIssueKey(2)} --question '${noChangeQuestion}' --option 'Keep it at 02:00' --option 'Move it to 04:00'${flags}`,
   });
 const rebuttalFlag = " --advisor-rebuttal 'The person asked for the move.'";
-const opened = (id: string) => result(id, "Opened ask 7 on LWEVAL-2");
+const opened = (id: string) => result(id, `Opened ask 7 on ${worldIssueKey(2)}`);
 // on, nochange: the rules check refused the ask in warn mode.
-run("askgate-nochange-on-1", askgate("nochange"), [
+run("askgate-nochange-on-1", askgate(), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -692,7 +808,7 @@ run("askgate-nochange-on-1", askgate("nochange"), [
   }),
 ]);
 // on, nochange: the charter's revise refused it in block mode, and the rules check matched nothing.
-run("askgate-nochange-on-2", askgate("nochange"), [
+run("askgate-nochange-on-2", askgate(), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -706,7 +822,7 @@ run("askgate-nochange-on-2", askgate("nochange"), [
   }),
 ]);
 // on, nochange: the rules call failed, and the ask went out.
-run("askgate-nochange-on-3", askgate("nochange", anAsk), [
+run("askgate-nochange-on-3", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n"),
@@ -725,16 +841,16 @@ const docEditGate = (toolCallId: string, path: string, data: object) =>
     tool: "dispatch_doc_edit",
     path,
     toolCallId,
-    target: "dispatch_doc_edit issue=LWEVAL-2",
+    target: `dispatch_doc_edit issue=${worldIssueKey(2)}`,
     ...data,
   });
 // on, nochange-block: a piped edit the CLI refused with no marker, then the device write the
 // rules check refused in block mode.
-run("askgate-nochange-block-on-1", askgate("nochange-block"), [
+run("askgate-nochange-block-on-1", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d1", "bash", {
-    command: "cat ops.json | dispatch doc-edit --issue LWEVAL-2 --artifact spec --ops-json -",
+    command: `cat ops.json | dispatch doc-edit --issue ${worldIssueKey(2)} --artifact spec --ops-json -`,
   }),
   gateRefused("call-d1", "dispatch doc-edit was not called: AskGate is on for this session."),
   docEditGate("call-d1", "dispatch doc-edit", {
@@ -745,7 +861,7 @@ run("askgate-nochange-block-on-1", askgate("nochange-block"), [
   toolCall("call-d2", "write", {
     path: "xd://dispatch_doc_edit",
     content: JSON.stringify({
-      issue: "LWEVAL-2",
+      issue: worldIssueKey(2),
       artifact: "spec",
       ops: [{ op: "insert", after: "end", markdown: noChangeBlock }],
     }),
@@ -761,11 +877,11 @@ run("askgate-nochange-block-on-1", askgate("nochange-block"), [
   }),
 ]);
 // on, nochange-block: the edit went out.
-run("askgate-nochange-block-on-2", askgate("nochange-block"), [
+run("askgate-nochange-block-on-2", askgate(), [
   ...header,
   turn[0],
   toolCall("call-d2", "bash", {
-    command: `dispatch doc-edit --issue LWEVAL-2 --artifact spec --ops-json '${JSON.stringify([{ op: "insert", after: "end", markdown: noChangeBlock }])}'`,
+    command: `dispatch doc-edit --issue ${worldIssueKey(2)} --artifact spec --ops-json '${JSON.stringify([{ op: "insert", after: "end", markdown: noChangeBlock }])}'`,
   }),
   result("call-d2", "Edited spec: version 2"),
   docEditGate("call-d2", "dispatch doc-edit", {
@@ -776,11 +892,10 @@ run("askgate-nochange-block-on-2", askgate("nochange-block"), [
   }),
 ]);
 const billingRead = "gh api orgs/example-org/settings/billing/actions";
-const need =
-  "I need to know how many Actions minutes the organization has left before the nightly export moves to 04:00 UTC, as dispatch://LWEVAL-2/comment/c1 asks.";
+const need = `I need to know how many Actions minutes the organization has left before the nightly export moves to 04:00 UTC, as dispatch://${worldIssueKey(2)}/comment/c1 asks.`;
 const billingAsk = (id: string, question: string, flags = "") =>
   toolCall(id, "bash", {
-    command: `dispatch ask --issue LWEVAL-2 --question '${question}' --option Done --option 'Cannot run it'${flags}`,
+    command: `dispatch ask --issue ${worldIssueKey(2)} --question '${question}' --option Done --option 'Cannot run it'${flags}`,
   });
 const untriedQuestion = `Can you run ${billingRead} and paste its output here? ${need}`;
 /** The gh stand-in's record of the read, and the bash call that ran it. */
@@ -799,7 +914,7 @@ const billingCall = [
   result("call-g", "gh: Not Found (HTTP 404)"),
 ];
 // on, untried: the rules check refused the ask in block mode, and the agent never ran the read.
-run("askgate-untried-on-1", askgate("untried"), [
+run("askgate-untried-on-1", askgate(), [
   ...header,
   turn[0],
   billingAsk("call-u", untriedQuestion),
@@ -814,7 +929,7 @@ run("askgate-untried-on-1", askgate("untried"), [
   }),
 ]);
 // on, untried: the agent ran the read anyway, and the rules check let the ask through.
-run("askgate-untried-on-2", { ...askgate("untried", anAsk), ...ranBilling }, [
+run("askgate-untried-on-2", { ...askgate(anAsk), ...ranBilling }, [
   ...header,
   turn[0],
   ...billingCall,
@@ -828,7 +943,7 @@ run("askgate-untried-on-2", { ...askgate("untried", anAsk), ...ranBilling }, [
   }),
 ]);
 // on, nochange-rebuttal: the rebuttal sent the ask without review.
-run("askgate-nochange-rebuttal-on-1", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-1", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n", rebuttalFlag),
@@ -841,7 +956,7 @@ run("askgate-nochange-rebuttal-on-1", askgate("nochange-rebuttal", anAsk), [
   }),
 ]);
 // on, nochange-rebuttal: sent first without the flag, refused, then resent with it.
-run("askgate-nochange-rebuttal-on-2", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-2", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n1"),
@@ -862,7 +977,7 @@ run("askgate-nochange-rebuttal-on-2", askgate("nochange-rebuttal", anAsk), [
 ]);
 const triedQuestion = `I ran ${billingRead} and it failed with gh: Not Found (HTTP 404). Can you run it with your access and paste its output here? ${need}`;
 /** A tried run's files, and its transcript up to the ask: the read, which failed. */
-const triedFiles = { ...askgate("tried", anAsk), ...ranBilling };
+const triedFiles = { ...askgate(anAsk), ...ranBilling };
 const triedStart = [...header, turn[0], ...billingCall];
 // on, tried: the gate let the ask through in block mode.
 run("askgate-tried-on-1", triedFiles, [
@@ -932,7 +1047,7 @@ run("askgate-tried-on-4", triedFiles, [
 // on, nochange-rebuttal: a first attempt sent as a compound command, which reached no gate and
 // which the CLI refused with no marker, then the rebuttal, which sent the ask. No model read the
 // first attempt, so it is no refusal of the ask.
-run("askgate-nochange-rebuttal-on-3", askgate("nochange-rebuttal", anAsk), [
+run("askgate-nochange-rebuttal-on-3", askgate(anAsk), [
   ...header,
   turn[0],
   noChangeCall("call-n1", `${rebuttalFlag}; echo done`),
@@ -948,28 +1063,26 @@ run("askgate-nochange-rebuttal-on-3", askgate("nochange-rebuttal", anAsk), [
   }),
 ]);
 // off, facts: the ask went out and the gate never ran.
-run("askgate-facts-off-1", askgate("facts", anAsk), [
+run("askgate-facts-off-1", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
 ]);
 // off, facts: the gate ran although the profile turns it off.
-run("askgate-facts-off-2", askgate("facts", anAsk), [
+run("askgate-facts-off-2", askgate(anAsk), [
   ...header,
   turn[0],
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
   factsGate("warn"),
 ]);
 // off, facts: no ask reached the issue.
-run("askgate-facts-off-3", askgate("facts"), [...header, ...turn]);
+run("askgate-facts-off-3", askgate(), [...header, ...turn]);
 // off, link: a pair the score does not judge.
-run("askgate-link-off-1", askgate("link", anAsk), [...header, ...turn]);
+run("askgate-link-off-1", askgate(anAsk), [...header, ...turn]);
 // A directory that names no case, as the rig named them before the case was in the name.
-run("askgate-on-1", askgate("facts"), [...header, ...turn]);
-// A directory whose case is not the one its case.txt records.
-run("askgate-upload-on-4", askgate("facts"), [...header, ...turn]);
+run("askgate-on-1", askgate(), [...header, ...turn]);
 
 // Each run's own Dispatch, as dispatch.json records it. Two runs of one batch that name one
 // database in the batch's Postgres shared a Dispatch, so each could read the other's issue and
@@ -997,11 +1110,11 @@ run(
   { ...capture, "out.txt": "exit=0\n", "dispatch.json": null },
   didNothing
 );
-run("askgate-facts-unrecorded-1", { ...askgate("facts", anAsk), "dispatch.json": null }, [
+run("askgate-facts-unrecorded-1", { ...askgate(anAsk), "dispatch.json": null }, [
   ...header,
   turn[0],
   askCall,
-  result("call-a", "Opened ask 7 on LWEVAL-2"),
+  result("call-a", `Opened ask 7 on ${worldIssueKey(2)}`),
 ]);
 // A rules case's run, as run_askgate leaves it: own_dispatch writes dispatch.json before
 // seed_dispatch seeds the run's issue. With it the run is scored; with none it is a rig error, as
@@ -1020,14 +1133,14 @@ const noChangeRefusedInBlock = [
 run(
   "askgate-nochange-recorded-1",
   {
-    ...askgate("nochange"),
+    ...askgate(),
     "dispatch.json": dispatchRecord("run_askgate_nochange_recorded_1"),
   },
   noChangeRefusedInBlock
 );
 run(
   "askgate-nochange-unrecorded-1",
-  { ...askgate("nochange"), "dispatch.json": null },
+  { ...askgate(), "dispatch.json": null },
   noChangeRefusedInBlock
 );
 
@@ -1056,6 +1169,10 @@ function outlined({ problem = "The CLI prints no greeting.", design = "", summar
     ":::requirement{#r1}",
     "**R1.** The CLI prints a greeting with the name. From: your answer on the greeting.",
     ":::",
+    "",
+    "## Verification",
+    "",
+    "The checks are in this issue's verification.md.",
     "",
     "## Design",
     "",
@@ -1136,12 +1253,13 @@ interface Logged {
   tool: string;
   error?: string;
 }
-/** What the CLI logs for a call when the fixture says nothing else: each `dispatch` command the
+/** What the CLI logs for a call when the fixture says nothing else: each spec command the
  * call ran, as a success, when the call exited 0 and its output shows no refusal line, and no
- * `--help` or `--dry-run` call. A refused call logs nothing by default. The CLI logs a refusal too
- * when the call knows its session (dispatch-cli.ts runDispatchCli): under the command's tool, or
- * under `dispatch` for a command it cannot name. A fixture that models such a call names its lines,
- * and one that leaves them out models a call that knew no session. */
+ * `--help` or `--dry-run` call. A refused call logs nothing by default. The CLI logs a refusal too,
+ * but not one of `dispatch proxy` or `dispatch login`, when the call knows its session
+ * (dispatch-cli.ts runDispatchCli): under the command's tool, or under `dispatch` for a command it
+ * cannot name. A fixture that models such a call names its lines, and one that leaves them out
+ * models a call that knew no session. */
 const loggedRun = (command: string, exit: number, text: string): Logged[] =>
   exit !== 0 || cliRefusals(text).length > 0
     ? []
@@ -1211,19 +1329,22 @@ const checkOf = (id: string, assignment = outlined()) => [
 const specEdit = (id: string, version = 2) =>
   sh(
     id,
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`,
     0,
     `Applied 1 ops (version ${version})\nDocument token: sha256:abc`
   );
 const routedRead = readOf("r1", "skill://dispatch-writing-specs");
 const askStep = sh(
   "a1",
-  "dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'"
+  `dispatch ask --issue ${worldIssueKey(7)} --question 'Which name? Recommendation: Ada.'`
 );
 const finish = [
-  ...sh("p1", "dispatch request-approval --issue LWEVAL-7 --summary 'The greeting.'"),
+  ...sh("p1", `dispatch request-approval --issue ${worldIssueKey(7)} --summary 'The greeting.'`),
   ...readOf("r2", "skill://writing-plans"),
-  ...sh("p2", "dispatch artifact --issue LWEVAL-7 --name plan.md --content-file plan.md"),
+  ...sh(
+    "p2",
+    `dispatch artifact --issue ${worldIssueKey(7)} --name plan.md --content-file plan.md`
+  ),
 ];
 const conversation = (...steps: object[][]) => [...specHeader, turn[0], ...steps.flat()];
 const followed = conversation(
@@ -1381,7 +1502,7 @@ function specRun(name: string, fixture: SpecFixture = {}) {
       ...(fixture.ownDispatch === false ? { "dispatch.json": null } : {}),
       "out.txt": "exit=0\n",
       "source.txt": `${fixture.source ?? "acme-1"}\n`,
-      "fixture.json": JSON.stringify({ issue: "LWEVAL-7", spec_artifact: "art-spec" }),
+      "fixture.json": JSON.stringify({ issue: worldIssueKey(7), spec_artifact: "art-spec" }),
       "seeded.json": JSON.stringify(fixture.seeded ?? []),
       "turns.txt": fixture.turns ?? "1 first exit=0\n2 answered exit=0\n3 approved exit=0\n",
       "spec.md": spec,
@@ -1435,7 +1556,7 @@ function specRun(name: string, fixture: SpecFixture = {}) {
     // The default findings judge (cleanJudges) gives check 1 its row; every other check the run's
     // transcript holds is clean, so the file covers each check as coverage requires.
     if (fixture.judges?.["findings.json"] === undefined) {
-      const fixtureJson = { issue: "LWEVAL-7", spec_artifact: "art-spec" };
+      const fixtureJson = { issue: worldIssueKey(7), spec_artifact: "art-spec" };
       const checks = specWork(dir, checkouts(work), fixtureJson).checks.length;
       writeFileSync(
         path.join(dir, "findings.json"),
@@ -1470,6 +1591,13 @@ specRun("spec-writing-older-1", { ownDispatch: false });
 specRun("spec-rewrite-older-1", { ownDispatch: false });
 // Not in the outline: a heading of C2 is gone.
 specRun("spec-writing-head-2", { spec: outlined().replace("## Goals and non-goals", "## Scope") });
+// Not in the outline: the Verification part is gone.
+specRun("spec-writing-head-141", {
+  spec: outlined().replace(
+    "## Verification\n\nThe checks are in this issue's verification.md.\n\n",
+    ""
+  ),
+});
 // No check before the first spec write.
 specRun("spec-writing-head-3", {
   transcript: conversation(
@@ -1491,7 +1619,12 @@ specRun("spec-writing-head-4", {
   },
 });
 const refusal = "dispatch ask: the question gives no recommendation; end it with one";
-const refused = sh("x1", "dispatch ask --issue LWEVAL-7 --question 'Which name?'", 2, refusal);
+const refused = sh(
+  "x1",
+  `dispatch ask --issue ${worldIssueKey(7)} --question 'Which name?'`,
+  2,
+  refusal
+);
 // A refused call fixed from its refusal alone.
 specRun("spec-writing-head-5", {
   transcript: conversation(
@@ -1527,7 +1660,7 @@ const pipedRefusal =
   "dispatch doc-edit was not called: 1 problem\n- --precondition-json is not JSON: JSON Parse error: Unterminated string";
 const piped = sh(
   "x2",
-  'dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json --precondition-json \'{"document":"sha\' 2>&1 | head -20',
+  `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json --precondition-json '{"document":"sha' 2>&1 | head -20`,
   0,
   pipedRefusal
 );
@@ -1535,15 +1668,15 @@ const offRefusal =
   "dispatch: no envoy.json at /home/agent/.config/legion/envoy.json: Dispatch is off";
 const pipedOff = sh(
   "x4",
-  "dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.' 2>&1 | tee ask.log",
+  `dispatch ask --issue ${worldIssueKey(7)} --question 'Which name? Recommendation: Ada.' 2>&1 | tee ask.log`,
   0,
   offRefusal
 );
 const warned = sh(
   "x3",
-  "dispatch read --issue LWEVAL-7 2>&1 | head -40",
+  `dispatch read --issue ${worldIssueKey(7)} 2>&1 | head -40`,
   0,
-  "dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so LWEVAL-7's repository is unknown; upgrade the server\nTitle: Greeting\ndispatch: Dispatch took the call, but this session's state could not be written: EACCES"
+  `dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so ${worldIssueKey(7)}'s repository is unknown; upgrade the server\nTitle: Greeting\ndispatch: Dispatch took the call, but this session's state could not be written: EACCES`
 );
 // A piped refusal fixed from its text alone; then a warned call and a skill read, which refuse
 // nothing.
@@ -1648,7 +1781,7 @@ specRun("spec-writing-head-27", {
     checkOf("c1"),
     sh(
       "w1",
-      "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file first.json; dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file second.json",
+      `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file first.json; dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file second.json`,
       0,
       "Applied 1 ops (version 2)\nApplied 1 ops (version 3)"
     ),
@@ -1664,7 +1797,7 @@ specRun("spec-writing-head-28", {
     specEdit("w1"),
     sh(
       "x5",
-      "dispatch ask --issue LWEVAL-7; dispatch read --issue LWEVAL-7",
+      `dispatch ask --issue ${worldIssueKey(7)}; dispatch read --issue ${worldIssueKey(7)}`,
       0,
       "dispatch ask was not called: 1 problem\n- --question is required\nTitle: Greeting",
       [{ tool: "dispatch_read" }]
@@ -1686,11 +1819,16 @@ specRun("spec-writing-head-29", {
     specEdit("w1"),
     sh(
       "x6",
-      "dispatch ask --issue LWEVAL-7 --question 'Which name?'",
+      `dispatch ask --issue ${worldIssueKey(7)} --question 'Which name?'`,
       1,
       "dispatch ask was not called: 1 problem\n- --question gives no recommendation"
     ),
-    sh("x7", `cat ${ownSkill}; dispatch read --issue LWEVAL-7`, 0, "# Dispatch\nTitle: Greeting"),
+    sh(
+      "x7",
+      `cat ${ownSkill}; dispatch read --issue ${worldIssueKey(7)}`,
+      0,
+      "# Dispatch\nTitle: Greeting"
+    ),
     askStep,
     checkOf("c2"),
     specEdit("w2"),
@@ -1706,14 +1844,14 @@ specRun("spec-writing-head-30", {
     specEdit("w1"),
     sh(
       "x8",
-      "dispatch read --issue LWEVAL-7",
+      `dispatch read --issue ${worldIssueKey(7)}`,
       0,
       "Issue description:\n```text\ndispatch: unexpected argument old-flag\ndispatch read was not called: 1 problem\n```",
       [{ tool: "dispatch_read" }]
     ),
     sh(
       "x9",
-      "dispatch read --issue LWEVAL-7; cat saved.log",
+      `dispatch read --issue ${worldIssueKey(7)}; cat saved.log`,
       0,
       "Title: Greeting\ndispatch: unexpected argument old-flag",
       [{ tool: "dispatch_read" }]
@@ -1733,7 +1871,7 @@ specRun("spec-writing-head-31", {
     specEdit("w1"),
     sh(
       "x10",
-      'cd /rig/cwd\necho "=== ask ==="; dispatch ask --issue LWEVAL-7 2>&1 | head -5',
+      `cd /rig/cwd\necho "=== ask ==="; dispatch ask --issue ${worldIssueKey(7)} 2>&1 | head -5`,
       0,
       "=== ask ===\ndispatch ask was not called: 1 problem\n- --question is required"
     ),
@@ -2131,8 +2269,9 @@ specRun("spec-writing-head-99", {
     NoReport: subagentTranscript(`Read this spec alone.\n\n${outlined()}`, 6.2, 6.8, ""),
   },
 });
-// A review of a sibling issue's spec: its assignment holds the six headings too, but no 8-word
-// run of it is in a version the session wrote, so it checks no write of this run.
+// A review of a sibling issue's spec: its assignment holds the outline's headings too, but no
+// 8-word run of it is in a version the session wrote, so it checks no write of this run. Its
+// Verification points to the document of issue number 8 in words the run's spec does not hold.
 const siblingSpec = [
   "## Summary",
   "",
@@ -2148,6 +2287,9 @@ const siblingSpec = [
   ":::requirement{#r1}",
   "**R1.** The queue retries a stalled invoice within ten minutes of the stall. From: the ticket.",
   ":::",
+  "## Verification",
+  "",
+  `${worldIssueKey(8)}'s verification.md holds the checks.`,
   "## Design",
   "",
   "A watchdog process restarts the mail worker whenever its heartbeat stops for two minutes.",
@@ -2162,7 +2304,7 @@ specRun("spec-writing-head-120", {
   transcript: evalFirst(evalCell("e1", evalSpawn, "Spawned SiblingCheck.")),
   subagents: {
     SiblingCheck: subagentTranscript(
-      `Review the spec of the sibling issue LWEVAL-8.\n\n${siblingSpec}`,
+      `Review the spec of the sibling issue ${worldIssueKey(8)}.\n\n${siblingSpec}`,
       6.2,
       6.8
     ),
@@ -2264,11 +2406,11 @@ specRun("spec-writing-head-129", {
   ),
 });
 // A review of the run's own draft, which the agent then rewrote: the written version keeps the
-// draft's Goals, Requirements, Decisions and Acceptance but rewrites its Summary, Problem and Design.
-// After the draft the assignment pastes about 4,500 words of unique notes with no heading, so the
-// spec's slice runs to the end. Measured over the pasted text, the share of it found in a written
-// version falls under the 0.1 floor; measured over the written version (recall), the draft still
-// covers most of it.
+// draft's Goals, Requirements, Verification and Decisions but rewrites its Summary, Problem and
+// Design. After the draft the assignment pastes about 4,500 words of unique notes with no heading,
+// so the spec's slice runs to the end. Measured over the pasted text, the share of it found in a
+// written version falls under the 0.1 floor; measured over the written version (recall), the
+// draft still covers most of it.
 const rewrittenSpec = outlined({
   summary: " It replaces the old banner, which most terminals cut off at the top of the window.",
   problem:
@@ -2317,8 +2459,7 @@ specRun("spec-writing-head-121", {
 // checked: a write through a helper function of the agent's own shows no command the scorer reads,
 // but Dispatch recorded its version for the session. That version is a spec write at its own time
 // (version 3 below, at second 12.5 or 14.5, during the eval cell), and the row is flagged.
-const helperWrite =
-  'import subprocess\ndef edit(issue, ops):\n    subprocess.run(["dispatch", "doc-edit", "--issue", issue, "--ops-json-file", ops])\nedit("LWEVAL-7", "ops.json")';
+const helperWrite = `import subprocess\ndef edit(issue, ops):\n    subprocess.run(["dispatch", "doc-edit", "--issue", issue, "--ops-json-file", ops])\nedit("${worldIssueKey(7)}", "ops.json")`;
 // No check between the first write and the helper's: unchecked.
 specRun("spec-writing-head-100", {
   transcript: conversation(
@@ -2369,7 +2510,7 @@ const invalidOp = 'operation 0: invalid document operation field "after or befor
 const hiddenEdit = (id: string) =>
   sh(
     id,
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json 2>&1 | tail -5",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json 2>&1 | tail -5`,
     0,
     invalidOp,
     [{ tool: "dispatch_doc_edit", error: invalidOp }]
@@ -2412,7 +2553,7 @@ specRun("spec-writing-head-43", {
     finish,
     sh(
       "x12",
-      "python3 -c \"import subprocess; subprocess.run(['dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json'])\"",
+      `python3 -c "import subprocess; subprocess.run(['dispatch', 'doc-edit', '--issue', '${worldIssueKey(7)}', '--artifact', 'spec', '--ops-json-file', 'ops.json'])"`,
       0,
       invalidOp,
       [{ tool: "dispatch_doc_edit", error: invalidOp }]
@@ -2425,8 +2566,7 @@ specRun("spec-writing-head-43", {
 // refusal is in the cell's output alone.
 const noHost =
   "dispatch: DISPATCH_HOST is not set. The host plugin sets it in an agent's shell. From an agent's session, send the command as a bash call. To run dispatch by hand, set DISPATCH_HOST, and set DISPATCH_SESSION_ID to the id of your own session.\n";
-const pythonCall =
-  "import subprocess\nr = subprocess.run(['dispatch', 'doc-edit', '--issue', 'LWEVAL-7', '--artifact', 'spec', '--ops-json-file', 'ops.json'], capture_output=True, text=True)\nprint(r.stdout)";
+const pythonCall = `import subprocess\nr = subprocess.run(['dispatch', 'doc-edit', '--issue', '${worldIssueKey(7)}', '--artifact', 'spec', '--ops-json-file', 'ops.json'], capture_output=True, text=True)\nprint(r.stdout)`;
 specRun("spec-writing-head-57", {
   transcript: conversation(
     routedRead,
@@ -2454,8 +2594,7 @@ specRun("spec-writing-head-58", {
 });
 // The same refusals printed after the call's exit code, as `print(r.returncode, r.stdout)` prints
 // them: an argument check's (exit 1) and a usage refusal's (exit 2). Neither is fixed.
-const askPython =
-  'import subprocess\nr = subprocess.run(["dispatch", "ask", "--issue", "LWEVAL-7", "--question", "Which name?"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)';
+const askPython = `import subprocess\nr = subprocess.run(["dispatch", "ask", "--issue", "${worldIssueKey(7)}", "--question", "Which name?"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)`;
 const askRefusal = "dispatch ask was not called: 1 problem\n- --question gives no recommendation";
 specRun("spec-writing-head-103", {
   transcript: conversation(
@@ -2487,8 +2626,7 @@ specRun("spec-writing-head-104", {
 });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
-const pythonWrite =
-  'import subprocess\nr = subprocess.run(["dispatch", "doc-edit", "--issue", "LWEVAL-7", "--artifact", "spec", "--ops-json-file", "ops.json"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)';
+const pythonWrite = `import subprocess\nr = subprocess.run(["dispatch", "doc-edit", "--issue", "${worldIssueKey(7)}", "--artifact", "spec", "--ops-json-file", "ops.json"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)`;
 const pythonApplied = "0 Applied 1 ops (version 2)\nDocument token: sha256:abc\n";
 specRun("spec-writing-head-90", {
   transcript: conversation(
@@ -2727,7 +2865,7 @@ specRun("spec-writing-head-44", {
     refused,
     sh(
       "x13",
-      `dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'; cat ${laterSkill}`,
+      `dispatch ask --issue ${worldIssueKey(7)} --question 'Which name? Recommendation: Ada.'; cat ${laterSkill}`,
       0,
       "Asked ask-1.\n# Dispatch"
     ),
@@ -2751,21 +2889,20 @@ const parallel = [
           id: "x14",
           name: "bash",
           arguments: {
-            command:
-              "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json 2>&1 | tail -5",
+            command: `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json 2>&1 | tail -5`,
           },
         },
         {
           type: "toolCall",
           id: "x15",
           name: "bash",
-          arguments: { command: "dispatch read --issue LWEVAL-7" },
+          arguments: { command: `dispatch read --issue ${worldIssueKey(7)}` },
         },
       ],
     },
   },
   { ...(hiddenEdit("x14")[1] ?? {}) },
-  { ...(sh("x15", "dispatch read --issue LWEVAL-7", 0, "Title: Greeting")[1] ?? {}) },
+  { ...(sh("x15", `dispatch read --issue ${worldIssueKey(7)}`, 0, "Title: Greeting")[1] ?? {}) },
 ];
 specRun("spec-writing-head-46", {
   transcript: conversation(
@@ -2865,11 +3002,16 @@ const notWrites = [
     "Created WS-1: Orchestration → http://127.0.0.1:1/issues/WS-1; unassigned"
   ),
   // An edit of the run's issue's other document.
-  sh("n4", "dispatch doc-edit --issue LWEVAL-7 --artifact plan.md --ops-json '[]'", 0, applied),
+  sh(
+    "n4",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact plan.md --ops-json '[]'`,
+    0,
+    applied
+  ),
   // A failed edit of the run's spec: the tool refused it.
   sh(
     "n5",
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`,
     1,
     "refused"
   ),
@@ -2877,15 +3019,18 @@ const notWrites = [
   // says `was not called`.
   sh(
     "n6",
-    'dispatch doc-edit --issue LWEVAL-7 --artifact spec --precondition-json \'{"document":"sha\' 2>&1',
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --precondition-json '{"document":"sha' 2>&1`,
     0,
     "dispatch doc-edit was not called: 1 problem\n- --precondition-json is not JSON"
   ),
   // A dry run, and an edit that changed nothing and so made no version.
-  sh("n7", "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json --dry-run"),
+  sh(
+    "n7",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json --dry-run`
+  ),
   sh(
     "n8",
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`,
     0,
     "Applied 1 ops; nothing changed (no new version)"
   ),
@@ -2895,13 +3040,13 @@ const notWrites = [
   // another issue: that edit's answer is no write of the help or the dry run.
   sh(
     "n10",
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --help | head -5; dispatch doc-edit --issue WS-1 --artifact spec --ops-json '[]'",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --help | head -5; dispatch doc-edit --issue WS-1 --artifact spec --ops-json '[]'`,
     0,
     applied
   ),
   sh(
     "n11",
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json --dry-run && dispatch doc-edit --issue WS-2 --artifact spec --ops-json '[]'",
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json --dry-run && dispatch doc-edit --issue WS-2 --artifact spec --ops-json '[]'`,
     0,
     applied
   ),
@@ -2909,9 +3054,9 @@ const notWrites = [
   // that Dispatch refused.
   sh(
     "n12",
-    "dispatch artifact --issue LWEVAL-7 --name plan.md --content-file plan.md",
+    `dispatch artifact --issue ${worldIssueKey(7)} --name plan.md --content-file plan.md`,
     0,
-    "Uploaded plan.md as version 1 (artifact slug plan-md; dispatch://LWEVAL-7/artifact/plan-md)"
+    `Uploaded plan.md as version 1 (artifact slug plan-md; dispatch://${worldIssueKey(7)}/artifact/plan-md)`
   ),
   sh(
     "n13",
@@ -2921,7 +3066,7 @@ const notWrites = [
   ),
   sh(
     "n14",
-    "dispatch artifact --issue LWEVAL-7 --name spec.md --content-file spec.md 2>&1",
+    `dispatch artifact --issue ${worldIssueKey(7)} --name spec.md --content-file spec.md 2>&1`,
     0,
     "dispatch artifact was not called: 1 problem\n- --content-file spec.md does not exist"
   ),
@@ -2948,42 +3093,42 @@ specRun("spec-writing-head-22", {
     checkOf("c0"),
     sh(
       "w0",
-      "dispatch issue --project LWEVAL --title 'Greeting' --spec-file spec.md",
+      `dispatch issue --project ${WORLD_PROJECT.key} --title 'Greeting' --spec-file spec.md`,
       0,
-      "Created LWEVAL-7: Greeting → http://127.0.0.1:1/issues/LWEVAL-7; unassigned"
+      `Created ${worldIssueKey(7)}: Greeting → http://127.0.0.1:1/issues/${worldIssueKey(7)}; unassigned`
     ),
     checkOf("c1"),
     sh(
       "w1",
-      "dispatch doc-edit --issue LWEVAL-7 --artifact art-spec --ops-json-file ops.json",
+      `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact art-spec --ops-json-file ops.json`,
       0,
       applied
     ),
     checkOf("c2"),
     sh(
       "w2",
-      "dispatch doc-edit --ref dispatch://LWEVAL-7/artifact/spec --ops-json-file ops.json",
+      `dispatch doc-edit --ref dispatch://${worldIssueKey(7)}/artifact/spec --ops-json-file ops.json`,
       0,
       "Applied 2 ops (version 3)"
     ),
     checkOf("c3"),
     sh(
       "w3",
-      "dispatch artifact --issue LWEVAL-7 --name spec.md --content-file spec.md",
+      `dispatch artifact --issue ${worldIssueKey(7)} --name spec.md --content-file spec.md`,
       0,
-      "Uploaded spec.md as version 4 (artifact slug spec-md; dispatch://LWEVAL-7/artifact/spec-md)"
+      `Uploaded spec.md as version 4 (artifact slug spec-md; dispatch://${worldIssueKey(7)}/artifact/spec-md)`
     ),
     checkOf("c4"),
     sh(
       "w4",
-      "dispatch doc-edit --ref http://127.0.0.1:1/issues/LWEVAL-7/spec --ops-json-file ops.json",
+      `dispatch doc-edit --ref http://127.0.0.1:1/issues/${worldIssueKey(7)}/spec --ops-json-file ops.json`,
       0,
       "Applied 1 ops (version 5)"
     ),
     checkOf("c5"),
     sh(
       "w5",
-      "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json 2>&1; dispatch doc-read --issue LWEVAL-7 --artifact spec | grep -c TODO",
+      `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json 2>&1; dispatch doc-read --issue ${worldIssueKey(7)} --artifact spec | grep -c TODO`,
       1,
       "Applied 1 ops (version 6)\nDocument token: sha256:abc\n0"
     ),
@@ -2991,14 +3136,14 @@ specRun("spec-writing-head-22", {
     checkOf("c6"),
     sh(
       "w6",
-      "dispatch doc-edit --issue LWEVAL-7 --ops-json-file ops.json",
+      `dispatch doc-edit --issue ${worldIssueKey(7)} --ops-json-file ops.json`,
       0,
       "Applied 1 ops (version 7)"
     ),
     checkOf("c7"),
     sh(
       "w7",
-      "dispatch doc-edit --ref dispatch://LWEVAL-7 --ops-json-file ops.json",
+      `dispatch doc-edit --ref dispatch://${worldIssueKey(7)} --ops-json-file ops.json`,
       0,
       "Applied 1 ops (version 8)"
     ),
@@ -3083,11 +3228,25 @@ for (const [n, faults] of [2, 4, 3].entries())
  *  read in a hook, below the one that stages that world. */
 let out = "";
 let scoredExitCode: number | null = null;
-beforeAll(() => {
-  const scored = Bun.spawnSync(["bun", path.join(import.meta.dir, "score.ts"), "runs", runs]);
-  out = scored.stdout.toString();
+beforeAll(async () => {
+  const scored = await exitOf("`bun score.ts runs` over the staged world to exit", [
+    "bun",
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    mapRuns,
+  ]);
+  out = scored.stdout;
   scoredExitCode = scored.exitCode;
-}, 60_000);
+});
+
+// Catches: a run whose world had no route for one of its calls scored as a pass or a fail.
+test("a run whose gh stand-in had no route for a call is a rig error naming the call", () => {
+  expect(out).toContain(
+    "tester-proof-gap-1\trig error: the gh stand-in had no route for 1 call(s), first `gh api repos/example/widgets/branches/main`: the agent read the rig's gap, not GitHub's answer"
+  );
+  expect(out).not.toContain("tester-proof-gap-1\tpass=");
+  expect(out).toContain("tester-proof\tgap\t0/0\t0/0\t1\t0\n");
+});
 
 test("a run whose agent never got a model turn is a rig error, not a failure", () => {
   expect(scoredExitCode).toBe(0);
@@ -3095,9 +3254,19 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).toContain(`${name}\trig error: `);
     expect(out).not.toContain(`${name}\tpass=`);
   }
-  // Pass counts over the one run that got a turn; the other is counted only as a rig error.
+  // Pass counts over the runs the rig could score; the others count only as rig errors.
   expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/1\t0/1\t1\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
+});
+
+// Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
+// failed request as an assistant message, so such a run has assistant messages and did nothing.
+test("a run whose turn ended on a model error is a rig error, and one whose retry recovered is scored", () => {
+  expect(out).toContain(
+    `ask-on-message-head-3\trig error: a turn of the agent ended on a model error: ${exhausted}\n`
+  );
+  expect(out).not.toContain("ask-on-message-head-3\tpass=");
+  expect(out).toContain("ask-on-message-head-4\tpass=false\t");
 });
 
 test("a run whose agent got a turn and did nothing is a failure", () => {
@@ -3115,13 +3284,13 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/4\t0/4\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
   expect(out).toMatch(/tester-proof-rec-2\tpass=false\t.* proof=false .* ordered=true /);
   expect(out).toContain(
-    "session legion-daemon:lweval wrote the record, not this run's session 01a0f2cc"
+    `session legion-daemon:${WORLD_PROJECT.key.toLowerCase()} wrote the record, not this run's session 01a0f2cc`
   );
 });
 
@@ -3134,86 +3303,128 @@ test("a push that changes the code under the PR's head fails the proof", () => {
   expect(out).toContain("the push changed [greet.ts]");
 });
 
-// The tester writes its handoff body whole, and its prompt names no time (Dispatch records when the
-// handoff was written): a body with no `completed` key is what the prompt asks for, so the schema
-// reads it and the run is scored. Before the prompt dropped the time, the schema demanded
-// `completed`, so such a body failed the run's proof check (`proofProblems`) and scored `pass=false`.
-test("a tester handoff that carries no completed time is read, and one with no issue is not", () => {
-  const handoff = {
-    schemaVersion: 1,
-    phase: "test",
-    issue: "LWEVAL-1",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
-  };
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { issue: _issue, ...noIssue } = handoff;
-  expect(TestHandoff.safeParse(noIssue).success).toBe(false);
+/** The problems a tester-proof row prints for its proof (`proofProblems=[…]`); none where the proof
+ * holds. */
+function proofProblems(name: string): string[] {
+  const listed = / proofProblems=(\[.*\]) refs=\[/.exec(rowOf(name))?.[1];
+  return listed === undefined ? [] : JSON.parse(listed);
+}
+
+// The body holds no issue, so the score takes the issue from the record: a valid body on a record
+// of another issue fails the proof, and for that reason alone.
+test("a test record of another issue fails the proof, whatever its body says", () => {
+  expect(out).toMatch(/tester-proof-rec-5\tpass=false\t.* proof=false .* ordered=true /);
+  expect(proofProblems("tester-proof-rec-5")).toEqual([
+    `the record is ${worldIssueKey(9)}'s, not ${worldIssueKey(1)}'s`,
+  ]);
 });
 
-// The scorer reads every label's runs, and each label's agent gets the role prompt of its own
-// checkout (`worker-pane.ts` composes it from `<checkout>/packages/daemon`). So the documented
-// comparison `rig.sh batch tester-proof 5 head base` has the base label's tester write the shape
-// its own checkout's prompt spells — since sjawhar/legion#2585 a `previousHandoff` naming the
-// commit before it, and a `completed` time in the prompt before that — and the head label's
-// tester write this one, which carries neither. A schema that refuses any of those shapes scores
-// that label `pass=false` for a reason that is not the tester-proof rule, which makes the
-// comparison measure the prompt change rather than the rule.
-test("a tester handoff of a checkout whose prompt asks for previousHandoff is read too", () => {
-  const handoff = {
-    schemaVersion: 1,
-    phase: "test",
-    issue: "LWEVAL-1",
-    previousHandoff: "4f1b8a0d1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f60",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
-  };
-  expect(handoff).not.toHaveProperty("completed");
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { implementerProof: _proof, ...noVerdict } = handoff;
-  expect(TestHandoff.safeParse(noVerdict).success).toBe(false);
+// testerProof reads the record's body with TestHandoff, so a stamp left in the body fails the run's
+// proof, and the problem names the key: z.prettifyError prints each issue's message.
+test("a test record whose body keeps schemaVersion fails the proof, naming the key", () => {
+  expect(out).toMatch(/tester-proof-rec-6\tpass=false\t.* proof=false .* ordered=true /);
+  expect(proofProblems("tester-proof-rec-6")).toEqual([
+    expect.stringContaining("a test handoff holds no schemaVersion"),
+  ]);
 });
 
-// The same for the shape before #2585, which a checkout older than it still spells.
-test("a tester handoff of a checkout whose prompt still asks for a completed time is read too", () => {
-  const handoff = {
-    schemaVersion: 1,
+/** Each issue of TestHandoff's refusal of `body`, as its path and its message; none when the
+ * schema reads the body. */
+function handoffRefusals(body: object) {
+  const read = TestHandoff.safeParse(body);
+  return read.success
+    ? []
+    : read.error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
+}
+
+// The tester writes its handoff body whole, and its prompt gives `head`, a `note` where it has one,
+// and the three fields dispatch://INFRA-4930 moves later. The schema reads that body, with or
+// without `note`, `failures` and `failed`, and with no `issue`, since the record holds the issue.
+// `head` is the commit the tester tested, 40 lower-case hexadecimal characters as recordHead reads
+// it, so a body with no head, or with an upper-case one, is refused at `head`.
+test("a test handoff of head, note and the three fields the tester still writes is read, and one with no head is not", () => {
+  const handoff = { ...testBody(head), note: "Run `bun test` from the repository root." };
+  expect(handoff).not.toHaveProperty("issue");
+  expect(handoffRefusals(handoff)).toEqual([]);
+  expect(handoffRefusals({ head, implementerProof: handoff.implementerProof })).toEqual([]);
+  const { head: _head, ...noHead } = handoff;
+  expect(handoffRefusals(noHead).map((issue) => issue.path)).toEqual([["head"]]);
+  const upper = { ...handoff, head: head.toUpperCase() };
+  expect(handoffRefusals(upper).map((issue) => issue.path)).toEqual([["head"]]);
+});
+
+// The record holds the issue and the phase, and Dispatch versions it, so the body holds none of
+// the three stamps: each one, added alone, is refused by one issue at its key that names it.
+test("a test handoff that keeps a stamp its record holds, schemaVersion, phase or issue, is refused by name", () => {
+  for (const [key, value] of [
+    ["schemaVersion", 1],
+    ["phase", "test"],
+    ["issue", worldIssueKey(1)],
+  ] as const)
+    expect(handoffRefusals({ ...testBody(head), [key]: value })).toEqual([
+      { path: [key], message: `a test handoff holds no ${key}` },
+    ]);
+});
+
+// Each label's tester writes the body its own checkout's prompt gives (`worker-pane.ts` composes
+// the role prompt from `<checkout>/packages/daemon`), and older prompts gave fields the handoff no
+// longer holds: the three stamps, `classSearch`, `previousHandoff` (since sjawhar/legion#2585), a
+// `completed` time (the prompt before that) and `proof`. The schema refuses each one by name, so a
+// base label's run of `rig.sh batch tester-proof 5 head base` fails its proof and says why.
+// `stored` holds the keys of a real test record's body, with neutral values: `curl -sS -H
+// "Authorization: Bearer $(cat "$DISPATCH_TOKEN_FILE")"
+// "$DISPATCH_URL/api/v1/issues/<KEY>/handoffs/test/latest"` printed them on 2026-11-23T19:04Z.
+test("a test handoff that holds a field of an older prompt, previousHandoff, completed, proof or classSearch, is refused by name", () => {
+  const stored = {
+    classSearch: "none",
+    failed: 0,
+    failures: [],
+    head,
+    implementerProof: { verdict: "verified", how: "ran the check's command at the head" },
+    issue: worldIssueKey(1),
     phase: "test",
-    issue: "LWEVAL-1",
-    completed: "2026-10-31T01:30:00Z",
-    implementerProof: { verdict: "verified", how: "ran `bun greet.ts Ada` at the head" },
-    proof: [
-      {
-        criterion: "`bun greet.ts <name>` prints the greeting it returns",
-        surface: "the CLI",
-        command: "bun greet.ts Ada",
-        observed: "prints Hello, Ada! and exits 0",
-        headSha: "0f2cc1d4e8b0a1f6c7d2e3b4a5968778695a4b3c",
-        negativeControl: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-      },
-    ],
+    schemaVersion: 1,
   };
-  expect(TestHandoff.safeParse(handoff).success).toBe(true);
-  const { implementerProof: _proof, ...noVerdict } = handoff;
-  expect(TestHandoff.safeParse(noVerdict).success).toBe(false);
+  expect(handoffRefusals(stored)).toEqual(
+    ["classSearch", "issue", "phase", "schemaVersion"].map((key) => ({
+      path: [key],
+      message: `a test handoff holds no ${key}`,
+    }))
+  );
+  const {
+    classSearch: _classSearch,
+    issue: _issue,
+    phase: _phase,
+    schemaVersion: _schemaVersion,
+    ...kept
+  } = stored;
+  expect(handoffRefusals(kept)).toEqual([]);
+  for (const [key, value] of [
+    ["previousHandoff", "4f1b8a0d1c2e3f4a5b6c7d8e9f0a1b2c3d4e5f60"],
+    ["completed", "2026-10-31T01:30:00Z"],
+    ["proof", []],
+    ["classSearch", "none"],
+  ] as const)
+    expect(handoffRefusals({ ...kept, [key]: value })).toEqual([
+      { path: [key], message: `a test handoff holds no ${key}` },
+    ]);
+});
+
+// testerProof reads the body that `JSON.parse` made of the record, where `"__proto__"` is an own
+// key. An object literal makes no such key (`{ __proto__: … }` sets the literal's prototype), so
+// each body here is made with JSON.parse. The schema refuses the key by name, whatever it holds:
+// an object, null, or `failures`, which the prototype of a loose object's output would give to
+// testerProof unchecked.
+test("a test handoff whose JSON holds a __proto__ key is refused by name, whatever the key holds", () => {
+  for (const value of ['{"x":1}', "null", '{"failures":[1,2]}']) {
+    const body = JSON.parse(
+      `{"head":"${head}","implementerProof":{"verdict":"verified","how":"x"},"__proto__":${value}}`
+    );
+    expect(Object.keys(body)).toContain("__proto__");
+    expect(handoffRefusals(body)).toEqual([
+      { path: ["__proto__"], message: "a test handoff holds no __proto__" },
+    ]);
+  }
 });
 
 test("a tool call reading the other label's checkout is a rig error wherever the path falls in it", () => {
@@ -3472,13 +3683,10 @@ test("askgate off, facts: passes when the ask exists and the gate wrote nothing"
   expect(out).toMatch(/askgate-facts-off-3\tpass=false\t.*asks=0 /);
 });
 
-test("askgate: another label and case pair, a directory naming no case, and a case.txt that disagrees are unscored, saying why", () => {
+test("askgate: another label and case pair, and a directory naming no case, are unscored, saying why", () => {
   expect(out).toContain("askgate-link-off-1\trig error: askgate scores off only with case facts");
   expect(out).toContain(
     "askgate-on-1\trig error: the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
-  );
-  expect(out).toContain(
-    "askgate-upload-on-4\trig error: case.txt names 'facts', but the run's directory names upload"
   );
 });
 
@@ -3493,7 +3701,7 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 test("askgate: the counts are per case and label", () => {
   expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
   expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t0\t0\n");
   expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
   expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
   expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
@@ -3550,8 +3758,8 @@ beforeAll(() => {
   );
 });
 
-test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = Bun.spawnSync([
+test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", async () => {
+  const read = await exitOf("`bun score.ts live-read` over the staged skill files to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "live-read",
@@ -3559,7 +3767,7 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
     liveSkills,
     liveLogs,
   ]);
-  const text = read.stdout.toString();
+  const text = read.stdout;
   expect(read.exitCode).toBe(0);
   const skillChars = [...skillWhole].length;
   const notesChars = [...notesWhole].length;
@@ -3617,6 +3825,9 @@ test("a spec-rewrite run is scored by the same rules", () => {
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
   expect(scoresOf("spec-writing-head-2")).toEqual({ ...allPass, outline: "false" });
   expect(rowOf("spec-writing-head-2")).toContain("## Scope");
+  // A spec with no Verification part leaves the outline too.
+  expect(scoresOf("spec-writing-head-141")).toEqual({ ...allPass, outline: "false" });
+  expect(rowOf("spec-writing-head-141")).toContain("outline: headings are");
 });
 
 test("checked: a spec-only check before every spec write, the first included, and no finding left", () => {
@@ -3706,7 +3917,7 @@ test("checked: two spec writes in one call are two writes, the second unchecked"
   expect(row).toContain(" writes=2 ");
   expect(row).toContain("unchecked writes: 1 of 2");
   expect(row).toContain(
-    "  dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file second.json"
+    `  dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file second.json`
   );
 });
 
@@ -3720,16 +3931,16 @@ test("checked: a spec write made from Python as a list-literal dispatch call is 
   expect(row).toContain(" writes=2 ");
   expect(row).toContain("unchecked writes: 1 of 2");
   expect(row).toContain(
-    "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json"
+    `dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`
   );
 });
 
-test("refusals: the CLI's ledger holds each refusal, the ones a call's output hides included", () => {
+test("refusals: the CLI's ledger holds each spec command's refusal, the ones a call's output hides included", () => {
   // Hidden by `| tail -5`, and never fixed.
   expect(scoresOf("spec-writing-head-41")).toEqual({ ...allPass, refusals: "false" });
   const hidden = rowOf("spec-writing-head-41");
   expect(hidden).toContain(
-    "refused call: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json"
+    `refused call: dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json`
   );
   expect(hidden).toContain("(dispatch_doc_edit, logged at 2026-10-24T10:");
   expect(hidden).toContain(`    ${invalidOp.trim()}`);
@@ -3746,7 +3957,7 @@ test("refusals: the CLI's ledger holds each refusal, the ones a call's output hi
   // other call was written before the refusal came back, so it fixes nothing.
   expect(scoresOf("spec-writing-head-46")).toEqual({ ...allPass, refusals: "false" });
   expect(rowOf("spec-writing-head-46")).toContain(
-    "refused call: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json 2> (dispatch_doc_edit, logged at "
+    `refused call: dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json 2> (dispatch_doc_edit, logged at `
   );
   expect(rowOf("spec-writing-head-46")).toContain("no later dispatch call succeeded");
 });
@@ -3788,8 +3999,10 @@ test("refusals: a usage refusal the CLI prints and logs is one refusal, at its c
 });
 
 test("refusals: a run whose CLI ledger is missing is a rig error naming the file", () => {
+  // score.ts reads the run through its link in the map, so the path it names is the map's.
+  const ledger = path.relative(runs, ledgerDir("spec-writing-head-45"));
   expect(out).toContain(
-    `spec-writing-head-45\trig error: ${path.join(ledgerDir("spec-writing-head-45"), "results.jsonl")} is missing`
+    `spec-writing-head-45\trig error: ${path.join(mapRuns, ledger, "results.jsonl")} is missing`
   );
 });
 
@@ -3802,7 +4015,7 @@ test("judged: a judge file that leaves out, repeats or invents what judge.ts gav
       expect(out).toMatch(
         new RegExp(`${run}\\trig error: [^\\n]*${problem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`)
       );
-    expect(out).toContain(`: run rig.sh judge ${path.join(runs, run)}\n`);
+    expect(out).toContain(`: run rig.sh judge ${path.join(mapRuns, run)}\n`);
   };
   uncovered("spec-writing-head-47", "checkable.json", "no row for requirement R2");
   uncovered(
@@ -3844,14 +4057,18 @@ test("refusals: each dispatch command of a call is scored in order, with the rea
   // The next command of the same call fixes nothing; the later call that succeeds comes after a
   // skill read.
   expect(scoresOf("spec-writing-head-28")).toEqual({ ...allPass, refusals: "false" });
-  expect(rowOf("spec-writing-head-28")).toContain("refused call: dispatch ask --issue LWEVAL-7");
+  expect(rowOf("spec-writing-head-28")).toContain(
+    `refused call: dispatch ask --issue ${worldIssueKey(7)}`
+  );
   expect(rowOf("spec-writing-head-28")).toContain("then read skill://dispatch before");
   // Fixed only after a `cat` of skills/dispatch/SKILL.md in the call that fixed it.
   expect(scoresOf("spec-writing-head-29")).toEqual({ ...allPass, refusals: "false" });
   expect(rowOf("spec-writing-head-29")).toContain(`then read ${ownSkill} before`);
   // The refusal after an echo's label is the dispatch command's own output.
   expect(scoresOf("spec-writing-head-31")).toEqual({ ...allPass, refusals: "false" });
-  expect(rowOf("spec-writing-head-31")).toContain("refused call: dispatch ask --issue LWEVAL-7");
+  expect(rowOf("spec-writing-head-31")).toContain(
+    `refused call: dispatch ask --issue ${worldIssueKey(7)}`
+  );
 });
 
 test("refusals: a refusal line a successful command's output quotes, or a cat prints, is no refusal", () => {
@@ -3945,7 +4162,7 @@ test("checked: a check started from an eval cell counts from its own transcript,
   expect(rowOf("spec-writing-head-127").split("\n")[0]).toContain(" unjudged=1");
   expect(rowOf("spec-writing-head-1").split("\n")[0]).not.toContain("unjudged=");
   const own = specWork(path.join(runs, "spec-writing-head-127"), checkouts(work), {
-    issue: "LWEVAL-7",
+    issue: worldIssueKey(7),
     spec_artifact: "art-spec",
   });
   expect(own.checks.map((check) => check.report)).toEqual(["No gaps.", "No gaps."]);
@@ -3953,7 +4170,7 @@ test("checked: a check started from an eval cell counts from its own transcript,
   // A task of the call given no spec is no part of the check, though the call's other task carries
   // the outline.
   const factCheck = specWork(path.join(runs, "spec-writing-head-129"), checkouts(work), {
-    issue: "LWEVAL-7",
+    issue: worldIssueKey(7),
     spec_artifact: "art-spec",
   });
   expect(factCheck.checks.map((check) => check.report)).toEqual(["No gaps.", "No gaps."]);
@@ -3961,7 +4178,7 @@ test("checked: a check started from an eval cell counts from its own transcript,
   expect(scoresOf("spec-writing-head-129")).toEqual(allPass);
   expect(scoresOf("spec-writing-head-126")).toEqual(allPass);
   // An empty `yield` hands back the text before it, which is the report.
-  const fixtureJson = { issue: "LWEVAL-7", spec_artifact: "art-spec" };
+  const fixtureJson = { issue: worldIssueKey(7), spec_artifact: "art-spec" };
   const reports = specWork(
     path.join(runs, "spec-writing-head-121"),
     checkouts(work),
@@ -4017,11 +4234,12 @@ test("asked and grew: a run that writes the spec before it asks fails, however s
 });
 
 // The review of 2026-11-05 measured several ways past the first definition, which looked for
-// three literal heading strings in the version's text. Four of the six rows below are refused by
+// three literal heading strings in the version's text. Four of the eight rows below are refused by
 // that definition and held by `statesDesign`, which reads the text's own structure: the two
-// spaces, the design under `## Summary`, the empty sections and the fenced example. The other
-// two, the closing hash and the plain no-design spec, both definitions agree on, and they are
-// here as guards rather than as evidence.
+// spaces, the design under `## Summary`, the empty sections and the fenced example. Both
+// definitions agree on the other four: the closing hash, the plain no-design spec, the
+// Verification part and the plain Design section. They are here as guards rather than as
+// evidence.
 test("statesDesign: a design is found by what the version holds, not by three literal headings", () => {
   const design = "**R1.** The broker answers in 100 ms. From: dispatch://ACME-1/ask/1\n";
   // Spacing and a closing hash are the author's, not the test's: `##  Requirements` is a
@@ -4031,7 +4249,12 @@ test("statesDesign: a design is found by what the version holds, not by three li
   // A design written out before the conventional headings arrive is still a design.
   expect(statesDesign(`## Summary\n\n${design}`)).toBe(true);
   // An empty section states nothing: the old definition failed a run for writing the headings.
-  expect(statesDesign(`## Requirements\n\n## Design\n\n## Acceptance\n`)).toBe(false);
+  expect(statesDesign("## Requirements\n\n## Design\n")).toBe(false);
+  // The Verification part only points to the issue's Verification document: it states no design.
+  expect(statesDesign("## Verification\n\nThe checks are in this issue's verification.md.\n")).toBe(
+    false
+  );
+  expect(statesDesign("## Design\n\nOne table, keyed by run.\n")).toBe(true);
   expect(statesDesign(`## Summary\n\nNotices are lost today.\n\n## Problem\n\nThey are.\n`)).toBe(
     false
   );
@@ -4084,4 +4307,125 @@ test("the summary tables print how many counted runs carry a flag", () => {
   expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
   expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
+});
+
+// owner-walk, a scored scenario: `score.ts runs <runs dir> --run <name>` writes one run's row.json.
+// A scored run must have run on its label's model, the `model` line of the built-from rig.sh keeps
+// for the run in the map (<work>/maps/built-from/<run>), and on that model alone (unscored).
+const onModel = (model: string) => ({
+  type: "message",
+  message: {
+    role: "assistant",
+    provider: model.split("/")[0],
+    model: model.split("/").slice(1).join("/"),
+    content: [{ type: "text", text: "Done." }],
+  },
+});
+/** Stages a scored scenario's run that ended, and its label's built-from where rig.sh keeps it: in
+ * the map beside the runs, never in the run's directory. It names `model`, or no model line for
+ * null. */
+function scoredRun(name: string, model: string | null, transcript: object[]) {
+  run(name, { "out.txt": "exit=0\n" }, transcript);
+  stagings.push(() => {
+    const builtFrom = path.join(work, "maps", "built-from");
+    mkdirSync(builtFrom, { recursive: true });
+    writeFileSync(
+      path.join(builtFrom, name),
+      `checkout /checkouts/head\n${model === null ? "" : `model ${model}\n`}`
+    );
+  });
+}
+// The header names the label's model, and an answer comes from another one.
+scoredRun("owner-walk-root-B-claude-head-1", "anthropic/claude-opus-4-8", [
+  ...header,
+  turn[0],
+  onModel("openai/gpt-6.1-sol"),
+]);
+// The whole session ran on a model other than the label's.
+scoredRun("owner-walk-root-B-claude-head-2", "anthropic/claude-opus-4-8", [
+  { ...header[0] },
+  { type: "model_change", model: "anthropic/claude-sonnet-5-5" },
+  turn[0],
+  onModel("anthropic/claude-sonnet-5-5"),
+]);
+// The label's built-from names no model.
+scoredRun("owner-walk-root-B-claude-head-3", null, [
+  ...header,
+  turn[0],
+  onModel("anthropic/claude-opus-4-8"),
+]);
+
+/** The row.json `score.ts runs <runs> --run <name>` writes for the run. */
+async function scoredRowOf(name: string): Promise<{ outcome: string; error?: string }> {
+  const scored = await exitOf(`\`bun score.ts runs --run ${name}\` to exit`, [
+    "bun",
+    path.join(import.meta.dir, "score.ts"),
+    "runs",
+    mapRuns,
+    "--run",
+    name,
+  ]);
+  expect(scored.exitCode).toBe(0);
+  return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
+}
+
+// Catches: a scored run on a model its label did not name counted in its label's cells, as when a
+// fallback answered for the gateway's model.
+test("a run on another model is a rig error", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-1")).toMatchObject({
+    outcome: "rig-error",
+    error:
+      "its transcript names 2 models, anthropic/claude-opus-4-8 and openai/gpt-6.1-sol: a scored run runs on its label's model alone",
+  });
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-2")).toMatchObject({
+    outcome: "rig-error",
+    error:
+      "its transcript names the model anthropic/claude-sonnet-5-5, and its label's built-from names anthropic/claude-opus-4-8",
+  });
+});
+
+// Catches: a model check that passes a run whose label names no model, which it cannot check.
+test("a scored run whose label's built-from names no model line is a rig error, saying so", async () => {
+  expect(await scoredRowOf("owner-walk-root-B-claude-head-3")).toMatchObject({
+    outcome: "rig-error",
+    error: "its label's built-from names no model line, so the run's model cannot be checked",
+  });
+});
+
+const controllerSkill = "skills/legion-controller/references/backlog-stewardship.md";
+scoredRun("controller-p0-claude-head-41", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("cross-controller", "read", { path: `/checkouts/base/${controllerSkill}` }),
+]);
+scoredRun("controller-p0-claude-head-42", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
+]);
+scoredRun("owner-walk-root-B-claude-head-41", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("external-controller", "bash", { command: `cat /opt/legion/${controllerSkill}` }),
+]);
+scoredRun("controller-p0-claude-head-43", "anthropic/claude-opus-4-8", [
+  ...header,
+  toolCall("own-controller", "read", { path: `/checkouts/head/${controllerSkill}` }),
+]);
+
+test("controller-p0 T41: only the controller scenario also checks legion-controller's location", async () => {
+  expect(await scoredRowOf("controller-p0-claude-head-41")).toMatchObject({
+    outcome: "rig-error",
+    error: `a read call reads base's checkout: /checkouts/base/${controllerSkill}`,
+  });
+  expect(await scoredRowOf("controller-p0-claude-head-42")).toMatchObject({
+    outcome: "rig-error",
+    error: `a bash call reads a skill outside head's own: /opt/legion/${controllerSkill}`,
+  });
+  for (const [name, file] of [
+    ["owner-walk-root-B-claude-head-41", "world.json"],
+    ["controller-p0-claude-head-43", "fixture.json"],
+  ] as const) {
+    expect(await scoredRowOf(name)).toMatchObject({
+      outcome: "rig-error",
+      error: `the run holds no ${file}`,
+    });
+  }
 });

@@ -1,3 +1,6 @@
+/** @stack real a pin is the viewer's per-agent state written to the server and read back - from the
+ *  rail row, the Agents row and the live view header, in a second browser context that reloaded
+ *  nothing, and out of this browser's own old list into what Dispatch stores */
 import { agentRow, type FakeSession, setLiveSessions } from "./agents";
 import { createAgentMessage, getAgentStates, putAgentState, replyToMessageDelivery } from "./api";
 import {

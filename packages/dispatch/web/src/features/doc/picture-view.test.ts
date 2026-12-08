@@ -1,9 +1,16 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { Schema } from "prosemirror-model";
 import { pictureClassName } from "../refs/DispatchPicture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { pictureView } from "./picture-view";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 // Milkdown's `image` node: `src`/`alt`/`title` strings and a `toDOM` that writes them onto an
 // `<img>`.
@@ -85,6 +92,33 @@ beforeEach(() => {
 
 afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
+});
+
+test.each([
+  ["shot.png", "shot.png"],
+  ["  ", "picture"],
+  [" shot.png ", "shot.png"],
+])("a pending picture with alt %p shows Uploading <caption>… with no image", (alt, caption) => {
+  const latest = fakeWatch();
+  const view = pictureView(
+    picture("pending-upload:01234567-89ab-4cde-8fab-0123456789ab", alt),
+    document,
+    noCaret,
+    latest.watch
+  );
+  const dom = view.dom as HTMLElement;
+
+  expect(dom.tagName).toBe("SPAN");
+  expect(dom).toHaveAttribute("data-dispatch-pending-picture", "");
+  expect(dom).toHaveAttribute("role", "img");
+  expect(dom).toHaveAttribute("aria-label", `Uploading ${caption}`);
+  expect(dom.textContent).toBe(`Uploading ${caption}…`);
+  expect(dom.querySelector("img")).toBeNull();
+  expect(latest.asked).toEqual([]);
+  expect(view.contentDOM).toBeUndefined();
+  expect(view.update).toBeUndefined();
+  dom.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
 });
 
 test("an issue's picture at a version draws from the version's bytes route, captioned by its alt", () => {

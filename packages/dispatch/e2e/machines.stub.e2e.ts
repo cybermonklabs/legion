@@ -1,8 +1,9 @@
-/** What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
+/** @stack stub
+ *  What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
  *  seeded tmux layout, the lines the page writes when it has nothing to draw, the addresses a
  *  window pick writes, and the reads the page makes. Every row here asserts the drawing and
  *  nothing the server decides, so each runs against a recording of `GET /api/v1/agents` rather
- *  than against a harness (packages/dispatch/README.md, "The stubbed layer").
+ *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *
  *  What is not here is what the clock decides: a pane's state and a drawing's age are read from
  *  `Date.now()` against the `last_seen` the registry reported, so a recording of either answers
@@ -16,7 +17,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { TmuxPlace } from "../web/src/api/types";
-import { agentFilter, setLiveSessions } from "./agents";
+import { agentFilter, openAgentFilters, setLiveSessions } from "./agents";
 import {
   assertPaneProportions,
   DAEMON_SOCKET,
@@ -286,6 +287,7 @@ test.describe("@machines-honesty", () => {
     // The Agents page opens on this machine's filter, so the session on another machine is
     // left out of the list; the windowed list draws a row it excludes only while the reader
     // has it open, so that one is not on the page at all.
+    await openAgentFilters(page);
     await expect(agentFilter(page, "machine")).toContainText("1");
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();

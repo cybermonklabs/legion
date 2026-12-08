@@ -1,6 +1,6 @@
 # Decomposing a tree
 
-Read this before you read a child's handoff, create or adopt children, review a child's spec, split work across repositories, record a wait on outside work, or attach architecture components.
+Read this before you read a child's handoff, create or adopt children, review a child's spec, split work across repositories, record a wait on other work, or attach architecture components.
 
 ## Reading the tree
 
@@ -9,39 +9,19 @@ Read your own issue (`read_record`), its criteria, its children and their handof
 
 ## Adopting children
 
-Release a child a person created at once and as it is: `legion({ op: "release_children", issues: ["LEGION-41", "LEGION-42"] })`.
+Release a child a person created at once and as it is: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
 The answer names `released`, `started` and `held`, each held child with what it waits on.
-A release refused with one of the codes below writes nothing: release the rest again without the child it names.
-
-- `CHILD_NOT_ADOPTABLE`: it runs or ran as a tree of its own.
-  Leave it, or ask the controller.
-
-- `CHILD_IN_OTHER_TREE`: re-parent it back in Dispatch, or ask that tree's architect or the controller.
-
-- `ISSUE_NOT_OWNED`: the issue is another architect's; send the move to the architect above you.
-
-- `CHILD_UNDER_ACCEPTED_PARENT`: an ancestor is already accepted.
-  Release again once it has closed, where it is not the tree's root.
+A child in `released` alone starts with no step of yours, once its design gate opens or a rank decision covering it finds a free slot.
+A refused release is answered as `skill://legion-architect/references/release-refusals.md` says.
 
 ## Creating children
 
 1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
    Cite no item number of another document and copy no text that does not apply to the child.
-
-2. Red-team the list with a fresh `task(agent="oracle")`, and `wait` for its verdict.
-   Give it your issue's spec, the tree's open children with their repositories and pull requests, and each proposed child's title and whole spec, with this mandate: "You did not write this list.
-   Argue that each child should not exist.
-   Name every child that is a to-do, a fix found in review, a proof of the acceptance of the issue it is filed under, or a part of the architect's own work, and say where it folds.
-   Weigh each separate pull request against combining its work:
-   each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy."
+   Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
    A repeated change is one child, and deleting what this tree replaced is this tree's work.
 
-3. Post the verdict and your folds as one `dispatch comment` on your own issue whose first line is exactly `Red-team verdict for <your issue key>:`.
-   The controller's weekly audit reads that line.
-
-4. Check each survivor's spec with a fresh `task(agent="plan-gap-analyst")` against `skill://dispatch-writing-specs`, `wait` for it, and fix what it flags.
-
-5. File only the survivors, and reply under the verdict with their keys:
+2. File each child:
 
    ```bash
    dispatch issue --project <project> --parent "$LEGION_ISSUE" --title '<child outcome>' --spec-file - <<'EOF'
@@ -49,21 +29,25 @@ A release refused with one of the codes below writes nothing: release the rest a
    EOF
    ```
 
-6. Review the version you filed ("Reviewing a child's spec") before `release_children`.
+3. Review the version you filed ("Reviewing a child's spec") before `release_children`.
 
-- `--project` is the key's prefix (`LEGSMOKE-3` → `LEGSMOKE`).
+- `--project` is the key's prefix (`ACME-3` → `ACME`).
   `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>` (the token is below).
-  The message names each child you filed, with its key and repository, and says that the plan now covers only this issue's own part and the join with those children's work.
+- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
+  The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
   Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
 
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
   building a missing path is this tree's work.
 
-- Where the project has architecture components, give each child a `check` for the update of `.dispatch/architecture/<id>.md` of each component its pull request changes.
+- Give each child a `check` for front-matter updates (`paths`, `parent`, `depends_on`) if its pull request changes a component's code layout or dependencies.
+
+- Your `Production check` line says whether this project checks production after a merge.
+  When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
+  Under `Production check: off`, write none.
 
 - A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
 
@@ -71,21 +55,19 @@ A release refused with one of the codes below writes nothing: release the rest a
 
 No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
 
-1. Have a fresh `task(agent="plan-reviewer")`, told the documents are a child's spec and its Verification document, read them against your own spec (a root's at its approved version, a child's at the version its parent approved) with this mandate:
-   "Does this version serve each requirement of the parent spec that it names?
-   Does it narrow or contradict any?
-   Does it add scope the parent spec does not ask for?
-   Check each fact it states against the code, the docs or a read-only command."
-   `wait` for its result.
+1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
+   Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
+   Report first if the text omits why data cannot be recovered.
+   Ask whether the version serves each requirement of your spec that it names, narrows or contradicts any, adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
+   Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 
 2. Approve or request changes, with a reason either way.
 
-3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
+3. Post one `dispatch comment` on the child, its first line exactly this (`<verdict>` is `approved` or `changes requested`), its second line `Verification document v<m>`;
    then tell the child's architect with `envoy_publish`:
 
    ```text
-   Spec review of <child key> v<n> by <parent key>: approved
-   Spec review of <child key> v<n> by <parent key>: changes requested
+   Spec review of version <n> of the spec of the child issue that <what it delivers> (dispatch://<child key>), by the architect of the parent issue that <what it delivers> (dispatch://<parent key>): <verdict>
    ```
 
 As the child's architect: tell the architect above you of each new version, naming each document and its version;
@@ -101,7 +83,7 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-When an issue must wait on a sibling or on an issue outside this tree, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
+When an issue must wait on a sibling, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
 A blocker's close is its Dispatch issue reaching `done`, not a merge or a deploy: pick a blocker whose close is the fact the issue needs.
 Legion starts the issue once its blockers close.
 

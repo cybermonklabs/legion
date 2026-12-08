@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // proofSigner signs one broker call and returns the compact JWS for its Proof header: all a call
@@ -56,10 +57,14 @@ type Signer interface {
 // its own each time (machineReregister) — and nil for every other, a box or pod its launcher
 // enrolled above all: that enrollment is the launcher's to make again, and registering one here
 // would leave the launcher's own key dir naming a session the launcher never made.
+//
+// person is the person whose sign-in this signer is, and "" for every other: a sign-in's signer
+// is the one whose enrollment the command keeps renewed while it is in use (keepSignIn).
 type fileSigner struct {
 	key          *ecdsa.PrivateKey
 	enrollmentID string
 	register     func(ctx context.Context, stale string) (*ecdsa.PrivateKey, string, error)
+	person       string
 }
 
 func (f *fileSigner) Sign(method, url string) (string, error) {
@@ -131,13 +136,16 @@ func (a helperAnswer) answered() bool { return a.there && a.err == nil }
 // whether the caller is inside a session the helper registered and changes nothing: OK
 // (enrolled), NOT_ENROLLED (registered and still enrolling), NOT_A_SESSION, or NO_CREDENTIAL. The
 // socket is AGENT_SECRETS_HELPER_SOCK, else the helper's default, and a socket file that is not
-// there is asked nothing.
-func probeHelper() helperAnswer {
+// there is asked nothing. The dial, the write and the read together get identityDeadline on clk
+// (helper.CallContext), and a helper that has not answered by then fails as "i/o timeout".
+func probeHelper(clk clock.Clock) helperAnswer {
 	sock, _ := helperSocket()
 	if !exists(sock) {
 		return helperAnswer{sock: sock}
 	}
-	resp, err := helper.Call(sock, helper.Request{Op: "sign", Method: http.MethodGet, URL: identityProbeURL}, identityDeadline)
+	ctx, cancel := clk.WithTimeout(context.Background(), identityDeadline)
+	defer cancel()
+	resp, err := helper.CallContext(ctx, sock, helper.Request{Op: "sign", Method: http.MethodGet, URL: identityProbeURL})
 	return helperAnswer{sock: sock, there: true, resp: resp, err: err}
 }
 

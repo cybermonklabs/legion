@@ -181,7 +181,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/browser-image.yaml pushes. The stand-in registry is given no tag and no
+# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -230,7 +230,7 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
+# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
 # and that workflow pushes it: this script copies nothing for it and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
@@ -268,7 +268,7 @@ check "copies nothing" "$(is "$(cat "$root/state/copied")" "")"
 check "asks crane for no docker.io reference" \
   "$(is "$(contains "$(cat "$root/state/references")" '^docker\.io/')" false)"
 check "and for no reference outside the package at all" \
-  "$(is "$(grep -v "^$REGISTRY[:@]" "$root/state/references" || true)" "")"
+  "$(is "$(grep -v "^${REGISTRY}[:@]" "$root/state/references" || true)" "")"
 
 echo "case: a held library/golang row whose image carries another Go than its tag names"
 # The row is labelled 1.27.1-alpine and its digest holds a Go 1.26.3 image. Every other gate
@@ -318,12 +318,6 @@ check "names the Go the row's bytes carry" \
 check "and copies the row" "$(contains "$out" "copied $REGISTRY:golang-1.27.1-alpine-3d4e5f60 $GOLANG")"
 
 echo "case: a library/golang row whose upstream names a host with a port"
-# One parser: ci_images.py's upstream_parts reads the repository off the host, as rules 3 and 7
-# of check-ci-images.sh do, so this row is a library/golang row to the gate and to this script
-# alike. The hand-written split this script carried before read the host as part of the
-# repository, so `registry.example.com:5000/library/golang` was not library/golang to it and the
-# row went past the Go check and into the package. Its bytes carry Go 1.26.3 and its tag names
-# 1.27.1, and the stand-in can copy it, so a run that skipped the check would pass.
 root=$(fixture golang-host-with-port)
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - upstream: registry.example.com:5000/library/golang:1.27.1-alpine
@@ -366,7 +360,7 @@ import sys
 
 import yaml
 
-from ci_images import recipe_sha256
+from ci_images import BUILT_WORKFLOW, recipe_sha256
 
 repository, state = sys.argv[1], sys.argv[2]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
@@ -412,7 +406,7 @@ os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], ".github/workflows/browser-image.yaml")
+            recipe = recipe_sha256(row["built"], BUILT_WORKFLOW)
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY

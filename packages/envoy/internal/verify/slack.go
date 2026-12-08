@@ -12,7 +12,7 @@ import (
 
 // Slack verifies a Slack request's v0= signature and that its timestamp is within 5 minutes of now.
 // An empty secret checks nothing, so it answers false for every signature.
-func Slack(secret string, body []byte, timestamp string, signature string) bool {
+func Slack(secret string, body []byte, timestamp string, signature string, now time.Time) bool {
 	if secret == "" || !strings.HasPrefix(signature, "v0=") || timestamp == "" {
 		return false
 	}
@@ -20,7 +20,7 @@ func Slack(secret string, body []byte, timestamp string, signature string) bool 
 	if err != nil {
 		return false
 	}
-	if delta := time.Now().Unix() - ts; delta > 300 || delta < -300 {
+	if delta := now.Unix() - ts; delta > 300 || delta < -300 {
 		return false
 	}
 	base := fmt.Sprintf("v0:%s:%s", timestamp, string(body))

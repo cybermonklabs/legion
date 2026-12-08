@@ -7,18 +7,19 @@
 # Who runs it, and what it takes:
 #
 #   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh <download conclusion> \
-#     <selection conclusion>
+#     <selection conclusion> <job>
 #
 # <download conclusion> is what the step "Download every leg's blob report" concluded, the merge
 # job's `${{ steps.download-blobs.conclusion }}`. <selection conclusion> is what the step "Take
 # the newest attempt of each leg's blob report" concluded, `${{ steps.select-blobs.conclusion }}`.
 # That second step writes the directory this reading reads; why this reading takes both is said
-# where it reads them, below.
+# where it reads them, below. <job> is the id of the job that calls the workflow, the merge job's
+# `${{ inputs.job }}`, which the read of this run's jobs keeps to the jobs named under it.
 # GH_TOKEN is the run's own `${{ github.token }}`, which the step's `env:` gives this script for
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
 #
-# The conclusion is an argument rather than a key of the step's `env:`, for the reason
+# The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job
 # out of check-ci-filters.sh's reduction of what a go command compiles. GH_TOKEN is in that set,
@@ -39,19 +40,20 @@
 # dispatch-browser-run-reads.sh reads for this run's jobs.
 #
 # Run from the repository root, with those five set:
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh success success
+#   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh success success dispatch-browser
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows".
 set -euo pipefail
 
 usage() {
-  echo "::error::dispatch-browser-reading-rows.sh takes the blob download's conclusion and the" \
-    "blob selection's conclusion, with the run's token in GH_TOKEN: GH_TOKEN=<token>" \
+  echo "::error::dispatch-browser-reading-rows.sh takes the blob download's conclusion, the" \
+    "blob selection's conclusion and the id of the job that calls dispatch-browser.yaml, with" \
+    "the run's token in GH_TOKEN: GH_TOKEN=<token>" \
     ".github/scripts/dispatch-browser-reading-rows.sh <download conclusion>" \
-    "<selection conclusion>. It was given: $*"
+    "<selection conclusion> <job>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 3 ] && [ -n "$3" ] || usage "$@"
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 counts="$RUNNER_TEMP/selected-blobs/rows"
@@ -73,6 +75,9 @@ jobs="$RUNNER_TEMP/jobs.json"
 # uploaded.
 downloaded=$1
 selected=$2
+# The id of the job that calls dispatch-browser.yaml: the jobs of this lane are the ones named
+# under it.
+caller=$3
 if [ "$downloaded" = success ] && [ "$selected" = success ]; then
   input="read"
 elif [ "$downloaded" = failure ]; then
@@ -82,7 +87,6 @@ elif [ "$downloaded" != success ]; then
 else
   input=selection
 fi
-# how_ended <conclusion>: the words for a step that did not succeed.
 how_ended() {
   case "$1" in
     skipped) echo "did not run (it concluded skipped)" ;;
@@ -96,17 +100,22 @@ how_ended() {
 # this workflow already holds it.
 # This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
-# that both readings take. The jobs API lists the caller's jobs too, so the script
-# holds the name to this workflow's seven - binaries, shard, alone, multiprocess,
-# embedder, visual and merge; a called workflow's job is named
-# `<the caller's job> / <this job>`, with a matrix leg in brackets after it.
+# that both readings take. The jobs API also lists other callers of this workflow, such as
+# dispatch-references beside dispatch-browser-pr when a pull request changes the reference
+# rows' inputs. The script therefore holds the
+# name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
+# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
+# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
 #
-# The route is `.../runs/<id>/attempts/<n>/jobs?per_page=100` and not `filter=all`.
+# The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
-# measured 2026-11-08 on run 42468236584 it answers 276 jobs over three pages, with
-# GitHub answering HTTP 502 on pages 2 and 3, where the attempt endpoint answers 46
+# measured 2026-11-08 on run 42468236584 at 100 to a page, it answers 276 jobs over three
+# pages, with GitHub answering HTTP 502 on pages 2 and 3, where the attempt endpoint answers 46
 # jobs on one page for each of attempts 1 to 6. Job 128737742196 of that run exited 1
-# on that 502 at 12:58:20Z, with 1291 browser rows and 0 failed.
+# on that 502 at 12:58:20Z, with 1291 browser rows and 0 failed. Thirty jobs to a page
+# and not 100: GitHub answered a page of 100 of run 46179591750's 122 jobs with HTTP
+# 502 on each try in attempts 2, 3 and 4, with every browser row passed.
+# dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
 # Nor the default filter, `latest`, which gives the same rows today and is what
 # .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves
@@ -133,11 +142,12 @@ how_ended() {
 # `|| { echo …; exit 1; }` block of its own. It still reads with `--paginate --slurp`
 # and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
 # script's head says the rest.
-.github/scripts/dispatch-browser-run-reads.sh jobs "$jobs"
+.github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
 # here. A leg the lane does not run is skipped by its job's own `if:` - the alone and
-# multiprocess jobs on the pull-request lane - and owes nothing. A leg that failed
-# before it could upload is in the list and still owes its blob.
+# multiprocess jobs on the pull-request lane, and those two, the embedder job and the
+# visual job on the references lane - and owes nothing. A leg that failed before it
+# could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
@@ -218,9 +228,6 @@ if [ -f "$report" ]; then
     esac
   fi
 fi
-# With no whole number of rows from a merged report there is nothing to hold against the legs'
-# counts, so the notice and the summary say what this job saw instead, and give each leg's count
-# as this job read it.
 if [ "$report_state" = read ]; then
   if [ -z "$unread_legs" ]; then
     printed_words="$printed_total printed by the legs"

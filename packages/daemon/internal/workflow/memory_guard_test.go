@@ -45,6 +45,7 @@ func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // limit, and points to where heavy work runs. Nothing else is queued for the issue: no architect
 // notice, no Dispatch message.
 func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -73,6 +74,7 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 // guard's units, and where heavy work runs. The guard's own note, for a report with no cause, is
 // TestMemoryGuardAKillIsToldToTheReportingRoleAlone's, pinned whole.
 func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -104,6 +106,7 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 // it; and what the daemon does next, the relaunch of the same session and the failed launch it
 // counts. It never says the session goes on, and it still says where heavy work runs.
 func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedTestingIssue(t, pool, "LEGION-209")
 	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
@@ -131,9 +134,67 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	}
 }
 
+// A role's agent that the launcher's memory guard stopped (cause guard-agent) is told to the role
+// whose connection reported it, in words of its own: that the guard stopped its agent, with the
+// agent's executable, its size and the pod's reading against its limit; why, in words true at both
+// places the guard does so, where the commands held less than the floor and where the wait after a
+// kill passed while flat commands held more; that its turn and every process of the role ended
+// with the agent; and what the daemon does next, the same session started again with the task the
+// turn was running sent again, as for one of the processes that run the session that a microVM's
+// kernel stopped. It never says the session goes on, and it still says where heavy work runs. One
+// report is of each place, and each is applied twice under its own id, as a report a launcher sends
+// again on its next connection is: the role is told of each once.
+func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedTestingIssue(t, pool, "LEGION-209")
+	token := claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleTester))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	agentKill := func(sequence uint64, pid int, size, reading uint64) shimwire.LauncherMemoryKill {
+		return shimwire.LauncherMemoryKill{Guard: "guard-9a1b", Sequence: sequence, PID: pid, Executable: "omp",
+			SizeBytes: size, ReadingBytes: reading, CounterBytes: 7 << 30, LimitBytes: 8 << 30,
+			At: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC), Cause: shimwire.MemoryKillCauseGuardAgent}
+	}
+	const after = "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. " +
+		"Your turn ended with your agent, and so did every other process of your role. " +
+		"The daemon then starts the same session again and sends again any task that the turn was running. " +
+		"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. " +
+		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
+		"read skill://legion-worker/references/tools.md before you run it again."
+	var want []record.RoleMessage
+	for _, tc := range []struct {
+		name   string
+		report shimwire.LauncherMemoryKill
+		lead   string
+	}{
+		{"where the commands held less than the floor", agentKill(4, 4243, 5<<29, 25<<28),
+			"The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: " +
+				"`omp` (pid 4243) held 2.50 GiB of anonymous memory while the pod's anonymous memory read 6.25 GiB of its 8.00 GiB limit. "},
+		{"where the wait passed while flat commands held more", agentKill(5, 4250, 7<<29, 13<<29),
+			"The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: " +
+				"`omp` (pid 4250) held 3.50 GiB of anonymous memory while the pod's anonymous memory read 6.50 GiB of its 8.00 GiB limit. "},
+	} {
+		id := fmt.Sprintf("memory-guard-kill:%s:%d", tc.report.Guard, tc.report.Sequence)
+		for range 2 {
+			if _, err := intake.ApplyFact(t.Context(), pool, "launcher", id, intake.MemoryGuardKill{
+				Issue: "LEGION-209", Token: token, PodUID: "pod-209", Report: tc.report,
+			}, engine, admissionStub{}); err != nil {
+				t.Fatalf("%s: apply the kill: %v", tc.name, err)
+			}
+		}
+		want = append(want, record.RoleMessage{Role: string(token), Body: tc.lead + after})
+		assertRoleMessages(t, pool, "LEGION-209", want)
+	}
+	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 2 {
+		t.Fatalf("the outbox holds %d rows of LEGION-209, want one role message for each of the two kills", rows)
+	}
+}
+
 // A kill that names an issue the daemon does not record has no role of the workflow's to tell:
 // it queues nothing and says so in one line.
 func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -173,6 +234,7 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 // Nothing else is queued. A second kill is a second notice, though the first is still unsent: each
 // is a program the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	token := claim.ControllerToken("legion")
@@ -211,6 +273,7 @@ func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *te
 // another project's controller token and an issue role's token each queue nothing, and each says
 // so in one line.
 func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -246,6 +309,7 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 // the guard's of a gVisor controller pod, is still told in the guard's words, and the line logged
 // for each kill names what stopped the process and its cause.
 func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logs bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
@@ -300,6 +364,7 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 // name holds, a name that begins or ends with a backtick is padded, and a character that does not
 // print is written as its escape.
 func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
 		{"python3 grow.py", "`python3 grow.py`"},
 		{"sh -c 'echo `id`'", "``sh -c 'echo `id`'``"},
@@ -320,6 +385,7 @@ func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
 // Sizes are written in the largest binary unit they reach, with two decimals, and in whole bytes
 // below a KiB; a size two decimals would round up to 1024.00 of a unit is the next unit's 1.00.
 func TestMemoryGuardTheNoteWritesSizesInBinaryUnits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		bytes uint64
 		want  string

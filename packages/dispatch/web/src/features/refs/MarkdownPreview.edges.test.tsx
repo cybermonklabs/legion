@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,7 +14,14 @@ import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { ReferenceHostIs } from "./reference-host";
 import { Unfurl } from "./Unfurl";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** CORE-1's summary read, which a reference to it shows. */
 const issue: IssueReferenceSummary = {
@@ -24,6 +31,10 @@ const issue: IssueReferenceSummary = {
   status: "in_progress",
   title: "Design decision",
 };
+
+/** The element a reference to CORE-1 renders into, once CORE-1's summary is read: it names the
+ *  issue by its key, its status's words and its title, and draws the status mark and the key. */
+const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 
 /** One reading of the display-tree fixture, by name: the trees these rows draw are Go's own,
  *  from the file `pmdoc`'s `TestWebDisplayFixture` writes and CI checks. */
@@ -144,10 +155,13 @@ test("right-to-left text keeps its characters in order, its marks on the words m
     );
     if (body === null) throw new Error("no MarkdownBody rendered");
     for (const element of [clamped, body]) {
-      await waitFor(() => expect(element).toHaveTextContent("Design decision"));
-      // An issue reference reads as its key then its title, as the issue list writes one.
-      expect(element.textContent).toBe(
-        "שלום עולם, ראה kubectl get pods ו-CORE-1 Design decision. مرحبا بالعالم"
+      await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
+      // An issue reference reads as its status mark, which holds no text, then a space and its
+      // key.
+      expect(element.textContent).toBe("שלום עולם, ראה kubectl get pods ו- CORE-1. مرحبا بالعالم");
+      expect(element.querySelector(`${CORE_1_DRAWN} svg[data-status-glyph]`)).toHaveAttribute(
+        "aria-label",
+        "In progress"
       );
       expect(element.querySelector("strong")?.textContent).toBe("עולם");
       expect(element.querySelector("em")?.textContent).toBe("بالعالم");
@@ -168,12 +182,16 @@ test("a preview inside a link holds no link of its own, and a click on its refer
       <Routes>
         <Route
           element={
-            <Link to="/host">
-              <MarkdownPreview
-                lines={2}
-                markdown="see [the docs](https://example.com/docs) and dispatch://CORE-1"
-              />
-            </Link>
+            // R6's second shape, which the host declares once for everything under it: the
+            // link is the one control, so nothing inside it is a link of its own.
+            <ReferenceHostIs host="control">
+              <Link to="/host">
+                <MarkdownPreview
+                  lines={2}
+                  markdown="see [the docs](https://example.com/docs) and dispatch://CORE-1"
+                />
+              </Link>
+            </ReferenceHostIs>
           }
           path="/"
         />
@@ -184,7 +202,7 @@ test("a preview inside a link holds no link of its own, and a click on its refer
   );
   try {
     const element = preview(view.container);
-    await waitFor(() => expect(element).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
     // One link on the row: the host. A nested `<a>` is a second tab stop inside the host and
     // a second target for the same click.
     expect(element.querySelector("a")).toBeNull();
@@ -192,7 +210,8 @@ test("a preview inside a link holds no link of its own, and a click on its refer
     const reference = element.querySelector<HTMLElement>("[data-dispatch-ref]");
     expect(reference?.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1");
     expect(reference?.hasAttribute("href")).toBe(false);
-    expect(reference?.textContent).toBe("CORE-1 Design decision");
+    expect(reference?.textContent?.trim()).toBe("CORE-1");
+    expect(reference?.querySelector("svg[data-status-glyph]")).not.toBeNull();
     const docs = Array.from(element.querySelectorAll("[data-markdown-link]")).find(
       (link) => link.textContent === "the docs"
     );
@@ -227,10 +246,12 @@ test("search hits mark the runs the server matched, and a reference it matched i
   );
   try {
     const element = preview(view.container);
-    await waitFor(() => expect(element).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
     const marks = Array.from(element.querySelectorAll("mark"), (mark) => mark.textContent);
-    expect(marks).toEqual(["port", "CORE-1 Design decision"]);
-    const marked = element.querySelector("mark [data-dispatch-ref]");
+    expect(marks).toEqual(["port", "CORE-1"]);
+    const marked = element
+      .querySelector("[data-dispatch-ref] mark")
+      ?.closest("[data-dispatch-ref]");
     expect(marked?.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1");
     expect(element.textContent).not.toContain("dispatch://");
   } finally {
@@ -239,14 +260,22 @@ test("search hits mark the runs the server matched, and a reference it matched i
   }
 });
 
-function Headline({ max, tree }: { max: number; tree: DisplayTree }): ReactNode {
-  const headline = useMarkdownHeadline(tree, max);
+function Headline({
+  markdown,
+  max,
+  tree,
+}: {
+  markdown?: string;
+  max: number;
+  tree?: DisplayTree;
+}): ReactNode {
+  const headline = useMarkdownHeadline(tree, max, markdown);
   return headline === undefined ? null : (
     <output data-cut={String(headline.cut)}>{headline.text}</output>
   );
 }
 
-test("a headline writes a reference as its short form, keeps one in code as written, and never cuts a character in half", async () => {
+test("a headline writes a reference it has not read as written, keeps one in code as written, and never cuts a character in half", async () => {
   const view = render(
     <>
       <Headline max={60} tree={tree("a-headline-with-references")} />
@@ -260,7 +289,9 @@ test("a headline writes a reference as its short form, keeps one in code as writ
       expect(outputs).toHaveLength(3);
       return outputs;
     });
-    expect(reference?.textContent).toBe("Blocked on CORE-2 ask, see dispatch://CORE-3");
+    expect(reference?.textContent).toBe(
+      "Blocked on dispatch://CORE-2/ask/a1, see dispatch://CORE-3"
+    );
     expect(reference?.getAttribute("data-cut")).toBe("false");
     const cut = emoji?.textContent ?? "";
     expect(cut).toBe(`a${"😀".repeat(59)}…`);
@@ -268,6 +299,25 @@ test("a headline writes a reference as its short form, keeps one in code as writ
     expect(emoji?.getAttribute("data-cut")).toBe("true");
     // A tag-shaped run reads as the literal characters a rendered body shows for it.
     expect(html?.textContent).toBe("Use Array<string> here");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A title or tooltip made from a body is that body projected to one line, so it reads the raw
+// HTML in one as the body does: the `<!-- legion: … -->` footer an agent appends draws as
+// nothing.
+test("a headline of a body holding the Legion footer reads its words with no comment in them", async () => {
+  const footer = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
+  const view = render(<Headline markdown={`**Retro** complete.\n\n${footer}`} max={60} />);
+  try {
+    const headline = await waitFor(() => {
+      const output = view.container.querySelector("output");
+      expect(output).not.toBeNull();
+      return output as HTMLElement;
+    });
+    expect(headline.textContent).toBe("Retro complete.");
+    expect(headline.getAttribute("data-cut")).toBe("false");
   } finally {
     view.unmount();
   }
@@ -305,7 +355,9 @@ test("an ask's unfurl card never borrows its issue's status, and reads no issue,
   );
   try {
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
-    // The ask has not answered: the card says what it is, not the issue's status.
+    // The ask has not answered: the card says what it is, not the issue's status. Its words are
+    // the projection's, which keeps an address as written until the address's read answers, as
+    // a painted link reads before its title resolves - never a status borrowed from the issue.
     await tick(20);
     const card = within(view.container).getByRole("link");
     expect(card.textContent).toBe("dispatch://CORE-1/ask/ask-1");

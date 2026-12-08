@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
-import { ApiError, createApiClient, type FetchImplementation, isNoRoute } from "./client";
+import { runningPage } from "../__tests__/running-page";
+import {
+  ApiError,
+  createApiClient,
+  type FetchImplementation,
+  isNoRoute,
+  type UploadImplementation,
+} from "./client";
 
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with this 404. No handler ran, so the page sends the request again, and the next attempt may
@@ -154,4 +161,56 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 
   await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
   expect(stub.requests).toHaveLength(1);
+});
+
+// Every request the page makes names its build, so Dispatch's request log tells the requests of
+// a tab of one build from another's: a read, a write, a write answered with no route and sent
+// again, and an upload, which goes through the upload transport rather than fetch.
+test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+  const script = runningPage("/assets/index-current.js");
+  const stub = scriptedFetch([
+    () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
+    () => noRoute("POST", "/api/v1/issues"),
+    () => Response.json({ key: "CORE-1" }, { status: 201 }),
+  ]);
+  const uploads: RequestInit[] = [];
+  const upload: UploadImplementation = async (_path, init) => {
+    uploads.push(init);
+    return Response.json(
+      { artifact: { id: "artifact-1", issue_key: "CORE-1", name: "notes.md", slug: "notes-md" } },
+      { status: 201 }
+    );
+  };
+  const api = createApiClient(stub.fetch, upload, recordedSleep().sleep);
+  try {
+    await api.whoAmI();
+    await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+    await api.uploadArtifact(
+      { issue: "CORE-1" },
+      { file: new File(["# Notes\n"], "notes.md", { type: "text/markdown" }), name: "notes.md" },
+      { key: "upload-1" }
+    );
+    expect(
+      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
+        new Headers(init?.headers).get("Dispatch-Web-Build")
+      )
+    ).toEqual([
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+      "/assets/index-current.js",
+    ]);
+  } finally {
+    script.remove();
+  }
+});
+
+// A page that names no entry chunk and has no build id - bun's test runner defines none - names no
+// build, rather than an empty one.
+test("a page with no build names none", async () => {
+  const stub = scriptedFetch([
+    () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
+  ]);
+  await createApiClient(stub.fetch).whoAmI();
+  expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
 });

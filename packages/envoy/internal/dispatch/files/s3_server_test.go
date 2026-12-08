@@ -19,11 +19,13 @@ import (
 // which the loopback fake can vouch for. The backfill runs over it too, so a row's bytes make the
 // whole trip: Postgres, the bucket, back through the verifying reader, and the row cleared.
 func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
+	// Not parallel: it sets environment variables for the whole process (tests3.Start).
 	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
 		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
 	}
 	const bucket = "example-files-bucket"
 	tests3.Start(t, bucket)
+	t.Log("s3 test: tests3.Start returned")
 	ctx := context.Background()
 	store, err := files.NewS3(ctx, bucket)
 	if err != nil {
@@ -60,6 +62,7 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 
 	// A row seeded as an upload before the store existed makes the whole trip and ends cleared,
 	database := storetest.Open(t)
+	t.Log("s3 test: storetest.Open returned")
 	id := seedFileVersion(t, database, "trip", []byte("the whole trip"))
 	report, err := files.BackfillRows(ctx, database.Pool, store, &strings.Builder{})
 	if err != nil || report.Done != 1 || len(report.Failed) != 0 || rowBytes(t, database, id) != nil {
@@ -71,4 +74,5 @@ func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
 	if report, err := files.RestoreRows(ctx, database.Pool, store, &strings.Builder{}); err != nil || report.Done != 1 || !bytes.Equal(rowBytes(t, database, id), []byte("the whole trip")) {
 		t.Fatalf("RestoreRows over the server: %+v, %v", report, err)
 	}
+	t.Log("s3 test: its own work ended")
 }

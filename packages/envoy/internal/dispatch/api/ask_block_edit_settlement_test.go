@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // blockAskHandlerWithDocuments is blockAskHandler plus the document service a browser peer
@@ -22,8 +22,8 @@ import (
 // edits route refuses a batch whose result drops a block an open ask points at (R5 of
 // dispatch://INFRA-1520), and the editor is the seam R5 exempts. The service reads Identity to
 // admit a socket, and connectBrowserPeer dials with an X-Dispatch-User header, so a nil one
-// would admit no peer.
-func blockAskHandlerWithDocuments(t *testing.T) (http.Handler, *store.Store, *docs.Service) {
+// would admit no peer. Each adjust changes the Deps input (newInteractionServer).
+func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -32,7 +32,7 @@ func blockAskHandlerWithDocuments(t *testing.T) (http.Handler, *store.Store, *do
 		})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
-	})
+	}, adjust...)
 	return handler, database, documentService
 }
 
@@ -131,29 +131,26 @@ func documentVersions(t *testing.T, handler http.Handler, artifactID string) []m
 // releases the authors that version credits from the document's pending authors, so the version
 // can be read while they are still pending, and a write made then is credited to them as well.
 // It publishes the version's event only after releasing them, which makes the event, not the
-// stored version, the signal that settlement has finished.
+// stored version, the signal that settlement has finished. The wait's one bound is the test
+// binary's deadline (testwait.Receive): a settlement a loaded machine runs late still publishes,
+// and one that never does fails the test by name.
 func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
 	for {
-		select {
-		case event, ok := <-published:
-			if !ok {
-				t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
-			}
-			if event.Type != "artifact.version" {
-				continue
-			}
-			payload, isMap := event.Payload.(map[string]any)
-			version, isVersion := payload["version"].(model.Version)
-			if !isMap || !isVersion {
-				t.Fatalf("artifact.version payload = %#v, want the map ArtifactVersionEventPayload builds", event.Payload)
-			}
-			if payload["artifact_id"] == artifactID && version.Number == number {
-				return
-			}
-		case <-deadline:
-			t.Fatalf("settlement published no version %d of %s", number, artifactID)
+		event := testwait.Receive(t, fmt.Sprintf("settlement to publish version %d of %s", number, artifactID), published)
+		if event.Type == "" {
+			t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
+		}
+		if event.Type != "artifact.version" {
+			continue
+		}
+		payload, isMap := event.Payload.(map[string]any)
+		version, isVersion := payload["version"].(model.Version)
+		if !isMap || !isVersion {
+			t.Fatalf("artifact.version payload = %#v, want the map ArtifactVersionEventPayload builds", event.Payload)
+		}
+		if payload["artifact_id"] == artifactID && version.Number == number {
+			return
 		}
 	}
 }
@@ -337,28 +334,26 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	}
 
 	var order []model.Event
-	deadline := time.After(10 * time.Second)
 	for {
-		select {
-		case event := <-published:
-			order = append(order, event)
-			if event.Type != "ask.edited" {
-				continue
-			}
-			if len(order) < 2 || order[len(order)-2].Type != "comment.anchor_refreshed" {
-				types := make([]string, 0, len(order))
-				for _, seen := range order {
-					types = append(types, seen.Type)
-				}
-				t.Fatalf("published %v, want comment.anchor_refreshed immediately before ask.edited", types)
-			}
-			if refreshed := order[len(order)-2]; refreshed.ID >= event.ID {
-				t.Fatalf("published the anchor refresh as event %d and ask.edited as %d, want the refresh appended first", refreshed.ID, event.ID)
-			}
-			return
-		case <-deadline:
-			t.Fatalf("the edit published %d events and no ask.edited", len(order))
+		event := testwait.Receive(t, fmt.Sprintf("the edit's ask.edited (after %d other events)", len(order)), published)
+		if event.Type == "" {
+			t.Fatalf("the broker's subscription closed after %d events and before the edit's ask.edited", len(order))
 		}
+		order = append(order, event)
+		if event.Type != "ask.edited" {
+			continue
+		}
+		if len(order) < 2 || order[len(order)-2].Type != "comment.anchor_refreshed" {
+			types := make([]string, 0, len(order))
+			for _, seen := range order {
+				types = append(types, seen.Type)
+			}
+			t.Fatalf("published %v, want comment.anchor_refreshed immediately before ask.edited", types)
+		}
+		if refreshed := order[len(order)-2]; refreshed.ID >= event.ID {
+			t.Fatalf("published the anchor refresh as event %d and ask.edited as %d, want the refresh appended first", refreshed.ID, event.ID)
+		}
+		return
 	}
 }
 
@@ -575,9 +570,7 @@ func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("retract block ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
-	if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.Contains(markdown, `state="resolved"`) {
-		t.Fatalf("the retract did not write the block's state:\n%s", markdown)
-	}
+	requireLiveText(t, handler, issue.PrimaryArtifactID, `#decision state="resolved"`)
 
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-retract")
 
@@ -625,7 +618,7 @@ func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+			if child.ID() == blockID {
 				continue
 			}
 			kept = append(kept, child)
@@ -784,11 +777,7 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 			wg.Wait()
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(60 * time.Second):
-		t.Fatal("concurrent block-ask edits and document settlements did not finish in 60s")
-	}
+	testwait.Receive(t, "concurrent block-ask edits and document settlements to finish", done)
 
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-concurrency")
 	ask := readBlockAsk(t, handler, askID)
@@ -937,15 +926,15 @@ func askBlockListAttrs(t *testing.T, database *store.Store, artifactID string) s
 	var walk func(*pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "bullet_list" {
-			keys := make([]string, 0, len(node.Attrs))
-			for name := range node.Attrs {
-				if name == pmdoc.BlockIDAttr {
-					continue
-				}
-				keys = append(keys, fmt.Sprintf("%s=%v", name, node.Attrs[name]))
+			list, _ := node.Attrs.Core.(pmdoc.BulletListAttrs)
+			switch spread, held := list.Spread.Get(); {
+			case held:
+				attrs = fmt.Sprintf("spread=%t", spread)
+			case list.Spread.Present():
+				attrs = "spread=<nil>"
+			default:
+				attrs = ""
 			}
-			sort.Strings(keys)
-			attrs = strings.Join(keys, " ")
 			return
 		}
 		for _, child := range node.Children {
@@ -1099,7 +1088,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	t.Cleanup(peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil
@@ -1153,7 +1142,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	// the request's own would hold that reading too.
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "decision" {
+			if child.ID() != "decision" {
 				continue
 			}
 			child.Children[0].Children = nil

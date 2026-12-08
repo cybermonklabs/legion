@@ -1,3 +1,5 @@
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+
 import {
   ApiError,
   goesUnderKey,
@@ -76,10 +78,9 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-/** A request as it is kept: its method, its path and its JSON body, or an upload's form. */
-export type KeptRequest =
-  | { readonly method: WriteMethod; readonly path: string; readonly body?: unknown }
-  | { readonly method: WriteMethod; readonly path: string; readonly form: readonly KeptField[] };
+/** The request's method, path and optional message source, with its JSON body or upload form. */
+export type KeptRequest = Pick<WriteRequest, "messageSource" | "method" | "path"> &
+  ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 /** One write as it is kept: everything a reload needs to make it again, show it and order it. */
 export interface KeptWrite {
@@ -109,6 +110,9 @@ export interface KeptWrite {
    *  such field, and `load` is the one place that converts a missing one (`KeptEntry`), so
    *  nowhere else is absence a case. */
   readonly carried: WriteMethod | null;
+  /** The issue the write changes (`WriteBase.issue`), or `null` for none. An entry written before
+   *  the field existed holds none, and a reload names the issue of its request's path instead. */
+  readonly issue?: string | null;
   /** Whether the write goes under its key (`Write.keyed`), as its press registered it, which
    *  the indicator reads for what its Retry does. Every write kept here holds the field, which
    *  this release is the first to write; `load` is the one place that reads an entry an older
@@ -139,13 +143,15 @@ const keptFieldShape = shape.either(
   shape.record({ file: shape.oneOf(true), name: shape.string })
 ) satisfies Shape<KeptField>;
 
+const keptRequestFields = {
+  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
+  method: shape.oneOf(...WRITE_METHODS),
+  path: shape.string,
+};
+
 const keptRequestShape = shape.either(
-  shape.record({
-    form: shape.array(keptFieldShape),
-    method: shape.oneOf(...WRITE_METHODS),
-    path: shape.string,
-  }),
-  shape.record({ body: shape.unknown, method: shape.oneOf(...WRITE_METHODS), path: shape.string })
+  shape.record({ ...keptRequestFields, form: shape.array(keptFieldShape) }),
+  shape.record({ ...keptRequestFields, body: shape.unknown })
 ) satisfies Shape<KeptRequest>;
 
 /** An entry as it is read back: a kept write, whose `carried` and `keyed` can be missing, and
@@ -165,6 +171,7 @@ type KeptEntry = Omit<KeptWrite, "carried" | "keyed"> & {
 const keptEntryShape = shape.record({
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
   detail: shape.unknown,
+  issue: shape.optional(shape.nullable(shape.string)),
   key: shape.string,
   keyed: shape.optional(shape.boolean),
   kind: shape.string,
@@ -218,27 +225,28 @@ export function refusalFrom(
 }
 
 /** `request` as it is kept: an upload's form by its fields, its file's place among them. */
-export function keptRequest({ body, method, path }: WriteRequest): KeptRequest {
-  if (!(body instanceof FormData))
-    return body === undefined ? { method, path } : { body, method, path };
+export function keptRequest({ body, ...request }: WriteRequest): KeptRequest {
+  if (body === undefined) return request;
+  if (!(body instanceof FormData)) return { ...request, body };
   const form: KeptField[] = [];
   for (const [name, value] of body) {
     form.push(typeof value === "string" ? { name, value } : { file: true, name });
   }
-  return { form, method, path };
+  return { ...request, form };
 }
 
 /** The request `kept` names, whole again: an upload's form with `file` in its file's place, or
  *  `undefined` when it names a file and none is given. */
 export function requestFrom(kept: KeptRequest, file?: File): WriteRequest | undefined {
   if (!("form" in kept)) return kept;
+  const { form, ...request } = kept;
   const body = new FormData();
-  for (const field of kept.form) {
+  for (const field of form) {
     if ("value" in field) body.append(field.name, field.value);
     else if (file === undefined) return undefined;
     else body.append(field.name, file);
   }
-  return { body, method: kept.method, path: kept.path };
+  return { ...request, body };
 }
 
 /** The kept writes of one page: `storage` holds them across a reload, and `unload` is where the
@@ -299,6 +307,12 @@ export class WriteStorage {
     if (this.#retired) return;
     removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
     this.#confirm(key, true);
+  }
+
+  /** Whether a write the reader sees is still out, which is while leaving the page asks to confirm:
+   *  a page that reloads by itself does so only while this is false (`DeploymentResilience`). */
+  holdsUnconfirmed(): boolean {
+    return this.#unconfirmed.size > 0;
   }
 
   /** Every write `login` kept, in press order. An entry that is not one of this format's, or one

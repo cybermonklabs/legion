@@ -68,6 +68,7 @@ var stormMarks = []string{"strong", "emphasis", "inlineCode", "strike_through", 
 // noteChangedTypes, the replica's own record of what its document's transactions changed, not
 // from the test, which is what the pmdoc differential cannot reach.
 func TestRenderReuseARandomisedEditStorm(t *testing.T) {
+	t.Parallel()
 	seeds, edits := []uint64{1, 2, 3, 4, 5, 6, 7, 8}, 320
 	if raceEnabled || testing.Short() {
 		seeds, edits = []uint64{1, 2}, 80
@@ -83,11 +84,7 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// The peers apply their updates to the room's document directly, never through a ygo
-	// connection or Server.Apply, so ygo's idle sweep counts the room idle from its load and would
-	// retire it after roomIdleTimeout - which a seed on a loaded machine outlasts. ygo's sweeper
-	// reads the timeout when the first room starts it, so it is set before any room loads.
-	service.srv.RoomIdleTimeout = time.Hour
+	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, stormDocument())
 	sent := map[string]bool{}
@@ -241,12 +238,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 					return nil
 				}
 				block := tree.Children[headings[rng.IntN(len(headings))]]
-				attrs := pmdoc.Attrs{}
-				for key, value := range block.Attrs {
-					attrs[key] = value
-				}
-				attrs["level"] = float64(1 + rng.IntN(5))
-				block.Attrs = attrs
+				attrs, _ := block.Attrs.Core.(pmdoc.HeadingAttrs)
+				attrs.Level = pmdoc.Some(float64(1 + rng.IntN(5)))
+				block.Attrs.Core = attrs
 				return tree
 			})
 			kinds["heading"]++
@@ -285,9 +279,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	paths := m.since()
-	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpRendered %d",
+	t.Logf("seed %d: edits %v, recovers %d; paths incremental %d, whole %d, untouched %d, reused %d, marginOnly %d, catchUpFromLoad %d, catchUpFromRead %d, catchUpRendered %d",
 		seed, kinds, recovered, paths.observerIncremental, paths.observerRendered, paths.observerUntouched,
-		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpRendered)
+		paths.observerReused, paths.observerMarginOnly, paths.catchUpFromLoad, paths.catchUpFromRead, paths.catchUpRendered)
 	if paths.observerIncremental == 0 {
 		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
 	}

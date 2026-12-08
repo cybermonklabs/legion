@@ -2,14 +2,16 @@ import type { ReactNode } from "react";
 
 import {
   backdrop40,
-  card,
   dangerHoverBorder,
   hoverToDangerText,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  card,
   secondaryButtonBorder,
   secondaryButtonText,
   textMutedHoverToSecondary,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
 
 export interface UnsubscribeDialogProps {
@@ -48,7 +50,7 @@ export function UnsubscribeDialog({
           <p className={`text-sm ${textPrimaryOnSurface}`}>{message}</p>
           <div className="flex justify-end gap-2">
             <button
-              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${textMutedHoverToSecondary}`}
+              className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${textMutedHoverToSecondary}`}
               onClick={onCancel}
               type="button"
             >

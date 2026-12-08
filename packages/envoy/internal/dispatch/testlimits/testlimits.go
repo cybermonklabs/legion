@@ -1,42 +1,85 @@
 // Package testlimits states, once, how many connections a Dispatch test suite needs from the
 // Postgres it runs against, so that no CI lane, no pod's test server and no test holds a number of
 // its own.
-//
-// Three places read it. .github/scripts/pg-connection-ceiling.sh raises a CI lane's server to
-// ServerConnections plus that server's superuser reserve, through
-// internal/dispatch/store/cmd/connections. packages/daemon/docker/legion-testpg starts a pod's test
-// server at that size, as a literal that testlimits_test.go holds to ServerConnections. And every
-// start of a Dispatch process in cmd/dispatch's tests is checked against MaxProcessesAtOnce and
-// against the server it meets (cmd/dispatch/connection_ceiling_test.go), so a test binary that
-// runs one process too many fails there by name rather than as a 53300 refusal inside a room, a
-// lease or a socket.
 package testlimits
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
-// one Postgres. The count is the binary's, not one test's: one `go test` binary is what one lane's
-// server serves, and parallel root tests in it share that server. A process counts from its start
-// until it exits, which is what it holds connections for. cmd/dispatch/connection_ceiling_test.go
-// refuses the start of one more process than this and names this constant.
+// one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
+// its slots. It is not the server's: a lane can run other package binaries on the same server at
+// once (envoy-go's unit step runs cmd/dispatch's untagged tests beside the module's other
+// packages), and their connections take none of these slots. A process counts from its start
+// until it exits, which is what it holds connections for. Every start takes one of this many slots
+// first (dispatchSlots, cmd/dispatch/process_slots_test.go, says how), and a test that asks for
+// more at once is refused by name.
 //
-// It is the limit the guard enforces, measured with that same count over the cmd/dispatch test
-// binaries whose rows ran: the twobuild binary reaches 4, in TestTwoBuildsAnswerEachOthersCLI, and
-// the binaries with no tag and with multiprocess reach 3. The memory binary's measured 1 is a floor,
-// not its peak: in a gVisor pod each of its rows fails at /proc/<pid>/clear_refs after its first
-// start, and its code bounds it at two, a writer and a reader (cmd/dispatch/memory_test.go,
-// TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound). A binary that comes to run more is
-// refused by name, and this number is raised to what it runs.
-const MaxProcessesAtOnce = 4
+// The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
+// reserved = 1023 (FullSizeServerConnections plus the reserve), under the 1030 every CI Postgres
+// service allows (.github/scripts/postgres-service-settings.sh).
+//
+// TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,
+// and connection_budget_test.go has no build tag, so every binary of cmd/dispatch can reach 8.
+const MaxProcessesAtOnce = 8
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
+// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
+// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
-// package's own pool and the harness's reads. Nothing counts these at run time. A lane whose
-// Postgres log shows a 53300 refusal that no guard refused first needs more.
+// package's own pool and the harness's reads. Among those reads, each storetest test binary, a
+// copy of itself that a test starts included, holds one connection for its whole run: its
+// template connection, on which it keeps its hold on the server's template (storetest's
+// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
+// that no guard refused first needs more.
 const SuiteHeadroom = 20
 
-// ServerConnections is what a test server must allow beyond its superuser reserve
-// (superuser_reserved_connections).
+// ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
+// out: the size of a pod's test server beyond its superuser reserve
+// (packages/daemon/docker/legion-testpg, whose literal testlimits_test.go holds to it plus
+// Postgres's default reserve). It is FullSizeServerConnections less one connection per process,
+// so PoolBudget answers one connection under store.ConnectionsPerTestProcess there.
 const ServerConnections = RequiredConnections + SuiteHeadroom
+
+// FullSizeServerConnections is the fewest connections beyond its superuser reserve
+// (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
+// MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
+// counted, beside SuiteHeadroom. Every CI Postgres service allows it
+// (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
+// checks it.
+const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
+
+// MinServerConnections is the fewest connections a test server must allow beyond its superuser
+// reserve for a suite to run at all: MaxProcessesAtOnce processes with every pool at its smallest
+// (store.MinBudget), beside SuiteHeadroom.
+func MinServerConnections() int { return MaxProcessesAtOnce*store.MinBudget() + SuiteHeadroom }
+
+// PoolBudget is how many connections each of MaxProcessesAtOnce Dispatch processes may open, beside
+// SuiteHeadroom, on a server that allows maxConnections with reserved of them kept for superusers:
+// that server's share, rounded down. It answers zero, no budget, on a server that allows
+// FullSizeServerConnections beyond its reserve. A share below store.MinBudget is refused, and the
+// error names the max_connections the server needs.
+func PoolBudget(maxConnections, reserved int) (int, error) {
+	if maxConnections-reserved >= FullSizeServerConnections {
+		return 0, nil
+	}
+	budget := (maxConnections - reserved - SuiteHeadroom) / MaxProcessesAtOnce
+	if budget >= store.MinBudget() {
+		return budget, nil
+	}
+	return 0, fmt.Errorf("a Postgres that allows %d connections with %d of them reserved for superusers leaves each "+
+		"of testlimits.MaxProcessesAtOnce=%d Dispatch processes %d beside the %d the suite opens itself "+
+		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
+		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
+		"From %d (testlimits.FullSizeServerConnections plus the reserve), as every CI lane's server allows "+
+		"(.github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh checks), "+
+		"PoolBudget gives no budget",
+		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
+		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
+}
