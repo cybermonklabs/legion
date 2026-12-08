@@ -104,6 +104,8 @@ type sessionAnswersV2Query struct {
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
 	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
 	AsOf string `query:"as_of"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
@@ -156,7 +158,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []model.SessionAnswer{}
 	if !from.After(now) {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				writeError(w, r, apicode.AsOfNotServed, asOfParameter+": an event in the window names the session's topic, and the outbox "+
 					"had not settled it by the cut, so the records at the cut give neither the page's items nor its total; "+

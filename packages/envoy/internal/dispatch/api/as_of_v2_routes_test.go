@@ -38,7 +38,7 @@ import (
 // names none of those keys (`no slug`).
 var theInventorysV2Cuts = map[string]map[string]bool{
 	"GET /api/v2/agents/{session_id}/answers": {
-		"limit": true, "offset": true, "from": true, "max_chars": true, "as_of": true,
+		"limit": true, "offset": true, "from": true, "max_chars": true, "command_outcomes": true, "as_of": true,
 		"to": false,
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
