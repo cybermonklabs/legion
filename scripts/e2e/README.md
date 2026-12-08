@@ -2942,7 +2942,8 @@ No run starts that release's daemon, so each of the last two has this release's 
 
 In every row of `ci-results-from-record` the daemon holds the row's yes (`daemon-holds-yes`), and in that group and each `ci-` case the stand-in's log holds no request attributable to state settlement (`settler-requests`).
 Every case of the testing move reads back the results Dispatch holds of its issues (`results`), and in each row of `serial-less-completion` no notice of the tester holds the key `verdict` (`no-verdict`).
-Each bound of 10 seconds is measured from the operation that triggers the answer, never from the read: the start of the result's write, the moment the driver took while the stand-in held the turn that calls the tool, the post of the delivery or the `SIGCONT`.
+Each bound on a move or an answer is measured from the operation that triggers the answer, never from the read: the start of the result's write, the moment the driver took while the stand-in held the turn that calls the tool, the post of the delivery or the `SIGCONT`.
+The `state-ready-refusal` row additionally observes 10 seconds in testing after the tool relays the daemon's refusal.
 `completion-before-event` stops the broker every other case's events cross, and the last row of `serial-less-completion` stops the daemon, so they run last.
 Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`; each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or `FAIL <row> at <assertion>: …`, and every row runs whatever an earlier one did.
 `CHECK_STATES_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), the listener's (`listener.log`), the log of the daemon's proxy to Dispatch (`dispatch-proxy.log`), each pane's (`panes/`) and the driver's output.
@@ -2972,7 +2973,9 @@ A route that keys a completion otherwise than the release before (`internal/api/
 
 Two more controls hold the resend rows to what each proves, each run alone with the driver's own files unchanged: the first is built into the driver, and the second is packed into the panes' plugins from the checkout.
 A route that looks the release before's keys up at the issue's position now alone, the one this route made before `resend-after-pass` and `resend-after-fail` existed (`internal/api/handoff.go`, its `resent` false), fails `resend-after-pass` and `resend-after-fail` at `already-recorded`, each resent completion refused `CHECK_STATES_SERIAL_REQUIRED`, while `resend` passes.
-A `legion` tool that refuses a test record with no serial, or naming no head, while the issue stands in testing, as `findHandoffReport` did before (`packages/pi-shared/src/handoff-record.ts`), fails `refusal` at `pane-refused`, the daemon answering no completion of the pane, and `resend` at `already-recorded`, the tool answering `CHECK_STATES_SERIAL_REQUIRED` itself; `resend-after-pass` and `resend-after-fail` pass, since that tool sent a phase the tester left as it stood.
+A `legion` tool that refuses a test record with no serial, or naming no head, while the issue stands in testing, as `findHandoffReport` did before (`packages/pi-shared/src/handoff-record.ts`), fails `refusal` at `pane-refused` and `state-ready-refusal` at `refused`, since the daemon answers no completion from either pane.
+It also fails `resend` at `already-recorded`, the tool itself answering `CHECK_STATES_SERIAL_REQUIRED`.
+`resend-after-pass` and `resend-after-fail` pass, since that tool sent a phase the tester left as it stood.
 
 ## child-adoption.sh
 
