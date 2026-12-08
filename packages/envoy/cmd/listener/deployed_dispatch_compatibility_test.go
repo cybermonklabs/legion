@@ -20,8 +20,9 @@ import (
 )
 
 // TestDeployedDispatchRequestsKeepTodaysAnswers checks that unfiltered reads still get whole
-// rows, the filtered list gives the same subscribers, and role refusals and one-hour expiry
-// notices do not change.
+// rows, the filtered list gives the same subscribers, and a marked send's refusal and one-hour
+// expiry notices do not change. A role publish under source dispatch with neither a post nor a
+// keep time gets #6571's 400 naming source, which main answers whatever this change does.
 func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("session and interest reads", checkDeployedDispatchReads)
@@ -222,23 +223,24 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		t.Fatalf("kept_until = %d, want one hour after store time (%d)", kept.KeptUntil, want)
 	}
 
-	for _, tc := range []struct {
-		route, role, code string
-		fields            map[string]any
-	}{
-		{"publish", "compat-publish", "", map[string]any{"topic": contracts.RoleTopicPrefix + "compat-publish"}},
-		{"send", "compat-send", listenerwire.CodeRoleNotKept, map[string]any{"role": "compat-send", "target_session": "ses_former_holder"}},
-	} {
-		tc.fields["source"], tc.fields["message"], tc.fields["idempotency_key"] = "dispatch", "For the role", tc.role
-		answer := postMessage(mux, tc.route, token, mustJSON(t, tc.fields))
-		var refusal listenerwire.RoleRefusal
-		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusNotFound ||
-			refusal.Code != tc.code || refusal.Reason != "unclaimed" || refusal.Holder != "" ||
-			!strings.Contains(refusal.Error, "nothing was kept, because the "+tc.route+" names no source_session") {
-			t.Errorf("%s = %d %s (%v), want 404 unclaimed with code %q and no keep", tc.route, answer.Code, answer.Body.String(), err, tc.code)
-		}
-		assertNothingKept(t, rig.client(), tc.role)
+	// A deployed Dispatch's role publish under source dispatch with neither a post nor a keep time
+	// is refused 400 naming source since #6571 (publisherSourceRefusal); its marked send keeps the
+	// 404 role_not_kept it got before.
+	publish := map[string]any{"topic": contracts.RoleTopicPrefix + "compat-publish", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-publish"}
+	if answer := postMessage(mux, "publish", token, mustJSON(t, publish)); answer.Code != http.StatusBadRequest ||
+		!strings.Contains(answer.Body.String(), `"expected":["source"]`) {
+		t.Errorf("publish = %d %s, want 400 naming source", answer.Code, answer.Body.String())
 	}
+	assertNothingKept(t, rig.client(), "compat-publish")
+	send := map[string]any{"role": "compat-send", "target_session": "ses_former_holder", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-send"}
+	answer = postMessage(mux, "send", token, mustJSON(t, send))
+	var refusal listenerwire.RoleRefusal
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusNotFound ||
+		refusal.Code != listenerwire.CodeRoleNotKept || refusal.Reason != "unclaimed" || refusal.Holder != "" ||
+		!strings.Contains(refusal.Error, "nothing was kept, because the send names no source_session") {
+		t.Errorf("send = %d %s (%v), want 404 unclaimed with code %q and no keep", answer.Code, answer.Body.String(), err, listenerwire.CodeRoleNotKept)
+	}
+	assertNothingKept(t, rig.client(), "compat-send")
 
 	outbox := rig.keepAttempt(outboxRole, outboxCopy(outboxRole, "ses_outbox_sender", "A Dispatch event for the role"), 2)
 	for _, tc := range []struct {

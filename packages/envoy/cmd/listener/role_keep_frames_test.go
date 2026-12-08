@@ -169,8 +169,10 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 		rig.claim(rig.away, a, role)
 		fields := map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "old frame", "keep_for": "3h", "idempotency_key": "long"}
 		long := requireAnswered(t, "long keep", post("publish", fields), a)
+		// A default keep names a source session: the publish route takes source dispatch only with
+		// a Dispatch post or a keep time (publisherSourceRefusal).
 		delete(fields, "keep_for")
-		fields["idempotency_key"] = "default"
+		fields["source"], fields["source_session"], fields["idempotency_key"] = "agent", crashSender, "default"
 		short := requireAnswered(t, "default keep", post("publish", fields), a)
 		// Do not let a consumer floor pick the start: the pass must find the old frame by time.
 		consumer, _ := bus.SessionConsumerName(a)
