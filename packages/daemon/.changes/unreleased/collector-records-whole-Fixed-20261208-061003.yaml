@@ -4,7 +4,9 @@ body: |-
     `.part` name in the same directory, renamed over the record the directory held once the write is
     closed whole. A collection that failed or was stopped as it wrote one of them left that record
     cut, and a `--resume` of the directory then failed as it read it. Now the earlier record stays
-    whole, a failed write tries to remove its part, and `--resume` removes any part a run left. The
+    whole, a failed write tries to remove its part, and `--resume` removes top-level
+    `collect.json.*.part` and `raw.json.*.part` files a run left. Parts under `collect-git/` are
+    removed with that directory at successful completion (`dropRecords`). The
     bytes of each record are unchanged. The error of a failed write still begins
     `collect: write collect.json:` or `collect: write raw.json:`, and the system error it wraps can
     now name the part's path. Each record is written with mode 0644, and neither record is in the

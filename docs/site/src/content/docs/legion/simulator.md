@@ -412,7 +412,9 @@ Without `--resume` a collection refuses a directory that holds anything, because
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
 `collect.json` and `raw.json` are written the same way, and each rename replaces the record the directory held.
 A run that fails as it writes one of them leaves the earlier record whole and tries to remove its part.
-A run that is stopped there leaves the earlier record whole beside its part, and the next resume removes any part a run left.
+A run that is stopped there leaves the earlier record whole beside its part.
+The next resume removes top-level `collect.json.*.part` and `raw.json.*.part` files a run left.
+At successful completion, `dropRecords` removes `collect-git/`, including any parts there.
 The collection syncs no file to disk, so this holds when its process stops, not when the machine loses power.
 A copy of the directory made while a collection still writes it is not a whole collection: stop the collection before you copy the directory.
 A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.

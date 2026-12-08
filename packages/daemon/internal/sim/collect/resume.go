@@ -1045,8 +1045,10 @@ func (c *collection) cutRecord(name string, keep []byte) error {
 // writeWhole writes the file name of the directory dir from content, in one pass, under a part
 // name in the same directory (partSuffix), and renames the part to its own name once it is
 // written and closed. So the file under its own name is always whole: a write that fails leaves
-// the file it would replace as it was and tries to remove its part, and the resume removes a part
-// a stop, or a removal that failed, left (tidyEarlier). The marker (writeMarker), the manifest
+// the file it would replace as it was and tries to remove its part. A resume removes top-level
+// collect.json.*.part and raw.json.*.part files a stop or a failed removal left (tidyEarlier).
+// Parts under collect-git/ are removed with that directory at successful completion
+// (dropRecords). The marker (writeMarker), the manifest
 // (writeManifest) and the cut of a repository's git record (writeKept) are written this way, and
 // content is copied as it is read, so no git record, gigabytes for a busy repository, is held in
 // memory. Its error is `collect: write <name>: ` and the error of the step that failed, which can
