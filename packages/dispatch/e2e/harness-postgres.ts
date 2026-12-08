@@ -129,8 +129,8 @@ function positiveWholeNumber(text: string): number | undefined {
  *
  *  The browser, worker and pinned pgvector-textsearch images preload pg_textsearch via their
  *  postgresql.conf.sample. A shared_preload_libraries override must include it.
- *  Without an override, a PostgreSQL server can start without the library, but Dispatch's
- *  migrations require pg_textsearch. */
+ *  If an installation's postgresql.conf.sample lacks this preload, its server may start, but
+ *  Dispatch's migrations fail. */
 const settings = [
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the
