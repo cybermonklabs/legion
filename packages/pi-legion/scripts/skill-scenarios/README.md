@@ -16,7 +16,7 @@ Plain-word names match only their existing rig-name shapes, not ordinary prose.
 
 The reader inspects regular files with reads of at most 1 MiB and a bounded overlap, including native modules larger than 64 MiB.
 It preserves matches and regex word boundaries across reads and continues through EOF after finding a match.
-Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, `complete` and `protectedTermFlags`.
+Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, `complete` and `protectedTermFlags`; a Dispatch table's line also carries `table`.
 The flags use the order of the protected identifiers in the `terms` JSON line.
 The pathname-only `case-file` term's content flag is always false.
 Directory walks and the `read:` summary do not prove complete byte coverage; only `complete: true` establishes that for a file.
@@ -24,15 +24,28 @@ A read error, premature EOF, changed file, failed directory listing or non-regul
 Unread sources have incomplete coverage, not a clean match result.
 An observed literal or digit match still rejects an incomplete read; a trailing word boundary waits for a following character or confirmed EOF.
 
-Every non-system external bind is inspected in the final recorded view, including all files exposed by provider-key directories and individual key-command files outside the profile and services trees.
-Overmounted sources and symlink targets absent from that view are not inspected.
+The reader inventories external binds beyond the initial platform mounts, including every file exposed by provider-key directories and individual key-command files outside the profile and services trees.
+A later provider-directory bind at a system root is inspected too, even when the platform exposed that root through a symlink.
+Overmounted sources and symlink targets absent from the recorded view are not inspected.
+Bind inventory and outside-link inspection resolve every path component, symlink and child overmount in that view instead of following links into unrelated host files.
+Regular-file opens refuse an unexpected final symlink.
 Plugin, native-module and tool binds use the same conservative safe-output mode as credentials.
 The reader inventories file identities before reading bytes, so duplicate binds, symbolic-link aliases and hard-link aliases in the run cannot enable excerpts.
 Only exact real directories at the run's `cwd`, `home`, `tmp` and `sessions` paths use ordinary tree inspection without sensitive inventory.
 Other in-run directory binds, the run directory itself and symlink bind sources also enter the safe inventory.
 Environment files, command files, process environments and command lines, and Dispatch dump results also use safe output.
-Safe output contains only the source, byte coverage and protected-term flags: no credential bytes, excerpts, hashes, decoded fields or exception text.
+Safe output contains only the source, a Dispatch table's schema-derived name, byte coverage and protected-term flags: no credential bytes, excerpts, hashes, decoded fields or exception text.
 Ordinary noncredential file hits still include context.
+
+The Dispatch channel reads `pg_dump --data-only` through Docker or `pg_dump` on `PATH`.
+It searches every data row inside each `COPY ... FROM stdin;` block, through its standalone `\.` terminator.
+Outside a block, it excludes only recognized dump comments, session settings, the search-path `set_config` statement, sequence `setval` statements, COPY headers and restriction framing.
+Comment-like or header-like text inside a COPY row is still searched.
+One safe flag per protected term per table records matches without row contents.
+Table coverage keeps the database `source` and adds the qualified schema-derived `table`; its byte counts cover the data rows, including their line endings.
+One database-wide coverage record without `table` retains the full dump byte count, aggregate row flags and parser completeness.
+An unterminated COPY block, INSERT-form dump, unrecognized line or incomplete framing makes the database `UNKNOWN`.
+Diagnostics contain no input lines or raw dump errors, and an observed row match still rejects an incomplete parse.
 
 Exit 1 means a protected term matched, even if another source is incomplete.
 With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.

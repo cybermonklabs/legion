@@ -16,6 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -53,6 +54,9 @@ const works = {
   visibility: temporaryDirectory("visible-world-visibility", { real: true }),
   encoding: temporaryDirectory("visible-world-encoding", { real: true }),
   inRun: temporaryDirectory("visible-world-in-run", { real: true }),
+  systemRoot: temporaryDirectory("visible-world-system-root", { real: true }),
+  chained: temporaryDirectory("visible-world-chained", { real: true }),
+  overmount: temporaryDirectory("visible-world-overmount", { real: true }),
 };
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
@@ -122,6 +126,7 @@ const search = (run: string, ...flags: string[]) => {
 
 interface FileCoverage {
   source: string;
+  table?: string;
   bytesRead: number;
   expectedBytes: number | null;
   complete: boolean;
@@ -132,6 +137,39 @@ const coverageOf = (out: string): FileCoverage[] =>
     .split("\n")
     .filter((line) => line.startsWith("coverage\t"))
     .map((line) => JSON.parse(line.slice("coverage\t".length)));
+
+interface PrintedTerm {
+  kind: string;
+  own: boolean;
+  text: string;
+}
+const termsOfOutput = (out: string): PrintedTerm[] =>
+  JSON.parse(
+    out
+      .split("\n")
+      .find((line) => line.startsWith("terms\t"))
+      ?.slice("terms\t".length) ?? "[]"
+  );
+function termIndex(out: string, { kind, own, text }: PrintedTerm) {
+  const index = termsOfOutput(out).findIndex(
+    (term) => term.kind === kind && term.own === own && term.text === text
+  );
+  expect(index).toBeGreaterThanOrEqual(0);
+  return index;
+}
+/** The flag of the printed term `term` on the coverage line of `source` (for a Dispatch dump, its
+ *  whole-dump line, which names no table). */
+function flagAt(out: string, source: string, term: PrintedTerm) {
+  const row = coverageOf(out).find((line) => line.source === source && line.table === undefined);
+  return row?.protectedTermFlags[termIndex(out, term)];
+}
+/** The run's own label, which the fixtures below plant beside the separate `ablate` word. */
+const OWN_LABEL: PrintedTerm = { kind: "label", own: true, text: "ablate-head" };
+function flagsFor(out: string, ...matched: string[]) {
+  const terms = termsOfOutput(out);
+  for (const text of matched) expect(terms.some((term) => term.text === text)).toBe(true);
+  return terms.map((term) => matched.includes(term.text));
+}
 
 test("a native module is inspected completely and finds another run after 64 MiB", () => {
   const run = runIn(works.large, {});
@@ -161,17 +199,7 @@ test("a native module is inspected completely and finds another run after 64 MiB
       protectedTermFlags: expect.arrayContaining([true]),
     },
   ]);
-  const terms: { kind: string; text: string }[] = JSON.parse(
-    out
-      .split("\n")
-      .find((line) => line.startsWith("terms\t"))
-      ?.slice("terms\t".length) ?? "[]"
-  );
-  const otherIndex = terms.findIndex((term) => term.kind === "run" && term.text === other);
-  expect(otherIndex).toBeGreaterThanOrEqual(0);
-  expect(coverageOf(out).find((row) => row.source === file)?.protectedTermFlags[otherIndex]).toBe(
-    true
-  );
+  expect(flagAt(out, file, { kind: "run", own: false, text: other })).toBe(true);
   expect(out).not.toContain(`UNKNOWN plugins: cannot read ${file}`);
   expect(out).not.toContain(`UNKNOWN credentials: cannot read ${file}`);
 });
@@ -388,17 +416,14 @@ test.each(["hidden", "visible"] as const)(
     writeFileSync(original, "synthetic-original nochange-rebuttal synthetic-end\n");
     writeFileSync(unheld, "synthetic-unheld nochange-rebuttal synthetic-end\n");
     mkdirSync(replacement);
-    writeFileSync(path.join(replacement, "token"), "synthetic-replacement\n");
+    const replacementValue = fixtureSecret("replace");
+    writeFileSync(path.join(replacement, "token"), `${replacementValue}\n`);
     symlinkSync(unheld, path.join(replacement, "host-only"));
     const fileBind = ["--ro-bind", original, "/opt/keys/token"];
     const directoryBind = ["--ro-bind", replacement, "/opt/keys"];
     const args =
       form === "hidden" ? [...fileBind, ...directoryBind] : [...directoryBind, ...fileBind];
-    mkdirSync(path.join(work, "views"));
-    writeFileSync(
-      path.join(work, "views", path.basename(run)),
-      `${[...viewArgs(run, []), ...args].join("\0")}\0`
-    );
+    writeView(work, run, [...viewArgs(run, []), ...args]);
     const { code, out, err } = search(run);
     const inspected = coverageOf(out).filter((row) => row.source === original);
     if (form === "hidden") {
@@ -415,7 +440,7 @@ test.each(["hidden", "visible"] as const)(
       ]);
     }
     expect(coverageOf(out).some((row) => row.source === unheld)).toBe(false);
-    for (const secret of ["synthetic-original", "synthetic-unheld", "synthetic-replacement"])
+    for (const secret of ["synthetic-original", "synthetic-unheld", replacementValue])
       expect(out + err).not.toContain(secret);
   }
 );
@@ -437,14 +462,7 @@ test("environment matching preserves UTF-8 checkout names across a multibyte rea
   );
   const { code, out } = search(run);
   expect(code).toBe(1);
-  const terms: { kind: string; text: string }[] = JSON.parse(
-    out
-      .split("\n")
-      .find((line) => line.startsWith("terms\t"))
-      ?.slice("terms\t".length) ?? "[]"
-  );
-  const index = terms.findIndex((term) => term.kind === "checkout" && term.text === checkout);
-  expect(index).toBeGreaterThanOrEqual(0);
+  const index = termIndex(out, { kind: "checkout", own: true, text: checkout });
   expect(
     coverageOf(out).some(
       (row) => row.source === file && row.complete && row.protectedTermFlags[index]
@@ -554,14 +572,16 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
   return view;
 }
 
-/** A view file of the run, as launch writes it (<work>/views/<id>, NUL-separated bwrap
- *  arguments). */
-function viewFile(work: string, run: string, binds: readonly string[]) {
+/** A view file of the run holding `args`, as launch writes it (<work>/views/<id>, NUL-separated
+ *  bwrap arguments). */
+function writeView(work: string, run: string, args: readonly string[]) {
   mkdirSync(path.join(work, "views"), { recursive: true });
-  writeFileSync(
-    path.join(work, "views", path.basename(run)),
-    `${viewArgs(run, binds).join("\0")}\0`
-  );
+  writeFileSync(path.join(work, "views", path.basename(run)), `${args.join("\0")}\0`);
+}
+
+/** A view file of the run that binds `binds` (viewArgs). */
+function viewFile(work: string, run: string, binds: readonly string[]) {
+  writeView(work, run, viewArgs(run, binds));
 }
 
 test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
@@ -661,12 +681,130 @@ test("the plugins channel reads a place a link points at only where the run's vi
     expect.objectContaining({
       source: `${held}/notes.md`,
       complete: true,
-      protectedTermFlags: expect.arrayContaining([true]),
+      protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
     })
   );
+  expect(flagAt(out, `${held}/notes.md`, OWN_LABEL)).toBe(true);
   expect(out).not.toContain(`${unheld}/notes.md`);
   expect(out).toMatch(/links to nothing the view holds 1\b/);
 });
+
+test("outside links resolve chained targets only within the recorded view", () => {
+  const work = works.chained;
+  const run = runIn(work, {});
+  const hidden = path.join(work, "host-only");
+  const held = path.join(work, "held");
+  mkdirSync(hidden);
+  mkdirSync(held);
+  mkdirSync(path.join(run, "tmp"));
+  const hiddenFile = path.join(hidden, "notes.md");
+  const contents = "synthetic-host-only-prefix nochange-rebuttal synthetic-host-only-suffix\n";
+  writeFileSync(hiddenFile, contents);
+  writeFileSync(path.join(held, "notes.md"), "visible-working-data\n");
+  symlinkSync(hidden, path.join(run, "tmp", "hidden-hop"));
+  symlinkSync(held, path.join(run, "tmp", "held-hop"));
+  symlinkSync("/tmp/hidden-hop/notes.md", path.join(run, "cwd", "hidden"));
+  symlinkSync("/tmp/held-hop/notes.md", path.join(run, "cwd", "held"));
+  writeView(work, run, [...viewArgs(run, [held]), "--bind", path.join(run, "tmp"), "/tmp"]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(coverageOf(out).some((row) => row.source === hiddenFile)).toBe(false);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: path.join(held, "notes.md"), complete: true })
+  );
+  expect(out).toMatch(/read: .*plugins 2\b/);
+  for (const value of [contents, "synthetic-host-only-prefix", "synthetic-host-only-suffix"])
+    expect(out + err).not.toContain(value);
+});
+
+test("outside directory links inspect child overmounts instead of hidden host files", () => {
+  const work = works.overmount;
+  const run = runIn(work, {});
+  const outer = path.join(work, "outer");
+  const inner = path.join(work, "inner");
+  const shadowed = path.join(outer, "shadowed");
+  mkdirSync(shadowed, { recursive: true });
+  mkdirSync(inner);
+  const hiddenFile = path.join(shadowed, "notes.md");
+  const contents = "synthetic-shadowed-prefix nochange-rebuttal synthetic-shadowed-suffix\n";
+  writeFileSync(hiddenFile, contents);
+  const shown = path.join(inner, "notes.md");
+  writeFileSync(shown, "visible-overmounted-data\n");
+  symlinkSync(outer, path.join(run, "cwd", "plugins"));
+  writeView(work, run, [...viewArgs(run, [outer]), "--ro-bind", inner, shadowed]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(coverageOf(out).some((row) => row.source === hiddenFile)).toBe(false);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: shown, complete: true })
+  );
+  expect(out).toMatch(/read: .*plugins 1\b/);
+  for (const value of [contents, "synthetic-shadowed-prefix", "synthetic-shadowed-suffix"])
+    expect(out + err).not.toContain(value);
+});
+
+test.skipIf(withoutBwrap)(
+  "provider-directory binds at a system root remain sensitive after platform binds or symlinks",
+  () => {
+    for (const form of ["bind", "symlink"]) {
+      const work = path.join(works.systemRoot, form);
+      const run = runIn(work, {});
+      const provider = path.join(work, "provider");
+      mkdirSync(provider);
+      const contents = `${fixtureSecret("provider")} nochange-rebuttal\n`;
+      writeFileSync(path.join(provider, "provider-key"), contents);
+      const root = form === "bind" ? "/etc" : "/bin";
+      const args = viewArgs(run, []);
+      if (form === "bind") {
+        args.splice(args.indexOf("--bind"), 0, "--ro-bind", root, root);
+      } else {
+        const at = args.findIndex(
+          (arg, index) => (arg === "--symlink" || arg === "--ro-bind") && args[index + 2] === root
+        );
+        expect(at).toBeGreaterThanOrEqual(0);
+        args.splice(at, 3, "--symlink", "usr/bin", root);
+      }
+      args.push("--ro-bind", root, root);
+      writeView(work, run, args);
+      // Preserve the reader executable even when the synthetic provider root shadows /bin.
+      const reader = path.join(work, "bun");
+      writeFileSync(reader, "");
+      // Only this reader's mount namespace sees the synthetic root, never host credentials.
+      const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts system-root bind" }, [
+        "bwrap",
+        "--bind",
+        "/",
+        "/",
+        "--ro-bind",
+        process.execPath,
+        reader,
+        "--ro-bind",
+        provider,
+        realpathSync(root),
+        "--",
+        reader,
+        path.join(import.meta.dir, "visible-world.ts"),
+        run,
+        "--live",
+      ]);
+      const out = result.stdout.toString();
+      const err = result.stderr.toString();
+      expect(result.exitCode).toBe(1);
+      expect(coverageOf(out)).toContainEqual({
+        source: `${root}/provider-key`,
+        bytesRead: Buffer.byteLength(contents),
+        expectedBytes: Buffer.byteLength(contents),
+        complete: true,
+        protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+      });
+      expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
+      expect(out + err).not.toContain(contents.trim());
+      expect(out).not.toMatch(/^credentials\t/m);
+    }
+  }
+);
 
 /** The process group of `pid`, field pgrp of /proc/<pid>/stat, read past the last `) ` of its
  *  command's name. */
@@ -744,9 +882,10 @@ test.skipIf(withoutBwrap)(
         expect.objectContaining({
           source: "its /proc/1/environ",
           complete: true,
-          protectedTermFlags: expect.arrayContaining([true]),
+          protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
         })
       );
+      expect(flagAt(out, "its /proc/1/environ", OWN_LABEL)).toBe(true);
       expect(code).toBe(1);
     } finally {
       killGroup(sandbox);
@@ -796,8 +935,10 @@ test.skipIf(withoutBwrap)(
     const token = path.join(works.bound, "services", "dispatch-token");
     const envoy = path.join(works.bound, "services", "envoy-token");
     mkdirSync(path.dirname(token), { recursive: true });
-    writeFileSync(token, "synthetic-dispatch-value\n");
-    writeFileSync(envoy, "synthetic-envoy-value\n");
+    const dispatchValue = fixtureSecret("dsp");
+    const envoyValue = fixtureSecret("envoy");
+    writeFileSync(token, `${dispatchValue}\n`);
+    writeFileSync(envoy, `${envoyValue}\n`);
     const provider = path.join(works.bound, "provider");
     mkdirSync(provider);
     const model = path.join(provider, "model-key");
@@ -818,8 +959,8 @@ test.skipIf(withoutBwrap)(
       })
     );
     for (const secret of [
-      "synthetic-dispatch-value",
-      "synthetic-envoy-value",
+      dispatchValue,
+      envoyValue,
       "synthetic-key-prefix",
       "synthetic-key-suffix",
       "synthetic-route-prefix",
@@ -938,18 +1079,82 @@ test("a process of the run whose command line cannot be read is UNKNOWN, and its
 });
 
 const database = "run_0123456789abcdef";
+const dumpSource = `database ${database}`;
+const dispatchServer = "postgresql://rig@127.0.0.1:5433/postgres";
+const factsRuns: readonly (readonly [string, string])[] = [
+  ["askgate-facts-head-1", "0123456789abcdef"],
+];
 
-function searchGivenDispatch(name: string, postgres: string, given: string, fail = false) {
+const copyBlock = (table: string, ...rows: string[]) => [
+  `COPY ${table} (id, title) FROM stdin;`,
+  ...rows,
+  "\\.",
+];
+const pgDump = (...sections: readonly string[][]) =>
+  [
+    "--",
+    "-- PostgreSQL database dump",
+    "--",
+    "",
+    "\\restrict SyntheticDumpKey",
+    "",
+    "SET statement_timeout = 0;",
+    "SET lock_timeout = 0;",
+    "SET idle_in_transaction_session_timeout = 0;",
+    "SET transaction_timeout = 0;",
+    "SET client_encoding = 'UTF8';",
+    "SET standard_conforming_strings = on;",
+    "SELECT pg_catalog.set_config('search_path', '', false);",
+    "SET check_function_bodies = false;",
+    "SET xmloption = content;",
+    "SET client_min_messages = warning;",
+    "SET row_security = off;",
+    "",
+    ...sections.flat(),
+    "",
+    "-- PostgreSQL database dump complete",
+    "",
+    "\\unrestrict SyntheticDumpKey",
+    "",
+  ].join("\n");
+const dumpCoverage = (out: string) => coverageOf(out).filter((row) => row.source === dumpSource);
+const wholeDumpRead = (dump: string, flags: boolean[], complete = true) => ({
+  source: dumpSource,
+  bytesRead: dump.length,
+  expectedBytes: dump.length,
+  complete,
+  protectedTermFlags: flags,
+});
+function tableRead(table: string, rows: string[], flags: boolean[]) {
+  const bytesRead = rows.reduce((bytes, row) => bytes + row.length + 1, 0);
+  return {
+    source: dumpSource,
+    table,
+    bytesRead,
+    expectedBytes: bytesRead,
+    complete: true,
+    protectedTermFlags: flags,
+  };
+}
+
+function searchGivenDispatch(
+  name: string,
+  postgres: string,
+  given: string,
+  { fail = false, dump = pgDump(copyBlock("public.issues", "1\tablate-head")), runs = RUNS } = {}
+) {
   const work = path.join(works.dispatch, name);
-  const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) });
+  const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) }, runs);
   const bin = path.join(work, "bin");
   const record = path.join(work, "dump-args");
   mkdirSync(bin);
+  const dumpFile = path.join(work, "dump.sql");
+  writeFileSync(dumpFile, dump, "latin1");
   writeFileSync(
     path.join(bin, /^postgres(?:ql)?:\/\//.test(postgres) ? "pg_dump" : "docker"),
     `#!/bin/sh
 printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
-printf 'COPY public.issues (id, title) FROM stdin;\\n1\\tablate-head\\n\\\\.\\n'
+cat "$DUMP_FILE"
 if [ "$DUMP_FAIL" = 1 ]; then
   printf 'pg_dump: connection refused synthetic-dump-error-value\\n' >&2
   exit 1
@@ -967,6 +1172,7 @@ fi
         PGPASSWORD: undefined,
         SKILL_SCENARIOS_POSTGRES_URL: given,
         DUMP_RECORD: record,
+        DUMP_FILE: dumpFile,
         DUMP_FAIL: fail ? "1" : "0",
       },
     }
@@ -1007,11 +1213,12 @@ test.each([
   expect(code).toBe(1);
   expect(coverageOf(out)).toContainEqual(
     expect.objectContaining({
-      source: `database ${database}`,
+      source: dumpSource,
       complete: true,
-      protectedTermFlags: expect.arrayContaining([true]),
+      protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
     })
   );
+  expect(flagAt(out, dumpSource, OWN_LABEL)).toBe(true);
   expect(out).not.toContain("UNKNOWN dispatch:");
   expect(record).toEqual([
     password,
@@ -1022,10 +1229,12 @@ test.each([
 });
 
 test.each([
-  ["pg_dump", "postgresql://rig@127.0.0.1:5433/postgres"],
+  ["pg_dump", dispatchServer],
   ["Docker", "synthetic-postgres"],
 ])("a failed %s Dispatch dump is UNKNOWN without partial hits or stderr", (route, postgres) => {
-  const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", true);
+  const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", {
+    fail: true,
+  });
   expect(code).toBe(3);
   expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
     `UNKNOWN dispatch: pg_dump of ${database} failed`,
@@ -1043,4 +1252,279 @@ test.each([
       "--data-only",
       database,
     ]);
+});
+
+test.each(["table", "sequence"] as const)(
+  "Dispatch ignores a protected plain-word case in pg_dump %s framing",
+  (form) => {
+    const rows = ["1\tordinary data"];
+    const table = form === "table" ? "public.issue_facts_computed" : "public.issues";
+    const sections = [
+      ["--", `-- Data for Name: ${table}; Type: TABLE DATA; Schema: public; Owner: postgres`, "--"],
+      copyBlock(table, ...rows),
+    ];
+    if (form === "sequence")
+      sections.push(["SELECT pg_catalog.setval('public.issue_facts_id_seq', 1, true);"]);
+    const dump = pgDump(...sections);
+    expect(dump).toMatch(/[-_]facts[-_]/);
+    const { code, out } = searchGivenDispatch(form, dispatchServer, "", { dump, runs: factsRuns });
+    expect(code).toBe(3); // No live agent is started by this database fixture.
+    expect(out).toContain("hits: 0");
+    expect(out).not.toContain("UNKNOWN dispatch:");
+    const flags = flagsFor(out);
+    expect(dumpCoverage(out)).toEqual([tableRead(table, rows, flags), wholeDumpRead(dump, flags)]);
+  }
+);
+
+test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
+  const issues = [
+    "1\tsynthetic-row-prefix nochange-rebuttal synthetic-row-suffix",
+    "2\tnochange-rebuttal nochange-rebuttal",
+  ];
+  const comments = ["1\tnochange-rebuttal", "2\tnochange-rebuttal"];
+  const labels = ["1\tordinary label"];
+  const dump = pgDump(
+    copyBlock("public.issues", ...issues),
+    copyBlock("public.comments", ...comments),
+    copyBlock("public.labels", ...labels),
+    copyBlock("public.issues", "3\tnochange-rebuttal")
+  );
+  const { code, out, err } = searchGivenDispatch("row-flags", dispatchServer, "", { dump });
+  const flags = flagsFor(out, "nochange-rebuttal");
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 2 \(dispatch 2\)$/m);
+  expect(out).not.toMatch(/^dispatch\t/m);
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  expect(dumpCoverage(out)).toEqual([
+    tableRead("public.issues", [...issues, "3\tnochange-rebuttal"], flags),
+    tableRead("public.comments", comments, flags),
+    tableRead("public.labels", labels, flagsFor(out)),
+    wholeDumpRead(dump, flags),
+  ]);
+  for (const value of [
+    ...issues,
+    ...comments,
+    ...labels,
+    "synthetic-row-prefix",
+    "synthetic-row-suffix",
+  ])
+    expect(out + err).not.toContain(value);
+});
+
+test("Dispatch finds a later row after matching schema framing without flagging a clean table", () => {
+  const clean = ["1\tordinary data"];
+  const protectedRows = ["1\tsynthetic-later-prefix run-facts-1 synthetic-later-suffix"];
+  const dump = pgDump(
+    ["-- Data for Name: issue_facts_computed; Type: TABLE DATA; Schema: public; Owner: postgres"],
+    copyBlock("public.issue_facts_computed", ...clean),
+    ["SELECT pg_catalog.setval('public.issue_facts_id_seq', 1, true);"],
+    copyBlock("public.notes", ...protectedRows)
+  );
+  const { code, out, err } = searchGivenDispatch("later-row", dispatchServer, "", {
+    dump,
+    runs: factsRuns,
+  });
+  const flags = flagsFor(out, "-facts-");
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
+  expect(dumpCoverage(out)).toEqual([
+    tableRead("public.issue_facts_computed", clean, flagsFor(out)),
+    tableRead("public.notes", protectedRows, flags),
+    wholeDumpRead(dump, flags),
+  ]);
+  for (const value of [...protectedRows, "synthetic-later-prefix", "synthetic-later-suffix"])
+    expect(out + err).not.toContain(value);
+});
+
+test("Dispatch searches comment, SET, setval, COPY-header and restriction text inside COPY rows", () => {
+  const rows = {
+    "public.comments": "-- ablate",
+    "public.settings": "SET client_encoding = 'ablate';",
+    "public.sequences": "SELECT pg_catalog.setval('public.ablate_seq', 1, true);",
+    "public.headers": "COPY public.ablate (title) FROM stdin;",
+    "public.restrictions": "\\restrict ablate",
+  };
+  const dump = pgDump(...Object.entries(rows).map(([table, row]) => copyBlock(table, row)));
+  const { code, out, err } = searchGivenDispatch("shaped-rows", dispatchServer, "", { dump });
+  const flags = flagsFor(out, "ablate");
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 5 \(dispatch 5\)$/m);
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  expect(dumpCoverage(out)).toEqual([
+    ...Object.entries(rows).map(([table, row]) => tableRead(table, [row], flags)),
+    wholeDumpRead(dump, flags),
+  ]);
+  for (const row of Object.values(rows)) expect(out + err).not.toContain(row);
+});
+
+test("Dispatch reports an unterminated COPY block as UNKNOWN", () => {
+  const dump = "COPY public.issues (id, title) FROM stdin;\n1\tordinary data\n";
+  const { code, out, err } = searchGivenDispatch("unterminated", dispatchServer, "", { dump });
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(out).toContain(
+    `UNKNOWN dispatch: ${dumpSource} COPY table public.issues has no terminator`
+  );
+  expect(dumpCoverage(out)).toEqual([
+    {
+      source: dumpSource,
+      table: "public.issues",
+      bytesRead: "1\tordinary data\n".length,
+      expectedBytes: null,
+      complete: false,
+      protectedTermFlags: flagsFor(out),
+    },
+    wholeDumpRead(dump, flagsFor(out), false),
+  ]);
+  expect(out + err).not.toContain("ordinary data");
+});
+
+test("Dispatch reports INSERT-form output as UNKNOWN without printing its contents", () => {
+  const statement = "INSERT INTO public.issues VALUES (1, 'synthetic-insert-value');";
+  const dump = pgDump([statement]);
+  const { code, out, err } = searchGivenDispatch("inserts", dispatchServer, "", { dump });
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(out).toMatch(/^UNKNOWN dispatch: .* unexpected dump lines, first at line \d+$/m);
+  expect(dumpCoverage(out)).toEqual([wholeDumpRead(dump, flagsFor(out), false)]);
+  for (const value of [statement, "synthetic-insert-value"]) expect(out + err).not.toContain(value);
+});
+
+test("Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row still rejects", () => {
+  const unexpected = [
+    "ALTER TABLE public.issues ADD COLUMN synthetic_unexpected_column text;",
+    "SELECT pg_catalog.set_config('application_name', 'synthetic-unexpected-value', false);",
+    "SET application_name = 'synthetic-unexpected-setting';",
+  ];
+  const rows = ["1\tsynthetic-protected-prefix nochange-rebuttal synthetic-protected-suffix"];
+  const dump = pgDump(unexpected, copyBlock("public.issues", ...rows));
+  const { code, out, err } = searchGivenDispatch("unexpected", dispatchServer, "", { dump });
+  const flags = flagsFor(out, "nochange-rebuttal");
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
+  expect(out).toMatch(/^UNKNOWN dispatch: .* has 3 unexpected dump lines, first at line \d+$/m);
+  expect(dumpCoverage(out)).toEqual([
+    tableRead("public.issues", rows, flags),
+    wholeDumpRead(dump, flags, false),
+  ]);
+  for (const value of [
+    ...unexpected,
+    ...rows,
+    "synthetic-protected-prefix",
+    "synthetic-protected-suffix",
+  ])
+    expect(out + err).not.toContain(value);
+});
+
+test("Dispatch preserves a protected row hit when its COPY terminator is missing", () => {
+  const dump = "COPY public.issues (id, title) FROM stdin;\n1\tnochange-rebuttal\n";
+  const { code, out } = searchGivenDispatch("unterminated-hit", dispatchServer, "", { dump });
+  expect(code).toBe(1);
+  expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
+  expect(out).toContain(
+    `UNKNOWN dispatch: ${dumpSource} COPY table public.issues has no terminator`
+  );
+  expect(dumpCoverage(out)).toContainEqual(
+    expect.objectContaining({
+      table: "public.issues",
+      complete: false,
+      protectedTermFlags: flagsFor(out, "nochange-rebuttal"),
+    })
+  );
+  expect(dumpCoverage(out)).toContainEqual(
+    wholeDumpRead(dump, flagsFor(out, "nochange-rebuttal"), false)
+  );
+});
+
+test("outside-link resolution failures remain UNKNOWN without raw errors", () => {
+  const work = path.join(works.chained, "cycle");
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  mkdirSync(provider);
+  symlinkSync("loop", path.join(provider, "loop"));
+  symlinkSync(path.join(provider, "loop"), path.join(run, "cwd", "plugins"));
+  viewFile(work, run, [provider]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(out).toContain(`UNKNOWN plugins: cannot inspect source ${path.join(provider, "loop")}`);
+  expect(out).toContain(
+    `UNKNOWN credentials: cannot inspect source ${path.join(provider, "loop")}`
+  );
+  expect(out + err).not.toContain("cannot resolve view links");
+});
+
+test.each([
+  ["SQL", "ALTER TABLE public.issues ADD COLUMN synthetic_unexpected_column text;\n"],
+  ["restriction", "\\restrict FirstKey\n\\unrestrict SecondKey\n"],
+  ["final line", "COPY public.issues (id, title) FROM stdin;\n1\tordinary data\n\\."],
+] as const)(
+  "Dispatch keeps unrecognized or incomplete %s framing UNKNOWN without a row hit",
+  (form, body) => {
+    const { code, out, err } = searchGivenDispatch(`invalid-${form}`, dispatchServer, "", {
+      dump: body,
+    });
+    expect(code).toBe(3);
+    expect(out).toContain("hits: 0");
+    expect(out).toContain("UNKNOWN dispatch:");
+    expect(dumpCoverage(out)).toContainEqual(wholeDumpRead(body, flagsFor(out), false));
+    expect(out + err).not.toContain(body.trim());
+  }
+);
+
+test("a sensitive file open refuses an unexpected final symlink", () => {
+  const target = path.join(works.partial, "no-follow-target");
+  const file = path.join(works.partial, "no-follow-link");
+  const contents = "synthetic-no-follow-prefix ablate-head synthetic-no-follow-suffix\n";
+  writeFileSync(target, contents);
+  symlinkSync(target, file);
+  const terms = [
+    {
+      kind: "label",
+      own: true,
+      text: "ablate-head",
+      pattern: /ablate-head/g,
+      literals: ["ablate-head"],
+      width: "ablate-head".length,
+      needsFollowing: false,
+    },
+  ];
+  const beforeHits = hits.length;
+  const beforeUnknowns = unknowns.length;
+  const result = scanFile(file, "credentials", terms, true);
+  expect(result).toEqual({
+    source: file,
+    bytesRead: 0,
+    expectedBytes: null,
+    complete: false,
+    protectedTermFlags: [false],
+  });
+  expect(hits.slice(beforeHits)).toEqual([]);
+  expect(unknowns.slice(beforeUnknowns)).toEqual([
+    `credentials: cannot read ${file} completely (0/unknown bytes)`,
+  ]);
+  expect(JSON.stringify(result) + unknowns.slice(beforeUnknowns).join("\n")).not.toContain(
+    contents
+  );
+});
+
+test("Dispatch does not join separate rows into a protected path", () => {
+  const name = "separate-row\npath";
+  const protectedPath = path.join(works.dispatch, name, "maps");
+  const rows = protectedPath.split("\n");
+  const dump = pgDump(copyBlock("public.notes", ...rows));
+  const { code, out } = searchGivenDispatch(name, dispatchServer, "", { dump });
+  expect(termsOfOutput(out)).toContainEqual({
+    kind: "map",
+    own: false,
+    text: protectedPath,
+  });
+  expect(code).toBe(3);
+  expect(out).toContain("hits: 0");
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  const flags = flagsFor(out);
+  expect(dumpCoverage(out)).toEqual([
+    tableRead("public.notes", rows, flags),
+    wholeDumpRead(dump, flags),
+  ]);
 });

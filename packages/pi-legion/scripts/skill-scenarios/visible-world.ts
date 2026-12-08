@@ -40,18 +40,19 @@
 //              under <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether
 //              its /tmp is its run's own tmp (the machine's is every run's), the names in its
 //              /var/tmp and /dev/shm, and whether each label's checkout is empty in its view
-//   dispatch   pg_dump of the run's Dispatch database named in dispatch.json, through Docker for
-//              a container or directly on PATH for a given Postgres server
+//   dispatch   COPY data rows from pg_dump of the run's Dispatch database named in dispatch.json,
+//              through Docker or directly on PATH; schema framing is excluded, not row contents
 //
 // A hit names its channel, source and protected term. Ordinary inputs include surrounding text;
 // non-system bind sources report only byte coverage and protected-term flags, even through aliases.
 // A label or case that is a plain word (`head`, `facts`) is searched only in rig-name shapes.
 // Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3: no hit and an incomplete inspection.
-// UNKNOWN names each failed read, directory listing, git log, process, view walk or database read.
+// UNKNOWN names each failed read, directory listing, git log, process, view walk or database read,
+// and each incomplete or unrecognized Dispatch dump structure.
 // Regular files, including native modules and credential binds, are read with bounded buffers and
 // no size cutoff. A changing file or a short/failed read is UNKNOWN, never complete coverage.
 import { execFileSync, spawnSync } from "node:child_process";
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import {
   closeSync,
   constants,
@@ -348,6 +349,7 @@ function searchPath(channel: string, file: string, terms: Term[]) {
 
 interface Coverage {
   readonly source: string;
+  readonly table?: string;
   readonly bytesRead: number;
   readonly expectedBytes: number | null;
   readonly complete: boolean;
@@ -374,6 +376,137 @@ function searchCredentials(channel: string, source: string, text: string, terms:
     bytesRead: text.length,
     expectedBytes: text.length,
     complete: true,
+    protectedTermFlags: flags,
+  });
+}
+
+const DUMP_IDENTIFIER = /(?:[a-z_][a-z0-9_$]*|"(?:[\x20-\x21\x23-\x7e]|"")+")/.source;
+const COPY_HEADER = new RegExp(
+  `^COPY (${DUMP_IDENTIFIER}\\.${DUMP_IDENTIFIER})(?: \\(${DUMP_IDENTIFIER}(?:, ${DUMP_IDENTIFIER})*\\))? FROM stdin;$`
+);
+const DUMP_FRAMING = [
+  /^--(?: .*)?$/,
+  /^SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout) = 0;$/,
+  /^SET client_encoding = '[A-Z0-9_-]+';$/,
+  /^SET standard_conforming_strings = on;$/,
+  /^SET check_function_bodies = false;$/,
+  /^SET xmloption = content;$/,
+  /^SET client_min_messages = warning;$/,
+  /^SET row_security = off;$/,
+  /^SELECT pg_catalog\.set_config\('search_path', '', false\);$/,
+  /^SELECT pg_catalog\.setval\('(?:[^'\r\n]|'')+', -?\d+, (?:true|false)\);$/,
+];
+
+/** Only COPY rows are data. Keep table-owned sensitive flags and a full-input parse record;
+ * no unrecognized line or row content is included in diagnostics. */
+function searchDispatchDump(source: string, dump: string, terms: readonly Term[]) {
+  interface TableScan {
+    readonly name: string;
+    readonly where: string;
+    readonly flags: boolean[];
+    readonly found: number[];
+    readonly next: number[];
+    bytesRead: number;
+    complete: boolean;
+  }
+  const tables = new Map<string, TableScan>();
+  let current: TableScan | undefined;
+  let restrictKey: string | undefined;
+  let unexpected = 0;
+  let firstUnexpected = -1;
+  const terminated = dump.endsWith("\n");
+  let complete = terminated;
+  for (let start = 0; start < dump.length; ) {
+    const newline = dump.indexOf("\n", start);
+    const end = newline === -1 ? dump.length : newline;
+    const line = dump.slice(start, end);
+    const lineStart = start;
+    start = end + 1;
+    if (current !== undefined) {
+      if (line === "\\." && newline !== -1) {
+        current = undefined;
+      } else {
+        current.bytesRead += end - lineStart + Number(newline !== -1);
+        search("dispatch", current.where, line, terms, {
+          base: lineStart,
+          start: lineStart,
+          end,
+          eof: true,
+          sensitive: true,
+          found: current.found,
+          next: current.next,
+          flags: current.flags,
+        });
+      }
+      continue;
+    }
+    const copy = COPY_HEADER.exec(line);
+    if (copy === null) {
+      const restriction = /^\\(unrestrict|restrict) ([A-Za-z0-9]+)$/.exec(line);
+      const opens = restriction?.[1] === "restrict" && restrictKey === undefined;
+      const closes = restriction?.[1] === "unrestrict" && restrictKey === restriction?.[2];
+      if (opens || closes) restrictKey = opens ? restriction?.[2] : undefined;
+      else if (line !== "" && !DUMP_FRAMING.some((pattern) => pattern.test(line))) {
+        unexpected++;
+        if (firstUnexpected === -1) firstUnexpected = lineStart;
+      }
+      continue;
+    }
+    const name = copy[1];
+    current = tables.get(name);
+    if (current === undefined) {
+      current = {
+        name,
+        where: `${source} table ${name}`,
+        flags: terms.map(() => false),
+        found: [],
+        next: [],
+        bytesRead: 0,
+        complete: true,
+      };
+      tables.set(name, current);
+    }
+  }
+  if (current !== undefined) {
+    current.complete = false;
+    unknowns.push(`dispatch: ${source} COPY table ${current.name} has no terminator`);
+    complete = false;
+  }
+  if (restrictKey !== undefined) {
+    unknowns.push(`dispatch: ${source} has unclosed restriction framing`);
+    complete = false;
+  }
+  if (unexpected > 0) {
+    let line = 1;
+    let at = dump.indexOf("\n");
+    while (at !== -1 && at < firstUnexpected) {
+      line++;
+      at = dump.indexOf("\n", at + 1);
+    }
+    unknowns.push(
+      `dispatch: ${source} has ${unexpected} unexpected dump lines, first at line ${line}`
+    );
+    complete = false;
+  }
+  if (!terminated) unknowns.push(`dispatch: ${source} has empty input or an incomplete final line`);
+  const flags = terms.map(() => false);
+  for (const result of tables.values()) {
+    for (let index = 0; index < flags.length; index++)
+      flags[index] ||= result.flags[index] ?? false;
+    coverage.push({
+      source,
+      table: result.name,
+      bytesRead: result.bytesRead,
+      expectedBytes: result.complete ? result.bytesRead : null,
+      complete: result.complete,
+      protectedTermFlags: result.flags,
+    });
+  }
+  coverage.push({
+    source,
+    bytesRead: dump.length,
+    expectedBytes: dump.length,
+    complete,
     protectedTermFlags: flags,
   });
 }
@@ -430,7 +563,7 @@ export function scanFile(
     start = end;
   };
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     const before = fstatSync(fd);
     sourceKey = fileIdentity(before);
     sensitive ||=
@@ -496,19 +629,19 @@ export function scanFile(
 }
 
 /** Every file under `dir`, without following a link; each link's target is returned apart. A
- *  directory it cannot list is UNKNOWN under `channel`: what that directory holds goes unread. */
-function walk(dir: string, files: string[], links: string[], channel: string) {
+ *  directory it cannot list is UNKNOWN under `tree`: what that directory holds goes unread. */
+function walk(dir: string, files: string[], links: string[]) {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
-    unknowns.push(`${channel}: cannot list ${dir}`);
+    unknowns.push(`tree: cannot list ${dir}`);
     return;
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) links.push(full);
-    else if (entry.isDirectory()) walk(full, files, links, channel);
+    else if (entry.isDirectory()) walk(full, files, links);
     else if (entry.isFile()) files.push(full);
   }
 }
@@ -554,15 +687,16 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
 }
 
 const ORDINARY_RUN_DIRS: readonly string[] = ["cwd", "home", "tmp", "sessions"];
+/** A relative path that leaves the directory it is relative to. */
+const OUTSIDE = /^\.\.(\/|$)/;
 
 /** A bind that exposes the run directory or a rig file is a leak in its own right. */
 function rigBinds(runDir: string, mounts: readonly Mount[]) {
-  const outside = /^\.\.(\/|$)/;
   for (const { source, dest } of mounts) {
     if (source === undefined) continue;
     const relative = path.relative(runDir, source);
     if (ORDINARY_RUN_DIRS.includes(relative)) continue;
-    if (outside.test(relative) && outside.test(path.relative(source, runDir))) continue;
+    if (OUTSIDE.test(relative) && OUTSIDE.test(path.relative(source, runDir))) continue;
     const example =
       relative === "" && existsSync(path.join(runDir, "prompt.txt")) ? "/prompt.txt" : "";
     hits.push({
@@ -576,15 +710,17 @@ function rigBinds(runDir: string, mounts: readonly Mount[]) {
   }
 }
 
+/** Whether a mount at `dest` covers `place`, both normalized paths of the agent's view. */
+const covers = (dest: string, place: string) =>
+  dest === "/" || place === dest || place.startsWith(`${dest}/`);
+
 /** Where the host holds `place`, a path of the agent's view: under the source of the last mount
  *  that covers it, through the view's own links; undefined where the view holds nothing there or
  *  an empty mount of its own. */
 function hostPath(place: string, mounts: readonly Mount[]): string | undefined {
   let at = place;
   for (let hops = 0; hops < 8; hops++) {
-    const mount = mounts.findLast(
-      ({ dest }) => dest === "/" || at === dest || at.startsWith(`${dest}/`)
-    );
+    const mount = mounts.findLast(({ dest }) => covers(dest, at));
     if (mount === undefined) return undefined;
     const rest = mount.dest === "/" ? at : at.slice(mount.dest.length);
     if (mount.source !== undefined) return path.join(mount.source, rest);
@@ -594,8 +730,120 @@ function hostPath(place: string, mounts: readonly Mount[]): string | undefined {
   return undefined;
 }
 
-/** The run's own files and visible external link targets. inspect shares completed bind scans
- * across aliases; a directory traversal is never mistaken for successful byte coverage. */
+/** A path of the agent's view as viewEntry resolves it: the path with no link in it, the host path
+ *  that holds it (none for a directory of the view's own), its lstat, the index of the mount that
+ *  covers it, and whether a bind covers it but its host holds nothing there (`host` is then the
+ *  missing path). */
+interface ViewEntry {
+  readonly place: string;
+  readonly host: string | undefined;
+  readonly named: Stats | undefined;
+  readonly mountIndex: number;
+  readonly missing: boolean;
+}
+
+/** Resolve every component in the recorded view. Only bind sources follow host links: bwrap
+ * follows those at mount time. Links within a bind resolve against view paths instead. A place
+ * no bind covers is undefined. */
+function viewEntry(place: string, mounts: readonly Mount[]): ViewEntry | undefined {
+  let at = path.resolve(place);
+  for (let hops = 0; hops < 40; hops++) {
+    const parts = at.split("/").filter(Boolean);
+    for (let index = 0; index <= parts.length; index++) {
+      const prefix = `/${parts.slice(0, index).join("/")}`;
+      const mountIndex = mounts.findLastIndex(({ dest }) => covers(dest, prefix));
+      const mount = mounts[mountIndex];
+      const under = path.join(prefix, "/");
+      const below = mounts.some(({ dest }, n) => n > mountIndex && dest.startsWith(under));
+      let target: string | undefined;
+      let host: string | undefined;
+      let named: Stats | undefined;
+      if (mount?.link !== undefined) {
+        target = path.join(
+          path.resolve(path.dirname(mount.dest), mount.link),
+          path.relative(mount.dest, prefix)
+        );
+      } else if (mount?.source !== undefined) {
+        host =
+          prefix === mount.dest
+            ? realpathSync(mount.source)
+            : path.join(mount.source, path.relative(mount.dest, prefix));
+        try {
+          named = lstatSync(host);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+        }
+        if (named?.isSymbolicLink()) {
+          target = path.resolve(path.dirname(prefix), readlinkSync(host));
+        }
+      }
+      if (target !== undefined) {
+        at = path.join(target, ...parts.slice(index));
+        break;
+      }
+      if (named === undefined && !below) {
+        if (host === undefined) return undefined;
+        return { place: at, host, named, mountIndex, missing: true };
+      }
+      if (named === undefined) host = undefined;
+      if (index === parts.length) return { place: at, host, named, mountIndex, missing: false };
+    }
+  }
+  throw new Error("cannot resolve view links");
+}
+
+/** Bind inventory and outside-link inspection share this traversal. Each child is resolved
+ * again, so neither an intermediate host link nor a shadowed child bypasses the view. A missing
+ * starting place is not held (false); a missing link target or child is unread. */
+function viewFiles(
+  place: string,
+  mounts: readonly Mount[],
+  file: (host: string, named: Stats) => void,
+  unread: (source: string) => void
+): boolean {
+  const seen = new Set<string>();
+  const visit = (where: string, nested: boolean): boolean => {
+    let source = where;
+    try {
+      const entry = viewEntry(where, mounts);
+      if (entry === undefined) return false;
+      const { host, named } = entry;
+      source = host ?? where;
+      if (entry.missing) {
+        if (nested) unread(source);
+        return nested;
+      }
+      if (named?.isFile() && host !== undefined) {
+        file(host, named);
+      } else if (named === undefined || named.isDirectory()) {
+        const identity = named === undefined ? "" : fileIdentity(named);
+        const key = `${identity}\0${entry.place}`;
+        if (seen.has(key)) return true;
+        seen.add(key);
+        const names = new Set(host === undefined ? [] : readdirSync(host));
+        const prefix = path.join(entry.place, "/");
+        for (const [index, mount] of mounts.entries()) {
+          if (index <= entry.mountIndex || !mount.dest.startsWith(prefix)) continue;
+          const child = mount.dest.slice(prefix.length).split("/")[0];
+          if (child) names.add(child);
+        }
+        for (const name of names) visit(path.join(entry.place, name), true);
+      } else {
+        unread(source);
+      }
+      return true;
+    } catch {
+      // Neither filesystem errors nor link targets may publish unrelated host contents.
+      unread(source);
+      return true;
+    }
+  };
+  return visit(place, false);
+}
+
+/** The run's own files and visible external link targets. inspect shares bind scans across
+ * aliases; a directory traversal is never mistaken for successful byte coverage. */
 function staticWorld(
   runDir: string,
   terms: FileTerm[],
@@ -604,7 +852,7 @@ function staticWorld(
 ): number {
   const files: string[] = [];
   const links: string[] = [];
-  walk(runDir, files, links, "tree");
+  walk(runDir, files, links);
   for (const name of ["pane.env"]) {
     const file = path.join(runDir, name);
     if (existsSync(file)) {
@@ -636,8 +884,20 @@ function staticWorld(
     searchPath("tree", link, terms);
     search("tree", `${link} (its target)`, target, terms);
     count("links");
-    const resolved = path.resolve(path.dirname(link), target);
-    if (!resolved.startsWith(`${runDir}/`)) outside.add(resolved);
+    const locations: string[] = [];
+    if (mounts !== undefined) {
+      for (const { source, dest } of mounts) {
+        if (source === undefined) continue;
+        const relative = path.relative(source, link);
+        if (OUTSIDE.test(relative)) continue;
+        const visible = path.join(dest, relative);
+        if (hostPath(visible, mounts) === link) locations.push(visible);
+      }
+    }
+    for (const location of locations.length > 0 ? locations : [link]) {
+      const resolved = path.resolve(path.dirname(location), target);
+      if (!resolved.startsWith(`${runDir}/`)) outside.add(resolved);
+    }
   }
   // The label's plugins and every other place a link of the run points at outside it, read where
   // the host holds what the agent's view shows there. A place the view does not hold is no part
@@ -649,23 +909,17 @@ function staticWorld(
     );
   for (const place of outside) {
     if (mounts === undefined) break;
-    const host = hostPath(place, mounts);
-    if (host === undefined || !existsSync(host)) {
-      count("links to nothing the view holds");
-      continue;
-    }
-    const inner: string[] = [];
-    if (statSync(host).isDirectory()) {
-      const real = realpathSync(host);
-      walk(real, inner, [], "plugins");
-    } else {
-      inner.push(host);
-    }
-    for (const file of inner) {
-      searchPath("plugins", file, terms);
-      inspect(file, "plugins");
-      count("plugins");
-    }
+    const visible = viewFiles(
+      place,
+      mounts,
+      (file) => {
+        searchPath("plugins", file, terms);
+        inspect(file, "plugins");
+        count("plugins");
+      },
+      (source) => unknowns.push(`plugins: cannot inspect source ${source}`)
+    );
+    if (!visible) count("links to nothing the view holds");
   }
   for (const repo of gitRepositories(files)) {
     try {
@@ -702,7 +956,6 @@ function boundFiles(
   terms: readonly FileTerm[]
 ): Map<string, string> {
   const files = new Map<string, string>();
-  const system = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
   const unread = (source: string) => {
     unknowns.push(`credentials: cannot inspect source ${source}`);
     coverage.push({
@@ -713,40 +966,17 @@ function boundFiles(
       protectedTermFlags: terms.map(() => false),
     });
   };
-  const visit = (source: string, dest: string, seen: Set<string>) => {
-    try {
-      const named = lstatSync(source);
-      if (named.isSymbolicLink()) {
-        const target = path.resolve(path.dirname(dest), readlinkSync(source));
-        const host = hostPath(target, mounts);
-        if (host === undefined) return; // A dangling link in the agent's view has no bytes.
-        const link = `link:${source}\0${dest}`;
-        if (seen.has(link)) return;
-        seen.add(link);
-        visit(host, target, seen);
-      } else if (named.isDirectory()) {
-        const key = fileIdentity(named);
-        if (seen.has(key)) return;
-        seen.add(key);
-        for (const name of readdirSync(source)) {
-          const child = path.join(dest, name);
-          const host = hostPath(child, mounts);
-          if (host !== undefined) visit(host, child, seen);
-        }
-      } else if (named.isFile()) {
-        const key = fileIdentity(named);
-        credentialFiles.add(key);
-        if (!files.has(key)) files.set(key, source);
-      } else {
-        unread(source);
-      }
-    } catch {
-      // Paths and fixed status words only; arbitrary error messages may quote credential bytes.
-      unread(source);
-    }
-  };
-  for (const { source, dest } of mounts) {
-    if (source === undefined || system.includes(source)) continue;
+  // system_view's leading platform mounts may be binds or symlinks. A later provider bind
+  // at the same root is credential exposure, including a root first represented as a link.
+  const system = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
+  const platform = new Set<string>();
+  for (const { source, dest, link } of mounts) {
+    if (!system.includes(dest) || platform.has(dest) || (source !== dest && link === undefined))
+      break;
+    platform.add(dest);
+  }
+  for (const [index, { source, dest }] of mounts.entries()) {
+    if (source === undefined || index < platform.size) continue;
     const host = hostPath(dest, mounts);
     if (host === undefined || path.resolve(host) !== path.resolve(source)) continue;
     // Only the four ordinary run directories use the tree reader without sensitive inventory.
@@ -763,12 +993,18 @@ function boundFiles(
       unread(source);
       continue;
     }
-    try {
-      // A bind follows its source symlink when mounted; subsequent links resolve in the view.
-      visit(realpathSync(host), dest, new Set());
-    } catch {
-      unread(source);
-    }
+    const held = viewFiles(
+      dest,
+      mounts,
+      (file, named) => {
+        const key = fileIdentity(named);
+        credentialFiles.add(key);
+        if (!files.has(key)) files.set(key, file);
+      },
+      unread
+    );
+    // A bind the view walk cannot reach is unread, never silently clean.
+    if (!held) unread(source);
   }
   return files;
 }
@@ -1131,7 +1367,7 @@ function liveWorld(
               ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
               { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
             );
-        searchCredentials("dispatch", `database ${database}`, dump, terms);
+        searchDispatchDump(`database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
       } catch {
         unknowns.push(`dispatch: pg_dump of ${database} failed`);
