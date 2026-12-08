@@ -84,14 +84,18 @@ func renderedObjects(m *pulumitest.Mocks) map[string]any {
 
 // heldDeployment is a Deployment's rendered inputs as the writer hold's update rule changes them:
 // the annotation that keeps pulumi from waiting for its rollout on the Deployment's own metadata,
-// and the Recreate strategy, which carries no rollingUpdate block, in place of whatever it had.
+// beside every annotation that metadata carried before (the app's pulumi.com/timeoutSeconds), and
+// the Recreate strategy, which carries no rollingUpdate block, in place of whatever it had.
 // Nothing else differs, its pod template least of all, so the change rolls no pod by itself.
 func heldDeployment(t *testing.T, rendered any) map[string]any {
 	t.Helper()
 	held := maps.Clone(rendered.(map[string]any))
 	metadata := maps.Clone(held["metadata"].(map[string]any))
-	require.NotContains(t, metadata, "annotations", "the Deployment carried no annotation before the hold")
-	metadata["annotations"] = map[string]any{"pulumi.com/skipAwait": "true"}
+	before, _ := metadata["annotations"].(map[string]any)
+	require.NotContains(t, before, "pulumi.com/skipAwait", "the Deployment was waited for before the hold")
+	annotations := map[string]any{"pulumi.com/skipAwait": "true"}
+	maps.Copy(annotations, before)
+	metadata["annotations"] = annotations
 	held["metadata"] = metadata
 	spec := maps.Clone(held["spec"].(map[string]any))
 	spec["strategy"] = map[string]any{"type": "Recreate"}
@@ -260,8 +264,10 @@ func TestClusteredNatsHubListenerReplaceUnderHold(t *testing.T) {
 // and the apply does not wait for a pod whose readiness the hold's refusal of its NATS connection
 // can hold back. At one replica each, as both run by default, each is recreated already, so only
 // the annotation changes; above one, where each would otherwise roll and keep old pods serving
-// beside the new, each is recreated too. The front door, which creates no consumer, keeps its own
-// strategy and waits as before, and nothing else of any object changes. replaceUnderHold false
+// beside the new, each is recreated too. The app keeps the pulumi.com/timeoutSeconds its own
+// metadata carries outside the hold beside the new annotation, and no pod template carries that
+// timeout (requireAppAwaitCoversItsStart). The front door, which creates no consumer, keeps its
+// own strategy and waits as before, and nothing else of any object changes. replaceUnderHold false
 // renders every object as it renders with the input unset.
 func TestDispatchReplaceUnderHold(t *testing.T) {
 	t.Parallel()
@@ -293,6 +299,7 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 			for _, key := range creators {
 				requireRecreatedWithNoRollingUpdate(t, held, key)
 			}
+			requireAppAwaitCoversItsStart(t, m)
 		})
 		t.Run(row.name+" not held", func(t *testing.T) {
 			args := scaled()
@@ -305,12 +312,12 @@ func TestDispatchReplaceUnderHold(t *testing.T) {
 }
 
 // The writer hold's update rule, pinned in goldens: the creators' Deployments, without their pod
-// templates. Without replaceUnderHold (unset or false, one Go value) they render as main rendered
-// them before the input existed, which dispatch-creators-at-2-replicas.golden and
-// clustered-hub-listener-deployment.golden hold, each written from main's render: Dispatch's app
-// and listener at two replicas each roll, as #2404's standby listener pod would run them, and the
-// hub's listener surges its one pod. With it each is recreated, with no rollingUpdate block, and
-// carries pulumi.com/skipAwait, whatever its replica count. The two goldens of a component differ,
+// templates. With replaceUnderHold unset or false, dispatch-creators-at-2-replicas.golden holds
+// Dispatch's app and listener rolling at two replicas, with pulumi.com/timeoutSeconds on the app's
+// own metadata, and clustered-hub-listener-deployment.golden holds the hub's listener surging its
+// one pod.
+// With it each is recreated, with no rollingUpdate block, and carries pulumi.com/skipAwait beside
+// any annotation it carried, whatever its replica count. The two goldens of a component differ,
 // so a render that ignored the input fails one row.
 func TestTheWriterHoldsUpdateRuleMatchesItsGoldens(t *testing.T) {
 	t.Parallel()

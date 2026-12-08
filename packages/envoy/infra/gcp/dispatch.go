@@ -623,8 +623,9 @@ type DispatchArgs struct {
 	// the kubelet spends the wait and the server's own stop of 30 seconds inside it, so one under
 	// preStopSeconds plus those 30 is refused, naming terminationGracePeriodSeconds. A load
 	// balancer that takes longer than the default wait to stop sending to a pod needs a longer
-	// wait, and a grace period raised with it. The listener's and the front door's pods keep their
-	// own.
+	// wait, and a grace period raised with it. The grace period also contributes to the app
+	// Deployment's provider timeout. The listener's and the front door's pods keep their own grace
+	// periods.
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 

@@ -196,6 +196,31 @@ func sleepPreStop(seconds int) *corev1.LifecycleArgs {
 	}}
 }
 
+// timeoutSecondsAnnotation sets the provider's readiness timeout on a resource's own metadata,
+// never its pod template.
+const timeoutSecondsAnnotation = "pulumi.com/timeoutSeconds"
+
+// Keep the app's provider wait and its startup probes on the same settings. The proxy is a native
+// sidecar: its startup probe must pass before envoy-dispatch starts. The app allows 30 minutes
+// because it migrates the database before listening.
+const (
+	dispatchProxyStartupPeriodSeconds  = 1
+	dispatchProxyStartupTimeoutSeconds = 5
+	dispatchProxyStartupFailures       = 60
+	dispatchAppStartupPeriodSeconds    = 10
+	dispatchAppStartupFailures         = 180
+	providerDeploymentAwaitSeconds     = 10 * 60
+)
+
+// dispatchAppAwaitSeconds covers the old pod's grace, then proxy startup, then app startup,
+// with the provider's default ten minutes left for scheduling, image pulls and readiness.
+// Use the longer of the proxy probe's period and timeout: 60 attempts can each take 5 seconds,
+// despite its 1-second period. Defaults: 35 + 300 + 1800 + 600 = 2735 seconds.
+func dispatchAppAwaitSeconds(graceSeconds int) int {
+	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
+		dispatchAppStartupPeriodSeconds*dispatchAppStartupFailures + providerDeploymentAwaitSeconds
+}
+
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
 	return sizedResources(cpu, memory, "")
 }
@@ -570,8 +595,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// creator is whether the workload's pods create JetStream consumers, which the app's and the
 	// listener's do and the front door's do not: a creator's Deployment takes the writer hold's
 	// update rule (heldReplacement) while replaceUnderHold is set, and every other Deployment keeps
-	// the strategy its replica count gives it (dispatchStrategyFor) and is waited for.
-	deployment := func(name string, replicas int, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	// the strategy its replica count gives it (dispatchStrategyFor) and is waited for. awaitSeconds,
+	// above 0, is how long an apply waits for the Deployment: timeoutSecondsAnnotation on its own
+	// metadata, which only the app's sets (dispatchAppAwaitSeconds), and which heldReplacement keeps
+	// beside skipAwaitAnnotation. At 0 the provider waits providerDeploymentAwaitSeconds. No pod
+	// template carries it, so it rolls no pod.
+	deployment := func(name string, replicas int, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, awaitSeconds int, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		annotations := pulumi.StringMap{}
@@ -584,6 +613,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
 		meta, strategy := metadata(name), dispatchStrategyFor(replicas)
+		if awaitSeconds > 0 {
+			meta.Annotations = pulumi.StringMap{timeoutSecondsAnnotation: pulumi.String(strconv.Itoa(awaitSeconds))}
+		}
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
 		}
@@ -652,7 +684,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// carries the fetch token it needs.
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false, 0); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
@@ -697,7 +729,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, 0, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -775,7 +807,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			},
 		},
 		Volumes: corev1.VolumeArray{nats.volume},
-	}, true, frontDoor, listenerGrants); err != nil {
+	}, true, 0, frontDoor, listenerGrants); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
@@ -1054,12 +1086,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
-	// from the pod's own node, which the app's NetworkPolicy does not fence. envoy-dispatch
-	// migrates the database before it listens, and nothing bounds a migration's run time, so its
-	// startup probe allows 30 minutes (180 tries 10 s apart) before liveness takes over.
+	// from the pod's own node, which the app's NetworkPolicy does not fence. The proxy gets 60
+	// startup attempts; envoy-dispatch gets 30 minutes to migrate before liveness takes over.
+	// The Deployment's provider timeout covers both windows and the old pod's grace
+	// (dispatchAppAwaitSeconds).
 	proxyStartup := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/startup"), Port: pulumi.Int(9801)},
-		PeriodSeconds: pulumi.Int(1), TimeoutSeconds: pulumi.Int(5), FailureThreshold: pulumi.Int(60),
+		PeriodSeconds: pulumi.Int(dispatchProxyStartupPeriodSeconds), TimeoutSeconds: pulumi.Int(dispatchProxyStartupTimeoutSeconds), FailureThreshold: pulumi.Int(dispatchProxyStartupFailures),
 	}
 	proxyLiveness := &corev1.ProbeArgs{
 		HttpGet:       &corev1.HTTPGetActionArgs{Path: pulumi.String("/liveness"), Port: pulumi.Int(9801)},
@@ -1080,7 +1113,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		Containers: corev1.ContainerArray{
 			corev1.ContainerArgs{
 				Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage), Env: appEnv, VolumeMounts: appMounts, Lifecycle: appPreStop,
-				StartupProbe: answersProbe(8766, 10, 180), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
+				StartupProbe: answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
 			},
 		},
 		Volumes: appVolumes,
@@ -1088,7 +1121,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
+	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, dispatchAppAwaitSeconds(s.graceSeconds), pulumi.DependsOn(appGrants)); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for

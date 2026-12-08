@@ -635,6 +635,9 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
+                "annotations": {
+                  "pulumi.com/timeoutSeconds": "2735"
+                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },
@@ -4111,6 +4114,9 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
+                "annotations": {
+                  "pulumi.com/timeoutSeconds": "2735"
+                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },
@@ -12089,6 +12095,9 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
+                "annotations": {
+                  "pulumi.com/timeoutSeconds": "2735"
+                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },
