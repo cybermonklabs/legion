@@ -324,15 +324,22 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			values ($1, 'sjawhar/legion', $2, $3, $4, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
 			'clean', 'main')`, issue.key, 300+n, claim.IssueBranch(issue.key), "head-"+issue.key)
 		if issue.planned {
-			seedStepsPlan(t, pool, issue.key, 1, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				task := storedTaskID(t, tx, records, issue.key, 1, "a")
-				if err := records.MoveTask(t.Context(), tx, task, issue.place, record.TaskRunning); err != nil || !issue.held {
-					return err
-				}
-				return records.HoldTask(t.Context(), tx, task, "")
-			})
+			// The owner's plan of today's steps, its task a standing at the issue's place, running,
+			// or held at it for the failed claim, written in the release before's columns as that
+			// release writes them: this release's reads and writes of a plan task name
+			// plan_tasks.hold_origin_unknown, which the step runs add.
+			state := record.TaskRunning
+			if issue.held {
+				state = record.TaskHeld
+			}
+			execSQL(t, pool, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, 1, 2, 'owner', 'plan-artifact', $2, $3)`, issue.key, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
+			execSQL(t, pool, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, string(state), issue.place.Kind, issue.place.Position)
+			execSQL(t, pool, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				select $1, 1, 'a', s.position, s.role, s.type, s.agent_key, '' from (values (1, 'planner', 'planning', ''),
+					(2, 'implementer', 'implementation', ''), (3, 'tester', 'testing', ''), (4, 'reviewer', 'review', ''),
+					(5, 'acceptance', 'review', 'owner')) s (position, role, type, agent_key)`, issue.key)
 		}
 		// The release before's rows of step_starts: the run of each place of the line before the
 		// issue's ended, and the run of its own place open, each with the agent its start wrote.

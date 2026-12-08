@@ -72,7 +72,7 @@ func seedStepsOf(t *testing.T, h *harness, key string, words ...string) {
 			name, agentKey, _ := strings.Cut(word, ":")
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: name, AgentKey: agentKey, Type: builtin[name].Type})
 		}
-		return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, steps, nil))
+		return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		t.Fatalf("seed the steps %v of %s: %v", words, key, err)
 	}

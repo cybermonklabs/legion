@@ -35,7 +35,7 @@ type addressedRole struct {
 }
 
 // addressRoles resolves the claim token of each recipient, the claim of the worker on the
-// recipient's role's step (roleWorker: the claim of the open run the role works, over the
+// recipient's role's step (RoleWorker: the claim of the open run the role works, over the
 // recipients' issues' open runs, read in tx in one statement, and the role's own claim where it
 // works none, as the architect but at the owner's acceptance and a role whose step is over do), in
 // the given order and without duplicates, so a role named twice, or two roles one agent works, is
@@ -67,7 +67,7 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 		if recipient.role == "" {
 			continue
 		}
-		token, err := roleWorker(projectToken, recipient.issue, recipient.role, runs)
+		token, err := RoleWorker(projectToken, recipient.issue, recipient.role, runs)
 		if err != nil {
 			if unnamable == nil {
 				return nil, err

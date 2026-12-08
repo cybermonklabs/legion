@@ -2380,7 +2380,7 @@ func TestARepeatAMoveLetsGoIsWarnedByName(t *testing.T) {
 // reviewer's step: its claim is the tester role's token while it works that step.
 const keyedReviewClaim claim.Token = "legion-legion-legion-208-tester"
 
-// Where the open run of the reviewer's step names another claim (roleWorker), the reviewer is that
+// Where the open run of the reviewer's step names another claim (RoleWorker), the reviewer is that
 // claim, and the round is judged by the session the claims record holds for it (workflow's
 // reviewersClaim), never by the session of the reviewer role's own token. The reviewer role's own
 // token holds a session of its own here too (seedRoundOneRows), as a claim an earlier run of the

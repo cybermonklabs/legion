@@ -23,6 +23,8 @@ var (
 	WrittenAll          = writtenAll
 	ForgetNothing       = forgetNothing
 	SameInstant         = sameInstant
+	SameProductionCheck = sameProductionCheck
+	ClosedIssueFixture  = closedIssueFixture
 	OutboxKeys          = outboxKeys
 	RowsText            = rowsText
 	PutRoot             = putRoot

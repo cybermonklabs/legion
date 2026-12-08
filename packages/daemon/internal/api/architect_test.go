@@ -2128,11 +2128,16 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
 			tester := newLiveClaim(t, h, key, claim.RoleTester)
-			// Each tester's step started, and its start wrote its run under the claim of the step's
-			// role, the tester's (workflow's startStep, stepClaim); a's step names that claim's
-			// agent, tester, and b's names tester-2 (record.Store.RunOfClaim).
+			// Each tester's step started, and its start wrote its run under the claim the step runs
+			// on (record.StepRunClaim, record.PlaceAgents): a's under the tester's own claim, and
+			// b's, whose step names tester-2, under tester-2's own numbered claim. So the tester's
+			// own claim runs a's step alone (record.Store.RunOfClaim).
+			second, err := claim.AgentToken(testProject, key, "tester-2")
+			if err != nil {
+				t.Fatal(err)
+			}
 			ranStep(t, h, key, "a", 2, tester.token, true)
-			ranStep(t, h, key, "b", 2, tester.token, true)
+			ranStep(t, h, key, "b", 2, second, true)
 			return h, facts, tester
 		}
 

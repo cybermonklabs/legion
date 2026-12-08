@@ -191,7 +191,7 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 // stands on entry 1, raised on its run two hours before.
 func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
 		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)})
 	seedEntryRun(t, pool, spParent, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour))
 }
@@ -596,7 +596,7 @@ type pwMove struct {
 func pwMoves(t *testing.T) []pwMove {
 	t.Helper()
 	complete := func(role claim.Role, summary, verdict, rec string) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
+		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: pwRoleToken(t, spParent, role), Summary: summary,
 			Verdict: verdict, Commit: "head-42", HandoffRecord: rec, HandoffVersion: 1}
 	}
 	// The architect's own move names what its route reads of the issue, the claim that asked for it
@@ -802,7 +802,7 @@ func pwPaths(t *testing.T) []pwPath {
 				seedStarted(t, pool, spFiller, phase.Implementing, nil)
 				spSeedParent(t, pool, spParent, phase.Testing, false, nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: "tester"})
+				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)})
 				seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 2, Task: pwTask(spParent, phase.Testing)}, fixedNow.Add(-time.Hour))
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), spParent, record.SuperviseRequest{Op: "start",
@@ -911,7 +911,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
 		}
 		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
-			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester",
+			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester),
 				Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail", pass: 1})
 	})
@@ -1078,7 +1078,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		pwReviewed(t, pool)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer)})
 		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Rounds: pwRoundCap - 1})
 
 		pwApplied(t, pool, admission, "github", "changes", pwReview("CHANGES_REQUESTED", "rename the widget"))
@@ -1142,7 +1142,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
 		spSeedParent(t, pool, spParent, phase.Implementing, false, nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer)})
 		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: pwTask(spParent, phase.Implementing)}, fixedNow.Add(-time.Hour))
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), spParent, record.SuperviseRequest{Op: "start",
@@ -1230,7 +1230,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			kind.seed(t, pool)
 
 			pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
+				Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			open := spChild + " (" + kind.status + ")"
 			pwHeld(t, pool, spParent, phase.Testing, "the implementer completed implementing", open)
@@ -1248,7 +1248,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		seedMirrorChild(t, pool, spChild, "todo", spParent, spParent)
 
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
-			Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
+			Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 		notice := pwNotice(t, pool, phase.Implementing, phase.Testing, "the implementer completed implementing", spChild+" (todo)")
 		if want := workflow.ChildCycleReason(spChild, spParent) + "."; !strings.Contains(notice.Reason, want) {
@@ -1840,7 +1840,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			closed.seed(t, pool)
 
 			pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
-				Claim: "tester", Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
+				Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "a check failed", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 
 			if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
 				t.Fatalf("the parent = phase %s, held start %+v; want implementing, nothing held", got.Phase, got.ChildrenWait)
@@ -2033,7 +2033,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent,
-			Role: claim.RoleImplementer, Claim: "implementer", Summary: "merged main forward", Commit: "head-42",
+			Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "merged main forward", Commit: "head-42",
 			HandoffRecord: "implement-2", HandoffVersion: 1})
 
 		const cause = "the implementer completed implementing"

@@ -80,19 +80,41 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 }
 
-// retroAgent is the role (retroAgentRole) and the claim of the agent that does issue's retro of no
+// retroAgent is the role (retroAgentRole) and the claim of the agent that does s's retro of no
 // phase, after its close or beside its merge: the one read of that agent, so the close
 // (retroAtClose) and the move into merging (giveRetroBesideMerge) name the same agent on the
-// retro's step start, on its run's record and in the claim the close spares. The claim is the
-// claim of the worker on the role's step (issueRoleLastWorker: the claim of the open run the role
-// works, else of the latest run it worked at the issue's generation), which may be another role's
-// agent that the step names: the claim retroHoldsRole and stopIssueAfterRetro read of a role's
-// worker and compare with the agent the run's record names. The retro's role works no open run
-// where the retro starts after a close or beside the merge, its step being over, so its agent is
-// the claim that ran that step last, and the role's own claim where it ran none.
-func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Role, claim.Token, error) {
-	role := e.retroAgentRole(issue)
-	agent, err := issueRoleLastWorker(ctx, e.store, tx, issue, role)
+// retro's step start, on its run's record and in the claim the close spares. The task's last
+// implementation step supplies the worker: the claim of that step's latest run at the issue's
+// generation (record.Store.LatestRun, record.Run.ClaimOf), its step being over by then, or, where
+// no run of it started, the claim its start runs it on (record.StepRunClaim, the start's own rule),
+// so a numbered agent beside another task's newer run of the same role does that task's retro. With
+// no such planned step it is the retro role's worker (issueRoleLastWorker: the claim of the open
+// run the role works, else of the latest run it worked at the issue's generation, else its own),
+// the claim retroHoldsRole and stopIssueAfterRetro read of a role's worker and compare with the
+// agent the run's record names.
+func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
+	role := e.retroAgentRole(s.issue)
+	w := retroWalk(s.walk)
+	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+	if !w.Stored || !planned {
+		agent, err := issueRoleLastWorker(ctx, e.store, tx, s.issue, role)
+		return role, agent, err
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return role, "", err
+	}
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}.StepPlace(w.Task)
+	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, place)
+	if err != nil {
+		return role, "", err
+	}
+	if ran && latest.Ref.Generation() == s.issue.Generation {
+		if agent, ofProject := latest.ClaimOf(project); ofProject {
+			return role, agent, nil
+		}
+	}
+	agent, err := record.StepRunClaim(s.issue.Project, s.issue.Key, claim.Role(step.Role), step, true)
 	return role, agent, err
 }
 
@@ -160,7 +182,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
-	role, agent, err := e.retroAgent(ctx, tx, issue)
+	rs, err := e.retroScope(ctx, tx, retroStood(issue, newest.Generation))
+	if err != nil {
+		return retroClosePlan{}, err
+	}
+	role, agent, err := e.retroAgent(ctx, tx, rs)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -173,10 +199,6 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
-	rs, err := e.mergingScope(ctx, tx, issue)
-	if err != nil {
-		return retroClosePlan{}, err
-	}
 	w := rs.walk
 	if step, ok := retroStep(w, issue); ok {
 		latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
@@ -305,13 +327,19 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
 // goes on (retroMergedTask); one that merged into another issue's branch starts no merger and
 // takes nothing, and the issue stays in merging until a person for a root, or a person or its
-// architect for a child, writes done (retroStackedMergeTask). A start of the agent names the run
-// and no phase, at the
-// issue's generation, as a production check's look names its check: the outbox fences it on the
-// run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds), resumes a
-// suspended claim, relaunches a retired one in its kept session and creates one that never
-// launched. The start of the retro beside the merge of a run with plan rows names, as the merger's
-// start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose text the
+// architect for a child, writes done (retroStackedMergeTask). A start names the run and no phase,
+// at the issue's generation, as a production check's look names its check, the claim of the
+// retro's agent where it is not the role's own token (record.SuperviseClaimNamed,
+// record.SuperviseRequest.Claim),
+// and the agent of the retro's place on the run's walk with its task at the retro (retroWalk,
+// retroAgentID; record.SuperviseRequest.Agent): the retro, after the
+// close or beside the merge, runs in the agent of the task's last step of the type implementation,
+// and a claim that records another agent's session begins a session of its own for it. The outbox
+// fences it on the run's open retro and on where the issue stands (retroHolds,
+// record.RetroTaskHolds), resumes a suspended claim, relaunches a retired one in its kept session
+// and creates one that never launched. The start of the retro beside the merge of a run with plan
+// rows names, as the merger's start beside it does, the task that merges
+// (record.SuperviseRequest.PlanTask), whose text the
 // send reads by it (the daemon's taskText, SentTask), and that task's branch where it is not the
 // issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
 // adopts no working copy (supervise's adopts reads the delivery's phase): the start names the
@@ -331,6 +359,14 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	agent, err := record.SuperviseClaimNamed(project, issue.Key, plan.role, plan.agent)
+	if err != nil {
+		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
+	}
 	var text string
 	switch {
 	case !plan.besideMerge:
@@ -343,7 +379,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	default:
 		text = retroBesideMergeTask(stood, at, pr, topic)
 	}
-	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation, RetroRun: plan.run, Task: text}
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent, Generation: issue.Generation, RetroRun: plan.run,
+		Task: text, Agent: retroAgentID(rs.walk)}
 	if plan.besideMerge && rs.walk.Stored {
 		start.PlanTask = rs.pullRequestTask()
 		if rs.walk.Branch != claim.IssueBranch(issue.Key) {
@@ -380,7 +417,7 @@ func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScop
 			"run", run.Generation, "outcome", run.Outcome, "endedBy", run.EndedBy)
 		return nil
 	}
-	role, agent, err := e.retroAgent(ctx, tx, issue)
+	role, agent, err := e.retroAgent(ctx, tx, s)
 	if err != nil {
 		return err
 	}
@@ -434,9 +471,12 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // retro's place too, so the phase its task names is the retro's (Walk.workPhase). The close moved
 // the task done (or left), which record.PhaseAt reads as done whatever its place, so the retro's
 // walk stands its task running at the retro: the retro is the work its worker does there. A held
-// or stopped task keeps its state, which PhaseAt reads at its place.
+// or stopped task keeps its state, which PhaseAt reads at its place. The walk names the place its
+// task stands at, the retro, so no unknown origin of a hold at no act (Walk.HoldOriginUnknown)
+// stands beside it: a hold there is from the retro.
 func retroWalk(w Walk) Walk {
 	w.Place = record.TaskPlace{Kind: record.PlaceRetro}
+	w.HoldOriginUnknown = false
 	if w.State == record.TaskDone || w.State == record.TaskLeft {
 		w.State = record.TaskRunning
 	}
@@ -553,9 +593,10 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 // retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
 // role's step (issueRoleLastWorker: its open run's, else its latest run's at the issue's
 // generation, else, for a role that ran none, its own), is the agent of the issue's open retro
-// after a close: the close or end of another work of the same role, a production check under
-// `production_check: implementer`, then stops nothing of it, since the retro's end does
-// (finishRetroAfterClose).
+// after a close. When both name the same claim, the close or end of another work of the same role,
+// a production check under `production_check: implementer`, stops nothing of it, since the retro's
+// end does (finishRetroAfterClose). A step with no worker, an issue whose key names no claim,
+// holds no retro.
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
@@ -565,7 +606,7 @@ func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return false, err
 	}
-	return worker == open.Agent, nil
+	return worker != "" && worker == open.Agent, nil
 }
 
 // retroReported takes the report of a retro of no phase, after a close or beside the merge
@@ -790,8 +831,8 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // is the claim of the worker on the step of the role of one of the issue's open production checks
 // (issueRoleLastWorker: the claim of the open run that role works, else of the latest run it
 // worked at the issue's generation, else, for a role that ran none, its own), the claim the
-// check's close stops (closeCheck). The pod goes with an IssueSuspend, unless the check is still
-// open: its close writes the suspension.
+// check's close stops (closeCheck). A check with no worker spares no claim. The pod goes with an
+// IssueSuspend, unless the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -803,7 +844,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 		if err != nil {
 			return err
 		}
-		checks = worker == ended.Agent
+		checks = worker != "" && worker == ended.Agent
 		if checks {
 			break
 		}

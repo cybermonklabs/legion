@@ -86,12 +86,12 @@ import (
 // it). Admission's release reads the project's live issues alone (admit's releaseSlots), and a
 // child this function parks at phase.Done is in neither half of that read
 // (record.Postgres.LiveIssues) and may never see its tree re-admitted, so without this write
-// nothing would ever clear it. Left standing, a person's later todo would
-// re-enter the issue carrying it, and the line would stand it among the issues whose work came
-// back, at a moment from before the leave, rather than among the issues whose first phase can
-// start, which are ordered by Dispatch rank (record.Waiting). The write is made whatever the
-// record in hand says, because that copy may have been read before the release wrote the mark,
-// and a departure is rare enough that one statement costs nothing.
+// nothing would ever clear it. Left standing, a person's later todo would re-enter the issue
+// carrying it, and the line would stand it among the issues whose work came back, at a moment
+// from before the leave, rather than among the issues whose first phase can start, which are
+// ordered by Dispatch rank (record.Waiting). The write is made whatever the record in hand says,
+// because that copy may have been read before the release wrote the mark, and a departure is
+// rare enough that one statement costs nothing.
 //
 // Nor does the pull request of any of its tasks keep a merge forward (clearMergeForward): the ask
 // and its landing are of the run that is leaving, which ends the work of every task, and a run that
@@ -221,10 +221,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// the claim of the worker on the checking role's step of a merged child whose close opens a
 	// production check or records a wait for one (issueRoleWorker: the claim of the open run the
 	// checking role works, and its own claim, which the check's start runs under, where it works
-	// none, as before its check opens; the claim the check's close reaches). A spared retro agent
-	// holds the pod. The checking role's claim holds it while the child's check of this generation
-	// and merge is still to open or open, or while the check waits for its base to merge; a check
-	// that closed already, as one that closed while the child waited
+	// none, as before its check opens; the claim the check's close reaches; none for a key that
+	// names no claim). A spared retro agent holds the pod. The checking role's claim holds it while
+	// the child's check of this generation and merge is still to open or open, or while the check
+	// waits for its base to merge; a check that closed already, as one that closed while the child
+	// waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
 	// writes the one IssueSuspend (podFree).
 	var spared []claim.Token
@@ -240,18 +241,22 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		if path.carrier == nil {
-			podFree = false
-		} else {
-			merge := carriedMerge(issue, *path.carrier)
-			hasCheck := slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-				return e.checkStands(issue, check, merge)
-			})
-			podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-		}
 		checking, err := issueRoleWorker(ctx, e.store, tx, issue, e.checkRole())
 		if err != nil {
 			return err
+		}
+		// Only a checking claim holds the pod: an issue whose key names no claim has no step
+		// worker (issueRoleWorker), so nothing of it is spared and its pod is free.
+		if checking != "" {
+			if path.carrier == nil {
+				podFree = false
+			} else {
+				merge := carriedMerge(issue, *path.carrier)
+				hasCheck := slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
+					return e.checkStands(issue, check, merge)
+				})
+				podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
+			}
 		}
 		spared = spareClaim(spared, checking)
 	}

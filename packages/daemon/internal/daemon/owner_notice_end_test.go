@@ -379,9 +379,8 @@ type endCase struct {
 	clock     *heldClock
 }
 
-// newEndCase records the issues of shape, the open run 1 of the acceptance of the issue whose
-// owner-step ends (or runs 1 and 2 for starts 2), and, where state is set, that issue's own
-// architect's claim supervised in state.
+// newEndCase records the issues of shape, the open canonical first acceptance run (or runs 1 and
+// 2 for starts 2), and, where state is set, that issue's own architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()
 	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
@@ -391,7 +390,9 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtOwn:
 		issues = []record.Issue{root}
 	case endAtHeld:
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
+		// An escalated hold retains the open run, so this control exercises the held-phase
+		// refusal rather than passing at the earlier refusal of an ended run.
+		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
 		issues = []record.Issue{root}
 	case endAtLingering:
 		linger := time.Now().UTC().Add(time.Hour)
@@ -632,15 +633,28 @@ const upgradeChild = "LEGION-209"
 func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) *upgradeRig {
 	t.Helper()
 	root, child := ownerRoot(phase.Implementing, "in_progress"), ownerChild()
-	base := newOwnerBase(t, root, child)
-	r := &upgradeRig{ownerBase: base, st: outboxTreeStore(t, base.pool, root.Key), own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
+	base, old := ownerBaseBeforeRuns(t, root, child)
+	r := &upgradeRig{ownerBase: base, own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
 		above: mustClaimToken(t, root.Key, claim.RoleArchitect)}
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	agent := r.own
 	if agentIsAbove {
 		agent = r.above
 	}
-	seedAcceptanceRun(t, r.pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
+	place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5}
+	// The earlier writer named the architect on agent, not claim, and kept only the latest run.
+	// Keep its start record too: the repair must end that record, not rewrite its actor in place.
+	if _, err := r.pool.Exec(r.ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object(
+			'id', $4::text, 'task', 'default', 'step', 5, 'kind', 'step', 'role', 'architect',
+			'agent', $2::text, 'generation', 1, 'started_at', $3::timestamptz))`,
+		upgradeChild, string(agent), r.at.Add(-time.Hour), workflow.StepID(upgradeChild, 1, place, 1)); err != nil {
+		t.Fatalf("seed the earlier writer's acceptance: %v", err)
+	}
+	if _, err := old.Migrate(r.ctx); err != nil {
+		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
+	}
+	r.st = outboxTreeStore(t, r.pool, root.Key)
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	return r
 }
 

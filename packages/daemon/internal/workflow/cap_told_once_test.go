@@ -36,18 +36,24 @@ func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 	return count
 }
 
-// clearsGeneration empties the issue's generation-scoped facts as a re-admission of its tree
-// does (Engine.ClearGeneration): its rounds, its counts by move and the cap value its row last
-// told go with them.
+// clearsGeneration empties the issue's generation-scoped facts and opens its next generation, as
+// every caller of the clear does (Engine.ClearGeneration, then ReenterChild's and moveIntoTree's
+// write of the next generation): the counts of the generation it leaves stay on that generation's
+// task as its history (record's runStatements), and the next generation's task starts its rounds,
+// its counts by move and the cap value it told at none. The issue stands where it stood (seedAt).
 func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	var next record.Issue
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 		if err != nil {
 			return err
 		}
+		next = *issue
 		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue, time.Now().UTC())
 	})
+	next.Generation++
+	seedAt(t, pool, next, next.Phase)
 }
 
 // The architect is told once for each value review_round_cap holds, and not on every round at or

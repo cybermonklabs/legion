@@ -289,6 +289,10 @@ func (r *inFlightRig) approvedIntoRetro() error {
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	// Seed the actual owner-plan schema before named step agents, not raw old rows into an
+	// already-migrated store whose run-row backfill would then never see them.
+	st, dsn := storeBefore(t, "_plan_step_agent.up.sql")
+	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -325,6 +329,9 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	r.control, r.walks = r.walks[1], r.walks[:1]
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.control.key)
+	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
 	}
 	r.boot()
 	for _, issue := range []*inFlightIssue{r.walks[0], r.control} {

@@ -71,7 +71,9 @@
 -- it and the issue key in lower case. A row whose claim none of these gives, one of no issue or of
 -- no step, stops the migration at the column's not-null rule, which names the row, rather than take
 -- a claim it cannot tell. A run of the issue's current generation takes the entry of the phases
--- row of its step (the role that works it, at its task and place), and every other run 0. Its plan
+-- row that stands for its step: the row of its step (the role that works it, at its task and
+-- place), else that role's row of no step, from which the release before read the step's entry
+-- until the step's own row stood (record.StepRowOf); every other run takes 0. Its plan
 -- is the version in force at its generation, its branch the task's or the issue's, and a run of
 -- the issue's current generation names the pull request of its branch where one is stored.
 --
@@ -129,6 +131,31 @@
 -- in: admitted, verifying and done are their own, and every other phase is ''. The check
 -- issues_issue_state_check holds the column to those four values.
 --
+-- A hold of no known origin. The release before kept some holds with no phase for them
+-- (issues.phase held, held_from null) and read such an issue at held itself (record.StandsAt): its
+-- slot, its notices and every reader of where it stands took the rule of held. No task row says
+-- that: the plan of one task the fill writes for it stands at no act, held, as the task of an issue
+-- held from admitted does. plan_tasks.hold_origin_unknown keeps the fact on the task
+-- (record.PlanTask.HoldOriginUnknown): true for a held or stopped task at no act whose hold came
+-- from no phase the record knows, false for every other task, so a task held from admitted keeps
+-- its known origin. Such a task stands held from no phase (record.TaskStanding), and its issue at
+-- held, never at admitted, the phase its place derives. The fill sets it, once every plan of one
+-- task above is written, on each held or stopped task at no act, its hold not for its children, of
+-- an issue that stands held with no phase for its hold at the task's generation: the default task
+-- the fill wrote for such an issue, on a first upgrade and on a roll forward after the way back,
+-- which gives such an issue back the record the release before held of it, a hold of no phase with
+-- no plan rows, so the fill writes its plan again, stopped where its copy names task-stopped and
+-- held otherwise. The check plan_tasks_hold_origin_unknown_check holds it to a held or stopped
+-- task at no act whose hold is not for its children, which stands at a retro or a merge. A new
+-- reason of the hold and a stop keep it, the end of the hold ends it (record.Store.ReleaseTask,
+-- MoveTask), and a carry of the run copies it (record.Store.CarryPlan).
+--
+-- The copy of such a hold names no phase: its one writer writes held_from null
+-- (record.Store.PutStanding) with the hold's reason beside it, escalated or task-stopped, which the
+-- trigger issues_hold_reason_follows_hold of 0020_hold_reason_and_controller_notice cleared on every
+-- row with no held_from. Its body now clears the reason of every row that does not stand in held,
+-- the end of a hold, which is the same rule on every row a hold of a known phase writes.
+--
 -- The release before names each column of step_starts it reads and writes and writes one row for
 -- each place with an upsert on (issue, task, kind, place), so a daemon of it fails each start on
 -- this table until the way back runs: every daemon of the database moves past this migration
@@ -138,8 +165,10 @@
 -- adds them again. It reads plan rows as this file writes them: the default plans
 -- are the rows its own first step writes for the default steps (version 0, source default, the
 -- task default with steps_by_default), so they stay after the way back, and so do the stamped
--- phases rows, which the release before reads as rows of their step. It names no issue_state: it
--- writes the phase itself, and its writes leave the column as it stands until the way back drops it.
+-- phases rows, which the release before reads as rows of their step, but for an issue held with no
+-- phase for its hold, whose plan the way back deletes and whose stamped rows it unstamps (below).
+-- It names no issue_state: it writes the phase itself, and its writes leave the column as it
+-- stands until the way back drops it.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
@@ -155,16 +184,24 @@
 -- when its entry was raised. Then it folds step_starts back to one row for each place, keeping the
 -- latest run of each (the highest starts), drops the index of the open runs, renames claim back to
 -- agent and its index back to step_starts_running_agent, writes the key (issue, task, kind, place)
--- again, drops every column this file adds to step_starts, the role of each run among them, and to
--- issues (issue_state), drops the function step_run_role, writes claim_agent_from_steps back as
--- 20261203110224_claim_session_agent wrote it, adds again the seven columns of plan_tasks this
--- file drops, with the checks 20261204000100_task_held wrote, empty on every task ('' and, for
--- children_wait_readmission, null), as the release before writes a task that holds no start, and
+-- again, adds again the seven columns of plan_tasks this file drops, with the checks
+-- 20261204000100_task_held wrote, empty on every task ('' and, for children_wait_readmission,
+-- null), as the release before writes a task that holds no start, gives each issue held with no
+-- phase for its hold whose task holds hold_origin_unknown back the record the release before held
+-- of it, a hold of no phase with no plan rows: it sets each phases row the fill stamped with that
+-- task back to no step (step_task '', step_place 0), since a task whose origin is unknown has run
+-- no step since the upgrade, and deletes the plan of that generation (issue_plans, with its tasks
+-- and steps), keeping plan_branches and run_retros. It drops every column this file adds to
+-- step_starts, the role of each run among them, to issues (issue_state) and to plan_tasks
+-- (hold_origin_unknown, with its check), drops the function step_run_role, writes
+-- claim_agent_from_steps back as 20261203110224_claim_session_agent wrote it and
+-- issues_hold_reason_follows_hold back as 0020_hold_reason_and_controller_notice wrote it, and
 -- deletes this migration's version row, so the roll forward runs this file again.
 -- 20261117064152_step_starts_roll_forward, which a later rollback's way back re-arms, then reads
 -- the table it was written for. What the fold costs is the earlier runs of each place, which the
 -- release before keeps no row of: Dispatch keeps their step records, and the roll forward writes
--- one row for each place again, taking each run's entry from the phases row of its step again.
+-- one row for each place again, taking each run's entry from the phases row that stands for its
+-- step again.
 -- What the role costs is the role a run ran as where a later version
 -- of the plan changed it: the release before reads the role of a run from the plan rows in force,
 -- and the roll forward fills it from those again. What the columns of plan_tasks cost is the
@@ -174,12 +211,22 @@
 -- whose block names no parent, and a later version that keeps the parent of a running task is
 -- refused as one that adds a parent, until its owner stops the task (stop_task) and gives the
 -- version again; a waiting or stopped task takes it as any change. The part and the owner's role
--- were '' on every row, and so was each task's held start, which the migration refused to drop. Each
+-- were '' on every row, and so was each task's held start, which the migration refused to drop.
+-- What the unknown origin of a hold costs: the release before reads such an issue as it did before
+-- the upgrade, a hold of no phase with no plan rows. It cannot hold a plan beside a hold of no
+-- phase, since its aggregate write refuses an issue whose plan rows put it at another phase or
+-- hold than its copy names, and a task held at no act reads to it as held from admitted; so a plan
+-- version its owner gave such an issue after the upgrade, the task's stop and its hold's reasons go
+-- with the plan. The issue's copy keeps an escalated or task-stopped reason until the release
+-- before's first write of the issue clears it, under 0020's body, which clears every reason with no
+-- held_from. The roll forward writes the default plan again from the copy, stopped where the copy
+-- still names task-stopped, held otherwise, and fills hold_origin_unknown again. Each
 -- statement runs again with no error, so a second rollback before any roll forward leaves the
 -- store as the first left it: the copy of the entries runs only while step_starts holds them, the
--- rename runs only while the column is claim, a column is added only where it is missing and a
--- check after its drop, and every other statement names what it drops with if exists, or writes
--- what stands already.
+-- return of a hold of no phase only while plan_tasks holds hold_origin_unknown, the rename runs
+-- only while the column is claim, a column is added only where it is missing and a check after its
+-- drop, and every other statement names what it drops with if exists, or writes what stands
+-- already.
 --
 -- begin;
 -- do $$ begin
@@ -250,6 +297,25 @@
 --   add constraint plan_tasks_children_wait_task_check check ((children_wait_start = '') = (children_wait_task = '')),
 --   drop constraint if exists plan_tasks_children_wait_reason_check,
 --   add constraint plan_tasks_children_wait_reason_check check ((children_wait_start = '') = (children_wait_reason = ''));
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'plan_tasks'
+--       and column_name = 'hold_origin_unknown') then
+--     update phases p set step_task = '', step_place = 0
+--       from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+--       where t.hold_origin_unknown and i.phase = 'held' and i.held_from is null and p.issue = t.issue and p.step_task = t.task;
+--     delete from issue_plans plan using plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+--       where t.hold_origin_unknown and i.phase = 'held' and i.held_from is null
+--         and plan.issue = t.issue and plan.generation = t.generation;
+--   end if;
+-- end $$;
+-- alter table plan_tasks drop constraint if exists plan_tasks_hold_origin_unknown_check, drop column if exists hold_origin_unknown;
+-- create or replace function issues_hold_reason_follows_hold() returns trigger language plpgsql as $$
+-- begin
+--   if new.held_from is null then
+--     new.hold_reason := null;
+--   end if;
+--   return new;
+-- end $$;
 -- alter table issues drop column if exists issue_state;
 -- delete from schema_version where version = 20261207052831;
 -- commit;
@@ -380,8 +446,13 @@ update step_starts s set generation = w.generation, role = w.role,
   plan_artifact = coalesce(given.artifact_id, ''), plan_version = coalesce(given.version, 0),
   branch = w.branch, pr_repo = opened.repo, pr_number = opened.number
 from worked w
+-- The row that stands for the step: the row of the step, else the role's row of no step, which the
+-- release before read the step's entry from until the step's own row stood (record.StepRowOf;
+-- record's legacyRowEntry reads by the same rule for a place with no run).
 left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_from, p.entry_moved_back from phases p
-    where w.generation = w.current and p.issue = w.issue and p.role = w.role and p.step_task = w.task and p.step_place = w.place) entered
+    where w.generation = w.current and p.issue = w.issue and p.role = w.role
+      and (p.step_task = w.task and p.step_place = w.place or p.step_task = '' and p.step_place = 0)
+    order by p.step_task = '' limit 1) entered
   on true
 left join lateral (select plan.artifact_id, plan.version from issue_plans plan
     where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true
@@ -442,6 +513,29 @@ alter table plan_tasks
   drop column children_wait_task,
   drop column children_wait_reason,
   drop column children_wait_readmission;
+
+-- A hold of no known origin, kept on its task (record.PlanTask.HoldOriginUnknown): each held or
+-- stopped task at no act, its hold not for its children, of an issue that stands held with no
+-- phase for its hold at the task's generation. It runs after every plan above is written, so it
+-- also finds the plan step_runs_unplanned writes again on a roll forward for such an issue, whose
+-- plan the way back deleted.
+alter table plan_tasks add column hold_origin_unknown boolean not null default false,
+  add constraint plan_tasks_hold_origin_unknown_check check (not hold_origin_unknown
+    or (state in ('held', 'stopped') and running_kind = '' and position = 0 and hold_reason <> 'children'));
+update plan_tasks t set hold_origin_unknown = true
+from issues i
+where i.key = t.issue and i.generation = t.generation and i.phase = 'held' and i.held_from is null
+  and t.state in ('held', 'stopped') and t.running_kind = '' and t.position = 0 and t.hold_reason <> 'children';
+
+-- A hold's reason ends with the hold, the issue's standing in held, so a hold whose copy names no
+-- phase (held_from null, record.Store.PutStanding) keeps its reason.
+create or replace function issues_hold_reason_follows_hold() returns trigger language plpgsql as $$
+begin
+  if new.phase <> 'held' then
+    new.hold_reason := null;
+  end if;
+  return new;
+end $$;
 
 -- The issue's own state, which no task row and no Dispatch fact holds (record.Issue.OwnState),
 -- filled from the phase each issue stands in.

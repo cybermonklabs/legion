@@ -146,7 +146,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		assertSlots(t, pool, kept)
 		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
@@ -234,7 +234,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		runStart(t, pool, approved)
 		accepted(t, pool, "retro-complete", intake.HandoffComplete{Issue: approved, Role: claim.RoleImplementer,
-			Generation: 1, Claim: "claim-" + approved, Commit: "retro-head"}, admission.engine, admission)
+			Generation: 1, Claim: roleToken(t, approved, claim.RoleImplementer), Commit: "retro-head"}, admission.engine, admission)
 		standsIn(t, pool, approved, phase.Merging, "the retro's completion moves it to its merge")
 		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
 		heldWithNoSlot(t, pool, competitor)
@@ -361,7 +361,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, Claim: claim.Token("claim-" + key), Commit: "head-42"}, admission.engine, admission)
+		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
 }
 
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.

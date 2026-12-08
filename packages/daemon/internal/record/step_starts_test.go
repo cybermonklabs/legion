@@ -404,6 +404,80 @@ func TestTheOpenRunOfARole(t *testing.T) {
 	})
 }
 
+// A role's last run is selected within the requested generation before another generation's run
+// at the same place can hide it. An open run wins over a later ended run; after it ends, the
+// latest start of that role wins, not another role's later start or a newer generation's open run.
+// Removing LastRunOfRole's generation predicate is the negative control.
+func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	const own, numbered claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-tester-2"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2} {
+			runTask(t, tx, "LEGION-1", generation, "a")
+			_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key) values
+				('LEGION-1', $1, 'a', 1, 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', 2, 'tester', 'testing', ''),
+				('LEGION-1', $1, 'a', 3, 'reviewer', 'review', '')`, int64(generation))
+			must(t, err)
+		}
+		begin := func(generation uint64, position int, token claim.Token, when time.Time) Run {
+			t.Helper()
+			place := StepPlace{Task: "a", Kind: PlaceStep, Place: position}
+			run, err := records.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "a"),
+				TaskPlace{Kind: PlaceStep, Position: position}, runStart(place, token, when))
+			must(t, err)
+			return run
+		}
+		requireRun := func(want Run) {
+			t.Helper()
+			got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", want.Ref.Generation(), want.Ref.Task().String(), want.Role)
+			if err != nil || !found || got.Ref != want.Ref || got.Claim != want.Claim || got.Role != want.Role || got.Mark != want.Mark {
+				t.Fatalf("LastRunOfRole(%d, %s) = %+v, %t, %v; want %+v", want.Ref.Generation(), want.Role, got, found, err, want)
+			}
+		}
+		if got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester); err != nil || found {
+			t.Fatalf("the tester's last run before a start = %+v, %t, %v; want none", got, found, err)
+		}
+		open := begin(1, 1, own, at)
+		latest := end(t, tx, begin(1, 2, numbered, at.Add(time.Hour)).Ref)
+		end(t, tx, begin(1, 3, own, at.Add(2*time.Hour)).Ref)
+		requireRun(open)
+		end(t, tx, open.Ref)
+		requireRun(latest)
+		newer := begin(2, 2, own, at.Add(3*time.Hour))
+		requireRun(latest)
+		requireRun(newer)
+		if got, found, err := records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester); err != nil || !found || got.Ref != latest.Ref {
+			t.Fatalf("taskless discovery of the tester's last run = %+v, %t, %v; want its only task's run %+v", got, found, err, latest.Ref)
+		}
+		otherTask := runTask(t, tx, "LEGION-1", 1, "b")
+		_, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
+			values ('LEGION-1', 1, 'b', 1, 'tester', 'testing', '')`)
+		must(t, err)
+		otherPlace := StepPlace{Task: "b", Kind: PlaceStep, Place: 1}
+		other, err := records.StartRun(t.Context(), tx, otherTask, TaskPlace{Kind: PlaceStep, Position: 1},
+			runStart(otherPlace, own, at.Add(4*time.Hour)))
+		must(t, err)
+		requireRun(latest)
+		requireRun(other)
+		_, _, err = records.LastRunOfRole(t.Context(), tx, "LEGION-1", 1, "", claim.RoleTester)
+		if err == nil || !strings.Contains(err.Error(), "two tasks") || !strings.Contains(err.Error(), "a/step/2") || !strings.Contains(err.Error(), "b/step/1") {
+			t.Fatalf("taskless discovery across two tester tasks = %v; want a refusal naming both runs", err)
+		}
+		for _, missing := range []struct {
+			issue      string
+			generation uint64
+			role       claim.Role
+		}{{"LEGION-1", 3, claim.RoleTester}, {"LEGION-1", 1, claim.RoleImplementer}, {"LEGION-2", 1, claim.RoleTester}} {
+			if got, found, err := records.LastRunOfRole(t.Context(), tx, missing.issue, missing.generation, "", missing.role); err != nil || found {
+				t.Fatalf("LastRunOfRole(%s, %d, %s) = %+v, %t, %v; want none", missing.issue, missing.generation, missing.role, got, found, err)
+			}
+		}
+	})
+}
+
 // A fact a claim reports names the claim and not its run, so its task is read from the run of that
 // claim: its open run, which a later start of the claim elsewhere does not hide once that one has
 // ended; and once none is open, its latest run at the issue's generation, the one whose start came
@@ -444,6 +518,63 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 		}
 		if run, ran := ofClaim(tx, 1, "legion-legion-legion-1-tester"); ran {
 			t.Fatalf("the run of a claim that ran nothing = %+v, want none", run.Ref)
+		}
+	})
+}
+
+// A claim's run is a run that stores that claim (Run.Claim), never a run of a step whose plan step
+// names the claim's agent: a keyed agent of another role runs that step on the step's role's own
+// claim (PlaceAgents). Under LEGION-1's plan `implementer:a tester:a reviewer`, key a's agent is
+// named implementer, and the tester step it is named on runs on the tester's own claim. The
+// implementer's run of step 1 raised entry 1 and ended; the tester's run of step 2 raised the
+// tester's entry 1 and runs. The implementer's claim reads its own ended run, at entry 1 too, and
+// its completion is of implementing; the tester's claim reads the tester's run. The fault it
+// catches is a read that also takes a run whose plan step names the claim's agent (its control:
+// RunOfClaim's and RunOfEntry's `claim = $2` widened to a run whose plan step at its place names
+// the token's agent), under which the implementer's claim reads the tester's open run, of
+// testing, and its entry 1 the tester's later one.
+func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	const implementer, tester claim.Token = "legion-legion-legion-1-implementer", "legion-legion-legion-1-tester"
+	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	first, second := StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
+	inTx(t, st, func(tx pgx.Tx) {
+		steps := NameAgents(nil, nil, nil, []PlanStep{
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "a", Type: BuiltinDeployment.Roles["implementer"].Type},
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 2, Role: "tester", AgentKey: "a", Type: BuiltinDeployment.Roles["tester"].Type},
+			{Issue: "LEGION-1", Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: BuiltinDeployment.Roles["reviewer"].Type},
+		})
+		if steps[1].AgentName() != claim.Agent(claim.RoleImplementer) {
+			t.Fatalf("UNKNOWN: key a's tester step names the agent %q, want implementer, so the case cannot tell the two reads apart", steps[1].AgentName())
+		}
+		v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: 1, ArtifactID: "doc", Source: PlanSourceOwner,
+			GivenBy: "legion-legion-legion-1-architect", GivenAt: early}
+		task := PlanTask{Issue: "LEGION-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning,
+			Place: TaskPlace{Kind: PlaceStep, Position: 2}}
+		must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
+		begin := func(place StepPlace, token claim.Token, at time.Time) Run {
+			t.Helper()
+			start := runStart(place, token, at)
+			start.Entry = RunEntry{Entry: 1}
+			run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, place.Task), TaskPlace{Kind: place.Kind, Position: place.Place}, start)
+			must(t, err)
+			return run
+		}
+		ran := begin(first, implementer, early)
+		end(t, tx, ran.Ref)
+		runs := begin(second, tester, late)
+		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || run.Ref != ran.Ref || run.Role != claim.RoleImplementer {
+			t.Fatalf("the run of the implementer's claim = %+v of %q, %t, %v; want its own ended run of step 1 %+v, not the tester's run its key's name is on", run.Ref, run.Role, found, err, ran.Ref)
+		}
+		if run, found, err := store.RunOfEntry(t.Context(), tx, "LEGION-1", 1, implementer, 1); err != nil || !found || run.Ref != ran.Ref {
+			t.Fatalf("the run of the implementer's entry 1 = %+v, %t, %v; want its own run of step 1 %+v", run.Ref, found, err, ran.Ref)
+		}
+		if p, found, err := store.RunPhase(t.Context(), tx, "LEGION-1", 1, implementer); err != nil || !found || p != phase.Implementing {
+			t.Fatalf("the phase of the implementer's completion = %q, %t, %v; want implementing, the phase of its own run", p, found, err)
+		}
+		if run, found, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", 1, tester); err != nil || !found || run.Ref != runs.Ref || run.Role != claim.RoleTester {
+			t.Fatalf("the run of the tester's claim = %+v of %q, %t, %v; want the tester's open run of step 2 %+v", run.Ref, run.Role, found, err, runs.Ref)
 		}
 	})
 }

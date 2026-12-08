@@ -265,8 +265,8 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 
 	t.Run("the idle release", func(t *testing.T) {
-		// Each role's claim is its own, the claim the record gives a step whose row names none
-		// (record.WorkerClaim).
+		// Each role's claim is its own, the fallback where the view holds no open run of that role
+		// (pods.IdleView.WorkerOf).
 		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
 			Running: []pods.RunningRow{
 				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},

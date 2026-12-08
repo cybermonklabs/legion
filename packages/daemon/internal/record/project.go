@@ -217,8 +217,9 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
 // KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
-// among them. A hold the record names no phase for answers phase.Held itself, which is all the
-// daemon knows of it.
+// among them. A hold the record names no phase for (Hold.From "", or no Hold) answers phase.Held
+// itself, which is all the daemon knows of it: never the admitted its task's place at no act
+// derives (PlanTask.HoldOriginUnknown).
 func StandsAt(issue Issue) phase.Phase {
 	return StandsAtOf(issue.Phase, issue.Hold)
 }
@@ -249,9 +250,10 @@ func PlacedAt(issue Issue) phase.Phase {
 	return PlacedAtOf(issue.Phase, issue.Hold)
 }
 
-// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf).
+// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf). A hold
+// that names no phase (Hold.From "") reads at held, as no hold does.
 func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
-	if at == phase.Held && hold != nil {
+	if at == phase.Held && hold != nil && hold.From != "" {
 		return hold.From
 	}
 	return at

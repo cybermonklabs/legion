@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -77,14 +78,21 @@ func (r *awaitRig) made() []streamWait {
 
 // runs records agent's start of the step at place on issue as the daemon's start writes it
 // (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
-// then a run inserted at the place's next count, with the claim and the moment), so the record
-// names agent the claim of that step's open run, whichever claim the issue's seed opened it under
-// (recordtest.SeedAt).
+// then a run inserted at the place's next count, with the claim and the moment), on the stored task
+// of the issue's own generation, so the record names agent the claim of that step's open run,
+// whichever claim the issue's seed opened it under (recordtest.SeedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), r.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		recorded, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			return fmt.Errorf("%s is not recorded", issue)
+		}
 		open, err := records.OpenRuns(ctx, tx, []string{issue})
 		if err != nil {
 			return err
@@ -97,9 +105,9 @@ func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agen
 				return err
 			}
 		}
-		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, place.Task), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: agent, StartedAt: at,
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, recorded.Generation, place.Task), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: agent, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: recorded.Generation, StartedAt: &at}
 			}})
 		return err
 	}); err != nil {
@@ -273,7 +281,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
 			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
 			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", "a")
+				return stopTask(r.h, architect.grant(t), "LEGION-208", "default")
 			}}}
 		}},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},

@@ -170,7 +170,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	if err != nil {
 		return nil, err
 	}
-	// The worker of a role's step is the claim of the open run the role works (roleWorker, over the
+	// The worker of a role's step is the claim of the open run the role works (RoleWorker, over the
 	// open runs of the issues whose phase workers this pass can report, read once here), and the
 	// role's own claim where it works none: only the worker is a claim a start of the phase brings
 	// back.
@@ -294,11 +294,11 @@ func mayStrand(c supervise.Claim) bool {
 }
 
 // worksItsRolesStep is whether c is the worker of its role's step on its issue, the claim of the
-// open run its role works among runs (roleWorker), and otherwise the role's own claim: a role that
+// open run its role works among runs (RoleWorker), and otherwise the role's own claim: a role that
 // works no open run, whose step is over or has not started, is its own claim's. Another claim of the
 // role works nothing a start of the phase brings back.
 func worksItsRolesStep(c supervise.Claim, runs []record.Run) bool {
-	worker, err := roleWorker(c.Project, c.Issue, c.Role, runs)
+	worker, err := RoleWorker(c.Project, c.Issue, c.Role, runs)
 	return err == nil && worker == c.Token
 }
 

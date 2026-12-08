@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -181,8 +182,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		steps := OpenRoleSteps(issue)
-		if len(steps) == 0 || record.OutOfWorkflow(issue.Status) {
+		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
 		root, ok := byKey[issue.Tree]
@@ -204,13 +204,21 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if finished {
 			continue
 		}
-		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (scopeOfStep), and one role that works two of them is answered once (OpenRoleSteps). The
-		// worker is the claim of the step's open run (StepWorker, over one read of the issue's open
-		// runs), so a suspended agent on a step of another role is found under its own claim, and
-		// one claim that works the steps of two roles is answered once, for the first; a step whose
-		// run is not open is its role's own claim's. The plan of the issue's run is read once, at its
-		// first suspended owner, for the scope of each.
+		// Each running step's worker is an owner of its own, on the scope of its step's task at the
+		// phase the step runs as (scopeOfStepOn), under the claim of that step's open run
+		// (StepWorker, over one read of the issue's open runs; a step whose run is not open is its
+		// role's own claim's), so a suspended agent on a step of another task or another role is
+		// found under its own claim, and one claim that works two steps is answered once, for the
+		// first. The open runs and the plan are read only for an issue that holds a suspended claim
+		// of the role of one of those steps, and each owner's run is the one read of that claim
+		// (suspendedRuns).
+		suspended, err := e.suspendedRuns(ctx, tx, issue)
+		if err != nil {
+			return phaseOwners{}, err
+		}
+		if len(suspended) == 0 {
+			continue
+		}
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return phaseOwners{}, err
@@ -219,10 +227,12 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return phaseOwners{}, err
+		}
 		var answered []claim.Token
-		var stored *record.StoredPlan
-		planRead := false
-		for _, step := range steps {
+		for _, step := range OpenStepsOf(issue) {
 			token, err := StepWorker(project, issue.Key, step, runs)
 			if err != nil {
 				return phaseOwners{}, err
@@ -231,18 +241,9 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 				continue
 			}
 			answered = append(answered, token)
-			run, err := e.store.RoleRun(ctx, tx, token, issue, step.Role)
-			if err != nil {
-				return phaseOwners{}, err
-			}
-			if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
+			run, ok := suspended[token]
+			if !ok {
 				continue
-			}
-			if !planRead {
-				if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-					return phaseOwners{}, err
-				}
-				planRead = true
 			}
 			standing, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {
@@ -252,6 +253,40 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 	}
 	return owners, nil
+}
+
+// suspendedRuns is the run of each stored claim of issue (record.Store.IssueClaims) of the role of
+// one of its open steps (OpenStepsOf) whose claim stands suspended, by token, read in one batch of
+// their runs (record.Store.RoleRuns). Only a stored claim stands suspended, so an issue with none
+// here has no suspended owner, and the boot's read of the owners (suspendedPhaseOwners) reads no
+// open runs and no plan of it.
+func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.RoleRun, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	open := OpenStepsOf(issue)
+	var keys []record.RoleRunKey
+	for _, held := range claims {
+		if slices.ContainsFunc(open, func(step record.RunningStep) bool { return step.Role == held.Role }) {
+			keys = append(keys, record.RunKey(held.Token, issue, held.Role))
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := e.store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(runs, func(_ claim.Token, run record.RoleRun) bool {
+		return run.Claim == nil || run.Claim.State != supervise.StateSuspended
+	})
+	return runs, nil
 }
 
 // startSuspendedOwner owes owner the start the boot gives a claim the daemon itself suspended,

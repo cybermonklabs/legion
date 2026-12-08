@@ -74,6 +74,12 @@ type Walk struct {
 	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
 	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
 	HoldReason record.HoldReason
+	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
+	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase
+	// (taskStanding). A new reason of the hold and a stop keep it (holdTask, stopTask); the end of
+	// the hold ends it on the walk as on the row (releaseTask, moveTask, closeMerged), and so does a
+	// walk that stands the task at another place (retroWalk). False where the run has no plan rows.
+	HoldOriginUnknown bool
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
 	// start was delivered, and its agent for a step whose agent does a step of another task
@@ -175,7 +181,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, Wait: task.StepWait, WaitSince: task.StepWaitSince,
+		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, Wait: task.StepWait, WaitSince: task.StepWaitSince,
 		Version: stored.Version}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
@@ -252,11 +258,11 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 	return record.PlaceRole(place.Kind, step)
 }
 
-// planTask is w's task as its plan row holds it where it stands: its id, state, place and hold
-// reason, as the caller's moves left them on w (moveTask, holdTask, releaseTask), which is what
-// record.StandingOfTask reads.
+// planTask is w's task as its plan row holds it where it stands: its id, state, place, hold reason
+// and whether its hold's origin is unknown, as the caller's moves left them on w (moveTask,
+// holdTask, releaseTask), which is what record.StandingOfTask reads.
 func (w Walk) planTask() record.PlanTask {
-	return record.PlanTask{Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason}
+	return record.PlanTask{Task: w.Task, State: w.State, Place: w.Place, HoldReason: w.HoldReason, HoldOriginUnknown: w.HoldOriginUnknown}
 }
 
 // stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
@@ -313,9 +319,10 @@ func (w Walk) MovesBack(row Row) bool {
 // place derives (placePhase): the phase and the hold the scope of that task starts from
 // (TaskScope.standing, record.StandingOfTask, which keeps the issue's own states over it); and the
 // one reading of each task that issuePhaseOfTasks ranks. A held task is read by its own state
-// (record.TaskHeld) and its own hold reason (Walk.HoldReason), not from the issue's hold.
+// (record.TaskHeld), its own hold reason (Walk.HoldReason) and whether its hold's origin is unknown
+// (Walk.HoldOriginUnknown), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
-	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
+	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason, w.HoldOriginUnknown)
 }
 
 // placePhase is the phase w's task stands at by its place on w's line (record.PhaseAt): at a step,
@@ -351,7 +358,9 @@ func (w Walk) workPhase(issue record.Issue) phase.Phase {
 //     (record.AtWork) each read the issue's phase as one value, and each reads the least finished
 //     work: one task implementing and one in review keeps the slot and shows in_progress.
 //  3. No task runs, and a task is held or stopped: held, from the phase of the first such task in
-//     that order, for its hold's reason, task-stopped for a stopped task (taskStanding).
+//     that order, for its hold's reason, task-stopped for a stopped task (taskStanding). A hold
+//     whose origin is unknown (Walk.HoldOriginUnknown) names no phase and ranks first, as the
+//     admitted of a task at no act does (orderRank), so the issue stands held from no phase.
 //  4. Else each task that is not done waits: admitted.
 //
 // Of two tasks at one phase the first in task id order is taken. For one task it is where that
@@ -391,7 +400,8 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 
 // orderRank is where p stands in today's order (phase.Order), from 1, for issuePhaseOfTasks's rule:
 // a step of a role the deployment defines at the place of implementing, and 0 for a phase before
-// that order, the admitted of a task at no act.
+// that order, the admitted of a task at no act, and for the no phase of a hold whose origin is
+// unknown.
 func orderRank(p phase.Phase) int {
 	if p == phase.Step {
 		p = phase.Implementing
@@ -460,7 +470,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
-		w.Place, w.State, w.Wait, w.WaitSince = place, state, record.StepWaitNone, nil
+		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		var none record.StepRef
 		s.run = none
 	}
@@ -552,14 +562,17 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 	return nil
 }
 
-// ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) running again at its
-// place, with no hold reason (record.Store.ReleaseTask), in task id order; a run with no plan rows
-// holds none. Each write that ends issue's hold with no task of its own and without a move of its
-// task makes it, in its transaction and before the write of the issue: the adoption into another
-// tree (moveIntoTree) and admission's re-admission at a new generation. The two writes that end the
-// hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
-// the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
-// none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
+// ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) free of its hold, with no
+// hold reason and no unknown origin of one (record.Store.ReleaseTask): running again at its place
+// where it stands at an act, and waiting at no act for its first act where it stands at none, in
+// task id order; a run with no plan rows holds none. Each write that ends issue's hold with no task
+// of its own and without a move of its task makes it, in its transaction and before the write of
+// the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
+// generation. The writes that end the hold of one task release that task alone, on its scope: the
+// retry (retryPhase), which takes a task held at no act back into a wait for its first step
+// (waitAtNoAct), and the start of a retro held for children (StartHeldRetro, releaseTask). A move
+// of the task (moveTask) needs none, since a move of a held task ends its hold
+// (record.Store.MoveTask). So a task held with its
 // issue, as store migration 20261204000100_task_held holds the running task of each issue held at
 // the upgrade, does not stay held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

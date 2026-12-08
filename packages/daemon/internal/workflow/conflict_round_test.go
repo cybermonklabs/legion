@@ -45,9 +45,15 @@ func conflictingHead(t *testing.T, pool *pgxpool.Pool) string {
 // standsIn puts the issue back in the phase the next fact finds it in, as the work coming round
 // again would (seedAt, on today's plan its first seed writes): the moves below are each made from a
 // phase the one before it left, and nothing of the phases in between is what these tests are about.
+// It keeps the generation the record holds, 1 before the first seed, so a test that raised the
+// generation (clearsGeneration) goes on in the new one.
 func standsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 	t.Helper()
-	seedAt(t, pool, standingRoot(at, status), at)
+	root := standingRoot(at, status)
+	if stored := issueRecord(t, pool, root.Key); stored != nil {
+		root.Generation = stored.Generation
+	}
+	seedAt(t, pool, root, at)
 }
 
 // standsInOn records the issue standing in at on the plan rows ownPlan writes once the issue is

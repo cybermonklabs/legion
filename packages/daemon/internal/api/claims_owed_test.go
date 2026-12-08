@@ -1140,3 +1140,181 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("a worker on an unrecorded issue is told %+v, want nothing at all", got)
 	}
 }
+
+// Two claims of one issue can hold one role: the agent of key a, `…-implementer`, on the tester's
+// step, beside the tester's own claim, `…-tester`, of an earlier version of the plan. The tester's
+// run names key a's claim at its step's entry. The claim that works that step owes the testing
+// phase, and the tester's own claim owes nothing, though it holds the role and stands behind the
+// run's entry: the completion route refuses its report of the step (HANDOFF_NOT_THE_STEPS_WORKER),
+// and the daemon sends it none of the step's work. The fault is a rule that judges a claim by its
+// role alone, under which both claims owe the phase. The twin: a cleared phases row names no
+// step, and no run remains open; the completion route judges a report by its role, so both
+// claims owe.
+func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runsStep(t, h, key, "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed, 2)
+	seedIssueAt(t, h, key, phase.Testing)
+	putTesterRow := func(stepTask string, place int) {
+		t.Helper()
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			if stepTask == "" {
+				run, found, err := records.OpenRunOfRole(ctx, tx, key, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				if found {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.Exec(ctx, `delete from phases where issue = $1 and role = $2`, key, string(claim.RoleTester)); err != nil {
+				return err
+			}
+			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester,
+				StepTask: stepTask, StepPlace: place})
+		}); err != nil {
+			t.Fatalf("seed the tester's row of %s: %v", key, err)
+		}
+	}
+	putTesterRow("a", 2)
+	own := newLiveClaim(t, h, key, claim.RoleTester)
+	worker := liveClaimOnRole(t, h, key, keyed, claim.RoleTester)
+
+	worker.owes(t, "the testing phase of "+key)
+	own.owesNothing(t)
+
+	putTesterRow("", 0)
+	worker.owes(t, "the testing phase of "+key)
+	own.owes(t, "the testing phase of "+key)
+}
+
+// The implementer's phases row of LEGION-208 names no claim, while its run raised entry 2 under
+// the role's own claim. That claim owes the implementing phase, while a numbered agent,
+// `…-implementer-2`, owes nothing there. The worker is the run's, not the row's empty Claim.
+// A reader of the row's raw Claim would find no worker, so the numbered agent would owe too.
+func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Implementing)
+	run := seedEntryRun(t, h, key, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "Implement the change."})
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+			StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()})
+	}); err != nil {
+		t.Fatalf("seed the implementer's row of %s: %v", key, err)
+	}
+	own := newLiveClaim(t, h, key, claim.RoleImplementer)
+	numbered, err := claim.AgentToken(testProject, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := liveClaimOnRole(t, h, key, numbered, claim.RoleImplementer)
+
+	own.owes(t, "the implementing phase of "+key)
+	second.owesNothing(t)
+}
+
+// A current generation's entry run names the worker even when the plan names another claim.
+// An earlier generation's entry keeps only the number to raise, never that generation's worker.
+func TestACompletionWorkerReadsOnlyItsGenerationsRun(t *testing.T) {
+	const key = "LEGION-208"
+	for _, generation := range []uint64{1, 2} {
+		t.Run(fmt.Sprintf("generation %d", generation), func(t *testing.T) {
+			h, _, _ := newEntryHarness(t)
+			keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runsStep(t, h, key, "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed, 2)
+			seedIssueAt(t, h, key, phase.Testing)
+			want := keyed
+			if generation == 2 {
+				want, err = claim.NewToken(testProject, key, claim.RoleTester)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				stored, err := records.Plan(ctx, tx, key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				if generation == 2 {
+					// The new generation stands at testing before its first start: persist its
+					// plan and standing directly, without SeedAt opening a tester run.
+					version := stored.Version
+					version.Generation = generation
+					task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: version.Version,
+						BlockText: stored.Tasks[0].BlockText, State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+					steps := stored.Steps[task.Task]
+					for i := range steps {
+						steps[i].Generation = generation
+					}
+					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+						return err
+					}
+					issue.Generation = generation
+					if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Testing}); err != nil {
+						return err
+					}
+					stored, err = records.Plan(ctx, tx, key, generation)
+					if err != nil {
+						return err
+					}
+				}
+				entries, err := records.EntryRuns(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				task := stored.Tasks[0]
+				position := completionPosition{issue: issue, phase: issue.Phase, task: task.Task, at: task.Place,
+					steps: stored.Steps[task.Task], merges: true, entries: entries}
+				if entry := position.roleEntry(claim.RoleTester); entry.Ref.Generation() != 1 || entry.Claim != keyed {
+					t.Fatalf("the tester's entry at generation %d = %+v, want generation 1's run under %s", generation, entry, keyed)
+				}
+				got, err := position.stepWorker(testProject, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				if got != want {
+					t.Fatalf("the checking step's worker = %s at generation %d, want %s", got, generation, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// liveClaimOnRole is newLiveClaim for the claim token on issue, which holds role though its agent
+// is named for another: the claim of a key's agent on role's step. The issue's tree lifecycle is
+// open already (newLiveClaim's launch opens it).
+func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, role claim.Role) liveClaim {
+	t.Helper()
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
+		State: supervise.StateQueued}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn %s: %v", token, err)
+	}
+	session := "ses_" + string(token)
+	registration := h.registered(h.bootToken(token), session)
+	working(t, h, token, issue)
+	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+}

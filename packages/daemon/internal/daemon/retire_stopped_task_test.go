@@ -6,21 +6,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The admission pass's move of a parent into awaiting_children writes a `retire_task` row for the
 // worker it stops (workflow's StopForChildren), and the outbox runs it through the claim's
 // machine: the task the claim held for the stopped phase, not yet sent, is gone. After the return
-// puts the issue back in that same phase at the same run — where the phase fence the daemon wires
-// holds a task of that phase again — the worker that comes up is sent nothing of the stopped
-// phase, and only the return's own start reaches it.
+// puts the issue back in that phase in the same issue generation, on a new step run and entry —
+// where the phase fence the daemon wires holds its new task — the worker that comes up is sent
+// nothing of the stopped phase, and only the return's own start reaches it.
 func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -72,10 +76,28 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		t.Fatalf("pending after the retirement = %+v, want none", p)
 	}
 
-	// The return: the issue is back in implementing at the same run, so the phase fence would hold
-	// a task of that phase. The worker comes up and is sent nothing of the stopped phase.
-	returned := issue
-	putOutboxIssue(t, pool, records, returned)
+	// The return stays in the issue's generation, but opens a new step run and raises entry 2,
+	// as ReturnFromChildren does. Merely seeding the unchanged task place opens no run.
+	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
+	returnedAt := time.Now()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		task := storedTaskID(t, tx, records, issue.Key, issue.Generation, "default")
+		_, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+			Claim: token, StartedAt: returnedAt, Entry: record.RunEntry{Entry: 2, Task: back, Given: back, From: phase.AwaitingChildren, MovedBack: true},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+					Task: "default", Kind: record.PlaceStep, Step: 2, Role: string(claim.RoleImplementer),
+					Agent: string(token), Generation: issue.Generation, StartedAt: &returnedAt}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		_, err = seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatalf("open the return's run and entry: %v", err)
+	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	generation := machine.Claim().Generation
@@ -95,7 +117,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 
 	// The return's own start, on an entry of its own, is what reaches the worker.
-	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,
 	}, time.Now())); err != nil {

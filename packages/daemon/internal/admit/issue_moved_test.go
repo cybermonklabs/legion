@@ -956,8 +956,12 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Fatalf("take the column off the migrated pool: %v", err)
 		}
 		for _, key := range []string{"LEGION-301", "LEGION-302"} {
-			putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+					t.Fatalf("write %s before the movement column: %v", key, err)
+				}
+			})
 		}
 
 		// The change's own migration, run in one transaction as store's apply runs it, so now()

@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// closedIssueFixture is key recorded as a closed root of project ACME on acme/widgets, at
-// generation, whose Dispatch status is done, with GitHub's spelling of the repository its own.
-func closedIssueFixture(key string, generation uint64) Issue {
-	issue := issueFixture(key)
-	issue.Project, issue.Tree, issue.Parent = "ACME", key, nil
-	issue.Phase, issue.Status, issue.DispatchStatus, issue.Generation = phase.Done, "done", "done", generation
-	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
-	return issue
-}
-
 // The class of an issue's merge history is what its rows show, and nothing else. Seven closed
 // issues: one with a merge snapshot, one whose retained pull request row is merged, and one whose
 // closed production check names a pull request derive ANSWERED. One whose pull request row is open,

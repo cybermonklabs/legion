@@ -32,7 +32,10 @@ import (
 // it is not, as for a parent held from merging for its children, the task moves first to the place
 // of that phase (moveTask), its retro's, where a parent so held stands on a run whose run_retros
 // row holds retro_beside_merge false, so the hold and the place agree (putScope derives the hold
-// from the place). The hold keeps the slot of the phase it is from (record.KeepsSlot reads
+// from the place). A task held at no act whose hold's origin is unknown (Walk.HoldOriginUnknown)
+// stands at held, its placedAt, so it stops where it stands, keeping that unknown origin
+// (record.Store.StopTask): the issue stays held from no phase, now for the stop, and no phase is
+// read into it. The hold keeps the slot of the phase it is from (record.KeepsSlot reads
 // record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
 // process of the step's role is stopped with its session kept (the op step_stop, whose source is
 // the daemon's, said as its reason), except for accepting, whose architect is the owner itself and
@@ -110,7 +113,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
+	// The stop reaches the claim that works the step, which may be a numbered agent's rather than the
+	// role's own (the claim of the open run the role works). A row names it only where it is not the
+	// role's own token (record.SuperviseClaimNamed); the executor reads a row that names none as that
+	// token (record.SuperviseRequest.ClaimOf).
+	named, err := e.workerNamed(ctx, tx, issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named, Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of task, a task of issue's run, stopped

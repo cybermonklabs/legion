@@ -81,7 +81,7 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
-// A ready of a role is answered from the run of the claim that works the role's step (roleWorker:
+// A ready of a role is answered from the run of the claim that works the role's step (RoleWorker:
 // the claim of the open run of that step). Here the open run of the tester's step names
 // `…-reviewer`, beside the tester's own claim: the step's worker is given the phase's resume task
 // where it holds nothing, whatever the tester's own claim holds, and nothing where it holds a task,
@@ -109,13 +109,56 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			standAsRows(t, pool, "LEGION-209")
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
 			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
 				t.Fatalf("the ready queued starts %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The resume task a ready worker level with its row is given (readyWorkerTask's start) names the
+// claim of the ready, the claim that works the role's step, where it is not the role's own token:
+// here `…-reviewer` on the tester's step. A start naming none reads back as the tester's own token
+// (record.SuperviseRequest.ClaimOf), whose claim works no step. The control is the tester's own
+// claim on its step, whose start names no claim.
+func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		agent claim.Role
+		keyed bool
+	}{
+		{name: "the reviewer's claim on the tester's step", agent: claim.RoleReviewer, keyed: true},
+		{name: "the tester's own claim", agent: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", tc.agent, "")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+			standAsRows(t, pool, "LEGION-209")
+			ready := intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}
+			var want claim.Token
+			if tc.keyed {
+				ready.Claim, want = agent, agent
+			}
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready", ready,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			starts := superviseRowsOf(t, pool, "LEGION-209", "start")
+			if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Role != claim.RoleTester || starts[0].Claim != want {
+				t.Fatalf("the ready queued starts %+v, want one resume start of the tester naming %q", starts, want)
 			}
 		})
 	}

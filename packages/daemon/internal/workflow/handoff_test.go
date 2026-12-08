@@ -456,3 +456,93 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	}
 	assertPhase(t, pool, phase.Testing)
 }
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
+// tester's open run names, and the tester's own claim of an earlier version of the plan. A
+// completion from the tester's own claim is no report of the step: it is refused, unspent, and
+// moves nothing; the phases row still names key a's agent, unreported, and the run keeps that
+// worker. Key a's agent's own completion is not refused for it.
+func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	const keyed, own = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-tester")
+	run := seedEntry(t, pool, "LEGION-208", claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
+	nameClaimOnRoleRuns(t, pool, "LEGION-208", claim.RoleTester, string(keyed))
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed,
+		StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	report := func(token claim.Token) intake.HandoffComplete {
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
+			HandoffRecord: "test-1", HandoffVersion: 1}
+	}
+
+	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" || !result.Unspent {
+		t.Fatalf("the tester's own completion = %+v (unspent %t), %v; want HANDOFF_NOT_THE_STEPS_WORKER, unspent", result.Refusal, result.Unspent, err)
+	}
+	assertPhase(t, pool, phase.Testing)
+	if row := phaseRowOf(t, pool, claim.RoleTester); row.Claim != keyed || row.Completed() {
+		t.Fatalf("the tester's row = %+v, want it naming %s, unreported", row, keyed)
+	}
+
+	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), engine, admissionStub{})
+	if err != nil || result.Refusal != nil && result.Refusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("key a's agent's completion = %+v, %v; want it not refused as another claim's", result.Refusal, err)
+	}
+}
+
+// testerCompletes seeds both row shapes at testing with the tester's row as row and, for a step
+// row, its actual run holding the entry and worker. It checks the phase before reporting by token.
+func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
+	t.Helper()
+	pool := migratedPool(t)
+	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
+	seedAt(t, pool, issue, phase.Testing)
+	if row.StepTask != "" {
+		run := seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: row.Entry}, stepClock)
+		worker := row.Claim
+		if worker == "" {
+			worker = token
+		}
+		nameClaimOnRoleRuns(t, pool, issue.Key, claim.RoleTester, string(worker))
+		row.StepTask, row.StepPlace, row.Entry = run.Ref.Task().String(), run.Ref.Position(), 0
+	}
+	seedPhase(t, pool, row)
+	assertPhase(t, pool, phase.Testing)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	if err != nil {
+		t.Fatalf("apply the tester's completion: %v", err)
+	}
+	return result
+}
+
+// A phases row that names no claim on a step does not override the tester's own run claim. A row
+// that runs no step names no worker. In both cases the tester's own claim completes testing.
+func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]record.PhaseRow{
+		"a step row that names no claim": {Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 1},
+		"a row that runs no step":        {Issue: "LEGION-208", Role: claim.RoleTester, Claim: "legion-legion-legion-208-implementer"},
+	} {
+		if result := testerCompletes(t, row, "legion-legion-legion-208-tester"); result.Refusal != nil {
+			t.Fatalf("%s: the tester's completion = %+v, want it taken by its role", name, result.Refusal)
+		}
+	}
+}
+
+// The role's own claim, where the run names it on its step, works the step: its completion is
+// not refused.
+func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
+	t.Parallel()
+	const own = claim.Token("legion-legion-legion-208-tester")
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: own, StepTask: "a", StepPlace: 2, Entry: 1}
+	if result := testerCompletes(t, row, own); result.Refusal != nil {
+		t.Fatalf("the tester's own claim's completion of the step its row names it on = %+v, want it taken", result.Refusal)
+	}
+}
