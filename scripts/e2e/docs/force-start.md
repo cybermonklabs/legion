@@ -17,6 +17,8 @@ The harness sets `BROKER_TEST_DATABASE_URL` to the isolated test DSN.
 Dispatch gets a new database from `LEGION_TEST_PG_DSN`, not `DISPATCH_TEST_DATABASE_URL`.
 The script builds the web app and `legion`, then runs `GOGC=20 GOMAXPROCS=2 go test -p=1 -parallel=1 -tags e2e -count=1 -timeout 45m -v -run '^TestForceStartRunningStack$' ./internal/daemon` from `packages/daemon`.
 The Go fixture builds the real Dispatch and listener binaries through `internal/testbuild`.
+The daemon boots under `dispatch_token_broker` on its own pod identity: `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_MACHINE_TOKEN_FILE`, which names a projected token of the broker rig's daemon exchange account.
+It gives the token it trades to Dispatch and to the listener, which takes broker tokens.
 There is no model-provider credential or deployed-service input.
 
 ## The bus and its restarts

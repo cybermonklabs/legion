@@ -38,35 +38,38 @@ interface Config {
   sharedFile: string;
   podFile: string;
 }
-interface Credential {
-  kind: "cookie" | "personal_token" | "broker_token" | "shared" | "pod";
-  cookie?: string;
-  token?: string;
-  tokenFile?: string;
-  keyFile?: string;
+/** A dev sign-in's session cookie: the issue page's and the API's credential. */
+interface CookieCredential {
+  kind: "cookie";
   owner: string;
-  id?: string;
-  name?: string;
-  session?: string;
+  cookie: string;
 }
-interface Order {
-  op: string;
-  as?: string;
-  name?: string;
-  login?: string;
-  scopes?: string[];
-  method?: string;
-  path?: string;
-  body?: unknown;
-  issue?: string;
-  key?: string;
-  state?: string;
-  code?: string;
-  visible?: boolean;
-  click?: boolean;
-  conversation?: boolean;
-  newPage?: boolean;
+/** A personal agent token minted under a cookie, in its own private file. */
+interface PersonalCredential {
+  kind: "personal_token";
+  owner: string;
+  token: string;
+  tokenFile: string;
+  id: string;
+  name: string;
 }
+/** A broker access token and the PKCS#8 key it is bound to, each in its own private file. */
+interface BrokerCredential {
+  kind: "broker_token";
+  owner: string;
+  token: string;
+  tokenFile: string;
+  keyFile: string;
+  session: string;
+}
+/** A bearer the rig hands over in a private file: the shared agent token or a pod's token. */
+interface HandedCredential {
+  kind: "shared" | "pod";
+  owner: string;
+  token: string;
+  tokenFile: string;
+}
+type Credential = CookieCredential | PersonalCredential | BrokerCredential | HandedCredential;
 const ConfigSchema = z.object({
   url: z.url(),
   broker: z.url(),
@@ -79,24 +82,89 @@ const ConfigSchema = z.object({
   sharedFile: z.string(),
   podFile: z.string(),
 });
-const OrderSchema = z.object({
-  op: z.string(),
-  as: z.string().optional(),
-  name: z.string().optional(),
-  login: z.string().optional(),
-  scopes: z.array(z.string()).optional(),
-  method: z.string().optional(),
-  path: z.string().optional(),
+// One schema per order the rig sends, keyed by `op`: a field an order needs is required, so an
+// order without it is refused naming the field, and the driver never reads an absent one.
+const RequestOrderSchema = z.object({
+  op: z.literal("request"),
+  as: z.string(),
+  method: z.string(),
+  path: z.string(),
   body: z.unknown().optional(),
-  issue: z.string().optional(),
   key: z.string().optional(),
+});
+const CommandOrderSchema = z.object({
+  op: z.literal(["dispatch", "legion"]),
+  as: z.string(),
+  issue: z.string(),
+});
+const BrowserOrderSchema = z.object({
+  op: z.literal("browser"),
+  as: z.string(),
+  issue: z.string(),
+  visible: z.boolean(),
+  newPage: z.boolean(),
+  conversation: z.boolean().optional(),
+  click: z.boolean().optional(),
   state: z.string().optional(),
   code: z.string().optional(),
-  visible: z.boolean().optional(),
-  click: z.boolean().optional(),
-  conversation: z.boolean().optional(),
-  newPage: z.boolean().optional(),
 });
+const MintOrderSchema = z.object({
+  op: z.literal("mint"),
+  name: z.string(),
+  as: z.string(),
+  scopes: z.array(z.string()).optional(),
+});
+const BrokerOrderSchema = z.object({
+  op: z.literal("broker"),
+  name: z.string(),
+  scopes: z.array(z.string()),
+});
+const ConsentOrderSchema = z.object({ op: z.literal("consent"), as: z.string() });
+const OrderSchema = z.discriminatedUnion("op", [
+  RequestOrderSchema,
+  CommandOrderSchema,
+  BrowserOrderSchema,
+  MintOrderSchema,
+  BrokerOrderSchema,
+  ConsentOrderSchema,
+  z.object({ op: z.literal("signin"), name: z.string(), login: z.string() }),
+  z.object({
+    op: z.literal("import-broker"),
+    name: z.string(),
+    path: z.string(),
+    key: z.string(),
+    login: z.string(),
+  }),
+  z.object({
+    op: z.literal(["begin-dispatch", "begin-legion"]),
+    name: z.string(),
+    as: z.string(),
+    issue: z.string(),
+  }),
+  z.object({
+    op: z.literal("begin"),
+    name: z.string(),
+    as: z.string(),
+    method: z.string(),
+    path: z.string(),
+    body: z.unknown().optional(),
+    key: z.string(),
+  }),
+  z.object({ op: z.literal(["disconnect", "end"]), name: z.string() }),
+  z.object({ op: z.literal("close") }),
+]);
+type Order = z.output<typeof OrderSchema>;
+type RequestOrder = z.output<typeof RequestOrderSchema>;
+type CommandOrder = z.output<typeof CommandOrderSchema>;
+type BrowserOrder = z.output<typeof BrowserOrderSchema>;
+type MintOrder = z.output<typeof MintOrderSchema>;
+type BrokerOrder = z.output<typeof BrokerOrderSchema>;
+type ConsentOrder = z.output<typeof ConsentOrderSchema>;
+/** `value`, a process input the driver cannot run without, or an error naming it as `what`. */
+function processInput(what: string, value: string | undefined): string {
+  if (value === undefined) throw new Error(`${what} is missing`);
+  return value;
+}
 const object = (value: unknown) => z.record(z.string(), z.unknown()).parse(value);
 interface HTTPAnswer {
   status: number;
@@ -142,7 +210,11 @@ function keepStray(error: unknown) {
 }
 process.on("uncaughtException", keepStray);
 process.on("unhandledRejection", keepStray);
-const config: Config = ConfigSchema.parse(JSON.parse(await readFile(process.argv[2]!, "utf8")));
+const configPath = processInput(
+  "the driver's configuration path, its first argument",
+  process.argv[2]
+);
+const config: Config = ConfigSchema.parse(JSON.parse(await readFile(configPath, "utf8")));
 if (
   resolve(config.private) === resolve(config.out) ||
   resolve(config.private).startsWith(`${resolve(config.out)}/`)
@@ -186,9 +258,15 @@ function publicValue(value: unknown): unknown {
 async function evidence(name: string, value: unknown) {
   await writeFile(join(config.out, name), `${safe(JSON.stringify(value, null, 2))}\n`);
 }
-function credential(name = "owner"): Credential {
+function credential(name: string): Credential {
   const found = credentials.get(name);
   if (!found) throw new Error(`unknown test credential ${name}`);
+  return found;
+}
+/** `name`'s credential, which must be a dev sign-in's cookie. */
+function cookieCredential(name: string): CookieCredential {
+  const found = credential(name);
+  if (found.kind !== "cookie") throw new Error(`test credential ${name} is no cookie`);
   return found;
 }
 async function headers(
@@ -196,15 +274,15 @@ async function headers(
   method: string,
   url: string
 ): Promise<Record<string, string>> {
-  if (c.kind === "cookie") return { Cookie: c.cookie!, Origin: new URL(config.url).origin };
+  if (c.kind === "cookie") return { Cookie: c.cookie, Origin: new URL(config.url).origin };
   if (c.kind === "broker_token") {
     // As the `dispatch` command's DISPATCH_BROKER_TOKEN_FILE credential does: both files are read
     // for each request, the token goes to Dispatch's origin alone, and the proof names this
     // request's method, URL and token.
     if (new URL(url).origin !== new URL(config.url).origin)
       throw new Error("a broker token goes to Dispatch's origin alone");
-    const token = (await readFile(c.tokenFile!, "utf8")).trim();
-    const key = await importDpopKey(await readFile(c.keyFile!, "utf8"), "acceptance key file");
+    const token = (await readFile(c.tokenFile, "utf8")).trim();
+    const key = await importDpopKey(await readFile(c.keyFile, "utf8"), "acceptance key file");
     return {
       Authorization: `DPoP ${token}`,
       DPoP: await key.proof({ method, url, accessToken: token }),
@@ -212,8 +290,8 @@ async function headers(
   }
   return { Authorization: `Bearer ${c.token}` };
 }
-async function request(order: Order, signal?: AbortSignal): Promise<HTTPAnswer> {
-  const method = order.method ?? "GET";
+async function request(order: RequestOrder, signal?: AbortSignal): Promise<HTTPAnswer> {
+  const method = order.method;
   const url = config.url + order.path;
   const c = credential(order.as);
   const h = await headers(c, method, url);
@@ -248,13 +326,13 @@ async function request(order: Order, signal?: AbortSignal): Promise<HTTPAnswer> 
   const nested = body.request === undefined ? undefined : object(body.request);
   await appendFile(
     join(config.out, "http-trace.ndjson"),
-    `${JSON.stringify({ at: new Date().toISOString(), as: order.as ?? "owner", kind: c.kind, method, path: new URL(url).pathname, status: answer.status, state: body.state, code: body.code, request_id: body.request_id ?? nested?.request_id })}\n`
+    `${JSON.stringify({ at: new Date().toISOString(), as: order.as, kind: c.kind, method, path: new URL(url).pathname, status: answer.status, state: body.state, code: body.code, request_id: body.request_id ?? nested?.request_id })}\n`
   );
   if (
     new URL(url).pathname.includes("/force-start-requests") ||
     new URL(url).pathname === "/api/v2/force-start-grants"
   ) {
-    await evidence(`${++serial}-api-${order.as ?? "owner"}-${method}.json`, {
+    await evidence(`${++serial}-api-${order.as}-${method}.json`, {
       method,
       path: new URL(url).pathname,
       status: answer.status,
@@ -278,7 +356,7 @@ async function signIn(name: string, login: string) {
   credentials.set(name, { kind: "cookie", cookie, owner: login });
   return { owner: login, kind: "cookie" };
 }
-async function mint(order: Order) {
+async function mint(order: MintOrder) {
   const answer = await request({
     op: "request",
     as: order.as,
@@ -290,9 +368,9 @@ async function mint(order: Order) {
   const token = z.string().min(1).parse(answer.body.token);
   if (!token) throw new Error("real mint issued no token");
   secrets.add(token);
-  const tokenFile = join(config.private, `${order.name!}.token`);
+  const tokenFile = join(config.private, `${order.name}.token`);
   await writeFile(tokenFile, `${token}\n`, { mode: 0o600 });
-  const c: Credential = {
+  const c: PersonalCredential = {
     kind: "personal_token",
     token,
     tokenFile,
@@ -300,14 +378,14 @@ async function mint(order: Order) {
     id: z.string().parse(answer.body.id),
     name: z.string().parse(answer.body.name),
   };
-  credentials.set(order.name!, c);
+  credentials.set(order.name, c);
   return {
     status: answer.status,
     body: { id: c.id, name: c.name, owner: c.owner, kind: c.kind, scopes: answer.body.scopes },
   };
 }
-async function brokerSignIn(order: Order) {
-  const scopes = order.scopes ?? ["force-start"];
+async function brokerSignIn(order: BrokerOrder) {
+  const scopes = order.scopes;
   const started = await startDeviceLogin({
     brokerUrl: config.broker,
     person: config.owner,
@@ -336,7 +414,7 @@ async function brokerSignIn(order: Order) {
   if (approved.status !== 200)
     throw new Error("configured owner could not consent the broker sign-in");
   const login = await finishDeviceLogin(started, {
-    path: join(config.private, `${order.name!}.login`),
+    path: join(config.private, `${order.name}.login`),
   });
   secrets.add(login.accessToken);
   secrets.add(login.refreshToken);
@@ -363,11 +441,11 @@ async function brokerSignIn(order: Order) {
   if (response.status !== 200 || !traded.access_token)
     throw new Error("real broker refused the consented session trade");
   secrets.add(traded.access_token);
-  const tokenFile = join(config.private, `${order.name!}.token`);
-  const keyFile = join(config.private, `${order.name!}.pem`);
+  const tokenFile = join(config.private, `${order.name}.token`);
+  const keyFile = join(config.private, `${order.name}.pem`);
   await writeFile(tokenFile, `${traded.access_token}\n`, { mode: 0o600 });
   await writeFile(keyFile, login.key.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
-  credentials.set(order.name!, {
+  credentials.set(order.name, {
     kind: "broker_token",
     token: traded.access_token,
     tokenFile,
@@ -377,7 +455,7 @@ async function brokerSignIn(order: Order) {
   });
   return { kind: "broker_token", owner: config.owner, session, scopes };
 }
-async function refuseConsent(order: Order) {
+async function refuseConsent(order: ConsentOrder) {
   const started = await startDeviceLogin({
     brokerUrl: config.broker,
     person: credential(order.as).owner,
@@ -408,32 +486,32 @@ async function refuseConsent(order: Order) {
   });
   return answer;
 }
-async function command(order: Order) {
+async function command(order: CommandOrder) {
   const c = credential(order.as);
   if (c.kind === "cookie") throw new Error("neither command presents cookies");
   const home = join(config.private, `home-${order.as}`);
   await mkdir(home, { recursive: true, mode: 0o700 });
   const env: Record<string, string> = {
     HOME: home,
-    PATH: process.env.PATH!,
-    TMPDIR: process.env.TMPDIR!,
+    PATH: processInput("PATH", process.env.PATH),
+    TMPDIR: processInput("TMPDIR", process.env.TMPDIR),
     DISPATCH_URL: config.url,
     DISPATCH_SESSION_ID: "force-cli-named-session",
     DISPATCH_HOST: "omp",
   };
   if (c.kind === "broker_token") {
-    env.DISPATCH_BROKER_TOKEN_FILE = c.tokenFile!;
-    env.DISPATCH_BROKER_DPOP_KEY_FILE = c.keyFile!;
-  } else env.DISPATCH_TOKEN_FILE = c.tokenFile!;
+    env.DISPATCH_BROKER_TOKEN_FILE = c.tokenFile;
+    env.DISPATCH_BROKER_DPOP_KEY_FILE = c.keyFile;
+  } else env.DISPATCH_TOKEN_FILE = c.tokenFile;
   const args =
     order.op === "dispatch"
       ? [
           join(config.root, "packages/envoy-client/bin/dispatch.ts"),
           "force-start",
           "--issue",
-          order.issue!,
+          order.issue,
         ]
-      : ["issue", "force-start", order.issue!];
+      : ["issue", "force-start", order.issue];
   const binary = order.op === "dispatch" ? "bun" : config.legion;
   let code = 0,
     stdout = "",
@@ -459,7 +537,7 @@ async function command(order: Order) {
   await evidence(`${++serial}-${order.op}-${order.as}-${order.issue}.json`, answer);
   return answer;
 }
-async function browserCase(order: Order) {
+async function browserCase(order: BrowserOrder) {
   // Playwright itself adds --no-sandbox (chromiumSandbox is unset) and --disable-dev-shm-usage,
   // which Chromium needs as a non-root user in the Job's gVisor container.
   browser ??= await chromium.launch({ executablePath: config.browser, headless: true });
@@ -471,8 +549,8 @@ async function browserCase(order: Order) {
   });
   // Cookie paths isolate shell authentication from every /api request.
   // Playwright cannot override Cookie with route.continue, so do not rely on that.
-  const shell = credential("owner");
-  const cookie = (c.kind === "cookie" ? c.cookie : shell.cookie)!;
+  const shell = cookieCredential("owner");
+  const cookie = c.kind === "cookie" ? c.cookie : shell.cookie;
   const value = cookie.slice(cookie.indexOf("=") + 1);
   if (c.kind === "cookie") {
     await context.addCookies([
@@ -606,27 +684,35 @@ async function browserCase(order: Order) {
     await context.close();
   }
 }
+/** The request or command a `begin` order started under `name`. */
+function begun(name: string): Promise<unknown> {
+  const found = pending.get(name);
+  if (found === undefined) throw new Error(`no request or command was begun as ${name}`);
+  return found;
+}
 async function act(order: Order): Promise<unknown> {
   switch (order.op) {
     case "import-broker": {
-      const token = (await readFile(order.path!, "utf8")).trim();
+      const token = (await readFile(order.path, "utf8")).trim();
       secrets.add(token);
-      credentials.set(order.name!, {
+      credentials.set(order.name, {
         kind: "broker_token",
         token,
-        tokenFile: order.path!,
-        keyFile: order.key!,
+        tokenFile: order.path,
+        keyFile: order.key,
         owner: config.owner,
-        session: order.login!,
+        session: order.login,
       });
       return { kind: "broker_token", owner: config.owner, session: order.login };
     }
     case "begin-dispatch":
-    case "begin-legion":
-      pending.set(order.name!, command({ ...order, op: order.op.slice("begin-".length) }));
+    case "begin-legion": {
+      const op = order.op === "begin-dispatch" ? "dispatch" : "legion";
+      pending.set(order.name, command({ op, as: order.as, issue: order.issue }));
       return { begun: true };
+    }
     case "signin":
-      return signIn(order.name!, order.login!);
+      return signIn(order.name, order.login);
     case "mint":
       return mint(order);
     case "broker":
@@ -642,21 +728,23 @@ async function act(order: Order): Promise<unknown> {
       return browserCase(order);
     case "begin": {
       const controller = new AbortController();
-      controllers.set(order.name!, controller);
-      pending.set(order.name!, request({ ...order, op: "request" }, controller.signal));
+      controllers.set(order.name, controller);
+      const { as, method, path, body, key } = order;
+      pending.set(
+        order.name,
+        request({ op: "request", as, method, path, body, key }, controller.signal)
+      );
       return { begun: true };
     }
     case "disconnect": {
-      controllers.get(order.name!)?.abort();
-      return await pending.get(order.name!);
+      controllers.get(order.name)?.abort();
+      return await begun(order.name);
     }
     case "end":
-      return await pending.get(order.name!);
+      return await begun(order.name);
     case "close":
       await browser?.close();
       return { closed: true };
-    default:
-      throw new Error("unknown driver order");
   }
 }
 /** Signs in both people and reads both handed tokens, then says it is ready; a failure is answered

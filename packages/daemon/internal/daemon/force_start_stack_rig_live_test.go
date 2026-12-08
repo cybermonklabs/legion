@@ -109,13 +109,14 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 	r.startDriver()
 	r.signals.blocked.Store(true)
 	subject, _ := r.broker.daemonSubject()
-	getenv := getenvOf(map[string]string{
-		cipherclient.BrokerURLVar:        r.broker.broker.URL,
-		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: subject,
-		"LEGION_GH_PATH":                 os.Getenv("LEGION_GH_PATH"),
-		"PATH":                           os.Getenv("PATH"),
-	})
+	// The daemon's own pod identity, as a daemon pod's environment names it (podIdentity): boot
+	// trades it at the broker for its Dispatch and listener credential (settleCredentials reads
+	// overrides.environ, never overrides.getenv), as daemonClient's settledDispatch does.
+	environ := append(os.Environ(),
+		cipherclient.BrokerURLVar+"="+r.broker.broker.URL,
+		cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar+"="+subject,
+	)
 	// Keep launchers on one worker-stream address across daemon boots, as the
 	// controller sandbox rig does. Existing pods must redial the same listener.
 	streamSocket, streamPort := heldSocket(t)
@@ -154,7 +155,7 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			r.broker.call(http.MethodPut, "/api/v1/projects/"+rigP+"/default-repository", true, map[string]any{"repo": "acme/widgets"}, http.StatusOK, nil)
 		},
 		Tune: func(o *overrides) {
-			o.getenv = getenv
+			o.environ = environ
 			// The real wake pacer must release starts beyond its initial burst.
 			o.clock = nil
 			o.streamListen = heldSocketListen(streamSocket, streamPort)
