@@ -2301,6 +2301,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "tone.text",
   },
   {
+    file: "packages/dispatch/web/src/components/list/urgency.tsx",
+    holds: "the urgency notch's text colour, a class of the theme's badge tone (`URGENCY_BADGES`)",
+    written: "URGENCY_BADGES[urgency].text",
+  },
+  {
     file: `${FEATURES}/issue/RelatedItems.tsx`,
     holds: "the server's own words for why no related-item check was made",
     written: "notMadeText(check.reason, title, check.searchQuery)",
