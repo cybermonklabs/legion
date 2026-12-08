@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -210,7 +211,7 @@ func TestIssueIdentifierWritesRefuseALoneCR(t *testing.T) {
 			first := run(t, key)
 			beforeTuples := countRows(t, stepDatabase, `select count(*) from workflow_tuples where from_id = $1`, first)
 			for _, sent := range loneCRForms("k-ci") {
-				expectRefusal(t, fmt.Sprintf("fix_check %q", sent), commits(key, first, sent), http.StatusBadRequest, "STEP_INPUT")
+				expectRefusal(t, fmt.Sprintf("fix_check %q", sent), commits(key, first, sent), http.StatusBadRequest, contracts.StepInputCode)
 				if countRows(t, stepDatabase, `select count(*) from workflow_tuples where from_id = $1`, first) != beforeTuples {
 					t.Fatalf("the refused fix_check %q appended a workflow tuple", sent)
 				}
