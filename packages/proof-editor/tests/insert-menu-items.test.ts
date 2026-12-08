@@ -149,10 +149,7 @@ const typedCache = new Map<string, Typed>();
 
 /**
  * What typing `typed` at the start of the empty line of `seed` stores, through the editor's own
- * input rules, in an editor of `blockSchema` where one is given. That editor records no
- * authorship: typing the Markdown that an input rule then takes away leaves an authorship mark on
- * a character of another block (here, of "After"), which is no part of the block, while the menu
- * writes no characters a person typed.
+ * input rules, in an editor of `blockSchema` where one is given.
  */
 async function typedAt(seed: string, typed: string, blockSchema?: BlockSchema): Promise<Typed> {
   const cacheKey = `${seed}\u0000${typed}`;
