@@ -3681,13 +3681,15 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 // leaves the delivery unfinished, and the lane holds the message and forwards it again
 // (roleForwardEnded). Each case fails the first forward with its error and lets a second one be
 // stored: an ending error is delivery_failed with one forward made, and a holding error is
-// delivered by the second forward with no exception. The stream's answers are wrapped as the bus's
-// PendingForward.Wait wraps them (storedRefusal names a full stream and an id still in process),
-// with nats-server 2.15.1's codes. No responders, and an acknowledgement that did not come, end a
-// forward only when a read of the deployed stream says it does not capture the holder's subject:
-// the rows that take the agent subjects out of the stream are the controls of the rows that keep
-// them, with the same error. No forward draws a receipt (startRoleForward), so none is reported
-// receipt_timeout.
+// delivered by the second forward with no exception. An ending error clears the message's attempt
+// (finishRoleForward), so the same envelope sent again is forwarded again, not skipped as a
+// repeat, and its stored second forward delivers it with no second exception. The stream's
+// answers are wrapped as the bus's PendingForward.Wait wraps them (storedRefusal names a full
+// stream and an id still in process), with nats-server 2.15.1's codes. No responders, and an
+// acknowledgement that did not come, end a forward only when a read of the deployed stream says it
+// does not capture the holder's subject: the rows that take the agent subjects out of the stream
+// are the controls of the rows that keep them, with the same error. No forward draws a receipt
+// (startRoleForward), so none is reported receipt_timeout.
 func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing.T) {
 	t.Parallel()
 	noResponders := fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrNoResponders)
@@ -3761,7 +3763,8 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 			item.Payload = `{"type":"worker-queued"}`
 			probe := exceptionProbe(t, harness.client)
 
-			handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+			data := marshalListenerEnvelope(t, item)
+			handler(&natsgo.Msg{Data: data})
 			cfg.roleForwards.settled(t)
 
 			logs := harness.logs.String()
@@ -3772,6 +3775,16 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 				}
 				if !strings.Contains(logs, `"msg":"listener role forward failed"`) || !strings.Contains(logs, `"delivery_status":"failed"`) || strings.Contains(logs, roleHeldLine) {
 					t.Fatalf("want one failed line and no held line:\n%s", logs)
+				}
+				handler(&natsgo.Msg{Data: data})
+				cfg.roleForwards.settled(t)
+				if got := forwards.Load(); got != 2 {
+					t.Fatalf("forward attempts after the same envelope was sent again = %d, want 2: a forward an error ended clears its attempt, so a resend is forwarded again", got)
+				}
+				noException(t, probe)
+				logs = harness.logs.String()
+				if strings.Count(logs, `"msg":"`+hourForwardLine+`"`) != 1 || strings.Count(logs, `"msg":"listener role forward failed"`) != 1 {
+					t.Fatalf("want one forwarded line for the resend and still the one failed line:\n%s", logs)
 				}
 			} else {
 				noException(t, probe)

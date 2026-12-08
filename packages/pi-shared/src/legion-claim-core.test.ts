@@ -16,7 +16,6 @@ import {
   claimStepRecord,
   type LegionClaimHost,
   roleClaimWords,
-  STREAM_REFUSED_CODE,
 } from "./legion-claim-core";
 import type { ClaimCapability } from "./legion-phase-ops";
 
@@ -351,36 +350,25 @@ test("control: a claim the listener refuses with any other status still stops th
   ]);
 });
 
-/** The listener's 409 to a claim whose write the message bus stream refused (a sealed role
- * bucket), byte for byte as its `writeBusUnavailable` writes it: the code
- * `listenerwire.CodeStreamRefused`, which the claim boot reads it by, and the words under
- * `streamRefusedPrefix` (`packages/envoy/cmd/listener/api.go`), which it does not. The listener
- * answered the same refusal 503 with `Retry-After` before it told the two apart. */
+/** A captured publish-route refusal, written by the same `writeBusUnavailable` that answers a
+ * claim whose write the stream refused. The boot reads its code, not its words. */
 function claimAnsweredStreamRefused(): EnvoyApiError {
+  const { response } = JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dir,
+        "../../daemon/internal/notify/testdata/publish/409-stream-refused.json"
+      ),
+      "utf8"
+    )
+  ) as { response: { status: number; body: string } };
   return new EnvoyApiError({
     method: "POST",
     url: "http://listener.test/v1/roles/set",
-    status: 409,
-    responseBody: JSON.stringify({
-      code: "stream_refused",
-      error:
-        "envoy: the message bus stream refused the message, and refuses it however often it is sent: nats: invalid operation on sealed stream",
-    }),
+    status: response.status,
+    responseBody: response.body,
   });
 }
-
-test("the stream-refused code the claim boot reads is the one the listener writes", () => {
-  // The listener's 409 carries listenerwire.CodeStreamRefused, and the claim boot reads that code
-  // from its own copy: this row reads the Go constant, so a change of either fails here rather
-  // than quietly sending the boot back to stopping the session on a sealed bucket.
-  const listenerwire = readFileSync(
-    path.resolve(import.meta.dir, "../../envoy/listenerwire/listenerwire.go"),
-    "utf8"
-  );
-  const written = /^const CodeStreamRefused = "([^"]*)"$/m.exec(listenerwire)?.[1];
-  expect(written).toBeDefined();
-  expect(STREAM_REFUSED_CODE).toBe(written as string);
-});
 
 test("a claim whose write the message bus stream refused (409) is claimed again on the 503's growing wait, and the session is not stopped", async () => {
   let refused = 0;
@@ -436,11 +424,15 @@ test("control: a claim the listener answers 409 with any other error still stops
 
 test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
   // The boot reads the code, never the words, so a body with the words alone is any other 409.
+  let claims = 0;
   const { host, steps, lines, firstTurn } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
+        // A wrong retry policy must reach the assertions, not wait forever on more refusals.
+        claims++;
+        if (claims > 1) return;
         throw new EnvoyApiError({
           method: "POST",
           url: "http://listener.test/v1/roles/set",
@@ -460,6 +452,7 @@ test("control: a 409 carrying the stream's refusal words with no code still stop
 
   expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
   expect(lines).toHaveLength(1);
+  expect(claims).toBe(1);
 });
 
 test("a host that stops while a 503 claim waits to be made again claims no more and stops nothing", async () => {

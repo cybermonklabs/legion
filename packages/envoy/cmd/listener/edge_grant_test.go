@@ -193,7 +193,7 @@ func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 	}
 
 	for _, role := range []string{legacy, project} {
-		recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"nobody holds this"}`)
+		recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_edge_unheld_sender","message":"nobody holds this"}`)
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("the edge's publish to the unheld role %s: status %d, body %s; want 404, nothing kept", role, recorder.Code, recorder.Body.String())
 		}
