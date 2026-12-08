@@ -1328,8 +1328,9 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
-// document socket carries no room update, only the message already going out and the close, and
-// the room takes no message its page completes, whenever that message began: the document service
+// document socket carries no room update, only the remaining payload of a frame already admitted
+// and, when the cause sends one, the close. No message its page completes reaches the room,
+// whenever it began: the document service
 // reads this request's context itself, as well as the socket's own, each time it decides a frame
 // either way (docs/socket_end.go).
 //

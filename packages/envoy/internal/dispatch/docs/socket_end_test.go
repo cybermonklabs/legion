@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -32,90 +32,121 @@ type opaqueContext struct{ context.Context }
 
 func (opaqueContext) Value(any) any { return nil }
 
-// An ended socket's connection lets out the rest of the message going out when the end came and
-// the close frame, and nothing else, whatever the writes split: before the end a frame whose
-// header two writes carry goes out whole; a frame of the message in flight whose header the end
-// splits goes out; a room update split over two writes, a message begun after the end and a ping
-// are dropped whole; and the close frame goes out. Every write is answered as written, and a
-// message the page begins after the end is refused. The end is a revoke's, which cancels the
-// socket's own context, or the API's, which cancels the request's: here through a context the
-// standard library cannot see into, so the socket's own context learns of it only later, and the
-// connection must read the request's itself. The same writes with no end all go out.
+// An end finishes only the payload of a frame whose header was already admitted, then permits
+// a close. A header still split at the end and any later continuation are undecided frames and
+// are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
+// through an opaque request context obey the same rule; without an end every byte goes through.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
-	frame := func(opcode byte, final bool, payload []byte) []byte {
-		return append(frameHeader(opcode, final, int64(len(payload)), nil), payload...)
+	// A fresh capture, not historical bytes: the two connection Writes that the pinned gorilla's
+	// WriteMessage made for one room update to a revoked slow page at the merge base, recorded by
+	// the server socket's own recorder. The first holds the whole ten-byte header and the start of
+	// the payload, the second the rest. Nothing here is rebuilt with socketEnd's own encoder.
+	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")
+	if err != nil {
+		t.Fatal(err)
 	}
+	rest, err := os.ReadFile("testdata/socket-end-gorilla-rest.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 4092 || len(rest) != 101239 || !bytes.Equal(first[:10], []byte{0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0x9b, 0x69}) {
+		t.Fatalf("the captured gorilla Writes have lengths %d/%d; want 4092/101239 and the recorded ten-byte header", len(first), len(rest))
+	}
+	captured := bytes.Join([][]byte{first, rest}, nil)
 	upgrade := []byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
-	before := frame(gws.BinaryMessage, true, []byte("a frame before the end"))
-	first := frame(gws.BinaryMessage, false, bytes.Repeat([]byte("a"), 300))
-	middle := frame(continuationFrame, false, bytes.Repeat([]byte("b"), 70000))
-	last := frame(continuationFrame, true, []byte("c"))
-	update := frame(gws.BinaryMessage, true, []byte("a room update after the end"))
-	begun := frame(gws.BinaryMessage, false, []byte("a message begun after the end"))
-	begunEnd := frame(continuationFrame, true, []byte("its end"))
-	ping := frame(gws.PingMessage, true, nil)
-	closing := frame(gws.CloseMessage, true, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
-
-	for _, c := range []struct {
-		name string
-		// end ends the socket, given the cancels of its own context and of the request's.
-		end  func(own, request context.CancelCauseFunc)
-		want [][]byte
+	before := serverFrame(gws.BinaryMessage, []byte("a frame before the end"))
+	opening := serverFrame(gws.BinaryMessage, []byte("a non-final frame admitted before the end"))
+	opening[0] &^= 0x80
+	continuation := serverFrame(continuationFrame, []byte("a continuation decided after the end"))
+	update := serverFrame(gws.BinaryMessage, []byte("a room update after the end"))
+	ping := serverFrame(gws.PingMessage, nil)
+	closing := serverFrame(gws.CloseMessage, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
+	for _, row := range []struct {
+		name, assertion string
+		before, after   [][]byte
+		admitted        []byte
+		framesBefore    int
 	}{
-		{"a revoke, which cancels the socket's own context", func(own, _ context.CancelCauseFunc) { own(errSchemaRevoked) },
-			[][]byte{upgrade, before, first, middle, last, closing}},
-		{"the API's end of the request, through a context the standard library cannot see into", func(_, request context.CancelCauseFunc) { request(context.Canceled) },
-			[][]byte{upgrade, before, first, middle, last, closing}},
-		{"no end", nil, [][]byte{upgrade, before, first, middle, update, last, begun, begunEnd, ping, closing}},
+		{"a complete header and initial payload before the end, the remaining payload after it",
+			"a frame admitted before the end did not finish unchanged",
+			[][]byte{first}, [][]byte{rest}, captured, 2},
+		{"the end between two pieces of a header (a separate boundary, not gorilla's production split)",
+			"a header undecided at the end reached the wire",
+			[][]byte{captured[:5]}, [][]byte{captured[5:]}, nil, 1},
+		{"a continuation after an admitted non-final frame",
+			"a continuation decided after the end reached the wire",
+			[][]byte{opening}, nil, opening, 2},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			var wire bytes.Buffer
-			base, endRequest := context.WithCancelCause(context.Background())
-			testcleanup.Add(t, func() { endRequest(nil) })
-			request := opaqueContext{base}
-			own, endOwn := context.WithCancelCause(request)
-			testcleanup.Add(t, func() { endOwn(nil) })
-			end := newSocketEnd(own, request)
-			conn := &socketEndConn{Conn: wireConn{wire: &wire}, end: end}
-			write := func(p []byte) {
-				t.Helper()
-				if n, err := conn.Write(p); n != len(p) || err != nil {
-					t.Fatalf("a write of %d bytes answered %d, %v; want every byte written", len(p), n, err)
+		for _, cause := range []struct {
+			name string
+			end  func(own, request context.CancelCauseFunc)
+		}{
+			{"own revoke", func(own, _ context.CancelCauseFunc) { own(errSchemaRevoked) }},
+			{"opaque request cancellation", func(_, request context.CancelCauseFunc) { request(context.Canceled) }},
+			{"no end (control)", nil},
+		} {
+			t.Run(row.name+"/"+cause.name, func(t *testing.T) {
+				var wire bytes.Buffer
+				base, endRequest := context.WithCancelCause(context.Background())
+				testcleanup.Add(t, func() { endRequest(nil) })
+				request := opaqueContext{base}
+				own, endOwn := context.WithCancelCause(request)
+				testcleanup.Add(t, func() { endOwn(nil) })
+				end := newSocketEnd(own, request)
+				conn := &socketEndConn{Conn: wireConn{wire: &wire}, end: end}
+				write := func(p []byte) {
+					t.Helper()
+					if n, err := conn.Write(p); n != len(p) || err != nil {
+						t.Fatalf("a write of %d bytes answered %d, %v; want every byte written", len(p), n, err)
+					}
 				}
-			}
-			write(upgrade)
-			write(before[:1])
-			write(before[1:])
-			write(first)
-			// The middle frame's header is ten bytes; the end comes after the first five.
-			write(middle[:5])
-			if end.refusesMessage() {
-				t.Fatal("the connection refuses the page's messages before the end")
-			}
-			if c.end != nil {
-				c.end(endOwn, endRequest)
-			}
-			write(middle[5:])
-			write(update[:3])
-			write(update[3:])
-			write(last)
-			write(begun)
-			write(begunEnd)
-			write(ping)
-			write(closing)
-			if want := bytes.Join(c.want, nil); !bytes.Equal(wire.Bytes(), want) {
-				t.Fatalf("the connection let out %d bytes, want %d: %s", wire.Len(), len(want), describeWire(wire.Bytes(), want))
-			}
-			frames, ended := end.framesWrittenBeforeEnd()
-			if ended != (c.end != nil) || (ended && frames != 2) {
-				t.Fatalf("framesWrittenBeforeEnd = %d, %t; want 2 frames let out before an end (the frame before it and the message's first), ended %t",
-					frames, ended, c.end != nil)
-			}
-			if refuses := end.refusesMessage(); refuses != (c.end != nil) {
-				t.Fatalf("after the writes the connection refuses the page's messages = %t, want %t", refuses, c.end != nil)
-			}
-		})
+				write(upgrade)
+				write(before[:1])
+				write(before[1:])
+				for _, part := range row.before {
+					write(part)
+				}
+				if end.refusesMessage() {
+					t.Fatal("the connection refuses the page's messages before the end")
+				}
+				if cause.end != nil {
+					cause.end(endOwn, endRequest)
+				}
+				for _, part := range row.after {
+					write(part)
+				}
+				write(continuation)
+				write(update[:3])
+				write(update[3:])
+				write(ping)
+				write(closing)
+				want := bytes.Join([][]byte{upgrade, before, row.admitted, closing}, nil)
+				if cause.end == nil {
+					parts := append([][]byte{upgrade, before}, row.before...)
+					parts = append(parts, row.after...)
+					parts = append(parts, continuation, update, ping, closing)
+					want = bytes.Join(parts, nil)
+				}
+				if !bytes.Equal(wire.Bytes(), want) {
+					t.Fatalf("%s: the connection let out %d bytes, want %d: %s", row.assertion, wire.Len(), len(want), describeWire(wire.Bytes(), want))
+				}
+				frames, ended := end.framesWrittenBeforeEnd()
+				wantFrames, wantAdmitted := 0, 6
+				if cause.end != nil {
+					wantFrames, wantAdmitted = row.framesBefore, row.framesBefore+1
+				}
+				end.mu.Lock()
+				admitted := end.frames
+				end.mu.Unlock()
+				if ended != (cause.end != nil) || frames != wantFrames || admitted != wantAdmitted {
+					t.Fatalf("framesWrittenBeforeEnd = %d, %t and admitted frames = %d; want %d, %t and %d", frames, ended, admitted, wantFrames, cause.end != nil, wantAdmitted)
+				}
+				if refuses := end.refusesMessage(); refuses != ended {
+					t.Fatalf("after the writes the connection refuses the page's messages = %t, want %t", refuses, ended)
+				}
+			})
+		}
 	}
 }
 
@@ -164,66 +195,82 @@ func endedSocket(t *testing.T, before, after [][]byte, ends bool) *awarenessLimi
 	return newAwarenessLimitConn(&scriptedSocket{frames: source}, limitRoom, nil, nil, newSocketEnd(own, context.Background()))
 }
 
-// A page can send an edit as a message of its own after a non-final frame. gorilla takes such a
-// frame as a new message whenever the filter has handed it nothing of the open one, so the filter
-// must refuse an edit begun after the end in every mode it can be in, not only when no message is
-// open. Each sequence goes through the filter over an ended socket, and ygo must read no message
-// holding the edit: a FIN frame alone; a non-final frame refused after the end, then the edit as
-// a FIN binary frame, or as a FIN text frame; and a non-final awareness frame sent before the end,
-// then the edit as a FIN binary frame after it. The last sequence with no end at all is the
-// control: there the edit reaches ygo, so the row's search for it does find it when it is there.
+// A whole message first read after the end is refused without hiding the page's close reply.
+// The rows include each filter mode that has not passed a first frame to gorilla. Once a
+// non-final frame has passed through, a new data frame instead ends gorilla's read with a
+// protocol error. Valid complete messages still reach the reader unchanged with no end.
 func TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte("EDIT-AFTER-END"))
-	editFrame := docspeer.ClientFrame(gws.BinaryMessage, true, edit)
-	opening := docspeer.ClientFrame(gws.BinaryMessage, false, documentMessage(limitRoom, 0, []byte("an opening")))
-	awarenessOpen := docspeer.ClientFrame(gws.BinaryMessage, false, awarenessMessageOf(limitRoom, noAwarenessChange))
+	editFrame := clientFrame(gws.BinaryMessage, true, edit)
+	textFrame := clientFrame(gws.TextMessage, true, edit)
+	opening := clientFrame(gws.BinaryMessage, false, documentMessage(limitRoom, 0, []byte("an opening")))
+	deciding := clientFrame(gws.BinaryMessage, false, edit[:1])
+	awarenessOpen := clientFrame(gws.BinaryMessage, false, awarenessMessageOf(limitRoom, noAwarenessChange))
+	closing := clientFrame(gws.CloseMessage, true, binary.BigEndian.AppendUint16(nil, 1000))
 	for _, c := range []struct {
 		name          string
 		before, after [][]byte
 		ends          bool
+		wantClose     bool
 	}{
-		{"a FIN edit after the end", nil, [][]byte{editFrame}, true},
-		{"a refused non-final frame, then a FIN binary edit", nil, [][]byte{opening, editFrame}, true},
-		{"a refused non-final frame, then a FIN text edit", nil, [][]byte{opening, docspeer.ClientFrame(gws.TextMessage, true, edit)}, true},
-		{"a non-final awareness frame before the end, then a FIN binary edit after it", [][]byte{awarenessOpen}, [][]byte{editFrame}, true},
-		{"the same with no end (control)", [][]byte{awarenessOpen}, [][]byte{editFrame}, false},
+		{"a FIN binary edit after the end", nil, [][]byte{editFrame}, true, true},
+		{"a FIN text edit after the end", nil, [][]byte{textFrame}, true, true},
+		{"a refused non-final frame, then a FIN binary edit", nil, [][]byte{opening, editFrame}, true, true},
+		{"a refused non-final frame, then a FIN text edit", nil, [][]byte{opening, textFrame}, true, true},
+		{"a non-final awareness frame before the end, then a FIN binary edit after it", [][]byte{awarenessOpen}, [][]byte{editFrame}, true, true},
+		{"a held undecided header before the end, then a FIN binary edit after it", [][]byte{deciding}, [][]byte{editFrame}, true, true},
+		{"a passed non-final frame, then an invalid new FIN data frame after the end", [][]byte{opening}, [][]byte{editFrame}, true, false},
+		{"collected awareness with no end (control)", [][]byte{awarenessOpen}, [][]byte{editFrame}, false, true},
+		{"a FIN binary edit with no end (control)", nil, [][]byte{editFrame}, false, true},
+		{"a FIN text edit with no end (control)", nil, [][]byte{textFrame}, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			conn := endedSocket(t, c.before, c.after, c.ends)
-			reached := false
-			for _, message := range filtered(t, conn) {
-				if bytes.Contains(message.payload, []byte("EDIT-AFTER-END")) {
-					reached = true
-				}
+			after := append(append([][]byte(nil), c.after...), closing)
+			stream, err := io.ReadAll(endedSocket(t, c.before, after, c.ends))
+			if err != nil {
+				t.Fatalf("read the filtered stream: %v", err)
 			}
-			if reached == c.ends {
-				t.Fatalf("the edit reached ygo = %t; want %t (socket ended: %t)", reached, !c.ends, c.ends)
+			messages, closeRead := gorillaMessages(t, stream)
+			if c.ends && len(messages) != 0 {
+				t.Fatalf("a message begun after the end reached gorilla: %q", messages)
+			}
+			if !c.ends && (len(messages) != 1 || !bytes.Equal(messages[0], edit)) {
+				t.Fatalf("with no end gorilla read %q; want the complete unchanged edit %q", messages, edit)
+			}
+			if closeRead != c.wantClose {
+				t.Fatalf("the close reply remained readable after refusing a whole message = %t; want %t", closeRead, c.wantClose)
 			}
 		})
 	}
 }
 
-// gorillaMessages is what gorilla's reader makes of a stream of a client's frames: the payload of
-// each data message whose final frame it holds whole, unmasked. A frame cut short, and a message
-// whose final frame never comes, are no message: gorilla's ReadMessage returns none for them, and
-// ygo applies none. Control frames are no message either.
-func gorillaMessages(t *testing.T, stream []byte) [][]byte {
+// gorillaMessages decodes the complete data messages and whether gorilla can read a close frame.
+// Like gorilla, it stops at an incomplete frame, data before FIN, or continuation after FIN;
+// it never restarts a message after a protocol error.
+func gorillaMessages(t *testing.T, stream []byte) (messages [][]byte, closeRead bool) {
 	t.Helper()
-	var messages [][]byte
 	var open []byte
 	inMessage := false
 	for rest := stream; ; {
 		frame, after, cut := nextClientFrame(t, rest)
 		if cut != "" {
-			return messages
+			return messages, false
 		}
 		opcode, final := frame.opcode, frame.final
 		rest = after
 		switch {
+		case opcode == gws.CloseMessage:
+			return messages, true
 		case opcode == gws.BinaryMessage || opcode == gws.TextMessage:
+			if inMessage {
+				return messages, false
+			}
 			open, inMessage = open[:0], true
-		case opcode == continuationFrame && inMessage:
+		case opcode == continuationFrame:
+			if !inMessage {
+				return messages, false
+			}
 		default:
 			continue
 		}
@@ -237,27 +284,27 @@ func gorillaMessages(t *testing.T, stream []byte) [][]byte {
 	}
 }
 
-// No message the page completes after the socket's end is applied, whenever it began. A page can
-// hold a message open before the end and complete it after: its edit, typed after the end, is in
-// the final frame. Each sequence holds part of one 164-byte document message open before the end
-// - its first byte, which leaves the filter deciding what the message is, or its 38-byte
-// Hocuspocus header, which the filter has already passed on to gorilla, or all of it, so that the
-// final frame after the end carries no byte at all - and after the end sends a ping and the final
-// frame. The same holds of a text message, which the filter passes to gorilla unread, and of an
-// awareness message, which it holds until its end. gorilla must complete no message from what the
-// filter hands it. The same sequences with no end are the controls: there gorilla reads the whole
-// message.
+// A message whose first frame was read before the end but whose final byte is requested after
+// it never completes. The filter also withholds the close reply that follows that abandoned
+// message. Rows hold open one byte, the decoder's document header, or the whole 164-byte fixture
+// followed by an empty final frame, and cover passed-through text and collected awareness too.
+// With no end each valid complete message and its close frame remain readable.
 func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte(strings.Repeat("EDIT-TYPED-AFTER-THE-END ", 5)+"!"))
 	if len(edit) != 164 {
 		t.Fatalf("the edit is %d bytes; the row holds open parts of a 164-byte message", len(edit))
 	}
+	_, _, read, named := documentMessageKind(edit)
+	if !named || read <= 1 || read >= len(edit) {
+		t.Fatalf("the edit's decoded document header has named=%t read=%d length=%d; want named && 1 < read && read < len(edit)", named, read, len(edit))
+	}
 	awareness := awarenessMessageOf(limitRoom, noAwarenessChange)
-	ping := docspeer.ClientFrame(gws.PingMessage, true, nil)
+	ping := clientFrame(gws.PingMessage, true, nil)
+	closing := clientFrame(gws.CloseMessage, true, binary.BigEndian.AppendUint16(nil, 1000))
 	held := func(opcode byte, message []byte, at int) (before, after [][]byte) {
-		return [][]byte{docspeer.ClientFrame(opcode, false, message[:at])},
-			[][]byte{ping, docspeer.ClientFrame(continuationFrame, true, message[at:])}
+		return [][]byte{clientFrame(opcode, false, message[:at])},
+			[][]byte{ping, clientFrame(continuationFrame, true, message[at:]), closing}
 	}
 	for _, c := range []struct {
 		name    string
@@ -266,7 +313,7 @@ func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 		at      int
 	}{
 		{"one byte held open (the filter deciding)", gws.BinaryMessage, edit, 1},
-		{"the 38-byte header held open (already passed to gorilla)", gws.BinaryMessage, edit, 38},
+		{fmt.Sprintf("the %d-byte decoded header held open (already passed to gorilla)", read), gws.BinaryMessage, edit, read},
 		{"the whole message held open, its final frame empty", gws.BinaryMessage, edit, len(edit)},
 		{"one byte of a text message held open (passed to gorilla unread)", gws.TextMessage, edit, 1},
 		{"an awareness message held open", gws.BinaryMessage, awareness, len(awareness) - 1},
@@ -283,14 +330,17 @@ func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the filtered stream: %v", err)
 				}
-				messages := gorillaMessages(t, stream)
+				messages, closeRead := gorillaMessages(t, stream)
 				switch {
 				case ends && len(messages) > 0:
 					t.Fatalf("gorilla completed %d message(s) from what the filter handed it after the end, the first of %d bytes: the room took a message the page completed after the end", len(messages), len(messages[0]))
 				case !ends && len(messages) != 1:
 					t.Fatalf("with no end gorilla completed %d message(s); want the one message the page sent", len(messages))
-				case !ends && bytes.Equal(c.message, edit) && !bytes.Equal(messages[0], edit):
-					t.Fatalf("with no end gorilla completed a %d-byte message; want the 164-byte edit, whole", len(messages[0]))
+				case !ends && !bytes.Equal(messages[0], c.message):
+					t.Fatalf("with no end gorilla completed %q; want the unchanged %d-byte message %q", messages[0], len(c.message), c.message)
+				}
+				if closeRead == ends {
+					t.Fatalf("the close reply after an abandoned message remained readable = %t; want %t", closeRead, !ends)
 				}
 			})
 		}

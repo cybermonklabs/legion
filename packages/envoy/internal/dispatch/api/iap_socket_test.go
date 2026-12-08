@@ -257,6 +257,7 @@ type iapDocumentRig struct {
 	sockets    *servedSockets
 	documents  *servedDocuments
 	artifactID string
+	heartbeat  time.Duration
 }
 
 // servedDocuments records the first document socket's request context as the document service
@@ -299,7 +300,7 @@ func (d *servedDocuments) served(t *testing.T) context.Context {
 func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.Clock) *iapDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged)}
+	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), heartbeat: heartbeat}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
@@ -379,7 +380,7 @@ func TestADocumentSocketBehindIAPReopensWhenItsUpgradesAssertionExpires(t *testi
 	awaitDocumentSocketEnded(t, short)
 	// Three more heartbeats, each a check of the control that returned with it still resolving
 	// (driveHeartbeats); the barrier below then shows it still answers.
-	driveHeartbeats(t, fake, next, 3, time.Second, 1)
+	driveHeartbeats(t, fake, next, 3, rig.heartbeat, 1)
 	select {
 	case <-long.connection().Ended:
 		t.Fatalf("control: the document socket on a nine-minute assertion ended with %d", long.connection().CloseCode())
@@ -480,18 +481,17 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 // The rig, heartbeat clock and next heartbeat let the reopen test check the surviving socket.
 func iapDocumentEnd(t *testing.T) (short, long *syncedPeer, rig *iapDocumentRig, fake *clocktest.Fake, next time.Time) {
 	t.Helper()
-	const heartbeat = time.Second
 	fake = clocktest.New(time.Now())
 	opened := fake.Now()
 	judged := clocktest.New(time.Now())
-	rig = newIAPDocumentRig(t, heartbeat, fake, judged)
+	rig = newIAPDocumentRig(t, time.Second, fake, judged)
 	expiring := rig.iap.expiring(t, 3*time.Second)
 	short = rig.openDocument(t, expiring)
 	ended := rig.documents.served(t)
 	long = rig.openDocument(t, rig.iap.assertion(t, judged.Now().Add(9*time.Minute)))
 	judged.Set(rig.iap.pastExpiry(t, expiring))
 	// Both sockets arm the first heartbeat before the clock moves to it.
-	next = driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
+	next = driveHeartbeats(t, fake, opened.Add(rig.heartbeat), 1, rig.heartbeat, 2)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
 	if cause := context.Cause(ended); !errors.Is(cause, errCredentialExpired) {
 		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, errCredentialExpired)

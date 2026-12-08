@@ -335,14 +335,12 @@ const (
 	opcodePong         byte = 0xa
 )
 
-// websocketFrame is one frame at the head of a server's byte stream: its opcode, whether it ends
-// its message, the payload bytes the stream holds of it, the payload length its header declares -
-// which is what the server wrote, whole or part way out - and whether the stream held the whole
-// frame. A frame whose header is itself cut short declares nothing, so its length is the bytes it
-// holds.
+// websocketFrame is one frame at the head of a server's byte stream: its opcode, the payload bytes
+// the stream holds of it, the payload length its header declares - which is what the server wrote,
+// whole or part way out - and whether the stream held the whole frame. A frame whose header is
+// itself cut short declares nothing, so its length is the bytes it holds.
 type websocketFrame struct {
 	opcode  byte
-	final   bool
 	payload []byte
 	length  int
 	whole   bool
@@ -358,7 +356,7 @@ const maxFrameLength = 1 << 31
 // reserved opcode or reserved bit, which is what a frame cut in half and resumed reads as, the
 // mask only a client sets, or a payload length past maxFrameLength.
 func nextServerFrame(stream []byte) (websocketFrame, []byte, error) {
-	opcode, final := stream[0]&0x0f, stream[0]&0x80 != 0
+	opcode := stream[0] & 0x0f
 	switch opcode {
 	case opcodeContinuation, opcodeText, opcodeBinary, opcodeClose, opcodePing, opcodePong:
 	default:
@@ -368,7 +366,7 @@ func nextServerFrame(stream []byte) (websocketFrame, []byte, error) {
 		return websocketFrame{}, nil, fmt.Errorf("a frame whose first byte is %#02x sets a reserved bit", stream[0])
 	}
 	if len(stream) < 2 {
-		return websocketFrame{opcode: opcode, final: final}, nil, nil
+		return websocketFrame{opcode: opcode}, nil, nil
 	}
 	if stream[1]&0x80 != 0 {
 		return websocketFrame{}, nil, fmt.Errorf("a frame whose second byte is %#02x is masked, which a server never does", stream[1])
@@ -377,12 +375,12 @@ func nextServerFrame(stream []byte) (websocketFrame, []byte, error) {
 	switch length {
 	case 126:
 		if header = 4; len(stream) < header {
-			return websocketFrame{opcode: opcode, final: final}, nil, nil
+			return websocketFrame{opcode: opcode}, nil, nil
 		}
 		length = uint64(binary.BigEndian.Uint16(stream[2:4]))
 	case 127:
 		if header = 10; len(stream) < header {
-			return websocketFrame{opcode: opcode, final: final}, nil, nil
+			return websocketFrame{opcode: opcode}, nil, nil
 		}
 		length = binary.BigEndian.Uint64(stream[2:10])
 	}
@@ -391,9 +389,9 @@ func nextServerFrame(stream []byte) (websocketFrame, []byte, error) {
 	}
 	body := stream[header:]
 	if length > uint64(len(body)) {
-		return websocketFrame{opcode: opcode, final: final, payload: body, length: int(length)}, nil, nil
+		return websocketFrame{opcode: opcode, payload: body, length: int(length)}, nil, nil
 	}
-	return websocketFrame{opcode: opcode, final: final, payload: body[:length], length: int(length), whole: true}, body[length:], nil
+	return websocketFrame{opcode: opcode, payload: body[:length], length: int(length), whole: true}, body[length:], nil
 }
 
 // closeFrameCode reads payload as one whole close frame of a server's and returns the code it

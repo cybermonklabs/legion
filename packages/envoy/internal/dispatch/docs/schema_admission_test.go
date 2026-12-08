@@ -786,11 +786,11 @@ func spanningParagraph() string {
 //     that ends with no such write ended for another reason;
 //   - no document byte reaches that socket after the revoke: one more edit goes into the room
 //     straight after it, and of the frames the socket carries past those its connection had let
-//     out when the revoke came (socketEnd), each is the rest of the message going out then, which
-//     the close waits for, or the admission-revoked close frame; no write carries a byte once the
-//     socket is closed; and that edit's own mark is in no byte the socket carries. That boundary
-//     is the connection's own count, taken under the lock every frame is decided under, so the
-//     verdict is the order of the revoke and the frames and no clock's;
+//     out when the revoke came (socketEnd), the only frame allowed is the admission-revoked close
+//     frame; no write carries a byte once the socket is closed; and that edit's own mark is in no
+//     byte the socket carries. That boundary is the connection's own count, taken under the lock
+//     every frame is decided under, so the verdict is the order of the revoke and the frames and
+//     no clock's;
 //   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
 //     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
 //     and resumed, never another close code, and never a byte after a close;
@@ -1168,9 +1168,8 @@ func requireRevokedSocketEnded(t *testing.T, admissions *schemaAdmissions, admis
 
 // requireNothingAfterTheRevoke fails unless, of the frames a revoked socket's writes carried,
 // every one past the first framesBefore - those its connection had let out when the revoke came -
-// is the next frame of the data message going out then, which the close waits for, or the one
-// admission-revoked close frame, and no write carried a byte once the server had closed the
-// socket.
+// is the one admission-revoked close frame, and no write carried a byte once the server had closed
+// the socket.
 func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []byte, framesBefore int) {
 	t.Helper()
 	for i, write := range writes {
@@ -1183,7 +1182,7 @@ func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []b
 	if head < 0 {
 		t.Fatalf("the %d bytes the server wrote to the revoked page hold no whole HTTP response head", len(stream))
 	}
-	inMessage, closes := false, 0
+	closes := 0
 	for i, rest := 0, stream[head+4:]; len(rest) > 0; i++ {
 		frame, after, err := nextServerFrame(rest)
 		if err != nil {
@@ -1191,7 +1190,6 @@ func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []b
 		}
 		if i >= framesBefore {
 			switch {
-			case frame.opcode == opcodeContinuation && inMessage:
 			case frame.opcode == opcodeClose && len(frame.payload) >= 2:
 				if code := int(binary.BigEndian.Uint16(frame.payload)); code != contracts.DocumentAdmissionRevokedCloseCode {
 					t.Fatalf("frame %d of the revoked page's stream, after the revoke, closes with code %d, want the admission-revoked %d, which the provider reconnects on",
@@ -1201,13 +1199,9 @@ func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []b
 					t.Fatalf("the server wrote %d close frames to the revoked page's socket after the revoke, want at most one", closes)
 				}
 			default:
-				t.Fatalf("frame %d of the revoked page's stream came after the revoke (its connection had let out %d frames when the revoke came) and is a frame of opcode %#x carrying %d bytes, neither the rest of the message going out then nor the admission-revoked close: the revoke must end that socket before the room's next update reaches it",
+				t.Fatalf("frame %d of the revoked page's stream came after the revoke (its connection had let out %d frames when the revoke came) and is a frame of opcode %#x carrying %d bytes, not the admission-revoked close: the revoke must end that socket before the room's next update reaches it",
 					i+1, framesBefore, frame.opcode, frame.length)
 			}
-		}
-		switch frame.opcode {
-		case opcodeText, opcodeBinary, opcodeContinuation:
-			inMessage = !frame.final
 		}
 		rest = after
 	}

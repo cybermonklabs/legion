@@ -214,8 +214,10 @@ func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *s
 // but the last, takes that last byte off the page, and only then asks end. A socket that has not
 // ended gets the byte, and ygo the message. A socket that has ended does not: the message stays
 // incomplete in ygo's reader for good, Read hands over nothing more, and it discards what the
-// page sends until ygo closes the connection. This also discards the page's close reply, so the
-// closing handshake waits out ygo's five-second timeout unless the transport ends first.
+// page sends until ygo closes the connection. If the filter read the first frame before an end
+// that sends a close, but ygo requests the last byte after it, this also discards the close reply.
+// The closing handshake then waits out ygo's existing five-second timeout unless EOF, a transport
+// error or server shutdown ends the read first, even if the filter had passed no payload yet.
 func (c *awarenessLimitConn) Read(p []byte) (int, error) {
 	if c.abandoned {
 		return 0, c.discard()
@@ -299,7 +301,8 @@ func (c *awarenessLimitConn) readFrame() error {
 		// nothing of the message it holds open (deciding, collecting, skipping or refusing it), so
 		// gorilla would take a new data frame as a message of its own: one a page could send after
 		// a non-final frame to slip an edit past the end. Whatever the filter held of that open
-		// message is dropped with it.
+		// message is dropped with it. Unlike abandoning a message already begun before the end,
+		// this refusal keeps the stream readable so the page's close reply can end the handshake.
 		logTo(c.logger).Debug("dispatch: drop a message a document socket's page began after the socket ended", "room", c.room)
 		c.message = c.message[:0]
 		return c.refuse(payload, final)

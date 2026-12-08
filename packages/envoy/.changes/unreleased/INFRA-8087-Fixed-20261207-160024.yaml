@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's document socket, once a schema re-check revokes it, a schema switch closes it, its IAP assertion expires or its caller no longer resolves, carries nothing more of the room but the rest of the message already going out and the close, and the room takes no message the page completes after that end, whenever the message began: the socket's connection holds back both directions from the moment the cancel returns until ygo closes it. Before, ygo kept writing room updates to the socket until the goroutine that acts on the end ran, so a page could get an edit made after its revoke, and it kept applying and relaying the awareness the page sent until then.
-time: 2026-12-07T16:00:24Z
-custom:
-  Issue: INFRA-8087

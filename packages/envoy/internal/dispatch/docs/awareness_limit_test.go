@@ -13,8 +13,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
-
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 )
 
 // limitRoom is the document the sockets in these tests are on.
@@ -36,6 +34,31 @@ func (s *scriptedSocket) SetWriteDeadline(time.Time) error { return nil }
 // socketSending is the filter over a socket sending frames.
 func socketSending(frames ...[]byte) *awarenessLimitConn {
 	return newAwarenessLimitConn(&scriptedSocket{frames: bytes.NewReader(bytes.Join(frames, nil))}, limitRoom, nil, nil, newSocketEnd(context.Background(), context.Background()))
+}
+
+// clientFrame is one websocket frame as a browser sends it (RFC 6455 section 5.2): masked, with
+// its own opcode and FIN bit. It is written out byte by byte rather than through the filter's own
+// encoder, so a fault in that encoder cannot cancel itself out here.
+func clientFrame(opcode byte, final bool, payload []byte) []byte {
+	key := []byte{0x11, 0x22, 0x33, 0x44}
+	first := opcode
+	if final {
+		first |= 0x80
+	}
+	frame := []byte{first}
+	switch length := len(payload); {
+	case length < 126:
+		frame = append(frame, 0x80|byte(length))
+	case length <= 0xffff:
+		frame = binary.BigEndian.AppendUint16(append(frame, 0x80|126), uint16(length))
+	default:
+		frame = binary.BigEndian.AppendUint64(append(frame, 0x80|127), uint64(length))
+	}
+	frame = append(frame, key...)
+	for i, b := range payload {
+		frame = append(frame, b^key[i%4])
+	}
+	return frame
 }
 
 // readMessage is one message ygo reads through the filter: the opcode of its first frame and the
@@ -172,7 +195,7 @@ func awarenessClients(t *testing.T, message readMessage) (string, []uint64) {
 func TestADocumentSocketAnnouncesNoMoreAwarenessClientsThanItsBound(t *testing.T) {
 	t.Parallel()
 	const invented = 2_048
-	messages := filtered(t, socketSending(docspeer.ClientFrame(gws.BinaryMessage, true,
+	messages := filtered(t, socketSending(clientFrame(gws.BinaryMessage, true,
 		awarenessMessageOf(limitRoom, awarenessStates(500_000, invented, 1, `{"user":{"name":"invented"}}`)))))
 
 	if len(messages) != 1 {
@@ -204,9 +227,9 @@ func TestADocumentSocketTakingAnAwarenessClientAwayMayAnnounceAnother(t *testing
 		encoder.WriteVarString("null")
 	})
 	messages := filtered(t, socketSending(
-		docspeer.ClientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, awarenessStates(11, 4, 1, `{"user":{"name":"tab"}}`))),
-		docspeer.ClientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, removal)),
-		docspeer.ClientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, awarenessStates(21, 1, 1, `{"user":{"name":"tab"}}`))),
+		clientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, awarenessStates(11, 4, 1, `{"user":{"name":"tab"}}`))),
+		clientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, removal)),
+		clientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, awarenessStates(21, 1, 1, `{"user":{"name":"tab"}}`))),
 	))
 
 	if len(messages) != 3 {
@@ -231,9 +254,9 @@ func TestADocumentSocketsOtherMessagesReachYgoUnchanged(t *testing.T) {
 	auth := documentMessage(limitRoom, 2, []byte(`{"token":"x"}`))
 	ping := []byte("ping")
 	messages := filtered(t, socketSending(
-		docspeer.ClientFrame(gws.BinaryMessage, true, update),
-		docspeer.ClientFrame(gws.PingMessage, true, ping),
-		docspeer.ClientFrame(gws.BinaryMessage, true, auth),
+		clientFrame(gws.BinaryMessage, true, update),
+		clientFrame(gws.PingMessage, true, ping),
+		clientFrame(gws.BinaryMessage, true, auth),
 	))
 
 	if len(messages) != 3 {
@@ -256,9 +279,9 @@ func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 	t.Parallel()
 	message := awarenessMessageOf(limitRoom, awarenessStates(700_000, 64, 1, `{"user":{"name":"invented"}}`))
 	messages := filtered(t, socketSending(
-		docspeer.ClientFrame(gws.BinaryMessage, false, message[:3]),
-		docspeer.ClientFrame(continuationFrame, false, message[3:40]),
-		docspeer.ClientFrame(continuationFrame, true, message[40:]),
+		clientFrame(gws.BinaryMessage, false, message[:3]),
+		clientFrame(continuationFrame, false, message[3:40]),
+		clientFrame(continuationFrame, true, message[40:]),
 	))
 
 	if len(messages) != 1 {
@@ -279,7 +302,7 @@ func TestAFragmentedAwarenessFrameIsHeldToTheSameBound(t *testing.T) {
 func TestAnAwarenessMessagePastTheSizeOneCarriesNamesNoClient(t *testing.T) {
 	t.Parallel()
 	huge := awarenessMessageOf(limitRoom, awarenessStates(1, 1, 1, `{"user":{"name":"`+strings.Repeat("x", maxAwarenessMessageBytes)+`"}}`))
-	messages := filtered(t, socketSending(docspeer.ClientFrame(gws.BinaryMessage, true, huge)))
+	messages := filtered(t, socketSending(clientFrame(gws.BinaryMessage, true, huge)))
 
 	if len(messages) != 1 {
 		t.Fatalf("a %d-byte awareness message reached ygo as %d messages, want one", len(huge), len(messages))
@@ -298,7 +321,7 @@ func TestADocumentSocketWhoseMessageNeverNamesItselfEnds(t *testing.T) {
 		encoder.WriteVarUint(100_000) // a document name longer than the message itself
 		encoder.WriteRaw(bytes.Repeat([]byte{'x'}, 4*maxDocumentMessageHeader))
 	})
-	if _, err := io.ReadAll(socketSending(docspeer.ClientFrame(gws.BinaryMessage, true, message))); err == nil {
+	if _, err := io.ReadAll(socketSending(clientFrame(gws.BinaryMessage, true, message))); err == nil {
 		t.Fatal("a message naming no document or type was read through, want the connection to end")
 	}
 }
@@ -313,7 +336,7 @@ func TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm(t *testing.T) {
 	key := []byte{0x11, 0x22, 0x33, 0x44}
 	for _, length := range []int{0, 5, 125, 126, 0xffff, 0x10000, 70_000} {
 		masked := frameHeader(gws.BinaryMessage, true, int64(length), key)
-		want := docspeer.ClientFrame(gws.BinaryMessage, true, make([]byte, length))[:len(masked)]
+		want := clientFrame(gws.BinaryMessage, true, make([]byte, length))[:len(masked)]
 		if !bytes.Equal(masked, want) {
 			t.Errorf("the header of a masked %d-byte frame is % x, want % x", length, masked, want)
 		}

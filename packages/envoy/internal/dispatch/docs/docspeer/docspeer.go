@@ -11,7 +11,6 @@ package docspeer
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,30 +226,6 @@ func (p *Peer) writeFrame(kind uint64, body func(*encoding.Encoder)) error {
 	p.writes.Lock()
 	defer p.writes.Unlock()
 	return p.connection.WriteMessage(gws.BinaryMessage, frame)
-}
-
-// ClientFrame builds a masked websocket frame as a browser sends it (RFC 6455 section 5.2).
-// It is independent of the document service's encoder so its tests can check that encoder.
-func ClientFrame(opcode byte, final bool, payload []byte) []byte {
-	first := opcode
-	if final {
-		first |= 0x80
-	}
-	frame := append(make([]byte, 0, 14+len(payload)), first)
-	switch n := len(payload); {
-	case n < 126:
-		frame = append(frame, 0x80|byte(n))
-	case n <= 0xffff:
-		frame = binary.BigEndian.AppendUint16(append(frame, 0x80|126), uint16(n))
-	default:
-		frame = binary.BigEndian.AppendUint64(append(frame, 0x80|127), uint64(n))
-	}
-	key := [4]byte{0x11, 0x22, 0x33, 0x44}
-	frame = append(frame, key[:]...)
-	for i, b := range payload {
-		frame = append(frame, b^key[i%4])
-	}
-	return frame
 }
 
 // Send runs change in one transaction on Doc and sends the room the update it made, as a keystroke

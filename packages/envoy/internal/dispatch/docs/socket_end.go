@@ -34,14 +34,18 @@ import (
 // context directly avoids that delay between the request and the socket's own context.
 
 // socketEnd is one document socket's end, as its connection keeps it: once own or request has
-// ended, the connection lets out only the rest of the message already going out and a close
-// frame, and ygo applies no message the page completes from then on, whenever it began.
+// ended, the connection lets out only the rest of a frame whose header it admitted before the end
+// and a close frame, and ygo applies no message the page completes from then on, whenever it began.
 //
 // Writes: it reads the frames ygo writes, whole or split over writes, and decides each as its
-// header completes. Before the end every frame goes out. After it, a frame goes out only if it is
-// a close frame, or the next frame of a data message that went out before the end and has not
-// finished - the message the close waits for, which gorilla's WriteControl never cuts into. Every
-// other frame - a room update, an awareness message, a sync answer - is dropped whole, header and
+// header completes. Before the end every frame goes out. After it, a frame decided then goes out
+// only if it is a close frame; the payload of a frame admitted before the end still goes out to
+// its last byte, since gorilla serialises each whole frame against WriteControl and the close
+// follows that frame. gorilla does not hold a fragmented message together against a close, and
+// pinned ygo writes each data message with WriteMessage as one frame, whose header and first
+// payload bytes can reach the connection in one write and the rest of its payload in another.
+// Every other frame decided after the end - a room update, an awareness message, a sync answer,
+// a continuation of a non-final frame admitted before it, a ping - is dropped whole, header and
 // payload, and the write that carried it is answered as written, so gorilla and ygo go on to the
 // close as they would have. The connection's first write is the upgrade's 101 answer, which the
 // upgrader makes in one write before any frame (processHeaderConn reads the same), and goes out
@@ -71,8 +75,6 @@ type socketEnd struct {
 	// they go out.
 	left    int64
 	passing bool
-	// inMessage is set while a data message that went out has frames still to come.
-	inMessage bool
 	// frames counts the frames that went out, and framesBeforeEnd is that count when the end was
 	// first seen: every frame counted before it was decided before the cancel, and every frame
 	// after it is the end's to answer for, so a test reads that boundary here rather than off a
@@ -174,22 +176,10 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 	return e.parts, whole
 }
 
-// admits decides the frame whose header begins with first, and keeps track of the data message
-// the frames that go out are part of.
+// admits decides the frame whose header begins with first: every frame before the end, and after
+// it a close frame alone.
 func (e *socketEnd) admits(first byte) bool {
-	opcode, final := first&0x0f, first&finalFrame != 0
-	switch {
-	case !e.ended:
-	case opcode == gws.CloseMessage:
-		return true
-	case opcode == continuationFrame && e.inMessage:
-	default:
-		return false
-	}
-	if isDataFrame(opcode) {
-		e.inMessage = !final
-	}
-	return true
+	return !e.ended || first&0x0f == gws.CloseMessage
 }
 
 // socketEndConn is a document socket's connection under ygo's writes: each write puts on the

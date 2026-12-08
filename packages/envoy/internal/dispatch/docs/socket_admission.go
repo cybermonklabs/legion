@@ -318,8 +318,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// is how a re-check closes the socket (RunSchemaAdmission). That cancel, a schema switch's
 	// (CloseDocumentSockets), or the request's own end (the API ends a socket whose credential has
 	// ended) ends the socket on its connection before it returns: nothing more of the room goes
-	// out but the message going out and the close, and no message the page completes comes in
-	// (socket_end.go).
+	// out but an admitted frame's remaining payload and any close frame; no message the page
+	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
