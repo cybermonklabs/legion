@@ -90,6 +90,10 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 // heard nothing for twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
+// errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
+// before Detach read the server's answer. Pending callbacks have no such deadline.
+var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirmed before nats.go's initial flush bound")
+
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except
 // messages naked back to the server (Release), which arrive in the server's own order unless a
 // restart at the ack floor (RestartAtFloor) came first. It sends the consumer's pull requests
@@ -579,7 +583,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 			flushErr = p.flushWithin(ctx, bound)
 		}
 		if flushErr == nil && !time.Now().Before(bound) {
-			flushErr = fmt.Errorf("nats.go's initial flush bound, %s from the drain's start, passed before Detach read the server's answer. After that bound, nats.go may remove the inbox subscription without that answer and drop later deliveries", sessionPullFlushBound)
+			flushErr = fmt.Errorf("%w: nats.go's initial flush bound, %s from the drain's start, passed before Detach read the server's answer. After that bound, nats.go may remove the inbox subscription without that answer and drop later deliveries", errSessionPullLateConfirmation, sessionPullFlushBound)
 		}
 		if flushErr == nil {
 			p.detachMu.Lock()

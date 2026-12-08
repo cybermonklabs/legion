@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,6 +21,8 @@ import (
 // becomes false). When the link heals, nats.go silently drops that third delivery and the server
 // then takes UNSUB. A later Release (as sessionRelays.handOver with a live no-deadline handOverCtx)
 // must report an error rather than answering nil while a delivered message was never returned.
+// The ack wait ends after the test deadline, so only Release's NAKs can deliver the queued
+// messages again. Both must return as second deliveries, while the third remains unacked.
 func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -53,6 +57,8 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	pull := pullSession(t, consumers, session)
 	waitForQueued(t, pull, 2)
 	waitForAckPending(t, consumers, session, 2)
+	conn := pull.watch.conn
+	reconnects := conn.Stats().Reconnects
 
 	link.Freeze()
 	first, cancelFirst := context.WithCancelCause(forgedWait(t))
@@ -74,16 +80,22 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		if err != nil {
 			return fmt.Sprintf("ConsumerInfo error %v", err), false
 		}
-		return fmt.Sprintf("NumAckPending=%d Delivered=%d", info.NumAckPending, info.Delivered.Stream), info.NumAckPending == 3
+		return fmt.Sprintf("NumAckPending=%d Delivered.Stream=%d Delivered.Consumer=%d NumRedelivered=%d", info.NumAckPending, info.Delivered.Stream, info.Delivered.Consumer, info.NumRedelivered),
+			info.NumAckPending == 3 && info.Delivered.Stream == third && info.Delivered.Consumer == 3 && info.NumRedelivered == 0
 	})
 
-	// Wait for nats.go's checkDrained to time out its 10 s Flush and remove the inbox subscription.
-	testwait.Until(t, "nats.go checkDrained to remove the inbox subscription after its 10 s flush timeout", func() (bool, bool) {
+	// Wait for nats.go's checkDrained to time out its 10 s initial Flush and remove the inbox subscription.
+	testwait.Until(t, "nats.go checkDrained to remove the inbox subscription after its 10 s initial flush timeout", func() (bool, bool) {
 		valid := pull.sub.IsValid()
 		return valid, !valid
 	})
 
 	link.Restore()
+	// A PONG on the same connection follows the third delivery and the held UNSUB. The read loop
+	// has now processed that delivery without an inbox subscription, before Release can try a NAK.
+	if err := conn.FlushWithContext(forgedWait(t)); err != nil {
+		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
+	}
 	// Production handOverCtx has no deadline until a stop.
 	returned, err := pull.Release(context.Background())
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
@@ -112,4 +124,45 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("Release reported nil while returning only %d of %d delivered messages (returned seqs %v); seq %d was dropped by nats.go and remains unacked on the server (NumAckPending=%d)",
 			returned, len(stored), gotSeqs, third, info.NumAckPending)
 	}
+	if !errors.Is(err, errSessionPullLateConfirmation) {
+		t.Errorf("Release returned %v, want the late-confirmation refusal after the inbox dropped sequence %d", err, third)
+	}
+	if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrReconnecting) {
+		t.Errorf("Release reported an unrelated connection failure: %v", err)
+	}
+	if connected, current := conn.IsConnected(), conn.Stats().Reconnects; !connected || current != reconnects {
+		t.Fatalf("the frozen connection closed or reconnected: connected=%t reconnects=%d (before %d); error %v", connected, current, reconnects, err)
+	}
+	queued := stored[:2]
+	if returned != len(queued) {
+		t.Fatalf("Release returned %d messages, want the two queued sequences %v, not lost sequence %d: %v", returned, queued, third, err)
+	}
+
+	// Check the returned messages even when Release correctly reports an error. Their order is
+	// the server's, but their identities and second-delivery counts must match Release's NAKs.
+	again := pullSession(t, consumers, session)
+	back := make(map[uint64]uint64, len(queued))
+	for range queued {
+		msg := next(t, again)
+		back[msg.StreamSeq] = msg.Delivered
+		if msg.Subject != agent {
+			t.Fatalf("returned sequence %d was stored on %s, want %s", msg.StreamSeq, msg.Subject, agent)
+		}
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("ack returned message %d: %v", msg.StreamSeq, err)
+		}
+	}
+	if len(back) != len(queued) || back[queued[0]] != 2 || back[queued[1]] != 2 {
+		t.Fatalf("after Release the next pull got %v, want only queued sequences %v, each as a second delivery; sequence %d was held outside the inbox", back, queued, third)
+	}
+	left := waitForAckPending(t, consumers, session, 1)
+	t.Logf("after acking returned sequences %v, lost sequence %d remains unacked on the server (NumAckPending=%d AckFloor=%d)", back, third, left.NumAckPending, left.AckFloor.Stream)
+
+	// A later marker proves Release returned no third delivery or extra copy ahead of it.
+	// The third message stays unacked because it was dropped, not returned to the next pull.
+	marker := requireMarkerNext(t, owner, again, agent)
+	if err := marker.Ack(); err != nil {
+		t.Fatalf("ack the marker after the returned messages: %v", err)
+	}
+	waitForAckPending(t, consumers, session, 1)
 }
