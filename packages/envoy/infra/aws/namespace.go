@@ -7,17 +7,19 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// dnsLabelMax is the 63 characters a DNS label holds, which Cloud Map holds a service's name and each
-// label of a namespace's name to.
+// dnsLabelMax is the 63 characters a DNS label holds, which Cloud Map holds each label of a service's
+// name and of a namespace's name to.
 const dnsLabelMax = 63
 
 // checkCloudMapNames refuses a component name that makes a Cloud Map name Cloud Map refuses, which
-// it does in the middle of an apply: the service's name, cloudMapServiceName or the component's name,
-// and, when the component makes its namespace, that namespace's first label, the component's name.
-// namePrefix shortens neither, so checkRoleNames's bound, which namePrefix lifts, does not hold them.
-func checkCloudMapNames(name, serviceName string, makesNamespace bool) error {
-	if len(serviceName) > dnsLabelMax {
-		return core.InputErrorf("cloudMapServiceName", "the Cloud Map service name %q is longer than the %d characters a DNS label takes: set cloudMapServiceName, or shorten the component's name", serviceName, dnsLabelMax)
+// it does in the middle of an apply. It bounds only the names the component derives from its own
+// name, each one DNS label: the service's when cloudMapServiceName is unset, and the first label of
+// the namespace it makes when no namespace is named. A cloudMapServiceName you give may hold dots,
+// as an SRV-style _name._tcp does, and is yours. namePrefix shortens neither derived name, so
+// checkRoleNames's bound, which namePrefix lifts, does not hold them.
+func checkCloudMapNames(name string, namesService, makesNamespace bool) error {
+	if !namesService && len(name) > dnsLabelMax {
+		return core.InputErrorf("cloudMapServiceName", "the Cloud Map service name %q, the component's name, is longer than the %d characters a DNS label takes: set cloudMapServiceName, or shorten the component's name", name, dnsLabelMax)
 	}
 	if makesNamespace && len(name) > dnsLabelMax {
 		return core.InputErrorf("cloudMapNamespaceName", "the namespace %q the component makes has a first label longer than the %d characters a DNS label takes: name a namespace, or shorten the component's name", name+".internal", dnsLabelMax)

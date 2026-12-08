@@ -521,6 +521,13 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 			a.NamePrefix = "example-"
 			return a
 		}},
+		// With its own short service name, the namespace the component makes, <name>.internal, is
+		// still refused on a first label of 64 characters.
+		{strings.Repeat("l", 64), "cloudMapNamespaceName", func() *envoyaws.WebhookListenerArgs {
+			a := minimalListenerArgs()
+			a.NamePrefix, a.CloudMapServiceName = "example-", "hooks"
+			return a
+		}},
 	} {
 		m := newMocks()
 		err := m.Run(func(ctx *pulumi.Context) error {
@@ -530,6 +537,15 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 		requireInputError(t, err, row.input)
 		require.Empty(t, m.Registrations(), "a refused component registers nothing")
 	}
+}
+
+// A cloudMapServiceName the operator gives is theirs: Cloud Map takes a dotted name of up to 127
+// characters, as an SRV-style _name._tcp is, so the component bounds only the names it derives.
+func TestWebhookListenerTakesALongDottedCloudMapServiceName(t *testing.T) {
+	args := minimalListenerArgs()
+	args.CloudMapServiceName = strings.Repeat("a", 31) + "." + strings.Repeat("b", 32)
+	children := runListenerWithRandom(t, args)
+	require.Contains(t, children, "example-listener-service")
 }
 
 // The listener's subnets may be another resource's outputs, unknown under preview: the VPC read

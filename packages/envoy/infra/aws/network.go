@@ -182,19 +182,22 @@ func (n taskNetwork) egress() []pulumi.Resource {
 // exported is the network's VPC and subnets as the component outputs them. On a network the
 // component made, both depend on its egress, so a second component given them waits for the NAT
 // gateway and the routes as the first one's service does, whether or not it orders itself after
-// that service. A network the consumer names they return as given.
+// that service. A network the consumer names they return as given. Each output is built from its own
+// value and the egress alone, so an unknown subnet in a preview leaves the VPC known.
 func (n taskNetwork) exported() (pulumi.StringOutput, pulumi.StringArrayOutput) {
 	subnets := pulumi.StringArray(n.subnets).ToStringArrayOutput()
 	if n.made == nil {
 		return n.vpcId, subnets
 	}
-	values := []any{n.vpcId, subnets}
-	for _, r := range n.made.egress {
-		values = append(values, r.URN())
+	after := func(value any) pulumi.ArrayOutput {
+		values := []any{value}
+		for _, r := range n.made.egress {
+			values = append(values, r.URN())
+		}
+		return pulumi.All(values...)
 	}
-	all := pulumi.All(values...)
-	return all.ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput),
-		all.ApplyT(func(v []any) []string { return v[1].([]string) }).(pulumi.StringArrayOutput)
+	return after(n.vpcId).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput),
+		after(subnets).ApplyT(func(v []any) []string { return v[0].([]string) }).(pulumi.StringArrayOutput)
 }
 
 // cidrOf is the CIDR of the network's VPC: the one the component gave the VPC it made, or the named
