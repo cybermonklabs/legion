@@ -53,9 +53,9 @@ func (r *RelationResolver) RelationsRead(ctx context.Context, sql string) (Relat
 }
 
 type lockFunction struct {
-	id, name, language, definition, body string
-	config                               []string
-	builtin                              bool
+	id, name, kind, language, definition, body string
+	config                                     []string
+	builtin                                    bool
 }
 
 type localLockTrigger struct {
@@ -86,6 +86,9 @@ type relationWalk struct {
 	defaults        map[string][]functionCall
 	keys            []foreignKey
 	keysRead        bool
+	// Once settings can change name lookup, this catalog connection's unchanged path is
+	// not evidence for later statements. A timeout SET restores only the timeout.
+	resolutionUnknown string
 }
 
 func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
@@ -97,12 +100,25 @@ func newRelationWalk(r *RelationResolver, ctx context.Context) *relationWalk {
 }
 
 func (w *relationWalk) statement(s statement, entry *StatementLock, bound *EffectiveLockTimeout, called bool) error {
+	resolutionChange := s.tree.GetDiscardStmt() != nil
+	if v := s.tree.GetVariableSetStmt(); v != nil && (v.GetKind() == pg_query.VariableSetKind_VAR_RESET_ALL || !timeoutSetting(v.GetName())) {
+		resolutionChange = true
+	}
+	if resolutionChange {
+		w.resolutionUnknown = "settings change relation resolution: " + firstLine(s.text)
+		if err := w.fallback(entry, bound, w.resolutionUnknown); err != nil {
+			return err
+		}
+	}
 	if change, changes := timeoutChange(s); changes {
 		if called {
 			change = unknownLockTimeout("called code: " + firstLine(s.text))
 		}
 		*bound = change
 		return nil
+	}
+	if w.resolutionUnknown != "" {
+		return w.fallback(entry, bound, w.resolutionUnknown)
 	}
 	if tag, ddl := statementDDLTag(s); ddl {
 		if err := w.ddlEffects(tag, entry, bound); err != nil {
@@ -298,7 +314,7 @@ func (w *relationWalk) ddlEffects(tag string, entry *StatementLock, bound *Effec
 	}
 	// Like the census, include sql_drop code conservatively when reading DDL. Include disabled
 	// definitions too: an earlier statement in this migration can enable one without applying it.
-	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
 		from pg_event_trigger e join pg_proc p on p.oid=e.evtfoid join pg_language l on l.oid=p.prolang join pg_namespace n on n.oid=p.pronamespace
 		where e.evtevent in ('ddl_command_start','ddl_command_end','sql_drop','table_rewrite') and ($1 = '' or e.evttags is null or $1=any(e.evttags)) order by e.oid`, tag)
 	if err != nil {
@@ -506,7 +522,7 @@ func (w *relationWalk) relation(request rawRelationRequest, entry *StatementLock
 	if w.r.q == nil {
 		return nil
 	}
-	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname, pg_get_functiondef(p.oid), p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
 		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang join pg_namespace n on n.oid = p.pronamespace
 		where t.tgrelid = to_regclass($1) and not t.tgisinternal and (t.tgtype::int & $2::int) <> 0 order by t.oid`, name, triggerMask(events))
 	if err != nil {
@@ -543,7 +559,7 @@ func triggerMask(write rowWrite) int {
 
 func scanLockFunction(row pgx.CollectableRow) (lockFunction, error) {
 	var f lockFunction
-	err := row.Scan(&f.id, &f.name, &f.language, &f.definition, &f.body, &f.config, &f.builtin)
+	err := row.Scan(&f.id, &f.name, &f.kind, &f.language, &f.definition, &f.body, &f.config, &f.builtin)
 	return f, err
 }
 
@@ -552,13 +568,6 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 		return w.fallback(entry, bound, "unresolved function name")
 	}
 	last := call.name[len(call.name)-1]
-	if last == "set_config" {
-		entry.Functions = append(entry.Functions, identifierName(call.name))
-		if !call.stored {
-			*bound = unknownLockTimeout("call to " + call.name.Sanitize())
-		}
-		return nil
-	}
 	name := identifierName(call.name)
 	local := w.functions[name]
 	for _, f := range local {
@@ -582,11 +591,11 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 	}
 	// Raw trees have no argument types. Follow every visible overload accepting this arity,
 	// including defaults and variadics, rather than guessing one from literal spelling.
-	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, l.lanname,
-		case when l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
+	rows, err := w.r.q.Query(w.ctx, `select p.oid::text, p.oid::regprocedure::text, p.prokind::text, l.lanname,
+		case when p.prokind in ('f','p') and l.lanname in ('sql','plpgsql') then pg_get_functiondef(p.oid) else '' end,
 		p.prosrc, coalesce(p.proconfig, '{}'::text[]), n.nspname = 'pg_catalog'
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
-		where p.proname = $1 and p.prokind in ('f','p')
+		where p.proname = $1 and p.prokind in ('f','p','a','w')
 		and (($2::text is null and pg_function_is_visible(p.oid)) or n.nspname = $2)
 		and $3 >= p.pronargs - p.pronargdefaults - case when p.provariadic <> 0 then 1 else 0 end
 		and ($3 <= p.pronargs or p.provariadic <> 0) order by p.oid`, last, schema, call.argc)
@@ -601,17 +610,6 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 		if len(local) > 0 {
 			return nil
 		}
-		// Aggregates and window functions have no executable pg_proc function body, but their
-		// argument expressions were already walked. Built-in ones (count, lag, row_number) are
-		// safe; user aggregates can call code.
-		var builtinAggregate bool
-		if err := w.r.q.QueryRow(w.ctx, `select exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname=$1 and p.prokind in ('a','w') and n.nspname='pg_catalog' and ($2::text is null or n.nspname=$2))`, last, schema).Scan(&builtinAggregate); err != nil {
-			return err
-		}
-		if builtinAggregate {
-			entry.Functions = append(entry.Functions, name)
-			return nil
-		}
 		return w.fallback(entry, bound, "unresolved function "+name)
 	}
 	for _, f := range functions {
@@ -620,9 +618,29 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 		} else if err := w.function(f, entry, bound); err != nil {
 			return err
 		}
-		if f.builtin && f.language == "internal" && f.body == "nextval_oid" {
-			if err := w.nextval(call, entry, bound); err != nil {
-				return err
+		if f.builtin && f.language == "internal" {
+			switch f.body {
+			case "nextval_oid":
+				if err := w.nextval(call, entry, bound); err != nil {
+					return err
+				}
+			case "set_config_by_name":
+				if call.stored {
+					continue
+				}
+				*bound = unknownLockTimeout("call to " + f.name)
+				setting := ""
+				if len(call.args) > 0 {
+					setting = call.args[0].GetAConst().GetSval().GetSval()
+				}
+				// Reuse the census's safe setting list. A computed name, or any setting
+				// not known to leave name resolution alone, keeps later reads conservative.
+				if !timeoutSetting(setting) {
+					w.resolutionUnknown = "call to " + f.name + " can change relation resolution"
+					if err := w.fallback(entry, bound, w.resolutionUnknown); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -654,16 +672,35 @@ func (w *relationWalk) function(f lockFunction, entry *StatementLock, bound *Eff
 	}
 	w.activeFunctions[f.id] = true
 	defer delete(w.activeFunctions, f.id)
+	// Aggregate/window effects depend on support code, not an ordinary function body.
+	// Keep builtin implementations precise and user support code conservative.
+	if f.kind == "a" || f.kind == "w" {
+		if f.builtin {
+			return nil
+		}
+		return w.fallback(entry, bound, "unresolved support functions of "+f.name)
+	}
 	for _, setting := range f.config {
 		name, _, _ := strings.Cut(setting, "=")
-		if name == "lock_timeout" {
+		if strings.EqualFold(name, "lock_timeout") {
 			*bound = unknownLockTimeout("function configuration of " + f.name)
 		}
-		if name == "search_path" {
-			return w.fallback(entry, bound, "function search_path of "+f.name+" changes relation resolution")
+		if !timeoutSetting(name) {
+			w.resolutionUnknown = "function configuration of " + f.name + " changes relation resolution"
+			return w.fallback(entry, bound, w.resolutionUnknown)
 		}
 	}
 	if f.builtin && f.language != "sql" && f.language != "plpgsql" {
+		if f.language == "internal" {
+			// These catalog-resolved implementations execute SQL supplied as text. Its
+			// effects cannot be inferred by walking the argument's literal value.
+			switch f.body {
+			case "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
+				"ts_stat1", "ts_stat2", "tsquery_rewrite_query":
+				w.resolutionUnknown = "SQL text executed by " + f.name + " can change relation resolution"
+				return w.fallback(entry, bound, w.resolutionUnknown)
+			}
+		}
 		return nil
 	}
 	switch f.language {

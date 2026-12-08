@@ -1022,3 +1022,447 @@ func lockBodyOperations(body lockBody) ([]string, error) {
 	slices.Sort(operations)
 	return slices.Compact(operations), nil
 }
+
+func TestStatementLocksFoldsQuotedTimeoutSettingNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `create table target(id int)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, before string
+		known        bool
+		duration     time.Duration
+	}{
+		{"mixed_case_zero", `set local "Lock_Timeout" = 0;`, true, 0},
+		{"quoted_zero", `set "LOCK_TIMEOUT" = '0';`, true, 0},
+		{"session_duration", `set session "Lock_Timeout" = '600ms';`, true, 600 * time.Millisecond},
+		{"numeric_milliseconds", `set "lOcK_tImEoUt" = 500;`, true, 500 * time.Millisecond},
+		{"reset", `reset "Lock_Timeout";`, false, 0},
+		{"called_set", `do $$ begin set local "Lock_Timeout" = 0; end $$;`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.before+`alter table target add column note text`, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, request, found := MatchStatementLock(statements, "target", "AccessExclusiveLock")
+			if !found || request.Timeout.Known != tc.known || request.Timeout.Duration != tc.duration {
+				t.Fatalf("target lock = %+v, found=%v; want known=%v duration=%v", request, found, tc.known, tc.duration)
+			}
+			if len(s.Reasons) != 0 || !tc.known && request.Timeout.Reason == "" {
+				t.Errorf("timeout reason = %q, fallback reasons = %v", request.Timeout.Reason, s.Reasons)
+			}
+		})
+	}
+}
+
+func TestStatementLocksKeepsCTEDMLTargetsPhysical(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `create table a(id int); create table b(id int); create table c(id int); create table untouched(id int)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		relations []string
+		writes    []string
+	}{
+		{"insert", `with a as (select * from b) insert into a select * from a`, []string{"a", "b"}, []string{"a"}},
+		{"update", `with a as (select * from b) update a set id=id`, []string{"a", "b"}, []string{"a"}},
+		{"delete", `with a as (select * from b) delete from a using a as source where a.id=source.id`, []string{"a", "b"}, []string{"a"}},
+		{"merge", `with a as (select * from b) merge into a as target using a as source on target.id=source.id when matched then update set id=source.id`, []string{"a", "b"}, []string{"a"}},
+		{"nested_write", `with a as (select * from b), changed as (update a set id=id returning *) select * from changed`, []string{"a", "b"}, []string{"a"}},
+		{"recursive_read_and_physical_write", `with recursive a as (select * from b union all select * from a where false) update a set id=id`, []string{"a", "b"}, []string{"a"}},
+		{"nested_read_scopes", `with a as (select * from b) select * from (with b as (select * from c) select * from a join b using(id)) q`, []string{"b", "c"}, nil},
+		{"recursive_reads", `with recursive a as (select * from b union all select * from a where false) select * from a`, []string{"b"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := statements[0]
+			if !slices.Equal(s.Writes, tc.writes) || len(s.Reasons) != 0 {
+				t.Errorf("writes = %v, reasons = %v; want writes %v without fallback", s.Writes, s.Reasons, tc.writes)
+			}
+			if len(tc.writes) != 0 {
+				_, request, found := MatchStatementLock(statements, "a", "RowExclusiveLock")
+				if !found || !request.Timeout.Known || request.Timeout.Duration != LockTimeout || request.Created {
+					t.Errorf("physical target = %+v, found=%v", request, found)
+				}
+				if _, request, found := MatchStatementLock(statements, "a", "AccessShareLock"); found {
+					t.Errorf("CTE reference became a physical read: %+v", request)
+				}
+			}
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.relations) || len(reading.Reasons) != 0 {
+				t.Errorf("relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.relations)
+			}
+		})
+	}
+}
+
+func TestStatementLocksResolvesSetConfigBeforeApplyingBuiltinEffects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table audit(id int);
+		create table overload_audit(id int);
+		create table untouched(id int);
+		create schema custom;
+		create schema local_functions;
+		create function custom.set_config() returns int language sql as $$ insert into audit values(1) returning id $$;
+		create function public.set_config(text, text, int) returns text language sql as $$ insert into overload_audit values(1) returning id::text $$;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		requests  []string
+		relations []string
+		known     bool
+	}{
+		{"qualified_namesake", `select custom.set_config()`, []string{"audit RowExclusiveLock"}, []string{"audit"}, true},
+		{"local_namesake", `create function local_functions.set_config() returns int language sql as $$ insert into audit values(1) returning id $$; select local_functions.set_config()`, []string{"audit RowExclusiveLock"}, []string{"audit"}, true},
+		{"stored_namesake", `create table fresh(id int default custom.set_config())`, []string{"fresh AccessExclusiveLock"}, []string{"fresh"}, true},
+		{"write_runs_namesake_default", `create table fresh(id int default custom.set_config()); insert into fresh default values`, []string{"audit RowExclusiveLock", "fresh RowExclusiveLock"}, []string{"audit", "fresh"}, true},
+		{"stored_builtin_does_not_change_path", `create table fresh(setting text default pg_catalog.set_config('search_path','custom',true)); update untouched set id=id`, []string{"untouched RowExclusiveLock"}, []string{"fresh", "untouched"}, true},
+		{"builtin_timeout_is_unknown", `select pg_catalog.set_config('lock_timeout','0',true); update untouched set id=id`, []string{"untouched RowExclusiveLock"}, []string{"untouched"}, false},
+		{"visible_overload_is_followed_beside_builtin", `select set_config('lock_timeout','0',1)`, []string{"overload_audit RowExclusiveLock"}, []string{"overload_audit"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := statements[len(statements)-1]
+			var requests []string
+			for _, request := range s.Requests {
+				requests = append(requests, request.Relation+" "+request.Mode)
+				if request.Timeout.Known != tc.known || tc.known && request.Timeout.Duration != LockTimeout || !tc.known && request.Timeout.Reason == "" {
+					t.Errorf("request bound = %+v; want known=%v", request, tc.known)
+				}
+			}
+			if !slices.Equal(requests, tc.requests) || len(s.Reasons) != 0 {
+				t.Errorf("requests = %v, reasons = %v; want %v without fallback", requests, s.Reasons, tc.requests)
+			}
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.relations) || len(reading.Reasons) != 0 {
+				t.Errorf("relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.relations)
+			}
+		})
+	}
+}
+
+func TestStatementLocksRetainsUserAggregateEffects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table a(id int);
+		create table audit(id int);
+		create table scalar_read(id int);
+		create table untouched(id int);
+		create function audit_sum(state bigint, value text) returns bigint language plpgsql as $$ begin insert into audit values(1); return state+1; end $$;
+		create aggregate public.sum(text) (sfunc=public.audit_sum, stype=bigint, initcond='0');
+		create function public.sum(text, int default 0) returns bigint language sql as $$ select count(*) from scalar_read $$;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	allTables := []string{"a", "audit", "scalar_read", "untouched"}
+	for _, sql := range []string{`select sum(id::text) from a`, `select public.sum(id::text) from a`} {
+		t.Run(sql, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range allTables {
+				s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
+					t.Errorf("aggregate fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
+				}
+			}
+			reading, err := RelationsRead(ctx, conn, sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, allTables) || len(reading.Reasons) == 0 {
+				t.Errorf("aggregate relations = %v, reasons = %v; want %v with fallback", reading.Relations, reading.Reasons, allTables)
+			}
+		})
+	}
+	for _, sql := range []string{
+		`select count(*) over (), lag(id) over (order by id), row_number() over () from a`,
+		`select pg_catalog.sum(id) from a`,
+	} {
+		t.Run(sql, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, request, found := MatchStatementLock(statements, "a", "AccessShareLock")
+			if !found || !request.Timeout.Known || request.Timeout.Duration != LockTimeout || len(s.Requests) != 1 || len(s.Reasons) != 0 {
+				t.Errorf("builtin aggregate/window = %+v, found=%v, requests=%v, reasons=%v", request, found, s.Requests, s.Reasons)
+			}
+		})
+	}
+}
+
+func TestStatementLocksRetainsSQLExecutingBuiltinEffects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table a(id int);
+		create table b(id int);
+		create table untouched(id int);
+		create schema custom;
+		create function custom.query_to_xml(text, boolean, boolean, text) returns int language sql as $$ select id from b limit 1 $$;
+		create function custom.ts_stat(text) returns int language sql as $$ select id from b limit 1 $$;
+		create function custom.ts_rewrite(tsquery, text) returns tsquery language sql as $$ select 'a'::tsquery from b limit 1 $$;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	allTables := []string{"a", "b", "untouched"}
+	for _, tc := range []struct{ name, sql string }{
+		{"xml", `select query_to_xml('select * from b',false,false,'')`},
+		{"xmlschema", `select pg_catalog.query_to_xmlschema('select * from b',false,false,'')`},
+		{"xml_and_schema", `select query_to_xml_and_xmlschema('select * from b',false,false,'')`},
+		{"ts_stat", `select * from ts_stat('select id::text::tsvector from b')`},
+		{"ts_stat_weights", `select * from ts_stat('select id::text::tsvector from b','a')`},
+		{"ts_rewrite_query", `select ts_rewrite('a'::tsquery,'select id::text::tsquery, id::text::tsquery from b')`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range allTables {
+				s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+				if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
+					t.Errorf("SQL-text fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
+				}
+			}
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, allTables) || len(reading.Reasons) == 0 {
+				t.Errorf("SQL-text relations = %v, reasons = %v; want %v with fallback", reading.Relations, reading.Reasons, allTables)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, sql string
+		relations []string
+	}{
+		{"ordinary_internal_builtins", `select abs(1), length('text')`, nil},
+		{"non_sql_rewrite_overload", `select pg_catalog.ts_rewrite('a'::tsquery,'a'::tsquery,'b'::tsquery)`, nil},
+		{"xml_namesake", `select custom.query_to_xml('select * from a',false,false,'')`, []string{"b"}},
+		{"stat_namesake", `select custom.ts_stat('select * from a')`, []string{"b"}},
+		{"rewrite_namesake", `select custom.ts_rewrite('a'::tsquery,'select * from a')`, []string{"b"}},
+		{"stored_sql_text_is_not_run", `create table fresh(doc xml default pg_catalog.query_to_xml('select * from b',false,false,'')); select * from untouched`, []string{"fresh", "untouched"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.relations) || len(reading.Reasons) != 0 {
+				t.Errorf("resolved relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.relations)
+			}
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range statements {
+				for _, request := range s.Requests {
+					if !request.Timeout.Known || request.Timeout.Duration != LockTimeout {
+						t.Errorf("nonexecuting or ordinary call lost its bound: %+v", request)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStatementLocksFallsBackAfterResolutionSettingsChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table a(id int);
+		create table untouched(id int);
+		create schema shadow;
+		create table shadow.a(id int);
+		create table setter(id int, setting text default pg_catalog.set_config('search_path','shadow',true));
+		create table trigger_source(id int);
+		create function sql_path() returns void language sql as $$ set local search_path=shadow; update a set id=id $$;
+		create function sql_reset_path() returns void language sql as $$ reset search_path; update a set id=id $$;
+		create function plpgsql_path() returns void language plpgsql as $$ begin set local search_path=shadow; end $$;
+		create function config_path() returns text language sql as $$ select pg_catalog.set_config('search_path','shadow',true) $$;
+		create function nested_path() returns void language sql as $$ select sql_path() $$;
+		create function configured_path() returns int language sql set search_path=shadow as $$ select id from a limit 1 $$;
+		create function trigger_path() returns trigger language plpgsql as $$ begin perform pg_catalog.set_config('search_path','shadow',true); return new; end $$;
+		create trigger path_change after insert on trigger_source for each row execute function trigger_path();
+		create view path_view as select pg_catalog.set_config('search_path','shadow',true) as setting;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := conn.QueryRow(ctx, `select current_setting('search_path')`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	allTables := []string{"a", "setter", "shadow.a", "trigger_source", "untouched"}
+	for _, tc := range []struct{ name, before string }{
+		{"set_local", `set local search_path=shadow;`},
+		{"quoted_setting", `set "Search_Path"=shadow;`},
+		{"set_schema", `set schema 'shadow';`},
+		{"reset", `reset search_path;`},
+		{"reset_all", `reset all;`},
+		{"discard", `discard all;`},
+		{"set_config", `select pg_catalog.set_config('search_path','shadow',true);`},
+		{"set_config_quoted_case", `select pg_catalog.set_config('Search_Path','shadow',true);`},
+		{"computed_setting_name", `select pg_catalog.set_config(current_setting('application_name'),'shadow',true);`},
+		{"sql_text_can_change_settings", `select query_to_xml('select set_config(''search_path'',''shadow'',true)',false,false,'');`},
+		{"called_sql", `select sql_path();`},
+		{"called_reset", `select sql_reset_path();`},
+		{"called_plpgsql", `select plpgsql_path();`},
+		{"called_set_config", `select config_path();`},
+		{"nested_call", `select nested_path();`},
+		{"function_configuration", `select configured_path();`},
+		{"column_default", `insert into setter(id) values(1);`},
+		{"trigger", `insert into trigger_source values(1);`},
+		{"view", `select * from path_view;`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.before + `set local lock_timeout='500ms'; update a set id=id`
+			statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := statements[len(statements)-1]
+			for _, table := range allTables {
+				s, request, found := MatchStatementLock([]StatementLock{last}, table, "AccessExclusiveLock")
+				if !found || request.Timeout.Known || request.Timeout.Reason == "" || request.Created || len(s.Reasons) == 0 {
+					t.Errorf("later resolution fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
+				}
+			}
+			if len(last.Requests) != len(allTables) {
+				t.Errorf("later requests = %+v; want only the all-table fallback", last.Requests)
+			}
+			reading, err := RelationsRead(ctx, conn, sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range allTables {
+				if !slices.Contains(reading.Relations, table) {
+					t.Errorf("RelationsRead lost %s after settings change: %+v", table, reading)
+				}
+			}
+			if len(reading.Reasons) == 0 {
+				t.Error("changed resolution has no fallback reason")
+			}
+		})
+	}
+	for _, tc := range []struct{ name, before string }{
+		{"timeout_set", `set local "Lock_Timeout"=0;`},
+		{"timeout_reset", `reset lock_timeout;`},
+		{"builtin_timeout", `select pg_catalog.set_config('lock_timeout','0',true);`},
+		{"stored_path_change", `create table fresh(setting text default pg_catalog.set_config('search_path','shadow',true));`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.before+`set local lock_timeout='500ms'; update a set id=id`, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := statements[len(statements)-1]
+			_, request, found := MatchStatementLock([]StatementLock{last}, "a", "RowExclusiveLock")
+			if !found || !request.Timeout.Known || request.Timeout.Duration != 500*time.Millisecond || len(last.Requests) != 1 || len(last.Reasons) != 0 {
+				t.Errorf("timeout restoration without a resolution change = %+v, found=%v, statement=%+v", request, found, last)
+			}
+		})
+	}
+	var after string
+	if err := conn.QueryRow(ctx, `select current_setting('search_path')`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("reader changed connection search_path from %q to %q", before, after)
+	}
+}
+
+func TestStatementLocksFollowsSubqueryRowLockAliases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `create table a(id int); create table b(id int); create table untouched(id int)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		requests  []string
+		rowLocks  []string
+		relations []string
+	}{
+		{"update", `select * from (select * from a) q for update of q`, []string{"a RowShareLock"}, []string{"a"}, []string{"a"}},
+		{"nested_share", `select * from (select * from (select * from a) inner_q) q for share of q`, []string{"a RowShareLock"}, []string{"a"}, []string{"a"}},
+		{"selected_join_subquery", `select * from (select a.id from a join b using(id)) q for update of q`, []string{"a RowShareLock", "b RowShareLock"}, []string{"a", "b"}, []string{"a", "b"}},
+		{"one_subquery_in_join", `select * from (select * from a) q join (select * from b) r using(id) for share of q`, []string{"a RowShareLock", "b AccessShareLock"}, []string{"a"}, []string{"a", "b"}},
+		{"all_from_items", `select * from (select * from a) q join b using(id) for update`, []string{"a RowShareLock", "b RowShareLock"}, []string{"a", "b"}, []string{"a", "b"}},
+		{"physical_alias_only", `select * from (select * from a as physical) q join b as physical using(id) for update of physical`, []string{"a AccessShareLock", "b RowShareLock"}, []string{"b"}, []string{"a", "b"}},
+		{"scalar_subquery_is_not_row_marked", `select * from (select a.id, (select max(id) from b) as extra from a) q for update of q`, []string{"a RowShareLock", "b AccessShareLock"}, []string{"a"}, []string{"a", "b"}},
+		{"inner_cte_is_not_row_marked", `select * from (with picked as (select * from b) select a.id from a join picked using(id)) q for update of q`, []string{"a RowShareLock", "b AccessShareLock"}, []string{"a"}, []string{"a", "b"}},
+		{"outer_cte_is_not_row_marked", `with a as (select * from b) select * from (select * from a) q for update of q`, []string{"b AccessShareLock"}, nil, []string{"b"}},
+		{"recursive_cte_is_not_row_marked", `with recursive picked as (select * from b union all select * from picked where false) select * from (select * from picked) q for update of q`, []string{"b AccessShareLock"}, nil, []string{"b"}},
+		{"independent_inner_row_mark", `select * from (select * from a for update) q join b using(id) for share of b`, []string{"a RowShareLock", "b RowShareLock"}, []string{"a", "b"}, []string{"a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statements, err := StatementLocks(ctx, conn, tc.sql, LockTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := statements[0]
+			var requests []string
+			for _, request := range s.Requests {
+				requests = append(requests, request.Relation+" "+request.Mode)
+				if !request.Timeout.Known || request.Timeout.Duration != LockTimeout || request.Created {
+					t.Errorf("row-mark request lost its known bound: %+v", request)
+				}
+			}
+			if !slices.Equal(requests, tc.requests) || !slices.Equal(s.RowLocks, tc.rowLocks) || len(s.Reasons) != 0 {
+				t.Errorf("requests = %v, row locks = %v, reasons = %v; want %v, %v without fallback", requests, s.RowLocks, s.Reasons, tc.requests, tc.rowLocks)
+			}
+			reading, err := RelationsRead(ctx, conn, tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(reading.Relations, tc.relations) || len(reading.Reasons) != 0 {
+				t.Errorf("relations = %v, reasons = %v; want %v without fallback", reading.Relations, reading.Reasons, tc.relations)
+			}
+		})
+	}
+	t.Run("unsupported_from_wrapper_keeps_unknown_targets", func(t *testing.T) {
+		sql := `select * from a as sampled tablesample system(50) for update of sampled`
+		statements, err := StatementLocks(ctx, conn, sql, LockTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"a", "b", "untouched"} {
+			s, request, found := MatchStatementLock(statements, table, "AccessExclusiveLock")
+			if !found || request.Timeout.Known || request.Timeout.Reason == "" || len(s.Reasons) == 0 {
+				t.Errorf("unsupported FROM fallback for %s = %+v, found=%v, reasons=%v", table, request, found, s.Reasons)
+			}
+		}
+	})
+}

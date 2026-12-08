@@ -304,6 +304,52 @@ func rawStatementLocks(s statement) rawLockEffects {
 		}
 		out.requests = append(out.requests, rawRelationRequest{name: relationName(v), mode: mode, write: write, read: read, rowLock: rowLock, index: index, children: children})
 	}
+	// Row marks descend through selected FROM subqueries, not through their CTE definitions
+	// or scalar subqueries. An OF name belongs to this query level, never a nested alias.
+	var lockFrom func(*pg_query.Node, []*pg_query.Node)
+	lockFrom = func(from *pg_query.Node, locked []*pg_query.Node) {
+		matches := func(alias string) bool {
+			return len(locked) == 0 || slices.ContainsFunc(locked, func(p *pg_query.Node) bool {
+				return p.GetRangeVar().GetRelname() == alias
+			})
+		}
+		switch {
+		case from.GetRangeVar() != nil:
+			v := from.GetRangeVar()
+			alias := v.GetAlias().GetAliasname()
+			if alias == "" {
+				alias = v.GetRelname()
+			}
+			if matches(alias) {
+				add(v, "RowShareLock", 0, true, true, false, allChildren)
+			}
+		case from.GetRangeSubselect() != nil:
+			subquery := from.GetRangeSubselect()
+			if !matches(subquery.GetAlias().GetAliasname()) {
+				return
+			}
+			query := subquery.GetSubquery().GetSelectStmt()
+			if query == nil || query.GetLarg() != nil || query.GetRarg() != nil {
+				out.unknown = "unresolved row-lock subquery in " + firstLine(s.text)
+				return
+			}
+			for _, child := range query.GetFromClause() {
+				lockFrom(child, nil)
+			}
+		case from.GetJoinExpr() != nil:
+			join := from.GetJoinExpr()
+			if join.GetAlias() != nil && matches(join.GetAlias().GetAliasname()) {
+				locked = nil
+			}
+			lockFrom(join.GetLarg(), locked)
+			lockFrom(join.GetRarg(), locked)
+		default:
+			kind, _, _ := nodeOf(from)
+			if kind != "RangeFunction" && kind != "RangeTableFunc" {
+				out.unknown = "unresolved row-lock FROM item in " + firstLine(s.text)
+			}
+		}
+	}
 	walk(root, func(m protoreflect.Message) {
 		switch n := m.Interface().(type) {
 		case *pg_query.InsertStmt:
@@ -338,19 +384,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 					targets[reference.GetRangeVar()] = true
 				}
 				for _, from := range n.GetFromClause() {
-					walk(from.ProtoReflect(), func(m protoreflect.Message) {
-						v, ok := m.Interface().(*pg_query.RangeVar)
-						if !ok {
-							return
-						}
-						alias := v.GetAlias().GetAliasname()
-						if alias == "" {
-							alias = v.GetRelname()
-						}
-						if len(locked) == 0 || slices.ContainsFunc(locked, func(p *pg_query.Node) bool { return p.GetRangeVar().GetRelname() == alias }) {
-							add(v, "RowShareLock", 0, true, true, false, allChildren)
-						}
-					})
+					lockFrom(from, locked)
 				}
 			}
 		case *pg_query.AlterTableStmt:
@@ -537,6 +571,12 @@ func cteRangeVars(root protoreflect.Message) map[*pg_query.RangeVar]bool {
 			}
 			return
 		}
+		// A DML target is always physical, even when a WITH item has the same name.
+		physicalTarget := false
+		switch m.Interface().(type) {
+		case *pg_query.InsertStmt, *pg_query.UpdateStmt, *pg_query.DeleteStmt, *pg_query.MergeStmt:
+			physicalTarget = true
+		}
 		var with *pg_query.WithClause
 		if owner, ok := m.Interface().(interface{ GetWithClause() *pg_query.WithClause }); ok {
 			with = owner.GetWithClause()
@@ -559,7 +599,7 @@ func cteRangeVars(root protoreflect.Message) map[*pg_query.RangeVar]bool {
 			scope = local
 		}
 		m.Range(func(fd protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-			if fd.Kind() != protoreflect.MessageKind || (with != nil && fd.Name() == "with_clause") {
+			if fd.Kind() != protoreflect.MessageKind || (with != nil && fd.Name() == "with_clause") || (physicalTarget && fd.Name() == "relation") {
 				return true
 			}
 			if fd.IsList() {
@@ -590,7 +630,7 @@ func timeoutChange(s statement) (EffectiveLockTimeout, bool) {
 		return unknownLockTimeout(firstLine(s.text)), true
 	}
 	v := s.tree.GetVariableSetStmt()
-	if v == nil || (v.GetName() != "lock_timeout" && v.GetKind() != pg_query.VariableSetKind_VAR_RESET_ALL) {
+	if v == nil || (!strings.EqualFold(v.GetName(), "lock_timeout") && v.GetKind() != pg_query.VariableSetKind_VAR_RESET_ALL) {
 		return EffectiveLockTimeout{}, false
 	}
 	if v.GetKind() != pg_query.VariableSetKind_VAR_SET_VALUE || len(v.GetArgs()) != 1 {
