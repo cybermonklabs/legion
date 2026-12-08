@@ -272,7 +272,11 @@ func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, c
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, lookStart(issue, *check, checks, unread)); err != nil {
+	start, err := e.lookStart(ctx, tx, issue, *check, checks, unread)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return err
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, now.Add(CheckLookBound)); err != nil {
@@ -341,13 +345,20 @@ func giveLookID(check *record.ProductionCheck) {
 // CheckOpenedAt and LookID) rather than on the generation, stamped with the generation the issue
 // holds as the delivery's run (record.Issue.GenerationOf), and carrying the check task of that look
 // from the record's last wake (LastWakeKind, LastWakeDetail), its last mark (Last), each check the
-// look runs and why the read of them is not usable (checks and unread, lookChecks). startLook
-// queues it for each look it starts, and the boot queues it, marked LookReissue, as the new task
-// of an open look it gives an id (RepairOpenChecks).
-func lookStart(issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread string) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+// look runs and why the read of them is not usable (checks and unread, lookChecks). It names the
+// claim that works the check's role's step, which may be a second agent's rather than the role's
+// own (workerNamed; a row of the role's own claim names none), so the look runs on the agent that
+// did the step, and its retirement (retireLook) and the check's close (closeCheck) reach that same
+// claim. startLook queues it for each look it starts, and the boot queues it, marked LookReissue,
+// as the new task of an open look it gives an id (RepairOpenChecks).
+func (e *Engine) lookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, checks []dispatch.CheckBlock, unread string) (record.SuperviseRequest, error) {
+	named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+	if err != nil {
+		return record.SuperviseRequest{}, err
+	}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
 		Generation: issue.GenerationOf("start", check.Role), CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID,
-		Task: checkTask(issue, check, check.LookID, check.LastWakeKind, check.LastWakeDetail, check.Last, checks, unread)}
+		Task: checkTask(issue, check, check.LookID, check.LastWakeKind, check.LastWakeDetail, check.Last, checks, unread)}, nil
 }
 
 // checkTaskLead opens every check task: a resumed session tells the check from its last phase
@@ -867,9 +878,10 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 	return e.checkClosed(ctx, tx, check, outcome)
 }
 
-// checkClosed ends the checking role's work after the check has closed. The role stays
-// if it serves a retro or is needed by another check; if no look is active, a role still
-// needed for a check waits suspended. A new run keeps its own claims and pod.
+// checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
+// reaches the claim the looks ran on, the one that works the checking role's step (lookStart,
+// workerNamed). The role stays if it serves a retro or is needed by another check; if no look is
+// active, a role still needed for a check waits suspended. A new run keeps its own claims and pod.
 // A verifying issue stays in its pod, asks for a new read and tells the architect about
 // missing results. A tree past its linger can close after its last blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
@@ -894,7 +906,11 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	}
 	if !retro {
 		if !roleStillChecks {
-			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role,
+			named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+			if err != nil {
+				return err
+			}
+			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: check.Role, Claim: named,
 				Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
 				return err
 			}
@@ -969,7 +985,17 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 	if check.Looks <= 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role,
+	issue := record.Issue{Key: check.Issue, Project: check.Project}
+	// The look's task ends on the claim that worked the check's role's step, which may be a second
+	// agent's rather than the role's own (record.WorkerClaim), as the look's start and the check's
+	// close reach it (lookStart, closeCheck, workerNamed). A row names it only where it is not the
+	// role's own token (record.SuperviseRequest.Claim); the executor reads a row that names none as
+	// that token (ClaimOf).
+	named, err := e.workerNamed(ctx, tx, issue, check.Role, nil)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
 }
 

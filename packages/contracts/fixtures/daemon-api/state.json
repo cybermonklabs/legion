@@ -541,7 +541,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the implementer's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
       },
       "architectStalls": [
         "claim-unreachable"
@@ -1110,7 +1110,10 @@
         }
       ],
       "startWaitsForPod": [
-        "checker"
+        {
+          "role": "checker",
+          "token": "legion-legion-legion-220-checker"
+        }
       ]
     },
     "LEGION-240": {
@@ -1206,7 +1209,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the checker's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0869444444444445

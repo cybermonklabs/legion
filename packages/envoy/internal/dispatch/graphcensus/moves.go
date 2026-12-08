@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -86,7 +87,8 @@ var RemovedByAPerson = `exists (
 		) newest
 		where newest.asserted)`
 
-// restoreWorkRead is the restore's work in one statement, as ReadRestoreWork answers it.
+// restoreWorkRead is the restore's work in one statement, as ReadRestoreWork answers it; $1 is the
+// block types that wait on a person (censusWaitingTypes).
 var restoreWorkRead = `
 	select work.shape, work.issue_key, work.ask_id, work.address, work.block_id, spec.ref_key,
 	       exists (select 1 from document_blocks held where held.artifact_id = spec.id and held.block_id = work.block_id)
@@ -98,12 +100,12 @@ var restoreWorkRead = `
 		where k.kind = 'question' and k.block_id is not null and ` + answeredAsk + ` and not ` + RemovedByAPerson + `
 		  and not exists (
 			select 1 from document_blocks d
-			where d.artifact_id = spec.id and d.block_id = k.block_id and d.type = 'ask')
+			where d.artifact_id = spec.id and d.block_id = k.block_id and d.type = any($1::text[]))
 		  and not ` + owesBlockIndex("spec.id") + `
 		union all
 		select '` + RestoreMoves + `', decisions.issue_key, k.id::text, d.node_id, d.block_id, spec.id
 		from ` + decisionsDocuments + ` decisions -- kept for one release: decisions-documents-fn
-		join document_blocks d on d.artifact_id = decisions.id and d.type = 'ask'
+		join document_blocks d on d.artifact_id = decisions.id and d.type = any($1::text[])
 		join asks k on k.block_artifact_id = decisions.id and block_id_key(k.block_id) = block_id_key(d.block_id)
 		join artifacts spec on spec.issue_key = decisions.issue_key and spec.is_primary
 		where not ` + owesBlockIndex("decisions.id") + `
@@ -119,20 +121,21 @@ var restoreWorkRead = `
 //
 //   - RestoreReturns: an answered `question` ask whose row names its issue's spec
 //     (asks.block_artifact_id is the issue's primary document) and whose block the spec does not
-//     hold as an ask block - no document_blocks row of type ask holds the ask's block id in it.
+//     hold as an ask block - no document_blocks row of a type that waits on a person holds the
+//     ask's block id in it.
 //     Address is the spec's old address of that block. An ask is answered as its node holds it
 //     (answeredAsk), and an ask a person removed from the spec is none (RemovedByAPerson): the
 //     step reads who removed the rest before it writes one back (docs' restore).
 //   - RestoreMoves: an ask block a decisions document holds (decisionsDocuments), open, answered,
 //     declined, resolved or withdrawn alike (ruling D1: every ask block of that document moves): a
-//     document_blocks row of type ask of that document, whose asks row names the document and
-//     that block id. Address is the block's address there.
+//     document_blocks row of a type that waits on a person of that document, whose asks row names
+//     the document and that block id. Address is the block's address there.
 //
 // A document that still owes its block index is left out, both the spec and the decisions
 // document, until the index catches up: its rows are not current, so neither what it holds nor
 // what collides with it is known.
 func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, error) {
-	rows, err := q.Query(ctx, restoreWorkRead)
+	rows, err := q.Query(ctx, restoreWorkRead, censusWaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the restore's work: %w", err)
 	}
@@ -141,6 +144,16 @@ func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, 
 		err := row.Scan(&work.Shape, &work.Issue, &work.Ask, &work.Address, &work.BlockID, &work.Spec, &work.Collides)
 		return work, err
 	})
+}
+
+// censusWaitingTypes is the block types that wait on a person, as the installed manifest declares
+// them, or as the embedded manifest does where the installed one declares none: the pre-deploy
+// census runs before the migration that flags the waiting type.
+func censusWaitingTypes() []string {
+	if waiting := pmdoc.WaitingTypes(); len(waiting) > 0 {
+		return waiting
+	}
+	return pmdoc.EmbeddedWaitingTypes()
 }
 
 // Collision is one block id the restore must change: the block id of an ask it owes an issue's

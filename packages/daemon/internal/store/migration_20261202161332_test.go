@@ -16,9 +16,10 @@ const publishedControllerNoticesVersion = 20261202161332
 const publishedControllerNoticesRelease = "the release that keeps each notice published to the controller"
 
 // runThePublishedControllerNoticesWayBack runs the way back of the release that keeps each notice
-// published to the controller on conn, which a rollback past it runs after the way back of
-// 20261203030000_merged_into_issue_base and before the way back of 20261202160500_branch_refusals,
-// since the ways back of a rollback run newest first.
+// published to the controller on conn, which a rollback past it runs after the way back of the same
+// release's 20261205230000_launch_profile (runTheLaunchProfileWayBack) and before the ways back of
+// every earlier release, the three of runTheClaimTokenWaysBack first, since a rollback runs the
+// newest release's ways back first, whatever their stamps.
 func runThePublishedControllerNoticesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, publishedControllerNoticesVersion, publishedControllerNoticesRelease), ""); err != nil {
@@ -29,13 +30,15 @@ func runThePublishedControllerNoticesWayBack(t *testing.T, conn *wayBackConn) {
 // The way back of the release that keeps each notice published to the controller, run as the
 // migration's header and its rollback file, docs/rollbacks/20261202161332_published_controller_notices.md,
 // carry it: one transaction, here on a connection of its own. The store is migrated through this
-// migration and no migration above it, whose own way back would run before this one, and holds a
-// published notice beside an issue the release before reads. The way back drops the table, with
-// the notice in it, keeps the issue and leaves the store exactly the store the release before
-// migrated, every migration below this one. The header says each statement runs again with no
-// error, so the block runs a second time and must leave the store as the first run left it. The
-// roll forward then applies this migration again, and no migration above it: the table comes back,
-// empty, and the schema is the one this release migrated.
+// migration and no migration above it by stamp. A rollback runs the way back of one of those, the
+// same release's 20261205230000_launch_profile, before this one, and the ways back of the others
+// after it, since their releases reached main earlier. The store holds a published notice beside
+// an issue the release before reads. The way back drops the table, with the notice in it, keeps
+// the issue and leaves the store exactly the store the release before migrated, every migration
+// below this one. The header says each statement runs again with no error, so the block runs a
+// second time and must leave the store as the first run left it. The roll forward then applies
+// this migration again, and no migration above it by stamp: the table comes back, empty, and the
+// schema is the one this release migrated.
 //
 // The negative control is the block without its drop, after which the store holds the table, which
 // the store of the release before lacks.
