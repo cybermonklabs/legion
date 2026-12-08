@@ -2928,10 +2928,10 @@ func (r *prepushRig) handRun(t *testing.T, kit *prepushKit, repo, commit string)
 // worktree list still names no worktree of the push's, since the cleanup also removes the
 // registration of each worktree git did not remove. And once with a task that deletes its
 // worktree's .git file and then stalls (NOGITFILE and STALL), as a removal the bound's kill
-// stopped part way leaves the worktree, which git worktree remove refuses, beside a worktree the
-// test added to the same repository: within 240 s the push's worktree and its registration are
-// both gone and no process of the push is left, and the test's worktree and its registration are
-// as they were.
+// stopped part way leaves the worktree, which git worktree remove refuses, beside two worktrees
+// the test added to the same repository for other runs: one intact and one also missing its .git
+// file. Within 240 s the push's worktree and its registration are both gone and no process of the
+// push is left, while the intact worktree's files and both other runs' registrations are unchanged.
 func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	t.Parallel()
 	stubborn := map[string]string{"STUBBORN": "x\n", "STALL": "x\n"}
@@ -3023,8 +3023,15 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			state := filepath.Join(r.root, "hand-run", "state")
 			concurrent := filepath.Join(state, "run-at", commit[:12]+"-concurrent", "repo")
 			r.git(t, repo, "worktree", "add", "--detach", concurrent, r.main[2])
+			// Another run's half-removed worktree must keep its registration too: a sweep of every
+			// registration whose .git file is gone would remove it along with the push's own.
+			halfRemoved := filepath.Join(state, "run-at", commit[:12]+"-half-removed", "repo")
+			r.git(t, repo, "worktree", "add", "--detach", halfRemoved, r.main[2])
+			if err := os.Remove(filepath.Join(halfRemoved, ".git")); err != nil {
+				t.Fatal(err)
+			}
 			// files is each file of the concurrent worktree by name, its .git file among them, and
-			// registration its block of git worktree list --porcelain, "" for none.
+			// registration the given worktree's block of git worktree list --porcelain, "" for none.
 			files := func() (map[string][]byte, error) {
 				entries, err := os.ReadDir(concurrent)
 				if err != nil {
@@ -3040,9 +3047,9 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				}
 				return held, nil
 			}
-			registration := func() string {
+			registration := func(worktree string) string {
 				for block := range strings.SplitSeq(r.git(t, repo, "worktree", "list", "--porcelain"), "\n\n") {
-					if strings.HasPrefix(block, "worktree "+concurrent+"\n") {
+					if strings.HasPrefix(block, "worktree "+worktree+"\n") {
 						return block
 					}
 				}
@@ -3052,9 +3059,13 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			registered := registration()
+			registered := registration(concurrent)
 			if registered == "" {
 				t.Fatalf("git worktree list names no worktree %s after the test added it", concurrent)
+			}
+			halfRemovedRegistered := registration(halfRemoved)
+			if halfRemovedRegistered == "" {
+				t.Fatalf("git worktree list names no other run's half-removed worktree %s after the test added it", halfRemoved)
 			}
 			p := g.pushing(client.push("r13"))
 			p.others = state
@@ -3075,8 +3086,11 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			if after, err := files(); err != nil || !maps.EqualFunc(after, held, bytes.Equal) {
 				t.Errorf("the concurrent worktree's directory %s holds %q (%v) after the push, want the files %q it held before, unchanged", concurrent, slices.Sorted(maps.Keys(after)), err, slices.Sorted(maps.Keys(held)))
 			}
-			if after := registration(); after != registered {
+			if after := registration(concurrent); after != registered {
 				t.Errorf("the concurrent worktree's registration is %q after the push, want %q as before it", after, registered)
+			}
+			if after := registration(halfRemoved); after != halfRemovedRegistered {
+				t.Errorf("another run's half-removed worktree %s has registration %q after the push, want %q as before it", halfRemoved, after, halfRemovedRegistered)
 			}
 			if left := leftOf(res.dir, res.ended); len(left) > 0 {
 				t.Errorf("processes the push started are still there after its cleanup:\n%s", strings.Join(left, "\n"))
