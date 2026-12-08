@@ -4,6 +4,18 @@ Shared HTTP transport, tool contract, inbound delivery renderer, and consumer de
 hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
 envelope parsers.
 
+Each module directly in `src/` is the export of its own name (`src/transport.ts` is
+`@legion/envoy-client/transport`): the `types` and `bun` conditions load its source, and the
+`default` condition loads the `dist/<name>.js` that `bun run build` writes for every `src/*.ts`.
+So a module added there is an export, and a build entry, without a line of its own. A module
+there that no other package may import takes a `null` export of its own in `package.json` beside
+the others (`./nats-auth` among them); its `dist/` file is written, but no export names it.
+Nothing below `src/__tests__/` or `src/dispatch-commands/` is exported or built on its own: a
+module that imports a command carries it in its build. Of `test/`, the helpers other packages'
+tests import are each an export of their own, `./test/<name>` (Bun only, not built), and a `null`
+`./test/*` export refuses every other file there, which a test imports by path.
+`src/__tests__/package-exports.test.ts` resolves each kind through Bun's resolver.
+
 This package has no release of its own, so nothing renders its changelog entries: each stays
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
@@ -402,7 +414,7 @@ started that way, so run them as the job does: link the two first and add
 `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
 longer under load than the guard leaves it.
 
-`@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
+`test/dispatch-stack.ts` (Bun only, imported by path, as it is not an export) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
@@ -415,7 +427,7 @@ role its session holds on the issue, not the role the call names, and what the C
 and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
 anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
 writing to that server, the server's record and the client's sentence together. They share
-`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+`test/dispatch-cli-live.ts` (Bun only, imported by path, as it is not an export), which holds the
 real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
 (one run of the CLI as the session a row names, with its exit status and both streams),
 `holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
