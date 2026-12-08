@@ -1,4 +1,4 @@
-/** Fixture operations shared by the module-timing test groups and `e2e/proofs/module-timing.ts`.
+/** Fixture operations shared by the module-timing test groups.
  *  Importing this module registers no hook and starts no child: each caller starts only the runs
  *  its own rows need, one after another, and names each run so its retained evidence never
  *  collides with another group's. */
@@ -149,7 +149,6 @@ export function fixtureRuns(options: {
         MODULE_TIMING_GROUPS: undefined,
         MODULE_TIMING_LIFECYCLE: undefined,
         MODULE_TIMING_AMBIGUOUS: undefined,
-        MODULE_TIMING_ORDER_SOURCE: undefined,
         MODULE_TIMING_OBSERVER_FAULT: undefined,
         MODULE_TIMING_SETUP_THROW: undefined,
         ...env,

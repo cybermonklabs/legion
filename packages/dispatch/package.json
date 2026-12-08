@@ -22,7 +22,6 @@
     "test:web:late-reads": "bun run test:web --preload ./web/src/__tests__/hold-read-answers.ts",
     "test:harness": "bun test --parallel=8 --timeout 60000",
     "test:repeat": "bun run build:contracts && bun e2e/tools/unit-repeat.ts",
-    "proof:module-timing": "bun e2e/proofs/module-timing.ts",
     "dispatch:local": "bun e2e/local-instance.ts",
     "build:contracts": "bun run --filter @legion/contracts build:dispatch",
     "e2e": "bun run build:contracts && bun run build:web && playwright test --config e2e/playwright.config.ts",

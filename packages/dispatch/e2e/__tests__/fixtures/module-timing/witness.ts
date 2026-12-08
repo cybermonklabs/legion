@@ -1,4 +1,4 @@
-/** Independent monotonic witnesses: the proof compares these with the printed collector. */
+/** Independent monotonic witnesses: the tests compare these with the printed collector. */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";

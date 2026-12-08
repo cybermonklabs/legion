@@ -520,7 +520,6 @@ Setup and teardown have separate buckets; nested measured spans are not added tw
 Worker cleanup uses its own teardown slot even when called during a failed row.
 The worker's `_runTest` envelope marks row-time imports as non-billable; before/after-all hooks, whose timeout slots are outside the reported row duration, explicitly leave that envelope.
 Other loads outside an observed boundary retain an `outside` classification, not an invented zero.
-A contrast reader must reject a changed module's outside load unless the approved source and invocation evidence excludes that path.
 A file configured for both global setup and global teardown has an ambiguous lifecycle role at the import boundary.
 The collector leaves its import and callbacks unwrapped, records an explicit gap, and the reader refuses the invocation as unknown rather than assigning a misleading setup or teardown cost.
 Playwright still executes the configured hooks; complete lifecycle evidence requires distinct setup and teardown modules.
@@ -553,7 +552,7 @@ The five CI identity fields must all be non-empty when CI provenance is claimed;
 One invalid invocation, unknown frame kind, or unknown or redefined context or manifest anywhere in the log fails the whole read.
 Its JSON gives each record and observation the `role`, `pid`, `nodeVersion`, `workerIndex` and `parallelIndex` of its context and its own `seq`, and each process start the `cacheEntries` of its manifest; the invocation's `argv`, `ci` and `provenance` are the block's own.
 It refuses missing, late, malformed, partial, gapped, checksum-corrupt and overlapping billable evidence.
-Monotonic timestamps share one machine's clock, not a wall-clock epoch; the later contrast reader applies the invocation's effective worker weight.
+Monotonic timestamps share one machine's clock, not a wall-clock epoch.
 Each span start and its record carry `entryResources`, read just before `entryNs`, and each record carries `exitResources`, read just after `exitNs`.
 Only those resource snapshots are outside the timestamps: span-start persistence, load-hook observations and cache hashing still run inside the measured interval.
 A snapshot's `atNs` is read first, on that monotonic nanosecond clock; `cpuUserUs` and `cpuSystemUs` are the whole process's cumulative user and system CPU microseconds (`process.cpuUsage()`); `eventLoop` holds the main thread's cumulative `idleMs` and `activeMs` milliseconds (`performance.eventLoopUtilization()` from `node:perf_hooks`), or is `null` before that loop starts, while Node reports zeros.
@@ -561,16 +560,13 @@ Exit minus entry is a span's CPU and event-loop time; summed over billable spans
 CPU time includes every thread of the process, so it is not capped at the span's wall time and can exceed it; its resolution is the kernel's, and under gVisor it can advance in 10 ms steps.
 Event-loop idle time is the main thread waiting for I/O or a timer: it shows that other main-thread work could run during an await, not that the process was idle.
 The reader refuses a missing, negative or non-finite counter, a non-integer CPU counter, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a counter that decreases from entry to exit, and a span start whose entry snapshot differs from its record's.
-These counters enter no cost or noise formula and attribute no span's cost to parsing, compilation, garbage collection or any other cause.
+These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
 `bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
 Each `describe` starts only the fixture runs its rows read.
 `MODULE_TIMING_PROOF_DIR` retains each subprocess's raw logs, witnesses and metadata, as `<group>.<run>.*`, outside the test's temporary-directory cleanup.
 
-The importer-order and planted awaited-cost contrasts are timing experiments, so no test file holds them: `bun run proof:module-timing <empty-output-directory>` runs them, and nothing else, in one process.
-Run it on a native Linux machine of one CPU and 4 GiB that runs nothing else, under the Node version of the evidence it is to cover; a proof on one Node version is no proof for another.
-It writes `metadata.json` (the command, the machine, the Bun and Playwright versions, and the SHA-256 of each source and the lockfile), each run's raw output, witnesses and metadata under `evidence/`, each check's figures and `verdict.json`, whether it passes or fails, and exits non-zero when any check or any single base and head comparison fails.
-Repeat the proof when upgrading Node or Playwright.
+The collector's timings guide which setup to cut; they decide no merge.
 
 ## The Playwright configuration
 

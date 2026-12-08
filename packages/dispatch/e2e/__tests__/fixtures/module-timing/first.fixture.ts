@@ -7,7 +7,6 @@ await witness("top-level-300ms", async () => {
   if (process.env.MODULE_TIMING_SLEEPS === "1") await setTimeout(300);
 });
 const heavy = await import(heavySourceURL());
-if (process.env.MODULE_TIMING_ORDER_SOURCE) await import(process.env.MODULE_TIMING_ORDER_SOURCE);
 
 test("first row excludes module loading", async () => {
   await witness("first-row", () => {
