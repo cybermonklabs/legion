@@ -192,7 +192,8 @@ export interface AskAnswerForm {
    *  `components/focus-place.ts` states the rule. */
   readonly askedBack: { readonly current: boolean };
   /** Whether the reader's own act closes the form in the render last drawn: this card recorded
-   *  their answer (`completed` is the ask it answered), or they cancelled a change. Held in a ref
+   *  their answer (`completed` is the ask it answered, or, for an answer that landed with no
+   *  answer to give, the ask as read again after it), or they cancelled a change. Held in a ref
    *  written at each render of the form's host, which outlives a body the card draws anew for
    *  the record, so the form's going reads the render that takes it away. The form's own hand-off
    *  keeps such a close's landing (`useAnswerFormFocus`); the module doc of
@@ -796,8 +797,24 @@ export function useAskAnswerForm({
   // A form drawn again - a change begun, an ask reopened elsewhere - is closed by nobody yet:
   // React's pattern for state derived from a change, so no later close reads a spent Cancel.
   if (completed === null && cancelled) setCancelled(false);
+  // This card's own answer to the ask while the card holds no answer of Dispatch's for it: one
+  // that landed with none to give (`409 KEY_COMMITTED`), which the card reads the ask again for,
+  // or one still out. The record a read draws in the form's place then is that answer's doing, as
+  // a hold through the answer counts it in an Inbox (`useHeldThroughAnswer`). The read can come
+  // before the write is done: a landing with no answer refreshes every read as it lands
+  // (`write-store.ts`), while the write still counts as out.
+  const ownAnswer = !inInbox && justAnswered === null && mutation.variables?.ask.id === ask.id;
+  const answerReadAgain = ownAnswer && mutation.isSuccess;
   const closedByReader = useRef(false);
-  closedByReader.current = completed !== null && (justAnswered !== null || cancelled);
+  closedByReader.current =
+    completed !== null &&
+    (justAnswered !== null || cancelled || answerReadAgain || (ownAnswer && mutation.isPending));
+  // Once that record is drawn, the answer's write is spent, as a Cancel is: a form drawn again -
+  // the ask reopened elsewhere - is closed by nobody yet.
+  const { reset: spendAnswer } = mutation;
+  useEffect(() => {
+    if (completed !== null && answerReadAgain) spendAnswer();
+  }, [answerReadAgain, completed, spendAnswer]);
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not

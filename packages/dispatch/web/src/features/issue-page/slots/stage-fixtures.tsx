@@ -79,8 +79,10 @@ export function AddressedStage({ filled, held, issue, views }: StageProps): Reac
 
 /** What the app provides above the page, around `children`: the query client, here `client`,
  *  the keymap, the margin and the names store the page publishes its references' names to, as
- *  the app's shell holds it (`app.tsx`'s `ShellProviders`). Each caller puts its own router
- *  around it. */
+ *  the app's shell holds it (`app.tsx`'s `ShellProviders`), and the watch of the reader's acts
+ *  since the address was followed that the issue page's root starts above its read
+ *  (`IssueOutlinePage.tsx`'s `FollowingReaderActsProvider`). That watch reads the router's
+ *  location, so each caller puts its own router around it. */
 export function AppProviders({
   children,
   client,

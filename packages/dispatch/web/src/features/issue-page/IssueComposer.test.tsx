@@ -355,8 +355,13 @@ test("under a view or a document the box is hidden until the reader asks to writ
   // With a document open, Edit and Reply each draw the box with the caret in their field, and
   // ending them hides it again.
   page.redraw({ documentOpen: true });
-  // The writer puts the caret in the line's field on a frame, once the edit is drawn
-  // (`OutlineWriter.focus`), so the edit is opened with the frames held (`editHoldingFrames`).
+  // The reader presses Edit from their comment's row, which holds the focus. That ends the
+  // opening focus of the outline drawn again (`IssueTree`), as any act of the reader's, or a
+  // focus the opening did not place, ends it; a writer asked with the opening still out ends its
+  // caret landing at the opening's focus on a row (`OutlineWriter.focus`). The writer puts the
+  // caret in the line's field on a frame, once the edit is drawn, so the edit is opened with the
+  // frames held (`editHoldingFrames`).
+  await act(async () => rowOf("comment-2").focus());
   await editHoldingFrames(page, "comment-2", "My own words");
   await waitFor(() =>
     expect(
@@ -1282,6 +1287,9 @@ test("an edit saves the comment's words", async () => {
   );
   const page = renderPage();
 
+  // The reader's Edit, pressed from their comment's row, which holds the focus and so ends the
+  // page's opening focus (`IssueTree`) before the writer's caret landing.
+  await act(async () => rowOf("comment-2").focus());
   await act(async () => page.writer().edit("comment-2", "My own words"));
   const field = within(composerBox()).getByRole<HTMLTextAreaElement>("textbox", {
     name: CONTROL_LABELS.composer_edit,
@@ -3219,6 +3227,8 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // The reader's own comment edited, and edited again once the comment reads other words than
   // the edit was written over.
   page = renderPage();
+  // From the comment's row, which ends the page's opening focus, as the reader's Edit is pressed.
+  await act(async () => rowOf("comment-2").focus());
   await editHoldingFrames(page, "comment-2", "My own words");
   await waitFor(() => expect(targetWords()).not.toBeNull());
   found.push(...unlisted("an edit"));

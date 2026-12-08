@@ -1599,6 +1599,12 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     unsettled: true,
     version: null,
   });
+  // The card reads the decision block's own question from the same document
+  // (`block-question.ts`), and that read fails as the document's does: the card draws the ask's
+  // own question.
+  const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
+    new Error("DOCUMENT_UNLOADABLE")
+  );
   const { queryClient, unmount } = renderInbox();
 
   try {
@@ -1630,6 +1636,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     expect(document.activeElement).toBe(document.body);
   } finally {
     unmount();
+    getArtifactTextWithBlocks.mockRestore();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();

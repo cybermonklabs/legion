@@ -325,8 +325,11 @@ function useNarrowBar(ref: RefObject<HTMLElement | null>): readonly [boolean, Re
 /** Arms the bar's hand-off (`armHandOff`) at the bar that holds `focused`, for a key of the
  *  reader's that folds a column beside the bar while one of its controls holds the focus: the
  *  shell's Shift+S and Shift+M (`app.tsx`). The narrowing that key makes is then their own act
- *  (`useNarrowBar`), and the action it moves into **More** hands its focus there. A focus outside
- *  every bar arms nothing. */
+ *  (`useNarrowBar`), and the action it moves into **More** hands its focus there. A page's
+ *  landing that answers the reader's own act on a bar's action arms it too, where the bar's first
+ *  layout can still move that action into **More** (`PrioritiesPage`'s landing of the first Add):
+ *  the action hands its focus there as well (`ControlRow`). A focus outside every bar arms
+ *  nothing. */
 export function armBarFor(focused: Element | null): void {
   const bar = focused?.closest(`[data-control="${CONTROL.controlRow}"]`) ?? null;
   if (focused !== null && bar !== null) armHandOff(focused, bar);
@@ -537,14 +540,16 @@ export interface ControlRowProps<TData = unknown> {
  * narrows past 640 px, and so moves into **More**, hands the focus to **More**'s trigger, where
  * that action now is, where that narrowing was this tab's reader's own act (`useNarrowBar`): a
  * window resized, a device turned, or a press or a key of theirs in this tab, such as the key
- * that folds a column beside the bar (`armBarFor`). The focus follows the action and lands on no
- * other control. So does an open display menu that moves into **More** (`narrowDisplayInMore`)
- * while the focus is on its trigger or in its panel. A sidebar another tab stores, or a live
- * update, narrows the bar at the same viewport, and the focus stays on the body with nothing
- * scrolled; the module doc of `components/focus-place.ts` states the rule. Neither moves a focus
- * that is elsewhere as the bar narrows: one the reader moved off the bar stays where they put
- * it, and one a live update left on the body stays there, whether the update took away the
- * control outside the bar that held it or the action itself while the bar kept its width.
+ * that folds a column beside the bar (`armBarFor`), or where a page's landing that answers their
+ * own act put the focus on the action as the bar first laid out narrow (`armBarFor` too). The
+ * focus follows the action and lands on no other control. So does an open display menu that
+ * moves into **More** (`narrowDisplayInMore`) while the focus is on its trigger or in its panel.
+ * A sidebar another tab stores, or a live update, narrows the bar at the same viewport, and the
+ * focus stays on the body with nothing scrolled; the module doc of `components/focus-place.ts`
+ * states the rule. Neither moves a focus that is elsewhere as the bar narrows: one the reader
+ * moved off the bar stays where they put it, and one a live update left on the body stays there,
+ * whether the update took away the control outside the bar that held it or the action itself
+ * while the bar kept its width.
  * **Clear filters**' own rule, the trigger, comes first wherever it sits. A control of a dialog, a
  * panel or a selection bar a page draws in a slot is that region's and none of the bar's, so the
  * bar hands its focus nowhere, and never to a control of the bar outside that region. In a

@@ -93,6 +93,7 @@ import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -5123,10 +5124,46 @@ test("Add lists Assignee once a header drawn after it draws the assignee's contr
   }
 });
 
+/** Details as `renderDetails` draws it, in the shell's own Details drawer, as `app.tsx` holds it
+ *  (`useMarginDrawerState`), which the reader has opened. `held.drawer` is that drawer as its
+ *  last render left it. Answers what unmounts it. */
+function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
+  function ShellDrawer(): ReactNode {
+    const drawer = useMarginDrawerState("CORE-1");
+    held.drawer = drawer;
+    return (
+      <MarginSlotProvider drawer={drawer}>
+        <FollowingReaderActsProvider>
+          <NoTooltips>
+            <CachedIssue>
+              {(details, state) => <Details issue={details} state={state} />}
+            </CachedIssue>
+          </NoTooltips>
+        </FollowingReaderActsProvider>
+      </MarginSlotProvider>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={detailsQueryClient()}>
+        <MarginProvider>
+          <ReferenceNamesProvider>
+            <ShellDrawer />
+          </ReferenceNamesProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  act(() => held.drawer?.setOpen(true, "reader"));
+  return view.unmount;
+}
+
 // The assignee's control is in the header, which the phone's Details sheet covers, so Add's
 // Assignee closes an open Details and reaches the control two frames on, once the drawer has
 // given the focus back as it closes. The header draws that control as a select, and a script's
-// click opens no select's list, so Add puts the focus on it.
+// click opens no select's list, so Add puts the focus on it. The close is the reader's own, so an
+// opening of the page's own after it, as an address that opens Details asks one, draws Details
+// over the header no more (`useMarginDrawerState`).
 test("Add's Assignee closes an open Details, then puts the focus on the header's assignee select", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -5140,14 +5177,18 @@ test("Add's Assignee closes an open Details, then puts the focus on the header's
   getIssue.mockResolvedValue(assigneeOnly);
   const { assignee, header } = assigneeHeader();
   document.body.append(header);
-  const setOpen = jest.fn((_open: boolean) => undefined);
-  const { unmount } = renderDetails(undefined, { ...OPEN_DRAWER, setOpen });
+  const held: { drawer?: MarginDrawer } = {};
+  const unmount = renderInShellDrawer(held);
   try {
+    expect(held.drawer?.open, "the reader's open drew no Details").toBe(true);
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
     await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
-    expect(setOpen.mock.calls, "Add's Assignee left Details open over the header").toEqual([
-      [false],
-    ]);
+    expect(held.drawer?.open, "Add's Assignee left Details open over the header").toBe(false);
+    act(() => held.drawer?.setOpen(true, "automatic"));
+    expect(
+      held.drawer?.open,
+      "an opening of the page's own drew Details over the header again after Add's Assignee"
+    ).toBe(false);
     await waitFor(() =>
       expect(assignee, "Add's Assignee put no focus on the header's select").toHaveFocus()
     );
