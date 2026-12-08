@@ -107,6 +107,8 @@ import {
   type HostBlockRenderer,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
+import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
@@ -866,6 +868,10 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left
     .use(caretAfterTypingPlugin)
+    // Another person's change keeps the caret the browser shows, read by ProseMirror or not
+    .use(caretThroughTheirChangesPlugin(opts.ydoc))
+    // Enter acts at the caret the browser shows, also where it is handled before the keydown read
+    .use(caretBeforeEnterPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
