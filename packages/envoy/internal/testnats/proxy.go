@@ -22,7 +22,9 @@ import (
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
 // connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
 // either. Withhold holds back the publishes a test names while every other operation crosses, as a
-// network that delays one message does, until the Withheld's Release. A Proxy started with
+// network that delays one message does, WithholdReply lets such a publish cross and holds back the
+// server's answer to it, as a network that loses an answer does, and WithholdDeliveries holds back
+// the server's messages on a subject, each until the Withheld's Release. A Proxy started with
 // ProxyLatency adds a round trip's delay to everything it relays, as the route to a remote NATS hub
 // does, and SetLatency changes that delay while the proxy runs; one started with ProxyRate moves no
 // faster than its rate, as a slow link does. Both run on the proxy's clock (ProxyClock).
@@ -59,7 +61,7 @@ type Proxy struct {
 	// atGate holds, by the client's address, each connection whose client-to-server reader waits at
 	// a freeze's gate: that reader reads nothing more of its client until Restore (gatedReaders).
 	atGate map[string]bool
-	// withholds are the Withholds in force, in the order they were made, each until its Release.
+	// withholds are the Withhelds in force, in the order they were made, each until its Release.
 	// The slice is replaced and never written, so a relay reads the one it was handed (relaying)
 	// without the lock.
 	withholds []*Withheld
@@ -142,7 +144,7 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 }
 
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
-// chunk queued now is held for (SetLatency), and the Withholds in force, a slice the caller only
+// chunk queued now is held for (SetLatency), and the Withhelds in force, a slice the caller only
 // reads.
 func (p *Proxy) relaying() (time.Duration, []*Withheld) {
 	p.mu.Lock()
@@ -211,7 +213,7 @@ func (p *Proxy) Restore() {
 // neither received nor answered by the server.
 //
 // It holds back only whole operations, which the proxy reads from each connection's first byte as
-// the server's parser does (clientOperations), so the only publish on subject that crosses
+// the server's parser does (streamOperations), so the only publish on subject that crosses
 // unjudged is one of which the proxy had passed bytes on to the server before the call: the rest of
 // it follows them.
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
@@ -223,14 +225,48 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 // earlier one of the same subject and body, when no other operation of the connection comes
 // between the two.
 func (p *Proxy) WithholdAfter(subject, contains string, passing int) *Withheld {
-	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), passing: passing, held: make(chan struct{})}
+	return p.withhold(&Withheld{kind: holdPublishes, subject: subject, contains: []byte(contains), passing: passing})
+}
+
+// WithholdReply holds back, from the call on, the server's answer to each publish a client sends
+// through the proxy on subject whose message contains contains, as Withhold judges a publish: the
+// publish crosses, so the server receives it and acts on it, and each message the server sends on
+// the publish's reply subject is held back until Release, as a network that loses an answer would
+// hold it. Held says when the first answer is held back. A test uses it to stand a request the
+// server has taken, a JetStream write that has landed among them, whose client still waits for its
+// answer. A publish a Withhold released crosses unjudged by it, since the proxy read that publish
+// before its Release, so a WithholdReply made while a Withhold holds a publish of subject judges the
+// publishes the client sends after it and not the one released.
+func (p *Proxy) WithholdReply(subject, contains string) *Withheld {
+	return p.WithholdReplyAfter(subject, contains, 0)
+}
+
+// WithholdReplyAfter is WithholdReply, except that the first passing matching client publishes
+// cross with their answers unheld. The publishes after them cross too, but their answers are held.
+func (p *Proxy) WithholdReplyAfter(subject, contains string, passing int) *Withheld {
+	return p.withhold(&Withheld{kind: holdReplies, subject: subject, contains: []byte(contains), passing: passing, awaited: map[string]bool{}})
+}
+
+// WithholdDeliveries holds back, from the call on, each message the server sends a client through
+// the proxy on subject (a MSG or an HMSG), until Release: a JetStream consumer's delivery is sent
+// on the subject the stream stored the message on, so a test uses it to keep one key's changes
+// from a KV bucket's watchers through the proxy while every other operation crosses. The client
+// reads no gap at once: an ordered consumer (nats.go's KV watch) finds one at its next delivery or
+// idle heartbeat and makes a new consumer, whose delivery of subject is held back too.
+func (p *Proxy) WithholdDeliveries(subject string) *Withheld {
+	return p.withhold(&Withheld{kind: holdDeliveries, subject: subject})
+}
+
+// withhold puts w in force, after every Withheld in force already.
+func (p *Proxy) withhold(w *Withheld) *Withheld {
+	w.proxy, w.held = p, make(chan struct{})
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.withholds = append(slices.Clip(p.withholds), w)
 	return w
 }
 
-// stopWithholding takes w out of the Withholds in force.
+// stopWithholding takes w out of the Withhelds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -239,40 +275,59 @@ func (p *Proxy) stopWithholding(w *Withheld) {
 	}
 }
 
-// Withheld is a Withhold in force: the publishes it holds back, each with the connection it was
-// read from, until Release.
+// withholdKind is what a Withheld holds back.
+type withholdKind uint8
+
+const (
+	// holdPublishes holds a client's publishes on its subject (Withhold, WithholdAfter).
+	holdPublishes withholdKind = iota
+	// holdReplies holds the server's messages on the reply subject of a client's publish on its
+	// subject (WithholdReply).
+	holdReplies
+	// holdDeliveries holds the server's messages on its subject (WithholdDeliveries).
+	holdDeliveries
+)
+
+// Withheld is a Withhold, a WithholdReply or a WithholdDeliveries in force: the operations it holds
+// back, each with the connection it was read from, until Release.
 type Withheld struct {
 	proxy    *Proxy
+	kind     withholdKind
 	subject  string
 	contains []byte
-	// held is closed at the first publish held back.
+	// held is closed at the first operation held back.
 	held chan struct{}
 
 	mu sync.Mutex
 	// released is set by Release, from which on nothing is held back.
 	released bool
-	// passing is how many more of the publishes the Withhold judges cross before it holds one
-	// back (WithholdAfter).
+	// passing is how many more matching publishes cross before their publish (WithholdAfter) or
+	// their answer (WithholdReplyAfter) is held back.
 	passing int
-	// ops are the publishes held back, in the order they were held.
+	// awaited is the reply subject of each publish a WithholdReply judged, whose answers it holds.
+	awaited map[string]bool
+	// ops are the operations held back, in the order they were held.
 	ops []withheldOp
 }
 
-// withheldOp is one publish a Withheld holds back: the whole operation, from its control line to
-// its payload's CRLF, and the write queue of the connection the proxy read it from.
+// withheldOp is one operation a Withheld holds back, a client's publish or a server's message: the
+// whole operation, from its control line to its payload's CRLF, and the write queue of the
+// connection direction the proxy read it from.
 type withheldOp struct {
 	queue *relayQueue
 	data  []byte
 }
 
-// Held is closed once the Withhold has held back its first publish: the client has sent it, and
-// the server has not received it.
+// Held is closed once the Withheld has held back its first operation: for a Withhold the client has
+// sent its publish and the server has not received it, for a WithholdReply the server has answered
+// the publish and the client has not received the answer, and for a WithholdDeliveries the server
+// has sent the message and the client has not received it.
 func (w *Withheld) Held() <-chan struct{} { return w.held }
 
-// Release ends the Withhold and sends each publish it held back on to the server, in the order it
-// held them, each on its own connection after whatever the proxy had already queued there, as a
-// network delivers a delayed message late; a publish whose connection has closed is dropped.
-// Release acts once however often it is called.
+// Release ends the Withheld and sends each operation it held back on, a publish to the server and a
+// server's message to its client, in the order it held them, each on its own connection after
+// whatever the proxy had already queued there, as a network delivers a delayed message late; an
+// operation whose connection has closed is dropped. Release acts once however often it is called.
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -281,7 +336,7 @@ func (w *Withheld) Release() {
 		return
 	}
 	w.released = true
-	// The queues are put to under w's lock, so a publish that hold refuses once the release has
+	// The queues are put to under w's lock, so an operation that hold refuses once the release has
 	// begun is queued after every one released here.
 	for _, op := range w.ops {
 		op.queue.put(op.data)
@@ -289,8 +344,47 @@ func (w *Withheld) Release() {
 	w.ops = nil
 }
 
-// hold holds back op, a publish read from queue's connection, and reports true, or reports false
-// once Release has run, and for each of the first publishes WithholdAfter lets cross.
+// reads reports whether w judges operations of the server's stream to its client (fromServer) or
+// of the client's stream to the server: a Withhold the client's, a WithholdDeliveries the server's,
+// and a WithholdReply both, its publishes in one and their answers in the other.
+func (w *Withheld) reads(fromServer bool) bool {
+	return w.kind == holdReplies || (w.kind == holdDeliveries) == fromServer
+}
+
+// judges reports whether w judges a message on subject read from the stream fromServer says
+// (reads): a client's publish on w's subject for a Withhold and a WithholdReply, a server's message
+// on it for a WithholdDeliveries, and a server's message on the reply subject of a publish a
+// WithholdReply judged (await).
+func (w *Withheld) judges(fromServer bool, subject string) bool {
+	switch {
+	case !w.reads(fromServer):
+		return false
+	case w.kind == holdReplies && fromServer:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return !w.released && w.awaited[subject]
+	}
+	return w.subject == subject
+}
+
+// await has a WithholdReply hold the server's answers on reply, the reply subject of a publish it
+// judged, until Release; a publish with no reply subject has no answer to hold. WithholdReplyAfter's
+// first passing matching publishes leave their answers unheld.
+func (w *Withheld) await(reply string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.released || reply == "" {
+		return
+	}
+	if w.passing > 0 {
+		w.passing--
+		return
+	}
+	w.awaited[reply] = true
+}
+
+// hold holds back op, an operation read from queue's connection direction, and reports true, or
+// reports false once Release has run, and for each of the first publishes WithholdAfter lets cross.
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -381,8 +475,8 @@ func (p *Proxy) refusedDials() int {
 const proxyReadBuffer = 64 << 10
 
 // proxyChunk is bytes one read of a relayed connection took, the whole read or the part of it
-// before a message it offered the Withholds (split), or a publish a Withhold held back from it, to
-// write on to the other end.
+// before a message it offered the Withhelds (split), or an operation a Withheld held back from it,
+// to write on to the other end.
 type proxyChunk struct {
 	data []byte
 	// due is when the chunk is written on, or the zero time for one to write as it comes.
@@ -390,8 +484,8 @@ type proxyChunk struct {
 }
 
 // relayQueue is one direction of a relayed connection's chunks, in the order they are written:
-// that direction's reader queues each of its reads there, and Release queues there each publish
-// its Withhold held back from the connection, so one writer writes the connection. It closes once
+// that direction's reader queues each of its reads there, and Release queues there each operation
+// its Withheld held back from that direction, so one writer writes the connection. It closes once
 // its reader ends, and takes nothing after.
 type relayQueue struct {
 	chunks chan proxyChunk
@@ -421,19 +515,19 @@ func (q *relayQueue) close() {
 
 // relay copies src to dst, each chunk written the proxy's delay after it was read and each read
 // held to the proxy's rate, both on the proxy's clock, until either ends; then it closes both,
-// which ends the other direction too. What a client sends the server is read as NATS operations
-// (clientOperations), so a Withhold can hold back a whole publish of it.
+// which ends the other direction too. Each direction is read as NATS operations
+// (streamOperations), so a Withheld can hold back a whole publish a client sends the server, or a
+// whole message the server sends its client.
 func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	defer p.untrack(dst, src)
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
-	// address, and operations reads what that reader reads.
+	// address, and operations reads what the direction's reader reads.
 	var reader string
-	var operations *clientOperations
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
-		operations = &clientOperations{}
 	}
+	operations := &streamOperations{fromServer: serverToClient}
 	go func() {
 		defer queue.close()
 		buffer := make([]byte, proxyReadBuffer)
@@ -446,15 +540,10 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
-				var data []byte
-				if operations == nil {
-					data = bytes.Clone(buffer[:read])
-				} else {
-					data = operations.split(buffer[:read], withholds, queue, due)
-				}
+				data := operations.split(buffer[:read], withholds, queue, due)
 				// split queued what of the read crossed ahead of each message it offered the
-				// Withholds, so data is what crossed after the last: none where every byte is
-				// kept for a Withhold to judge, held back or queued by split.
+				// Withhelds, so data is what crossed after the last: none where every byte is
+				// kept for a Withheld to judge, held back or queued by split.
 				if len(data) > 0 {
 					queue.chunks <- proxyChunk{data: data, due: due}
 				}
@@ -487,17 +576,20 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	}
 }
 
-// clientOperations reads a client's stream to the server as the server's parser does, from the
-// connection's first byte and in reads split anywhere, so a Withhold holds back whole operations
-// only: a control line ends at its LF, and a PUB or an HPUB line, which it reads with messageLine,
-// is followed by as many bytes as its last field says and a CRLF; CONNECT, SUB, UNSUB, PING and
-// PONG are their line alone. A line that cannot be a message line crosses as it is read, and
-// while no Withhold is in force so do a message line and its message. While one is, a message
-// line crosses once it is whole, and a message on a subject a Withhold is in force on is kept
-// until it is whole too, for the Withholds to judge (withhold), and crosses then unless one holds
-// it back. A stream that cannot be read as NATS protocol, as one with a message line messageLine
-// refuses, crosses as it is read from there on.
-type clientOperations struct {
+// streamOperations reads one direction of a relayed connection as its reading side's parser does,
+// from the connection's first byte and in reads split anywhere, so a Withheld holds back whole
+// operations only: a control line ends at its LF, and a message line - a client's PUB or HPUB, or a
+// server's MSG or HMSG, which it reads with messageLine - is followed by as many bytes as its last
+// field says and a CRLF; every other operation (CONNECT, SUB, UNSUB, PING, PONG, INFO, +OK, -ERR)
+// is its line alone. A line that cannot be a message line crosses as it is read, and while no
+// Withheld that reads the direction is in force (Withheld.reads) so do a message line and its
+// message. While one is, a message line crosses once it is whole, and a message one judges
+// (Withheld.judges) is kept until it is whole too, for them to judge (withhold), and crosses then
+// unless one holds it back. A stream that cannot be read as NATS protocol, as one with a message
+// line messageLine refuses, crosses as it is read from there on.
+type streamOperations struct {
+	// fromServer says the stream is the server's to its client, and not the client's to the server.
+	fromServer bool
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -508,23 +600,26 @@ type clientOperations struct {
 	// payload is how many bytes of the current message, its CRLF among them, are still to come: 0
 	// while a control line is being read.
 	payload int
-	// message is the message kept for the Withholds, from its control line on, or nil while none
-	// is kept; subject is where its subject lies in it and body where its headers and payload start.
+	// message is the message kept for the Withhelds, from its control line on, or nil while none
+	// is kept; subject and reply are where its subject and its reply subject lie in it, and body
+	// where its headers and payload start.
 	message []byte
 	subject [2]int
+	reply   [2]int
 	body    int
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
 }
 
-// split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
-// what of it crosses now, in order: all of it but what is kept for the Withholds and what one of
-// them holds back, which it holds with queue, the write queue of the stream's connection, for its
-// Release. Before it offers the Withholds a whole message, it queues what of data crossed ahead of
-// that message as a chunk of its own, due at due as the reader queues the rest, so a Release that
-// runs once a Withhold holds the message, while split still reads, queues the held publish after
-// those bytes, as the client sent them.
-func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *relayQueue, due time.Time) []byte {
+// split reads data, the stream's next bytes, under withholds, the Withhelds in force, and returns
+// what of it crosses now, in order: all of it but what is kept for the Withhelds that read the
+// stream and what one of them holds back, which it holds with queue, the write queue of the
+// stream's direction of its connection, for its Release. Before it offers them a whole message, it
+// queues what of data crossed ahead of that message as a chunk of its own, due at due as the reader
+// queues the rest, so a Release that runs once a Withheld holds the message, while split still
+// reads, queues the held operation after those bytes, as its sender sent them.
+func (s *streamOperations) split(data []byte, withholds []*Withheld, queue *relayQueue, due time.Time) []byte {
+	withholds = readersOf(withholds, s.fromServer)
 	out := make([]byte, 0, len(data))
 	for len(data) > 0 {
 		if s.broken {
@@ -564,15 +659,28 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 	return out
 }
 
+// readersOf is each of withholds that reads the stream fromServer says (Withheld.reads), in their
+// order: nil, with nothing allocated, while none does.
+func readersOf(withholds []*Withheld, fromServer bool) []*Withheld {
+	var readers []*Withheld
+	for _, w := range withholds {
+		if w.reads(fromServer) {
+			readers = append(readers, w)
+		}
+	}
+	return readers
+}
+
 // readLine reads piece, the next bytes of the control line being read, which ends it when it ends
 // in an LF, and returns out with what of the line crosses now appended. A line that cannot be a
 // message line is known by its first bytes and crosses from there as it is read, unkept. A message
-// line is kept back while a Withhold is in force and none of it has crossed; once whole, it is kept
-// with the message after it when a Withhold is in force on its subject, and crosses otherwise.
-func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
+// line is kept back while a Withheld that reads the stream is in force and none of the line has
+// crossed; once whole, it is kept with the message after it when one of them judges its subject,
+// and crosses otherwise.
+func (s *streamOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
 	before := len(s.line)
 	if !s.skip {
-		if mayBeMessageLine(s.line, piece) {
+		if mayBeMessageLine(s.line, piece, s.fromServer) {
 			s.line = append(s.line, piece...)
 			s.broken = len(s.line) > maxControlLine
 		} else {
@@ -593,7 +701,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		return out
 	}
 	if !s.skip {
-		subject, size, err := messageLine(s.line)
+		subject, reply, size, err := messageLine(s.line, s.fromServer)
 		if err != nil {
 			s.broken = true
 			if kept {
@@ -604,9 +712,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.judges(s.fromServer, string(s.line[subject[0]:subject[1]])) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
-			s.subject, s.body = subject, len(s.line)
+			s.subject, s.reply, s.body = subject, reply, len(s.line)
 		default:
 			out = append(out, s.line...)
 		}
@@ -616,25 +724,43 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 }
 
 // withhold offers the message just kept whole to withholds, in the order they were made, and
-// reports whether one of them held it back, with queue for its Release.
-func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
-	subject := s.message[s.subject[0]:s.subject[1]]
+// reports whether one of them held it back, with queue for its Release. A server's message is held
+// by the first that judges it. A client's publish whose message contains what a Withheld that
+// judges it asks for has each such WithholdReply hold the server's answers to it (await), and is
+// held by the first such Withhold that holds it (hold, which WithholdAfter's passing publishes
+// refuse).
+func (s *streamOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
+	subject := string(s.message[s.subject[0]:s.subject[1]])
 	body := s.message[s.body : len(s.message)-len("\r\n")]
+	held := false
 	for _, w := range withholds {
-		if w.subject == string(subject) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
-			return true
+		if !w.judges(s.fromServer, subject) {
+			continue
+		}
+		switch {
+		case s.fromServer:
+			held = held || w.hold(queue, s.message)
+		case !bytes.Contains(body, w.contains):
+		case w.kind == holdReplies:
+			w.await(string(s.message[s.reply[0]:s.reply[1]]))
+		case !held:
+			held = w.hold(queue, s.message)
 		}
 	}
-	return false
+	return held
 }
 
-// mayBeMessageLine reports whether a client's control line, of which kept is what was kept so far
-// and next the bytes read after it, can be a PUB or an HPUB line, the operations a Withhold holds
-// back. Their first bytes tell, and only those are read.
-func mayBeMessageLine(kept, next []byte) bool {
+// mayBeMessageLine reports whether a control line, of which kept is what was kept so far and next
+// the bytes read after it, can be a message line, the operations a Withheld holds back: a PUB or
+// an HPUB line of a client's, or with fromServer a MSG or an HMSG line of the server's. Their first
+// bytes tell, and only those are read.
+func mayBeMessageLine(kept, next []byte, fromServer bool) bool {
 	var head [len("HPUB ")]byte
 	n := copy(head[:], kept)
 	n += copy(head[n:], next)
+	if fromServer {
+		return mayBeOperation(head[:n], "MSG") || mayBeOperation(head[:n], "HMSG")
+	}
 	return mayBeOperation(head[:n], "PUB") || mayBeOperation(head[:n], "HPUB")
 }
 
@@ -652,28 +778,32 @@ func mayBeOperation(line []byte, name string) bool {
 	return len(line) <= len(name) || line[len(name)] == ' ' || line[len(name)] == '\t'
 }
 
-// messageLine is the package's one reading of a client's message line. It reads line, a whole PUB
-// or HPUB line, LF included, as nats-server v2.15.1 does. The server's parser (PUB_ARG and
-// HPUB_ARG, server/parser.go) takes the LF off the line and, once a CR has come among the
-// arguments after their first byte, the byte before the LF too, the CR of a line that ends in a
-// CRLF; processPub and processHeaderPub (server/client.go) split the rest on spaces and tabs
-// alone, so a CR left in it is a byte of its field. A line with a CR among its arguments before
-// its ending is read as the server reads it in one read, since split across reads the server can
-// read it otherwise. The line's first field names its operation, in any case, as the server reads
-// an operation. It returns where the line's subject lies in it and how many bytes its message
-// holds before the message's CRLF, an HPUB's headers and payload together, or an error, which
-// quotes line, that says why the line is not of a form the server accepts: PUB <subject>
-// [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total bytes>, each size a
-// messageSize and an HPUB's header bytes no more than its total. A limit of the connection, such
-// as its largest payload, is the server's to judge.
-func messageLine(line []byte) (subject [2]int, size int, err error) {
+// messageLine is the package's one reading of a message line. It reads line, a whole PUB or HPUB
+// line of a client's, LF included, as nats-server v2.15.1 does, or with fromServer a whole MSG or
+// HMSG line the server sends its client. The server's parser (PUB_ARG and HPUB_ARG,
+// server/parser.go) takes the LF off the line and, once a CR has come among the arguments after
+// their first byte, the byte before the LF too, the CR of a line that ends in a CRLF; processPub
+// and processHeaderPub (server/client.go) split the rest on spaces and tabs alone, so a CR left in
+// it is a byte of its field. A line with a CR among its arguments before its ending is read as the
+// server reads it in one read, since split across reads the server can read it otherwise. A
+// server's line, which ends in a CRLF and holds no other CR, reads the same way. The line's first
+// field names its operation, in any case, as the server reads an operation. It returns where the
+// line's subject and its reply subject lie in it, the reply's the zero span where it names none,
+// and how many bytes its message holds before the message's CRLF, the headers and payload
+// together, or an error, which quotes line, that says why the line is not of a form the server
+// writes or accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header
+// bytes> <#total bytes> from a client, and MSG <subject> <sid> [reply-to] <#bytes> or HMSG
+// <subject> <sid> [reply-to] <#header bytes> <#total bytes> from the server, each size a
+// messageSize and the header bytes no more than the total. A limit of the connection, such as its
+// largest payload, is the server's to judge.
+func messageLine(line []byte, fromServer bool) (subject, reply [2]int, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
 	}
 	// fields holds where each of the line's first fields lies, as many as a message line has at
 	// most, and count is how many fields the line has, for the error that names a line with more.
-	var fields [5][2]int
+	var fields [6][2]int
 	count := 0
 	for i := 0; i < end; {
 		if blank(line[i]) {
@@ -694,37 +824,47 @@ func messageLine(line []byte) (subject [2]int, size int, err error) {
 		}
 		count++
 	}
+	// plain and headed are the stream's two message operations, sender whose stream it is, and sid
+	// how many fields stand between the subject and the reply subject: a server's message names its
+	// subscription.
+	plain, headed, sender, sid := "PUB", "HPUB", "client", 0
+	if fromServer {
+		plain, headed, sender, sid = "MSG", "HMSG", "server", 1
+	}
 	// A line of no field has an empty first field, which names neither operation.
 	operation := line[fields[0][0]:fields[0][1]]
-	hpub := isOperation(operation, "HPUB")
-	switch {
-	case hpub:
-		if count != 4 && count != 5 {
-			return subject, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
-		}
-	case isOperation(operation, "PUB"):
-		if count != 3 && count != 4 {
-			return subject, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
-		}
-	default:
-		return subject, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+	headers := isOperation(operation, headed)
+	if !headers && !isOperation(operation, plain) {
+		return subject, reply, 0, fmt.Errorf("a %s's message line names neither %s nor %s: %q", sender, plain, headed, line)
+	}
+	// least is how many fields the line has with no reply subject: its operation, its subject, its
+	// subscription where the server sends it, its header size where it carries headers, and its size.
+	name, least := "a "+plain, 3+sid
+	if headers {
+		name, least = "an "+headed, least+1
+	}
+	if count != least && count != least+1 {
+		return subject, reply, 0, fmt.Errorf("%s line has %d arguments: %q", name, count-1, line)
+	}
+	if count == least+1 {
+		reply = fields[2+sid]
 	}
 	last := fields[count-1]
 	size, ok := messageSize(line[last[0]:last[1]])
 	if !ok {
-		return subject, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
-	if hpub {
+	if headers {
 		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
+		headerSize, valid := messageSize(line[field[0]:field[1]])
 		if !valid {
-			return subject, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+			return subject, reply, 0, fmt.Errorf("%s line's header size is not a count of bytes: %q", name, line)
 		}
-		if headers > size {
-			return subject, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+		if headerSize > size {
+			return subject, reply, 0, fmt.Errorf("%s line's %d header bytes are more than its %d bytes in all: %q", name, headerSize, size, line)
 		}
 	}
-	return fields[1], size, nil
+	return fields[1], reply, size, nil
 }
 
 // isOperation reports whether field, a control line's first field, is the operation name, in

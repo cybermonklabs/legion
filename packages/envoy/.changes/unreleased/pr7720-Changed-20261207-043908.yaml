@@ -69,7 +69,8 @@ body: |-
   edge-forwarded request records no admission on the replica: an edge-bound session's private
   filters and frames are held to its record's projects. A role claim, an unsubscribe or a
   registration's interest row written for an agent token is written back at the revision it landed
-  at once another credential took the session first. A later edge-forwarded request on a session
+  at once another credential took the session first, a write whose answer was lost and which a
+  read after it finds landed among them. A later edge-forwarded request on a session
   another token or another credential registered, its interests read included, is refused `403
   session_not_bound`, a second first registration of an id while the first is in flight is refused
   `503 first_registration_in_flight` with `Retry-After`, a session's delete by its token removes the

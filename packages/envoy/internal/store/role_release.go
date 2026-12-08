@@ -50,8 +50,8 @@ type RoleReleaseAuthority struct {
 	// handsBack is this release's statement that it is its caller's own hand-back of the roles
 	// whose lane topics it names, so a claim it may not free is marked handed back rather than
 	// left as it stands (RoleClaim.HandedBack, Registry.markRoleClaimHandedBack). It is
-	// unexported because exactly one caller may decide it, Registry.Remove, which is the only
-	// code that can tell a caller's own hand-back of named roles from the expansion of a
+	// unexported because exactly one caller may decide it, Registry.RemoveChecked, which is the
+	// only code that can tell a caller's own hand-back of named roles from the expansion of a
 	// record a deregistration read: a release reaching this package from outside it hands
 	// nothing back, whatever it carries.
 	handsBack bool

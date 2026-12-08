@@ -205,7 +205,7 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 		if err != nil {
 			return Interest{}, err
 		}
-		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics})
+		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics}, false)
 		if err != nil {
 			return Interest{}, err
 		}
@@ -308,15 +308,25 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // the skip, which is one call wide rather than the seconds the consumer call takes: a row
 // stored inside it refuses the write, and the skip inside it answers from the row that moved.
 func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan InterestPlan) (Interest, error) {
-	row, _, err := r.UpsertPlannedWrite(ctx, item, plan)
+	row, _, err := r.upsertPlanned(ctx, item, plan, false)
 	return row, err
 }
 
 // UpsertPlannedWrite is UpsertPlanned that also answers the write it made (RowWrite): the row it
 // replaced and what it stored, the zero RowWrite where it stored nothing, which its caller can take
-// back (TakeBack). The listener's edge-forwarded registration takes its row write back once its
-// entry write is refused for a session another credential took (cmd/listener's registerSession).
+// back (TakeBack). A write whose answer did not come is read again at the bucket stream's leader,
+// and one the leader holds as written is answered as a write the bucket took, with its RowWrite
+// (putInterestLanded), so its caller takes it back as it takes back one whose answer came. The
+// listener's edge-forwarded registration writes through it, and takes its row write back once its
+// entry write is refused for a session another credential took (cmd/listener's registerSession);
+// every other registration writes through UpsertPlanned.
 func (r *Registry) UpsertPlannedWrite(ctx context.Context, item Interest, plan InterestPlan) (Interest, RowWrite, error) {
+	return r.upsertPlanned(ctx, item, plan, true)
+}
+
+// upsertPlanned is UpsertPlanned and UpsertPlannedWrite: takenBack says the caller may take the
+// write back, whose write is then putInterestLanded's (writeRowAt).
+func (r *Registry) upsertPlanned(ctx context.Context, item Interest, plan InterestPlan, takenBack bool) (Interest, RowWrite, error) {
 	read := readBucket
 	if plan.read == readLeader {
 		read = readLeader
@@ -325,7 +335,7 @@ func (r *Registry) UpsertPlannedWrite(ctx context.Context, item Interest, plan I
 	if revision != plan.Revision {
 		return Interest{}, RowWrite{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
-	row, written, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan)
+	row, written, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan, takenBack)
 	if err != nil {
 		return Interest{}, RowWrite{}, err
 	}
@@ -356,8 +366,10 @@ func (r *Registry) UpsertPlannedWrite(ctx context.Context, item Interest, plan I
 // answer to a write the bucket refused, and that is what the bool leaves them: a merging write
 // builds the row again over the row that won, and a planned write is refused
 // (ErrInterestPlanConflict), because the session's consumer is already filtered on the plan this
-// row came from.
-func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan) (Interest, kvchunk.Written, bool, error) {
+// row came from. takenBack says the caller may take the write back (UpsertPlannedWrite): its write
+// is then putInterestLanded's, which answers a write whose answer did not come and which landed as
+// one the bucket took.
+func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan, takenBack bool) (Interest, kvchunk.Written, bool, error) {
 	merged, buf, unchanged, err := r.interestRow(cur.Interest, getErr, item, plan)
 	if err != nil {
 		return Interest{}, kvchunk.Written{}, false, err
@@ -365,7 +377,11 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if unchanged {
 		return cur.Interest, kvchunk.Written{}, true, nil
 	}
-	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout)
+	put := r.putInterestAt
+	if takenBack {
+		put = r.putInterestLanded
+	}
+	written, epoch, err := put(ctx, item.SessionID, merged, buf, revision, cur.layout)
 	if err != nil {
 		return Interest{}, kvchunk.Written{}, false, err
 	}
@@ -638,16 +654,22 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 	return !bus.ReachesPrivateStreamSubject(sessionID, topic, h.heldBy(sessionID))
 }
 
-// Remove releases the role claims of sessionID that release authorises (RoleReleaseAuthority)
-// and removes topics from its interest record, or deletes the record when topics is empty, each
-// bucket call waiting no longer than ctx (bus.BoundedOn): an HTTP route passes its request's own
-// context. A write or delete ctx abandoned may still land after this answer;
-// releaseReadRoleClaim, deleteInterest and removeInterestTopics each say why that is safe. A
-// record this build cannot decode (ErrMalformedInterest) is deleted all the same; removing some
-// topics leaves it as it is (removeInterestTopics). Removing some topics writes the row the
-// bucket holds, under that row's revision, so it drops no topic another writer stored; a caller
-// whose every attempt at that write the bucket refused sees ErrInterestTopicsNotRemoved with
-// nothing stored, and the role claims this call released stay released.
+// Remove is RemoveChecked with no check, for a caller whose change of a session's row stands as it
+// lands.
+func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
+	return r.RemoveChecked(ctx, sessionID, topics, release, nil)
+}
+
+// RemoveChecked releases the role claims of sessionID that release authorises
+// (RoleReleaseAuthority) and removes topics from its interest record, or deletes the record when
+// topics is empty, each bucket call waiting no longer than ctx (bus.BoundedOn): an HTTP route
+// passes its request's own context. A write or delete ctx abandoned may still land after this
+// answer; releaseReadRoleClaim, deleteInterest and removeInterestTopicsChecked each say why that is
+// safe. A record this build cannot decode (ErrMalformedInterest) is deleted all the same; removing
+// some topics leaves it as it is (removeInterestTopicsChecked). Removing some topics writes the
+// row the bucket holds, under that row's revision, so it drops no topic another writer stored; a
+// caller whose every attempt at that write the bucket refused sees ErrInterestTopicsNotRemoved
+// with nothing stored, and the role claims this call released stay released.
 //
 // How the release is authorised is the caller's to state and is never inferred from the topics.
 // The one thing release decides is which claims are freed, and a release that authorises none
@@ -672,10 +694,10 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // removed exactly as before - one that is not a role lane's, a wildcard, a role no record
 // claims, a role another session holds, and a role whose claim this release did free. A caller
 // whose every named topic was kept writes nothing at all, since an empty list is how
-// removeInterestTopics is told to delete the whole record.
+// removeInterestTopicsChecked is told to delete the whole record.
 //
-// Remove answers each topic the caller named that the record no longer holds, one it never held
-// included, with the other forms of them the record held, and that list is what POST
+// RemoveChecked answers each topic the caller named that the record no longer holds, one it never
+// held included, with the other forms of them the record held, and that list is what POST
 // /v1/interests/unsubscribe reports as removed. It is not the list the caller named because the
 // two part company over a kept lane topic: the caller named it, the record still holds it, and an
 // answer echoing the request would report a removal that did not happen. A deregistration answers
@@ -687,9 +709,9 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // left a record. This is the retry envoy-client makes of an unsubscribe that the route answered
 // 503 after its write (cmd/listener's unsubscribe route, when the consumer's filter update meets
 // a NATS reconnect). When the first attempt took the record's last topic, it deleted the record
-// (removeInterestTopics), and the retry finds none. An error there would report a failure for a
-// removal that did happen. The retry still releases the role claims its topics name, since that
-// release runs before the record is read.
+// (removeInterestTopicsChecked), and the retry finds none. An error there would report a failure
+// for a removal that did happen. The retry still releases the role claims its topics name, since
+// that release runs before the record is read.
 //
 // An empty topics is the whole of the session's interests, so a deregistration releases every
 // role either of two sources names, each once and each as its own claim record says
@@ -719,22 +741,21 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
 // bus.ErrRefused the routes answer 400) before anything is read or released.
-func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
-	return r.RemoveChecked(ctx, sessionID, topics, release, nil)
-}
-
-// RemoveChecked is Remove with check, a WriteCheck of the change of sessionID's interest row; a nil
-// check is none, and the removal is Remove's. check runs once the row's change has landed, and an
-// error it answers takes that change back and is returned as it is: the row the change replaced is
-// written back at the revision the change landed at, so a write another writer made since keeps
-// its own (TakeBack). A removal that empties the row, a deregistration's among them, writes
-// the row with no topics first and deletes it, fenced on that write, only once check has passed:
-// the bucket answers the revision a write landed at and none for a delete, so a delete could be
-// taken back only over whatever stands then, which may be a write another writer made since. The
-// row with no topics in between follows nothing, as no row does. Only a change that landed is
-// checked: a session the bucket holds no row for, and a record this build cannot decode, which is
-// no session's row, are left or deleted as Remove leaves or deletes them. The role claims the
-// removal releases before the row's change stay released whatever check answers.
+//
+// check is a WriteCheck of the change of sessionID's interest row, and a nil check is none. check
+// runs once the row's change has landed, and an error it answers takes that change back and is
+// returned as it is: the row the change replaced is written back at the revision the change landed
+// at, so a write another writer made since keeps its own (TakeBack). A write of the row whose
+// answer did not come is read again at the bucket stream's leader, and one the leader holds as
+// written is a change that landed (putInterestLanded). A removal that empties the row, a
+// deregistration's among them, writes the row with no topics first and deletes it, fenced on that
+// write, only once check has passed: the bucket answers the revision a write landed at and none
+// for a delete, so a delete could be taken back only over whatever stands then, which may be a
+// write another writer made since. The row with no topics in between follows nothing, as no row
+// does. Only a change that landed is checked: a session the bucket holds no row for, and a record
+// this build cannot decode, which is no session's row, are left or deleted as they are with no
+// check. The role claims the removal releases before the row's change stay released whatever check
+// answers.
 func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, check WriteCheck) ([]string, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return nil, kvchunk.ReservedKey(sessionID)
@@ -843,8 +864,13 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 // stays where the writer that won it left it.
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-// removeInterestTopics removes topics from sessionID's interest record, deleting it when none is
-// left or topics is empty, each bucket call waiting no longer than ctx.
+// removeInterestTopics is removeInterestTopicsChecked with no check.
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string) error {
+	return r.removeInterestTopicsChecked(ctx, sessionID, topics, nil)
+}
+
+// removeInterestTopicsChecked removes topics from sessionID's interest record, deleting it when
+// none is left or topics is empty, each bucket call waiting no longer than ctx.
 //
 // The row it stores is built from the newest row the bucket holds and written under that row's
 // revision (putInterestAt), as a registration's is (UpsertPlanned). An unsubscribe that built
@@ -866,21 +892,23 @@ var ErrInterestTopicsNotMerged = errors.New("the interest record changed under e
 // here, so there is nothing to remove from it: it is left for the session's next subscribe to
 // replace or a delete to remove, and the registry logs that at WARN naming the session. A session
 // the bucket holds no record for answers nats.ErrKeyNotFound, at the first read or at a read after
-// another writer deleted the record. Remove reads that answer as nothing removed.
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string) error {
-	return r.removeInterestTopicsChecked(ctx, sessionID, topics, nil)
-}
-
-// removeInterestTopicsChecked is removeInterestTopics with check, the WriteCheck of RemoveChecked:
-// a nil check is none. With one, a removal that empties the record writes it with no topics, under
-// the revision it read as every write here is, runs check, and deletes it fenced on that write only
-// once check has passed; check's error takes the write back (TakeBack) and is returned. A
+// another writer deleted the record. RemoveChecked reads that answer as nothing removed.
+//
+// check is the WriteCheck of RemoveChecked, and a nil check is none. With one, a removal that
+// empties the record writes it with no topics, under the revision it read as every write here is,
+// runs check, and deletes it fenced on that write only once check has passed; check's error takes
+// the write back (TakeBack) and is returned. Its writes are putInterestLanded's, so a write whose
+// answer did not come and which landed is checked and taken back as one whose answer came. A
 // deregistration (no topics) of a record this build cannot decode deletes it as an unchecked one
 // does, since it is no row of the session's to take back.
 func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID string, topics []string, check WriteCheck) error {
 	// Empty topics = unsubscribe from everything (delete the entry).
 	if len(topics) == 0 && check == nil {
 		return r.deleteInterest(ctx, sessionID)
+	}
+	put := r.putInterestAt
+	if check != nil {
+		put = r.putInterestLanded
 	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
@@ -928,7 +956,7 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		if err != nil {
 			return err
 		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout)
+		written, epoch, err := put(ctx, sessionID, item, buf, revision, read.layout)
 		if err != nil {
 			return err
 		}

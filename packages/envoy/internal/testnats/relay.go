@@ -610,7 +610,7 @@ func payloadAfter(line []byte, fromServer bool) (int, error) {
 	arguments := len(fields) - 1
 	switch op := strings.ToUpper(string(fields[0])); {
 	case !fromServer && (op == "PUB" || op == "HPUB"):
-		_, size, err := messageLine(line)
+		_, _, size, err := messageLine(line, false)
 		if err != nil {
 			return 0, err
 		}

@@ -3843,7 +3843,10 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // held to the bucket's row by registerSession's settle. The pass answers the row write it made
 // (registeredSession.rowWrite), beside an entry write that failed too, so a registration refused
 // for a session another credential took between its row and its entry takes the row back
-// (registerSession).
+// (registerSession). Only an edge-forwarded registration's row is written through
+// store.Registry.UpsertPlannedWrite, which answers that write even where its answer did not come
+// and the write landed, so no such write stands untaken back for want of its answer; every other
+// registration's is UpsertPlanned's, which no caller takes back.
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
@@ -3860,15 +3863,18 @@ func (d *listenerDeps) registerPass(
 	if err := hold.reconfirm(ctx, d.sessions); err != nil {
 		return registered, false, nil, err
 	}
-	row, rowWrite, err := d.registry.UpsertPlannedWrite(ctx, store.Interest{
-		SessionID: body.SessionID,
-		MachineID: machineID,
-		Dir:       body.Dir,
-	}, plan)
+	item := store.Interest{SessionID: body.SessionID, MachineID: machineID, Dir: body.Dir}
+	var row store.Interest
+	var err error
+	if hold.binding() != nil {
+		row, registered.rowWrite, err = d.registry.UpsertPlannedWrite(ctx, item, plan)
+	} else {
+		row, err = d.registry.UpsertPlanned(ctx, item, plan)
+	}
 	if err != nil {
 		return registered, false, nil, err
 	}
-	registered.row, registered.rowWrite = row, rowWrite
+	registered.row = row
 	if !slices.Equal(row.Topics, plan.Topics) {
 		return registered, false, nil, nil
 	}
@@ -3926,13 +3932,14 @@ func (d *listenerDeps) registerPass(
 }
 
 // subscribeHandler answers POST /v1/interests/subscribe. Its store work - the interest record's
-// read and write (store.Registry.PlanInterest, then UpsertPlannedWrite), the session entry's write,
-// the renewal of the role claims this registration's own process holds
-// (store.Registry.RenewRoleClaims) and the unwired-repository checks - runs within
-// sendRequestBudget of the request's own context, so a bus that does not answer is the
-// bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError); a
-// refused key is still its 413 or 400. Its consumer calls run on the same context, within the
-// same budget, and one that failed because NATS is reconnecting is answered that same 503,
+// read and write (store.Registry.PlanInterest, then UpsertPlanned, or UpsertPlannedWrite for an
+// edge-forwarded registration), the session entry's write, the renewal of the role claims this
+// registration's own process holds (store.Registry.RenewRoleClaims) and the unwired-repository
+// checks - runs within sendRequestBudget of the request's own context, so a bus that does not
+// answer is the bus-unavailable 503 with Retry-After: 1 inside the caller's attempt
+// (writeStoreError); a refused key is still its 413 or 400. Its consumer calls run on the same
+// context, within the same budget, and one that failed because NATS is reconnecting is answered
+// that same 503,
 // naming the reconnect. The budget has two gaps: each read of the connection's state made once it
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a
 // handshake begun just after its read waits for that attempt. The session's known-session record
@@ -4150,7 +4157,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// that lane from its own consumer now and from no core subscription of its own
 		// (INFRA-771): a heartbeat whose body leaves the lane out therefore keeps it in the filter
 		// and in the row alike, and the write below stores this plan rather than deciding it a
-		// second time (store.Registry.UpsertPlannedWrite).
+		// second time (store.Registry.UpsertPlanned, registerPass).
 		//
 		// The session holds that role when the role's claim record names it, read from the claim
 		// bucket and not from this listener's copy of the claims, which can lack a claim the
@@ -4322,7 +4329,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (answerRegistration), so it never costs that one either.
 		//
 		// The roles it weighs are the role topics of the stored row this registration's own
-		// UpsertPlannedWrite returned - the bucket's row, read by that write and merged with the
+		// planned write returned - the bucket's row, read by that write and merged with the
 		// plan, so no cache that has not yet followed the bucket hides one - and the roles the
 		// role claim copy names for the session, and each of them is renewed only as its own
 		// claim record, read here, says (store.Registry.RenewRoleClaims). A claim the copy lost

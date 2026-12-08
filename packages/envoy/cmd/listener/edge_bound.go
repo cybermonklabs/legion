@@ -270,12 +270,21 @@ func recheckEdgeRecord(ctx context.Context, logger *logging.Logger, sessions *se
 // bucket's revision. A read before a change leaves the moment between it and the change; a check
 // after one leaves none, since a credential that took the session before the read is seen and the
 // change taken back, and one that took it after the read took it from the token's settled change.
+//
+// A refusal also has this replica's copy of the session bucket read the record from the leader
+// (session.SessionRegistry.RefreshFromLeader), which StoredByWriter's read does not apply: what
+// the request does after its refusal - the settle of a registration's consumer filter, the
+// unsubscribe's refollow, both built from the copy's record (sessionDelivery.privateFilterProjects)
+// - then reads the record of the credential that took the session, and not the token's record the
+// copy still holds where its watcher has not delivered that credential's write yet. A read that
+// fails there leaves the copy to its watcher and changes nothing of the refusal.
 func reconfirmEdgeBinding(ctx context.Context, sessions *session.SessionRegistry, sessionID string, caller agenttoken.Caller) error {
 	entry, written, err := sessions.StoredByWriter(ctx, sessionID)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: read the binding of session %s again from the bucket's stream leader: %w", errBindingUnread, sessionID, err)
 	case !written || !entry.BoundTo(caller.TokenID):
+		_, _ = sessions.RefreshFromLeader(ctx, sessionID)
 		return fmt.Errorf("session %s: %w", sessionID, session.ErrEdgeNotBound)
 	}
 	return nil
