@@ -3658,7 +3658,7 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishJetStream(ctx, msg)
+	return c.publishJetStream(ctx, msg, true)
 }
 
 // envelopeToSend is the message a send of item to subject under header puts on the wire, once the
@@ -3709,6 +3709,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // uses to expire that bound without spending it. The bound also covers the caller's wait when
 // js.PublishMsg is held by nats.go's connection lock (sendStored).
 //
+// When ownsData is false, msg.Data still belongs to the caller. It is copied only after the
+// connection wait succeeds, before sendStored can keep using it after the caller returns.
+// envelopeToSend's fresh encoding is already owned by the send and needs no copy.
+//
 // A publish the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied, as a publish window's sends are (window.acknowledged): a denied JetStream
 // publish is acknowledged by nothing, so its caller would otherwise meet the acknowledgement
@@ -3732,11 +3736,14 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
-func (c *Client) publishJetStream(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, msg *nats.Msg, ownsData bool) (StoredAck, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return StoredAck{}, err
+	}
+	if !ownsData {
+		msg.Data = bytes.Clone(msg.Data)
 	}
 	return c.sendStored(ctx, msg)
 }
@@ -3786,8 +3793,8 @@ func unacknowledged(err error, mayHold bool) error {
 // sendStored publishes msg to the notification stream under ctx, once more if the connection had
 // closed under it, and names a refusal as the ErrPublishDenied, ErrTooLarge, ErrStreamFull or
 // ErrDuplicateInProcess it is. It is the one send of the stored path: its one caller,
-// publishJetStream, bound ctx and connected first, once its own caller had checked msg (checkSend),
-// and the send carries nats.Context(ctx), so the acknowledgement wait ends with that bound.
+// publishJetStream, bound ctx, connected and took ownership of msg.Data first, once its own caller
+// had checked msg (checkSend). The send carries nats.Context(ctx), so its wait ends with that bound.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3944,9 +3951,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
-	msg.Data = bytes.Clone(data)
-	return c.publishJetStream(ctx, msg)
+	return c.publishJetStream(ctx, msg, false)
 }
 
 // publishStoredRaw publishes the raw bytes data to the notification stream on subject - bytes of
@@ -3955,9 +3960,9 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 // expectLastSubjectSequence), and returns the server's acknowledgement. It is the body of every
 // raw stored write but PublishRetained's, which makes the same checks around a refusal of its
 // own: the subject check, the size check of data and header together (checkSend), and then
-// publishJetStream's bound, connect and send of a copy of data. The header rides the message
-// rather than a publish option, so the size check counts the bytes nats.go counts, as the server
-// does.
+// publishJetStream's bound, connect, copy of data and send. A failed connection wait copies nothing.
+// The header rides the message rather than a publish option, so the size check counts the bytes
+// nats.go counts, as the server does.
 //
 // Its callers name their own failures, since what a refusal means is theirs: PublishCursorAt and
 // Client.WriteTakeoverRecordAt, which write under a precondition and read a lost one by
@@ -3976,9 +3981,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
-	msg.Data = bytes.Clone(data)
-	return c.publishJetStream(ctx, msg)
+	return c.publishJetStream(ctx, msg, false)
 }
 
 // cursorMoved names a cursor write's lost precondition (preconditionLost) as the ErrCursorMoved it
