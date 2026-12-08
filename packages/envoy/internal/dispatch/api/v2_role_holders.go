@@ -32,6 +32,14 @@ import (
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
 	"deployment defines by name, [] when no session holds a role"
 
+// issueRoleHolderRevisionText is what the descriptions of the per-role set's routes (/api/v1's
+// role-holders and /api/v2's role-holder-set) say of the revision they answer beside the fold
+// (issueRoleHolders.Revision).
+const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
+	"one more for each write that changed its pairs since, through any route and from any build; while a " +
+	"build of Dispatch that rewrites every pair on each write serves beside this one, its write of the " +
+	"stored pairs raises the revision by one too"
+
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,
 // so its body and answer keep that shape. It maps the body to the by-session entries the write
@@ -39,12 +47,14 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // unchanged (roleHolderSetUnchanged) and answers the fold. The by-session set, with each holder's
 // claim and whether it works the step, is the new route putIssueRoleHolderSessionSet answers, which
 // the release before does not serve.
+// A body that names expected_revision is never the unchanged no-op: the core compares its revision
+// under the issue's owner lock, which the no-op's reads come before.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), v1RoleHolderShape, true)
+	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
 }
 
 // putIssueRoleHolderSessionSet answers PUT /api/v2/issues/{key}/role-holder-session-set: the
@@ -53,13 +63,16 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 // publication of a role two sessions hold gets its router's 404 NO_ROUTE from an old server, which
 // does not serve the route, and never the coded 400 role-holder-set would answer it. A role is named
 // once per session, so two sessions of one role are taken. putIssueRoleHoldersFrom checks its body
-// unchanged (roleHolderSetUnchanged) and answers the set by session.
+// unchanged (roleHolderSetUnchanged) and answers the set by session. It takes no
+// expected_revision and answers no revision, since the revision is the fold's
+// (issueRoleHolders.Revision): its write raises the revision only where it changes the fold's
+// pairs.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHolderSetInput](r)
-	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
+	putIssueRoleHoldersFrom(s, w, r, body, nil, sessionRoleHolderShape, true)
 }
 
 // roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing: the
@@ -90,5 +103,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	fold := foldRoleHolders(storedSession.Holders)
 	unchanged := putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") &&
 		sameRoleHolders(storedV1.Holders, fold)
-	return unchanged, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
+	return unchanged, shape.answer(storedSession.Issue, storedV1.Revision, fold, storedSession.Holders), nil
 }

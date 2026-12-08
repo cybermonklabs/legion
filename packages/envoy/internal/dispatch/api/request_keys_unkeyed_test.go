@@ -173,13 +173,32 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
 	// fails here. That every write the server mounts is a row of this table is the routes package's
 	// TestAKeyedWriteNeverRunsUnkeyed.
+	//
+	// A raise of the Legion fence (routeRow.RaisesFence) checks its caller before the keyed layer
+	// and refuses every caller but the daemon of the project its path names 403 FENCE_WRITER
+	// (refuseFenceRaiseByAnother), so a person's probe never reaches the keyed layer there. A raise
+	// row's probe is the raise of TEST's fence to 1 by TEST's own daemon instead, on a broker token
+	// (fenceDaemonToken) whose lookup fails while the stub broker answers it with a body no
+	// introspection decodes (ciphertoken.ErrBrokerUnreachable, 503 BROKER_UNAVAILABLE), as a
+	// person's fails while the identity lookup does (flakyIdentity). The verifier caches only an
+	// answer that says a token is live, so each failed lookup before the first live one asks the
+	// broker again. The raise's caller check resolves the caller ahead of the keyed layer and
+	// answers a failed lookup itself, so its control is held as a scoped row's is: no run, and the
+	// lookup's 503.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+		handler, served := rig.handler, rig.served
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
-		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
+		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer; TEST is
+		// the project they name, so the project check lets TEST's daemon through to the raise.
 		createArtifactIssue(t, handler)
 		flaky := &flakyIdentity{inner: served.deps.Identity}
 		served.deps.Identity = flaky
+		daemon := newBrokerCaller(t)
+		daemonAnswer, err := json.Marshal(fenceDaemonToken(daemon.jkt, "TEST"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		t.Run("control", func(t *testing.T) {
 			// A write row mounted with its handler bare, as register would mount one it forgot to
 			// wrap, answers the malformed key with its handler's own answer, not the keyed layer's.
@@ -195,7 +214,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatalf("a bare mount answered status=%d body=%s, the keyed layer's refusal", answer.Code, answer.Body.String())
 			}
 		})
-		walked, handedOn := 0, 0
+		walked, handedOn, raised := 0, 0, 0
 		for row, route := range readOnlyTable() {
 			if !keyedMethod(route) {
 				continue
@@ -216,18 +235,42 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
-			// send sends the row's probe under key, none when key is empty, with every caller
-			// lookup failing while failing is set.
-			send := func(key string, failing bool) *httptest.ResponseRecorder {
-				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("X-Dispatch-User", "alice")
+			var daemonToken string
+			if route.RaisesFence {
+				raised++
+				daemonToken = fmt.Sprintf("the-unkeyed-walk-daemon-token-%d", row)
+				rig.broker.SaysRaw(daemonToken, string(daemonAnswer))
+			}
+			// probe is the row's probe under key, none when key is empty: alice's, and on a raise
+			// row TEST's daemon's, with an epoch the raise's body check passes (refuseFenceInput).
+			probe := func(t *testing.T, key string) *http.Request {
+				t.Helper()
+				var request *http.Request
+				if route.RaisesFence {
+					request = daemon.presenting(t, route.Method, path, daemonToken, json.RawMessage(`{"epoch":1}`))
+				} else {
+					request = httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set("X-Dispatch-User", "alice")
+				}
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
+				return request
+			}
+			// send sends the row's probe under key, none when key is empty, with every caller
+			// lookup failing while failing is set: the identity's, and the broker's answer for the
+			// daemon's token.
+			send := func(t *testing.T, key string, failing bool) *httptest.ResponseRecorder {
+				t.Helper()
+				request := probe(t, key)
 				if failing {
 					flaky.failures.Store(1 << 30)
 					defer flaky.failures.Store(0)
+					if route.RaisesFence {
+						rig.broker.SaysRaw(daemonToken, "an answer no introspection decodes")
+						defer rig.broker.SaysRaw(daemonToken, string(daemonAnswer))
+					}
 				}
 				response := httptest.NewRecorder()
 				alone.ServeHTTP(response, request)
@@ -236,33 +279,37 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
-					if len(route.OAuthScopes) > 0 {
+					if len(route.OAuthScopes) > 0 || route.RaisesFence {
 						want = 0
 					} else {
 						handedOn++
 					}
 					before := ran.Load()
-					if response := send("", true); ran.Load()-before != want {
+					response := send(t, "", true)
+					if ran.Load()-before != want {
 						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want %d", ran.Load()-before, response.Code, response.Body.String(), want)
+					}
+					if !route.RaisesFence {
+						return
+					}
+					if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.BrokerUnavailable.Name() {
+						t.Fatalf("handed on with no key: status=%d body=%s, want the lookup's 503 %s from the raise's caller check",
+							response.Code, response.Body.String(), apicode.BrokerUnavailable.Name())
 					}
 				})
 
 				key := fmt.Sprintf("row-%d", row)
 				before := ran.Load()
-				if refused := send(key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
+				if refused := send(t, key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
 					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
 						ran.Load()-before, refused.Code, refused.Body.String())
 				}
-				if response := send(key, false); ran.Load() != before+1 {
+				if response := send(t, key, false); ran.Load() != before+1 {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
-				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
-				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set("X-Dispatch-User", "alice")
-				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
-				handler.ServeHTTP(answer, mounted)
+				handler.ServeHTTP(answer, probe(t, "not a key"))
 				if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), contracts.IdempotencyKeyInvalid) {
 					t.Fatalf("through the server's own mux: status=%d body=%s, want the keyed layer's 400 %s",
 						answer.Code, answer.Body.String(), contracts.IdempotencyKeyInvalid)
@@ -270,17 +317,24 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			})
 		}
 		// The count is held to the keyed rows the registered server mounts (its own table), so a
-		// walk that skipped a row, or walked none, fails.
-		mounted := 0
+		// walk that skipped a row, or walked none, fails; and the walk sent each keyed raise row as
+		// the daemon.
+		mounted, raises := 0, 0
 		for _, route := range served.routes() {
 			if keyedMethod(route) {
 				mounted++
+				if route.RaisesFence {
+					raises++
+				}
 			}
 		}
 		if walked == 0 || walked != mounted || handedOn == 0 {
 			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate",
-			walked, handedOn, walked-handedOn)
+		if raises == 0 || raised != raises {
+			t.Fatalf("walked %d keyed raise rows of the Legion fence as the daemon, want every one of the %d the server mounts, and one at least", raised, raises)
+		}
+		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their scope gate, %d by the raise's caller check",
+			walked, handedOn, walked-handedOn-raised, raised)
 	})
 }

@@ -33,8 +33,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"pair the write keeps unchanged included, and only "+
 			"such a pair names an architect whose write R26 lets through. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
-			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
-			"and a pair that did not change keeps its recorded_at. A write that changes the fold appends one "+
+			"not name holds no role of the issue, two writes at once that name no expected_revision store the set "+
+			"of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, "+
+			"optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, "+
+			"or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 "+
+			"ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes "+
+			"at once that name one revision one is stored and the other refused. A write that names none replaces "+
+			"the set whatever its revision. A write that changes the fold appends one "+
 			"issue event, issue.role_holders_changed, whose payload is the fold it "+
 			"stored and the fold it replaced, each in the order the answer names them, as the "+
 			"write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which "+
@@ -43,7 +48,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each write the route takes marks the issue's project, and from then on a "+
 			"write of the spec or the Verification document of an issue of the project that Legion runs needs a "+
 			"person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). "+
-			"Answers 200 the fold of its stored by-session set, one session per role, %s. Its unchanged-set "+
+			"Answers 200 the fold of its stored by-session set, one session per role, %s, and %s. A body that "+
+			"names expected_revision is always a write. Its unchanged-set "+
 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
 			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
 			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
@@ -55,7 +61,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+
 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
-			"an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
+			"an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHoldersV2,
 		Resource: "role-holder-set", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHoldersInput{}},
@@ -66,6 +72,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
+			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
 		},
 	}
 })

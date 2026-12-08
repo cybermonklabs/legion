@@ -82,7 +82,7 @@ type roomInstance struct {
 // load leaves behind stands in its place (keepInstance, which onLoadDocument calls on the same
 // goroutine, ygo's loadRoom). ygo publishes no document for a room while it loads (Server.GetDoc
 // reports a loading room as absent), so a version this process appends in that window reaches no
-// instance of its own: it reaches this instead (took), and the instance takes it in with the head
+// instance of its own: it reaches this instead (takeMarked), and the instance takes it in with the head
 // the load read. Without that the fresh room would stand at the head of the read alone while the
 // store stood one past it, and the gate would refuse its every durable write until it reloaded -
 // a room born behind, which no reload is guaranteed to fix, since the next load can lose the same
@@ -94,8 +94,8 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
-	// appended are the versions took recorded before the instance existed, folded into its cursor
-	// when it does (start). instance is that instance, which took advances directly from then on.
+	// appended are the versions takeMarked recorded before the instance existed, folded into its cursor
+	// when it does (start). instance is that instance, which takeMarked advances directly from then on.
 	appended []int64
 	instance *roomInstance
 	// size is the encoded bytes of the history the load read, which the room counts as resident
@@ -162,21 +162,26 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-// took records version, which this process has made durable for the room while its load runs: on
-// the load until the instance exists, and on that instance's cursor after (start).
-func (load *roomLoad) took(version persistence.Version) {
+// takeMarked records versions, which this process is about to make durable for the room while its
+// load runs, and marks on marks what it moves before it moves it, both under one hold of the load's
+// lock, so what it moves is what it marked: before the instance exists, the load's record of them
+// (its length as it stood), and once the instance exists, that instance's cursor (start).
+func (load *roomLoad) takeMarked(marks *roomCursorMarks, room string, versions []persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		advanceRoomCursor(&load.instance.cursor, version)
+		marks.advance(&load.instance.cursor, versions)
 		return
 	}
-	load.appended = append(load.appended, int64(version))
+	marks.loads = append(marks.loads, roomLoadMark{room: room, load: load, appended: len(load.appended)})
+	for _, version := range versions {
+		load.appended = append(load.appended, int64(version))
+	}
 }
 
 // start is the instance this load leaves behind: it stands at the head the load read, with every
-// version took recorded since folded in, in order and only where each follows the one before, as
-// every advance of a cursor is (advanceRoomCursor). The load holds it from here, so a version
+// version takeMarked recorded since folded in, in order and only where each follows the one before,
+// as every advance of a cursor is (advanceRoomCursor). The load holds it from here, so a version
 // appended before ygo publishes the loaded room still reaches it.
 func (load *roomLoad) start() *roomInstance {
 	load.mu.Lock()
@@ -189,24 +194,40 @@ func (load *roomLoad) start() *roomInstance {
 	return load.instance
 }
 
-// tookResidentVersion records version, which this process has just made durable for room outside
-// the room itself, on the instance that has to take it in: the resident one, or the one the load
-// under way is about to leave behind (roomLoad). A document this process holds no room or load
-// for takes nothing: the room that loads next reads the version from the store.
-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
+// takeResidentVersions records versions, which this process is about to make durable for room
+// outside the room itself, on the instances that have to take them in: the resident one, and the
+// one the load under way is about to leave behind (roomLoad). It marks on marks each part it moves
+// before it moves it, and it looks the room's load and its resident document up once, so every part
+// it moves is one it marked and a commit that a step refuses sets each back
+// (roomCursorMarks.setBack). A load that begins after that lookup takes nothing in here, as one
+// that begins after the commit takes nothing in. A document this process holds no room or load for
+// takes nothing: the room that loads next reads the versions from the store.
+func (s *Service) takeResidentVersions(marks *roomCursorMarks, room string, versions []persistence.Version) {
+	if len(versions) == 0 {
+		return
+	}
+	var load *roomLoad
 	if loading, ok := s.roomLoads.Load(room); ok {
-		loading.(*roomLoad).took(version)
+		load = loading.(*roomLoad)
 	}
+	var cursor *roomCursor
 	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+		cursor = s.cursorOf(live)
 	}
+	if s.afterResidentLookup != nil {
+		s.afterResidentLookup(room)
+	}
+	if load != nil {
+		load.takeMarked(marks, room, versions)
+	}
+	marks.advance(cursor, versions)
 }
 
 // keepInstance starts the bookkeeping of live, the document room's load read, and lists it for
 // the instance's writes (instanceOf) while live is resident (listResident). The load is the first
 // advance of the instance's cursor: the instance holds every durable update through the head that
 // load read, and every version this process appended while it ran (roomLoad). The load's record
-// goes with the document from here, as the listing does: until then took still reaches this
+// goes with the document from here, as the listing does: until then takeMarked still reaches this
 // instance through it, which is what ygo's loading window needs it for. counted is the token of
 // the load the instance stands for, which its updates' bytes count against (classifyDrained), and
 // retired the clients the document's rebuilds retired, which the load read (readRetiredClients);
@@ -315,13 +336,13 @@ type roomCursor struct {
 //   - catch-up, for each stored row it applied (catchUpRoom).
 //
 // Only one of them records its version on a second instance as well: a live write's commit,
-// which follows this call with Service.tookResidentVersion so the room its publish is about to
+// which follows this call with Service.takeResidentVersions so the room its publish is about to
 // reach - a room still loading, or one that replaced the write's fork - takes the version in
 // (Ledger.takeRoomCursors). That is sound there because the publish then applies the update to
 // that very room (publishLiveUpdate): the instance credited with the version ends up holding it.
 //
 // The repair appends - a settlement's and the backfill's - are the opposite case, and none of
-// them calls tookResidentVersion. Their update is written into one room instance before it is
+// them calls takeResidentVersions. Their update is written into one room instance before it is
 // stored (applySuppressed), and nothing replays it into a room that loaded since but catch-up: a
 // room that read the store before the repair committed does not hold the repair, so this advance
 // must reach the instance the repair was written into and no other. Crediting a room load in

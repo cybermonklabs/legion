@@ -1956,7 +1956,7 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 // A room that loads while this process's own write commits is not born behind the head. ygo
 // publishes no document for a room that is still loading (Server.GetDoc), so the commit finds no
 // cursor of that room to record its version on and the publish that would is behind the load: the
-// version goes to the record the load leaves its instance (roomLoad, tookResidentVersion), and the
+// version goes to the record the load leaves its instance (roomLoad, takeResidentVersions), and the
 // room the load starts stands at the head. Born one behind, that room's derived writes would be
 // refused until a catch-up read back from the store an update the room was about to receive.
 func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
@@ -2033,12 +2033,78 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 }
 
+// A room whose load begins while a live write's commit records its versions on the room's
+// instances, and whose commit a step then refuses before its COMMIT, stands at the head the
+// rollback leaves. The commit looks the room's load and its resident document up once, and marks
+// and records its versions on what that lookup found (takeResidentVersions), so the refusal sets
+// back every record it moved. The load here begins between the lookup and the record
+// (afterResidentLookup): it takes none of the refused versions in, and the room it starts holds
+// only what the store holds. A record of the versions on that load, which no mark names, would
+// start the room one past the head: a version the store never held, which would let a derived
+// write through rendered from a document missing the update stored at that version.
+func TestARoomWhoseLoadBeginsAsARefusedCommitRecordsItsVersionsStandsAtTheHead(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	closeDocumentRoom(t, service, artifactID)
+
+	loaded := make(chan error, 1)
+	var began atomic.Bool
+	service.afterResidentLookup = func(room string) {
+		if room != artifactID || !began.CompareAndSwap(false, true) {
+			return
+		}
+		before, _ := service.roomLoads.Load(room)
+		go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
+		waitFor(t, 0, "the room's load to begin between the commit's lookup and its record", func() bool {
+			now, ok := service.roomLoads.Load(room)
+			return ok && now != before
+		})
+	}
+
+	read := storedHead(t, service.store, artifactID)
+	ctx := context.Background()
+	tx := beginRefusedAtItsStep(t, service)
+	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock document owner: %v", err)
+	}
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
+		{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
+	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+		t.Fatalf("apply the write: %v", err)
+	}
+	if err := ledger.commit(ctx); !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+		t.Fatalf("the write's commit answered %v, want a refusal before its COMMIT", err)
+	}
+	if !began.Load() {
+		t.Fatal("the commit never looked up the room's instances, so nothing here is tested")
+	}
+	if err := <-loaded; err != nil {
+		t.Fatalf("load the room that began loading during the refused commit: %v", err)
+	}
+	if head := storedHead(t, service.store, artifactID); head != read {
+		t.Fatalf("the document's head is %d after the refused write, want %d, where it stood", head, read)
+	}
+	if live := service.srv.GetDoc(artifactID); live == nil {
+		t.Fatal("the room that began loading during the refused commit is not resident")
+	} else if through := service.cursorOf(live).heldThrough(); through != read {
+		t.Fatalf("the room that began loading during the refused commit stands at version %d, want the head %d: it took in a version the rollback left unstored", through, read)
+	}
+	requireRoomStillWrites(t, service, artifactID, 1)
+	if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "Agent's paragraph.") {
+		t.Fatalf("the stored document = %q, holding the refused write's paragraph", stored)
+	}
+}
+
 // A room that fails under a repair of this process's is not evicted and reloaded while that
 // repair commits. A repair - the block-id backfill's stamp here, settlement's on the same
 // shape - is written into one room instance before it is appended (applySuppressed), and nothing
 // replays it into a room that loaded since but that room's own catch-up: such a room would hold
 // none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersion, which a live write's commit does call
+// crediting it with the version (takeResidentVersions, which a live write's commit does call
 // because its publish then applies the update to the room it reaches) would let its catch-up skip
 // the repair and this process version text it never saw.
 //

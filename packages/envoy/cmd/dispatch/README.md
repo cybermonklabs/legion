@@ -555,6 +555,18 @@ The shared token, a personal token without `person`, a project's other broker to
 An architect of an issue above writes a Legion issue's status `done`, `backlog`, `icebox` or `triage` once its claim is ready: its broker token proves its session, and the daemon's own token has published that session as the architect of an issue above the Legion issue, of the Legion issue's own project, before the call and after it (`internal/dispatch/api/legion_status_scope.go`).
 With `include_children` it writes `backlog`, `icebox` or `triage` only, with `unlink_children` or `include_parent` nothing, and its removal of the `legion` label and its move out from under every labelled issue stay refused.
 
+A Legion daemon's write names its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>` (`contracts.LegionEpochHeader`), and Dispatch compares it with the project's Legion fence, the highest epoch a leader of that daemon raised it to (`/api/v1/projects/{key}/legion/fence` (PUT), Routes below; dispatch://INFRA-7307).
+A daemon write is a write whose broker token proves the session `legion-daemon:<PROJECT>`, and that project's fence decides it, also where it writes an issue of another project.
+A project no raise has set has a fence of 0.
+The check wraps every write route but the raise (`fenceDaemonWrites`, `internal/dispatch/api/legion_fence.go`), inside the sign-in, session and project checks below, whose codes come first, and before the body is read, an upload spooled, the `Idempotency-Key` claimed (Keyed writes, below) or the handler run, so a write it refuses has no effect at all, a `PUT` that would change nothing included:
+an epoch below the fence, and no header once the fence is above 0, are `409 STALE_EPOCH` (`contracts.StaleEpochCode`);
+an epoch above the fence is `409 EPOCH_NOT_RAISED` (`contracts.EpochNotRaisedCode`), whose message says to raise the fence to that epoch and send the write again;
+and a value that is no `<PROJECT>/<epoch>` with the epoch a whole number from 1, two field lines of the header, and another project's epoch are `400 EPOCH_INPUT`.
+A daemon write with no header runs as before while its project's fence is 0, and so does every write of every other credential, a person's that carries the header among them: Dispatch judges the header on no request that is not a daemon write, and only counts it `ignored` (below).
+A daemon write that passes carries the fence's step to each transaction it opens through the store's pool, which reads the fence again before its `COMMIT` in each transaction that wrote, under a shared advisory lock the raise takes exclusively: a raise that returns while the write runs refuses its later transactions `409 STALE_EPOCH`, and the ones that committed before it stay.
+The step runs only at read committed, and a transaction that wrote at another level rolls back, its write answers `500` and the log names the project, the write's epoch, the fence and the level.
+`envoy_dispatch_legion_fence_checks_total` counts each check by `check` (`request`, once for each daemon write the first check judges and once for each other write that carries the header, but for one whose broker-issued token did not resolve, which is not known to be no daemon's and counts nothing; `transaction`, once for each transaction of a daemon write that wrote) and by `outcome` (`passed`, `unfenced`, `stale_epoch`, `epoch_not_raised`, `epoch_input`, `isolation` and `ignored`), and names no project, since anyone who reaches the port reads `/metrics`.
+
 A credential that names one project writes every project's objects that a credential naming no project may write.
 The one exception is a private project that the credential does not name.
 One function holds that test: `access.CredentialCovers` (`internal/dispatch/access/credential.go`).
@@ -2714,6 +2726,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route, never as a new member:
   build N would ignore it and do the request without it.
+  One member is a named exception to that rule: `expected_revision` on the PUT of an issue's role-holder set (`PUT /api/v1/issues/{key}/role-holders` and `PUT /api/v2/issues/{key}/role-holder-set`, Routes below), which build N ignores, storing the set whatever its revision.
+  No client sends it before this build serves everywhere, because the Legion daemon's use of it comes with dispatch://INFRA-7062, and each later build knows it.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
@@ -2883,12 +2897,31 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
   This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
 
+- **The Legion fence.**
+  Each process registers whether it checks the Legion fence in `server_process_fence_protocols`, keyed by its instance (migration `20261202165325_legion_fences`): this build registers 1 (`processes.FenceProtocol`), and a process of a build before it writes no row there.
+  A raise of a project's fence to a higher epoch (`PUT /api/v1/projects/{key}/legion/fence`, Routes below) answers `503 FENCE_NOT_CHECKED`, with `Retry-After: 30` and each such process named, while any `server_processes` row has no row there at 1, live or not yet pruned: up to `processes.PruneAge`, 10 minutes after that row's last heartbeat, the window in which the owner lock's fleet read counts a row of an earlier build (`store.OwnerLockLegacyWindow`).
+  A process stopped as a deploy stops it deletes its row, so the raise waits only for a process that stopped without that, until its prune.
+  The trigger `server_processes_legion_fence_activation` (migration `20261208055908_server_processes_legion_fence_trigger`) refuses a new row of a process that registered no fence protocol while any fence is above 0 (SQLSTATE `LF002`, Database migrations below), and a build registers its process before it serves (`joinRegistry`, `cmd/dispatch/registry.go`), so a build that does not check the fence cannot start once a fence stands: its boot fails at its registration, and it exits without serving.
+  The trigger is the database's, so it binds the earlier build too.
+  The two are serialized by the fence's activation lock (`legion.FenceActivationNamespace`): the raise takes it shared before it reads the registry, and the trigger takes it exclusively for a row of a process that registered no fence protocol before it reads `legion_fences`, so a registration of an earlier build and a raise never both pass on what the other has not committed, and raises of two projects do not wait on each other.
+  This build's admission (`processes.admit`, at registration and at each re-admission of its heartbeat) takes the process's own `server_processes` row `for update` where there is one, then checks the key set, then writes its row of `server_process_fence_protocols` at 1 `on conflict do nothing` in a statement of its own, and then upserts its `server_processes` row, all in one transaction, so the trigger lets that insert through at once, taking no lock.
+  The fence row goes before the process row in a statement of its own because a sibling CTE of the process row's statement gives the trigger no guaranteed order or visibility of the fence row, while a prior statement guarantees the trigger sees it; and the row lock goes first because the prune and the deregistration delete the process row first and the fence row after it: a prune that wants the row waits for the admission and reads its fresh heartbeat, and a prune that committed first took the fence row with the process row, which the admission writes again (`TestACheckingBuildReadmissionSurvivesConcurrentPrune` and `TestACheckingBuildRegistersAndReadmitsBesideAFence` in `internal/dispatch/api`, which hold an admission at `processes.Instance.AfterFenceRow` and run the registry's prune through `processes.Prune`).
+  One window is accepted, for the registry's own reason.
+  The registry's statements run on a pool of one connection of the process's own, opened from the request pool's configuration (`processes.Register`), and a failed heartbeat is logged while the process serves on (`Registration.beat`).
+  So a process of an earlier build whose one registry connection fails alone for 10 minutes while its request pool still commits is pruned, a raise then passes, and that process commits unfenced writes until it stops; the trigger refuses its row when its heartbeat comes back, and it still serves.
+  It takes one connection to one database failing alone for 10 minutes while another connection of the same process to that database works; the owner lock's fleet read accepts the same window for the same registry, and a database cannot fence a build that never reads the fence.
+  The role-holder set's `expected_revision` is a member whose loss changes what its PUT does, and it is the named exception to the rule for such a member (Request bodies, above).
+
+- **Rollback floor: `91be99d7ce57`, the first build with `/api/v2`, and, once any row of `legion_fences` holds an epoch above 0, this release.**
+  A build before this release cannot register its process while a fence stands (the trigger above), so it cannot boot: a rollback past this release first needs every row of `legion_fences` deleted, which unfences every daemon until its next raise.
+
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
+It raises a Legion fence beside the previous build, reading which kind that build is from whether its process has a row in `server_process_fence_protocols` at 1 (`twobuild_legion_fence_test.go`): beside a build before the fence, the raise to 1 answers `503 FENCE_NOT_CHECKED` and the fence stays 0 while that build's row stands, the raise answers `200` once the build has stopped and its row is gone, and that build started again fails at its registration (SQLSTATE `LF002`) and exits, while this tree serves on with the fence at 1; beside a build of this tree's protocol (`dispatch-two-builds-same`), both serve and the raise passes.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
@@ -4083,6 +4116,24 @@ The column is a plain nullable add, a catalog change that rewrites no row, and `
 it refuses and rewrites no row, and its census answers `0`.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
+Migration `20261202165325_legion_fences` creates `legion_fences`, one row for each Legion daemon project whose fence a raise set (`legion.RaiseFence`, its only writer): the epoch from 1, when the raise committed and the session that raised it; no row is a fence of 0.
+It creates `server_process_fence_protocols`, keyed by the process's `instance`, with `fence_protocol integer not null`, which this build registers as 1 (`processes.FenceProtocol`); a process of the release before it writes no row there.
+Admission takes the process's own `server_processes` row for update, where there is one, checks the key set, writes the row `on conflict do nothing` in a statement of its own, and then upserts the `server_processes` row, in one transaction, so the trigger below reads the row; deregistration and prune delete both in one statement, `server_processes` first, so the row lock keeps admission in that order too, and neither can delete the row between admission's two writes.
+The table has no foreign key, so the migration takes no lock on `server_processes`; readers ignore a row whose `server_processes` row an earlier build's prune deleted, because every read starts from `server_processes` rows.
+A raise of a fence answers `503 FENCE_NOT_CHECKED` while any `server_processes` row has no row there at 1, live or not yet pruned (`processes.EarlierFenceBuilds`).
+It creates the function `legion_fence_activation`, which the trigger `server_processes_legion_fence_activation` runs before each insert into `server_processes`, which Postgres fires for `insert … on conflict … do update` too, so it covers an earlier build's registration and each return of its lapsed or pruned row.
+The function lets a row whose process has its row of `server_process_fence_protocols` at 1 through at once, taking no lock.
+It refuses any other in a transaction at another level than read committed with SQLSTATE `LF001` (`legion.SQLStateActivationIsolation`), and otherwise takes the fence's activation lock exclusively (`legion.FenceActivationNamespace`, which a raise takes shared) and refuses the insert with SQLSTATE `LF002` (`legion.SQLStateActivationBesideAFence`), its message naming the fence, while `legion_fences` holds any row.
+So a build that does not check the fence registers and serves beside this one until the first raise, and its boot fails at its registration from then on.
+The two tables are new and creating a function locks no table: the foreign key of `legion_fences` takes `projects` `SHARE ROW EXCLUSIVE` for the migration's short transaction, and no statement locks `server_processes`; it refuses and rewrites no row, and its census answers `0`.
+Rolling back past it with a fence standing stops the release before at its registration: delete every row of `legion_fences` first.
+
+Migration `20261208055908_server_processes_legion_fence_trigger` creates that trigger, `before insert` `for each row` on `server_processes`, with `create or replace trigger`.
+It is a migration of its own so that its lock on `server_processes` is the one lock of its transaction: `SHARE ROW EXCLUSIVE`, which waits for that table's writers (a heartbeat or a registration) and for no reader, under its own `lock_timeout` of 500 ms.
+While its request waits for a writer already in flight, every later writer of `server_processes` queues behind it, so the bound keeps that queue to half a second, and the runner then rolls the attempt back and applies the migration again.
+Neither it nor `20261202165325` takes an `ACCESS EXCLUSIVE` lock on any existing table (`TestTheLegionFenceMigrationsTakeNoAccessExclusiveLockOnServerProcesses` in `internal/dispatch/store`).
+Every statement of it is a `set` or a `create or replace trigger`, which exempts it from the census's table-size limit, and its census answers `0`.
+
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
 It is a new table that touches no row, which the release before it neither reads nor writes; its census answers `0`.
@@ -5107,6 +5158,14 @@ Migration `20261124122030_issue_role_holders_any_role` widens the `role` check o
 The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
 It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
 Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
+
+Migration `20261202231036_issue_role_holder_revisions` creates `issue_role_holder_revisions`, one row for each issue whose role-holder set a transaction changed since the migration: the set's `revision`, from 1, and `xid`, the transaction that last raised it (`xid8`).
+Its function `issue_role_holders_revise` runs after each row that a statement inserts into or deletes from `issue_role_holders`, and after each update whose old and new pair differ in `role` or `session` (`issue_role_holders_revise_insert`, `_delete` and `_update`), and raises the issue's revision by one for each transaction, however many rows it changes: it writes `revision + 1` only where the row's `xid` is not `pg_current_xact_id()`.
+An update of `daemon_proven` alone, and one that sets each pair to itself, raises nothing.
+The triggers are the table's only writers, so a publication of the release before this one raises the revision too while both serve, and the release before it never reads the table.
+No row is revision 0, which both role-holder routes answer for a set stored before the migration until a write changes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+A cleared set keeps its row, and the row goes with its issue: the function writes nothing for an issue whose row is gone, so the cascade of an issue's delete neither fails nor makes the row again.
+A new table, a function and three triggers: the foreign key holds `issues` and each `create trigger` holds `issue_role_holders` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a write of either waits behind it while a read does not; nothing existing is read or rewritten, and its census answers `0`.
 
 Migration `20261117190118_events_owed_keys` adds `events.owed_keys`, nullable `text[]` with no default: what an event still owes once the outbox's last record of it was written (`recordBatch`, `owedKeys`).
 It holds the key of each destination of the event's list that no batch has reached, the owner's topic family spelled `topic-family`, a session's own subject and a role's topic by their subjects, and `any-session` beside them when the event's recipient read failed;
@@ -7184,7 +7243,7 @@ The dashboard mints one per press and the `dispatch` CLI one per command's write
 a failed fetch, an attempt silent too long, a 5xx, a 408, a 429 and a `409 KEY_IN_FLIGHT`.
 No route requires the header: a write without one runs as it always did, unkeyed, so a script or the Legion daemon's outbox keeps working.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
-on `/api/v2` they are keyed, so a repeated `PUT` or `DELETE` is answered as its first was, and the routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
+on `/api/v2` they are keyed, so a repeated `PUT` or `DELETE` is answered as its first was, and the routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…` but its `fence`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
@@ -7261,6 +7320,10 @@ Each item below names a status and code, then its meaning.
 - `400 REQUEST_BODY_UNREADABLE`
 
   The client did not finish sending the body the layer reads before the handler; nothing ran and the key was not claimed, so the same key may be sent again.
+
+A Legion daemon's write that the fence's first check refuses (`409 STALE_EPOCH`, `409 EPOCH_NOT_RAISED`, `400 EPOCH_INPUT`; the Legion fence, Required configuration above) claims no key: the check runs before this layer, so a repeat under the same key is judged again, and runs once its epoch is the fence.
+A refusal by a transaction's own check of the fence before its `COMMIT` is the keyed write's answer, `409 STALE_EPOCH`, kept under its key as any 4xx is, and what the write committed before it stays.
+The raise of the fence (`PUT /api/v2/projects/{key}/legion/fence`) is keyed, and its checks of its caller (`403 FENCE_WRITER`) and of its body (`400 FENCE_INPUT`) come before this layer, so no caller but the project's daemon is answered what a key kept for the daemon; its two `503`s are not kept, so a repeat of either runs again.
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
@@ -8561,6 +8624,24 @@ Each item below names a path with its method and identity, then its purpose.
   A `state_url` that is not an absolute http(s) URL with a host and no path is `400 LEGION_SETTING_INPUT`, a DELETE for a project that names no daemon `404 NOT_FOUND`, a key that is not a project key `400 INVALID_PROJECT`, and a project that does not exist `404 PROJECT_NOT_FOUND`.
   The daemon points Dispatch at a host, so it belongs to the deployment rather than to the project it is addressed under, and a project-scoped credential is refused the PUT and the DELETE as it is a project's default repository, the project this path names included.
   `internal/dispatch/api/settings_legion.go` gives the rest, including why neither write emits an event.
+
+- `/api/v1/projects/{key}/legion/fence` (PUT; cookie, trusted header, or bearer; only the project's Legion daemon raises it)
+
+  Raise the project's Legion fence to `{epoch}`: a new leader of the project's Legion daemon raises it to its own epoch before its first write, and every other write of the daemon is then compared with it (the Legion fence, Required configuration above).
+  Only that daemon raises it, with a credential that proves the session `legion-daemon:{key}`, holds `legion-status` and does not hold `person`: every other caller the outer layers let through, whose refusals come first, is `403 FENCE_WRITER` before its `Idempotency-Key` is looked up or its body is read, and the fence stays as it stood.
+  An epoch that is no whole number from 1 is `400 FENCE_INPUT`, also before a key is looked up.
+  An epoch at or below the fence changes nothing and answers the fence at once.
+  A higher epoch returns only once every transaction of the project that passed its check under an older epoch has committed or rolled back, and answers the fence as the raise leaves it, `{project, epoch, raised_at, raised_by}`.
+  That wait is bounded at 5 s (`legion.RaiseLockTimeout`), past which the raise is `503 FENCE_BUSY` with `Retry-After: 1`; and while a server process of a build that does not check the fence may still serve, it is `503 FENCE_NOT_CHECKED` with `Retry-After: 30`, naming each such process (Two builds at once, above).
+  Neither `503` changes the fence.
+  `PUT /api/v2/projects/{key}/legion/fence` is keyed, as every `/api/v2` `PUT` is: a repeat under one `Idempotency-Key` answers the first call's answer, and a repeat of a `503` runs again (Keyed writes, above).
+  A raise of one project moves no other project's fence.
+  `envoy_dispatch_legion_fence_raises_total` counts each raise by `outcome`: `raised`, `unchanged`, `busy`, `not_checked`, `refused` (`FENCE_WRITER`) and `input` (`FENCE_INPUT`); a keyed repeat counts nothing.
+
+- `/api/v1/projects/{key}/legion/fence` (GET; cookie, trusted header, or bearer)
+
+  The project's Legion fence: `{project, epoch, raised_at, raised_by}`, the highest epoch a leader of its daemon raised it to, when that raise committed and the session that made it, or the epoch `0` with `raised_at` and `raised_by` null where no raise set it.
+  It answers each caller that sees the project, as `access.Resolve` reads what the caller sees: a project that does not exist and a private project the caller does not see are one answer, `404 PROJECT_NOT_FOUND`.
 
 - `/api/v1/projects/{key}/legion/board` (GET; cookie, trusted header, or bearer)
 
@@ -9926,7 +10007,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
-  Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
+  Publish the session that holds each role of the issue: `{holders: [{role, session}], expected_revision?, actor}`, each pair naming both its role and its session.
   The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionclaim.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
@@ -9948,12 +10029,19 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (PUT: its refusals, the project's mark and its answer)
 
-  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice and an empty session are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
+  A body without `holders`, a role that is no name of that grammar or is `controller`, a session that is not a session id or is longer than 256 bytes, a role or a session named twice, an empty session and an `expected_revision` below 0 are each `400 INVALID_ROLE_HOLDER`, and nothing is stored.
   An issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
   The write takes a closed issue and notifies nobody.
   Each publication the route takes marks the issue's project (`project_role_holder_marks`) in the transaction that writes the set, an empty set included, and a refused one marks nothing.
   The mark puts the issues of the project that Legion runs under the check of who writes their spec and Verification document (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
-  The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
+  The answer is `200 {issue, holders, revision}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name, with the set's revision as this write's transaction leaves it.
+
+  - **The revision.**
+    `revision` is 0 for a set that no write changed since migration `20261202231036_issue_role_holder_revisions`, and one more for each transaction that changed the set's pairs since, a publication of an earlier release included: the triggers on `issue_role_holders` keep it (Database migrations above).
+    A write that keeps every pair, one that changes only the pairs' marks among them, leaves it.
+    A write may name `expected_revision`, the revision of the set it replaces as a read answered it.
+    Under the issue's owner lock, after its read of the stored set and before its first write, a stored set at another revision answers `409 ROLE_HOLDERS_CHANGED` and nothing is stored, also where the body names the stored pairs.
+    A write that names no revision replaces the set whatever its revision, as before; the daemon names none yet (dispatch://INFRA-7062).
 
   - **The change event.**
     A write that changes the fold appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
@@ -9965,7 +10053,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - **Two writes of one issue.**
     A write holds the issue's owner lock (`store.LockOwner`), which a second write of the same issue waits for, so the stored set is always one whole set.
-    When two writes of one issue run at the same time, the one that finishes last wins.
+    When two writes of one issue that name no `expected_revision` run at the same time, the one that finishes last wins; of two that name one revision, the one that takes the lock second is `409 ROLE_HOLDERS_CHANGED`.
     The daemon sends one write of an issue at a time: its outbox holds one `role_holders_publish` row for each issue, and a lane runs the rows of its issue one at a time (`packages/daemon/internal/daemon/outbox_lanes.go`).
     A claim change while the daemon's write of that issue is in flight leaves the older set stored until the outbox's first sweep after that row's lease ends: the lease ends 30 s after its last renewal, and the sweep runs every 30 s, so the older set can stay for about a minute before the row runs again with the live set.
 
@@ -9987,7 +10075,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The fold of the set the daemon last published: `{issue, holders}`, one session per role, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
+  The fold of the set the daemon last published: `{issue, holders, revision}`, one session per role, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role, with the fold's revision (the PUT above).
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
 
 - `/api/v2/issues/{key}/role-holder-session-set` (PUT, GET; cookie, trusted header, or bearer; the PUT as `PUT /api/v1/issues/{key}/role-holders` above)
@@ -10950,6 +11038,10 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_SESSION_ID`
 
   An agent artifact route's `session_id` is empty or holds `/`, `?`, `#`, whitespace, a control character or a character that ends a reference in text, so no reference could name what it owns; nothing is written.
+
+- `400 EPOCH_INPUT`
+
+  A Legion daemon's write carries a `Legion-Epoch` that is no `<PROJECT>/<epoch>` with the epoch a whole number from 1 (no sign, no leading zero, at most what an int64 holds), carries it in two field lines, or names another project than the daemon's own; nothing ran and no key was claimed (the Legion fence, Required configuration above).
 
 - `400 QUERY_KEY_UNKNOWN`
 

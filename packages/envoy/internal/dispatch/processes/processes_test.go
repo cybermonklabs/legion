@@ -192,6 +192,19 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// fenceRegistration reports whether id has a row in server_process_fence_protocols, and the
+// protocol that row holds, 0 where it has none.
+func fenceRegistration(t *testing.T, database *store.Store, id string) (exists bool, protocol int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select from server_process_fence_protocols where instance = $1),
+			coalesce((select fence_protocol from server_process_fence_protocols where instance = $1), 0)`,
+		id).Scan(&exists, &protocol); err != nil {
+		t.Fatalf("read process %s's fence registration: %v", id, err)
+	}
+	return exists, protocol
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -401,14 +414,17 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	}
 }
 
-// Deregister deletes the row and stops the heartbeat, so the process is neither live nor written
-// again.
+// Deregister deletes the row and its registration rows and stops the heartbeat, so the process is
+// neither live nor written again.
 func TestDeregisterDeletesTheRow(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
+	if exists, _ := fenceRegistration(t, database, registration.ID); !exists {
+		t.Fatal("the registered process has no row in server_process_fence_protocols")
+	}
 	if err := registration.Deregister(context.Background()); err != nil {
 		t.Fatalf("deregister: %v", err)
 	}
@@ -418,6 +434,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	}
 	if processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
+	}
+	if exists, _ := fenceRegistration(t, database, registration.ID); exists {
+		t.Error("the deregistered process's registration row is still in server_process_fence_protocols")
 	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
@@ -459,17 +478,26 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
 	}
+	if exists, _ := fenceRegistration(t, database, old.ID); exists {
+		t.Error("the prune loop left the pruned process's row in server_process_fence_protocols")
+	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
 	}
+	if exists, _ := fenceRegistration(t, database, recent.ID); !exists {
+		t.Error("the prune loop deleted the fence registration of a process whose heartbeat is nine minutes old")
+	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's registration row")
+	}
+	if exists, _ := fenceRegistration(t, database, live.ID); !exists {
+		t.Error("the prune loop deleted a live process's fence registration")
 	}
 }
 
@@ -753,9 +781,10 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes all three rows of id with Deregister's statement, as prune does once its
-// heartbeat is PruneAge old. The outer delete is of the excerpt registration through the removed
-// server_processes row, so it affects one row where that registration was present.
+// prunedRow deletes every row of id, its server_processes row and its registration rows, with
+// Deregister's statement, as prune does once its heartbeat is PruneAge old. The outer delete is of
+// the excerpt registration through the removed server_processes row, so it affects one row where
+// that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
@@ -910,6 +939,9 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 		requireRefusal(t, database, registration, peer, "a process whose row was pruned, beside a peer with a key of its own")
 		if rowExists(t, database, registration.ID) {
 			t.Error("the refused process's row was written again")
+		}
+		if exists, _ := fenceRegistration(t, database, registration.ID); exists {
+			t.Error("the refused process's fence registration was written again")
 		}
 	})
 }
@@ -1233,5 +1265,87 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 	if !slices.Equal(ids, []string{registration.ID}) {
 		t.Errorf("NarrowingKeywordVersions = %v, want only the registered process %s: not the earlier build's %s, nor %s, silent past LiveWindow",
 			ids, registration.ID, earlier, lapsed)
+	}
+}
+
+// A process registers at this build's fence protocol (FenceProtocol), which no Instance carries, in
+// its row of server_process_fence_protocols, so neither a registration that names nothing but its
+// build and keys nor the heartbeat that writes its pruned rows again reads as a build that does not
+// check the Legion fence: the process has its fence row at 1 both times, and EarlierFenceBuilds
+// lists neither. A process with no such row would hold every raise of a project's fence at 503
+// FENCE_NOT_CHECKED (legion.RaiseFence), and once a fence stands the database refuses its insert
+// (the trigger of migration 20261208055908).
+func TestAProcessRegistersTheFenceProtocol(t *testing.T) {
+	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
+	// registration's heartbeat reads.
+	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
+	database := storetest.Open(t)
+	registration, err := Register(context.Background(), database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0")})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	checksTheFence := func(what string) {
+		t.Helper()
+		if exists, protocol := fenceRegistration(t, database, registration.ID); !exists || protocol != FenceProtocol {
+			t.Errorf("%s: the fence registration = (%t, %d), want (true, this build's %d)", what, exists, protocol, FenceProtocol)
+		}
+		earlier, err := EarlierFenceBuilds(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the processes of a build that does not check the fence: %v", what, err)
+		}
+		if len(earlier) != 0 {
+			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want none", what, earlier)
+		}
+	}
+	checksTheFence("the registered row")
+
+	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, registration.ID) })
+	waitForLive(t, database, registration.ID, "a process whose row was pruned")
+	requireNotLost(t, registration, "a process whose row was pruned")
+	checksTheFence("the row written again after a prune")
+}
+
+// A process of a build before this one writes no row in server_process_fence_protocols:
+// EarlierFenceBuilds lists it, by its instance and its build, live or lapsed, for as long as its
+// server_processes row is in the registry, and not once that row is gone (deregistered, or pruned
+// after PruneAge). It lists no process of this build.
+func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustRegister(t, database, "c1", "K0")
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+		returning instance::text`, fingerprints(t, "K0")).Scan(&id); err != nil {
+		t.Fatalf("insert a row as the build before this one writes it: %v", err)
+	}
+	earlier := func(what string) []Process {
+		t.Helper()
+		found, err := EarlierFenceBuilds(context.Background(), database.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the processes of a build that does not check the fence: %v", what, err)
+		}
+		return found
+	}
+	for _, row := range []struct {
+		what string
+		age  time.Duration
+	}{
+		{"a live row of an earlier build", 0},
+		{"a row of an earlier build silent past the live window", LiveWindow + time.Minute},
+		{"a row of an earlier build silent past the prune age, not yet pruned", PruneAge + time.Minute},
+	} {
+		ageHeartbeat(t, database, id, row.age)
+		if found := earlier(row.what); len(found) != 1 || found[0].ID != id || found[0].Build() != "commit c0" {
+			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want %s of commit c0 alone", row.what, found, id)
+		}
+	}
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, id); err != nil {
+		t.Fatalf("prune the earlier build's row: %v", err)
+	}
+	if found := earlier("a fleet whose earlier build's row is gone"); len(found) != 0 {
+		t.Errorf("once the earlier build's row is gone, the processes of a build that does not check the fence are %+v, want none", found)
 	}
 }

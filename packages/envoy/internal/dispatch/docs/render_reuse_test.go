@@ -1231,7 +1231,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 }
 
 // E11. A cold write whose version is appended while a room load is under way meets a room whose
-// load read the head before it (roomLoad.took): its update is not in that room, so it is measured,
+// load read the head before it (roomLoad.takeMarked): its update is not in that room, so it is measured,
 // and spliced in, since it changes one paragraph.
 func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	t.Parallel()

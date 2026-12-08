@@ -1466,6 +1466,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FILE_STORE_UNAVAILABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -1496,6 +1498,7 @@
           "SESSION_SCOPE": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -1605,6 +1608,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -1632,6 +1637,7 @@
           "SESSION_SCOPE": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STREAM_UNAVAILABLE": 503,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -1853,6 +1859,8 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -1882,6 +1890,7 @@
           "SESSION_SCOPE": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -2174,6 +2183,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -2199,6 +2210,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2293,6 +2305,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -2321,6 +2335,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -2439,6 +2454,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -2471,6 +2488,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SPEC_FORM": 409,
+          "STALE_EPOCH": 409,
           "SUMMARY_INPUT": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -2748,6 +2766,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -2776,6 +2796,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -3234,6 +3255,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -3265,6 +3288,7 @@
           "ROUTE_CHANGED": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -3389,6 +3413,8 @@
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
           "EDIT_QUEUE_FULL": 429,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FIND_CROSSES_SPAN": 400,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -3424,6 +3450,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TABLE_WIDTH": 400,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
@@ -3681,6 +3708,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -3710,6 +3739,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -3806,6 +3836,8 @@
           "DOCUMENT_LOADS": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -3837,6 +3869,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -4193,6 +4226,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -4226,6 +4261,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SPEC_FORM": 409,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -4441,6 +4477,8 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -4466,6 +4504,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "SUBSCRIBER_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -4690,6 +4729,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -4718,6 +4759,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5301,6 +5343,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -5330,6 +5374,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -5428,6 +5473,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
           "GOING_REQUEST_NOT_FOUND": 404,
@@ -5455,6 +5502,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5543,6 +5591,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FOLLOWER_FORBIDDEN": 403,
           "FOLLOWER_INPUT": 400,
           "FOLLOWER_NOT_FOUND": 404,
@@ -5571,6 +5621,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5654,6 +5705,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -5680,6 +5733,7 @@
           "REWRITE_NO_MODEL": 503,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TEST_MODEL_REFUSED": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -5890,6 +5944,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -5923,6 +5979,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SPEC_FORM": 409,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -6313,6 +6370,8 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -6339,6 +6398,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6760,6 +6820,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -6787,6 +6849,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -6881,6 +6944,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -6909,6 +6974,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7136,6 +7202,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "COMMENT_NOT_FOUND": 404,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -7163,6 +7231,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -7273,6 +7342,8 @@
           "COMMENT_NOT_FOUND": 404,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -7302,6 +7373,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -7503,6 +7575,8 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -7537,6 +7611,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -7893,6 +7968,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_GRANT_NOT_FOUND": 404,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FEATURE_OFF": 404,
           "GOING_REQUEST_NOT_FOUND": 404,
           "GRANT_ID_INPUT": 400,
@@ -7926,6 +8003,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -8392,6 +8470,8 @@
           "CREDENTIAL_REQUEST_NOT_FOUND": 404,
           "DECIDE_ON_BROKER_PAGE": 403,
           "DISPATCH_SIGNIN_OFF": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FEATURE_OFF": 404,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -8437,6 +8517,7 @@
           "SERVICE_LOGS_IN_WITH_TOKEN": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -8632,6 +8713,8 @@
           "BROKER_UNAVAILABLE": 503,
           "DEFINE_NO_MODEL": 503,
           "DEFINITION_INPUT": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -8657,6 +8740,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TEST_MODEL_REFUSED": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
@@ -9380,6 +9464,8 @@
           "DEPLOY_COMMIT_UNKNOWN": 400,
           "DEPLOY_INPUT": 400,
           "DEPLOY_NOT_NEWEST": 409,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -9404,6 +9490,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -9729,6 +9816,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_ASKER_NAMES_NOBODY": 403,
           "GOING_INPUT": 400,
           "GOING_REQUEST_NOT_FOUND": 404,
@@ -9756,6 +9845,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10316,6 +10406,8 @@
           "COMPONENTS_INPUT": 400,
           "DOCUMENT_WRITER_NOT_ARCHITECT": 403,
           "DUE_DATE_INPUT": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "EXTERNAL_PROJECT_MISMATCH": 400,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -10354,6 +10446,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -10736,6 +10829,8 @@
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
           "DUE_DATE_INPUT": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "EXTERNAL_LINK_TAKEN": 409,
           "FOREIGN_CHILD_OPEN": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
@@ -10779,6 +10874,7 @@
           "ROUTE_INVALID": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATUS_CHANGE_INPUT": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -11071,6 +11167,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FILE_STORE_UNAVAILABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -11105,6 +11203,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -11375,6 +11474,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -11405,6 +11506,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -11643,6 +11745,8 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -11671,6 +11775,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -11776,6 +11881,8 @@
           "BROKER_UNAVAILABLE": 503,
           "CLAIM_CONTENDED": 409,
           "ENVOY_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -11802,6 +11909,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -12156,6 +12264,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -12189,6 +12299,7 @@
           "ROUTE_CHANGED": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -12556,6 +12667,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -12583,6 +12696,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -12985,6 +13099,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "HANDOFF_FORBIDDEN": 403,
           "HANDOFF_INPUT": 400,
@@ -13013,6 +13129,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13219,6 +13336,8 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -13248,6 +13367,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -13347,6 +13467,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -13374,6 +13496,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STEP_WRITER": 403,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -13602,6 +13725,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GITHUB_UNREADABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -13633,6 +13758,7 @@
           "RESULT_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
           "UNKNOWN_CHECK": 400
@@ -13729,6 +13855,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GITHUB_UNREADABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -13759,6 +13887,7 @@
           "RESULT_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
           "UNKNOWN_CHECK": 400
@@ -13938,6 +14067,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -13966,6 +14097,7 @@
           "ROLE_HOLDER_NOT_PROVEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -13974,7 +14106,7 @@
     },
     "/api/v2/issues/{key}/role-holder-set": {
       "get": {
-        "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyRoleHolderSet",
         "parameters": [
           {
@@ -14063,7 +14195,7 @@
         }
       },
       "put": {
-        "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token publishes: a credential that holds legion-status and proves session legion-daemon:\u003cproject\u003e, or one that holds legion-status, proves session legion-daemon:\u003cP\u003e of another project's daemon and names that project P. Every other credential is 403 ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a pair the write keeps unchanged included, and only such a pair names an architect whose write R26 lets through. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Each write the route takes marks the issue's project, and from then on a write of the spec or the Verification document of an issue of the project that Legion runs needs a person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when that whole set and its fold match, on a project a write has marked, whose every pair already records what this write's credential would record. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token publishes: a credential that holds legion-status and proves session legion-daemon:\u003cproject\u003e, or one that holds legion-status, proves session legion-daemon:\u003cP\u003e of another project's daemon and names that project P. Every other credential is 403 ROLE_HOLDER_FORBIDDEN, the shared token whose actor names that session included. With it off, the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a pair the write keeps unchanged included, and only such a pair names an architect whose write R26 lets through. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision one is stored and the other refused. A write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Each write the route takes marks the issue's project, and from then on a write of the spec or the Verification document of an issue of the project that Legion runs needs a person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each role the deployment defines by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A body that names expected_revision is always a write. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when that whole set and its fold match, on a project a write has marked, whose every pair already records what this write's credential would record. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "putApiV2IssuesByKeyRoleHolderSet",
         "parameters": [
           {
@@ -14144,6 +14276,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -14168,10 +14302,12 @@
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
+          "ROLE_HOLDERS_CHANGED": 409,
           "ROLE_HOLDER_FORBIDDEN": 403,
           "ROLE_HOLDER_NOT_PROVEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -14283,6 +14419,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -14315,6 +14453,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATUS_WRITE_INPUT": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401,
@@ -14648,6 +14787,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -14673,6 +14814,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STEP_INPUT": 400,
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
@@ -14774,6 +14916,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -14799,6 +14943,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STEP_INPUT": 400,
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
@@ -14900,6 +15045,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -14925,6 +15072,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STEP_INPUT": 400,
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
@@ -15026,6 +15174,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -15051,6 +15201,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STEP_INPUT": 400,
           "STEP_NOT_FOUND": 404,
           "STEP_OTHER_ISSUE": 409,
@@ -15264,6 +15415,8 @@
           "ENVOY_REFILLING": 503,
           "ENVOY_UNAVAILABLE": 503,
           "ENVOY_UNSUBSCRIBE_FAILED": 502,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -15289,6 +15442,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "SUBSCRIBER_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -15760,6 +15914,8 @@
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
           "CODE_REQUIRED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FEATURE_OFF": 404,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -15790,6 +15946,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16128,6 +16285,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CREDENTIAL_ID_INPUT": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FEATURE_OFF": 404,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -16157,6 +16316,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16236,6 +16396,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -16262,6 +16424,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16341,6 +16504,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -16367,6 +16532,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16645,6 +16811,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -16669,6 +16837,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "TOKEN_SCOPES_INPUT": 400,
           "UNAUTHORIZED": 401
@@ -16745,6 +16914,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -16767,6 +16938,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -16859,6 +17031,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "BROWSER_SIGN_IN_REQUIRED": 403,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -16883,6 +17057,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "TOKEN_SCOPES_INPUT": 400,
           "UNAUTHORIZED": 401
@@ -17348,6 +17523,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -17378,6 +17555,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SNOOZE_INPUT": 400,
+          "STALE_EPOCH": 409,
           "STATE_STALE": 409,
           "THREAD_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -17636,6 +17814,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -17666,6 +17846,7 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "SNOOZE_INPUT": 400,
+          "STALE_EPOCH": 409,
           "STATE_STALE": 409,
           "THREAD_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -17992,6 +18173,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FEATURE_OFF": 404,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -18022,6 +18205,7 @@
           "SIGNIN_NOT_FOUND": 404,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18388,6 +18572,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELETE_CONTENDED": 409,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -18417,6 +18603,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18506,6 +18693,8 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -18536,6 +18725,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18764,6 +18954,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -18793,6 +18985,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -18929,6 +19122,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "DELIVERY_NOT_FOUND": 404,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -18954,6 +19149,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -19071,6 +19267,8 @@
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
           "ENVOY_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
@@ -19100,6 +19298,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TARGET_AMBIGUOUS": 409,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -19535,6 +19734,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -19561,6 +19762,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19642,6 +19844,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -19667,6 +19871,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -19754,6 +19959,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -19782,6 +19989,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20125,6 +20333,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20151,6 +20361,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20258,6 +20469,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20286,6 +20499,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20600,6 +20814,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20627,6 +20843,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_ACCESS": 409,
           "SOURCE_INPUT": 400,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20722,6 +20939,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20749,6 +20968,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_INPUT": 400,
           "SOURCE_NOT_FOUND": 404,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -20835,6 +21055,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -20862,6 +21084,7 @@
           "SIGN_IN_REQUIRED": 403,
           "SOURCE_INPUT": 400,
           "SOURCE_NOT_FOUND": 404,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21165,6 +21388,8 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "FILE_STORE_UNAVAILABLE": 502,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -21198,6 +21423,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21376,6 +21602,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -21403,6 +21631,7 @@
           "ROLE_HOLDER_FORBIDDEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21497,6 +21726,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -21519,6 +21750,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -21983,6 +22215,210 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/projects/{key}/legion/fence": {
+      "get": {
+        "description": "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), when that raise committed and the session that made it; epoch 0 with raised_at and raised_by null where no raise set it. A write of the daemon whose Legion-Epoch is below it, or that names none once it is above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist and, one answer for both, for a private project the caller does not see: its person neither owns it nor is on its access list, or it is an agent's credential that does not list it.",
+        "operationId": "getApiV2ProjectsByKeyLegionFence",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegionFenceAnswer"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      },
+      "put": {
+        "description": "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 (400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before its first write. Only that daemon raises it, with a credential that proves the session legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller is 403 FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. An epoch at or below the fence changes nothing and answers the fence at once. A higher epoch returns once every transaction of the project that passed its check under an older epoch has committed or rolled back, and answers the fence as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that wait passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server process of a build that does not check the fence may still serve: neither changes the fence, and a repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. Every other write of the daemon, to an issue of its own project or of another one, carries Legion-Epoch: \u003cproject\u003e/\u003cepoch\u003e, which Dispatch compares with this fence before the write has any effect and again before each of its transactions commits: 409 STALE_EPOCH below it, or with none once it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names another project.",
+        "operationId": "putApiV2ProjectsByKeyLegionFence",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLegionFenceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegionFenceAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "FENCE_BUSY": 503,
+          "FENCE_INPUT": 400,
+          "FENCE_NOT_CHECKED": 503,
+          "FENCE_WRITER": 403,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/projects/{key}/near-copy-checks": {
       "get": {
         "description": "List a project's near-copy gate answers, one row for a create the gate answered (an external create runs no gate and has none, and a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue create the gate refused has this row, written before the answer), forced, nudged, passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the issues the gate read at or above nudge_score, at most 5, best first; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
@@ -22358,6 +22794,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "EXCLUDE_ISSUE_INPUT": 400,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
@@ -22384,6 +22822,7 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23014,6 +23453,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -23042,6 +23483,7 @@
           "RETRACTION_INPUT": 400,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "STATE_INVALID": 400,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
@@ -23437,6 +23879,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -23463,6 +23907,7 @@
           "SEARCH_RECORD_NOT_YOURS": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23737,6 +24182,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -23765,6 +24212,7 @@
           "SESSION_IN_GROUP": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23846,6 +24294,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -23871,6 +24321,7 @@
           "SESSION_GROUP_NOT_FOUND": 404,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -23958,6 +24409,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "EPOCH_INPUT": 400,
+          "EPOCH_NOT_RAISED": 409,
           "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
@@ -23987,6 +24440,7 @@
           "SESSION_IN_GROUP": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "STALE_EPOCH": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -37254,11 +37708,17 @@
           },
           "issue": {
             "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "issue",
-          "holders"
+          "holders",
+          "revision"
         ],
         "type": "object"
       },
@@ -37272,6 +37732,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
             ]
           },
           "holders": {
@@ -38676,6 +39143,38 @@
           "reason",
           "since",
           "blocked_by"
+        ],
+        "type": "object"
+      },
+      "LegionFenceAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project": {
+            "type": "string"
+          },
+          "raised_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "raised_by": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "epoch",
+          "raised_at",
+          "raised_by"
         ],
         "type": "object"
       },
@@ -43482,6 +43981,18 @@
         ],
         "type": "object"
       },
+      "PutLegionFenceInput": {
+        "properties": {
+          "epoch": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch"
+        ],
+        "type": "object"
+      },
       "PutLegionSettingInput": {
         "properties": {
           "actor": {
@@ -47633,10 +48144,16 @@
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
       "ENVOY_UNSUBSCRIBE_FAILED": 502,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "EXCLUDE_ISSUE_INPUT": 400,
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,
       "FEATURE_OFF": 404,
+      "FENCE_BUSY": 503,
+      "FENCE_INPUT": 400,
+      "FENCE_NOT_CHECKED": 503,
+      "FENCE_WRITER": 403,
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,
       "FILE_STORE_UNCONFIGURED": 503,
@@ -47818,6 +48335,7 @@
       "RETRACTION_INPUT": 400,
       "REVIEW_VERSION_MOVED": 409,
       "REWRITE_NO_MODEL": 503,
+      "ROLE_HOLDERS_CHANGED": 409,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "ROLE_HOLDER_NOT_PROVEN": 403,
       "ROUTE_CHANGED": 409,
@@ -47858,6 +48376,7 @@
       "SOURCE_MAP_NOT_FOUND": 404,
       "SOURCE_NOT_FOUND": 404,
       "SPEC_FORM": 409,
+      "STALE_EPOCH": 409,
       "STATE_INPUT": 400,
       "STATE_INVALID": 400,
       "STATE_STALE": 409,

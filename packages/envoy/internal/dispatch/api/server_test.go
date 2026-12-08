@@ -344,6 +344,12 @@ type testServerOptions struct {
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
 	afterIssueLoad func(ctx context.Context, key string)
+	// afterFenceCheck, afterFenceGate and afterRaiseGate are the Legion fence's barriers
+	// (server.afterFenceCheck, server.afterFenceGate, server.afterRaiseGate): after a daemon's
+	// write passes the first check, after each of its transactions' step holds the gate, and after
+	// a raise holds the gate exclusively. nil holds nothing, as every server the deployment builds
+	// does.
+	afterFenceCheck, afterFenceGate, afterRaiseGate func()
 	// relatedBound is the related-item check's meaning allowance and its wait for the
 	// cross-project leg, with the check's own allowance past them (server.withRelatedBound);
 	// zero keeps production's. A case whose verdict is what the check's meaning stage found
@@ -638,6 +644,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.afterFenceCheck, served.afterFenceGate, served.afterRaiseGate = options.afterFenceCheck, options.afterFenceGate, options.afterRaiseGate
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

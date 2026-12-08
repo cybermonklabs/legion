@@ -313,6 +313,12 @@ DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
+EPOCH_INPUT 400 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+EPOCH_NOT_RAISED 409 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_BUSY 503 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_INPUT 400 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_NOT_CHECKED 503 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
+FENCE_WRITER 403 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FINDING_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}/findings
 FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
@@ -355,6 +361,7 @@ RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results an
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
 RISK_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/risks
+ROLE_HOLDERS_CHANGED 409 # dispatch://INFRA-7307, a write of an issue's role-holder set that names an older revision is refused
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
 RUN_NOT_THE_PAIRS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
@@ -369,6 +376,7 @@ SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
 SETTLE_NOT_PERMITTED 403 # #4193, only a person or the proposal's own author may settle a proposed node
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
+STALE_EPOCH 409 # dispatch://INFRA-7307, Dispatch refuses a write from a deposed Legion daemon
 STATE_NOT_PERMITTED 403 # #4193, a state transition restricted to a person or the node's own author
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
 STEP_INPUT 400 # #4400, record each phase of an issue as a step

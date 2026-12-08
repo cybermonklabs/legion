@@ -463,7 +463,7 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 // The record goes first, and what it carries goes with it: the stored state the load read, which
 // no document of this process will ever apply (roomLoad.state), and the versions this process
 // appended while the load ran, which the room that loads next reads from the store instead
-// (took). One other holder reads that record while a room loads: a cold write's shadow names the
+// (takeMarked). One other holder reads that record while a room loads: a cold write's shadow names the
 // load when its commit found the room still loading, and measures the instance that load leaves
 // behind (installShadowLocked, roomShadow.cursorLocked). Dropping the record before the room
 // fails is what decides that case - a write committing in between installs no shadow at all

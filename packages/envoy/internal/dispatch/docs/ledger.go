@@ -1119,8 +1119,14 @@ func collectVersionText(ctx context.Context, artifactID, markdown string) {
 // follow them, and stores the display trees of the versions' markdown (storeVersionTrees). A
 // statement of the write phase that fails, a callback that refuses its result, or a step after the
 // batch that fails, stops it: the transaction rolls back, nothing reaches a room, and Commit
-// returns the first such error unchanged. When the commit itself returns an error its outcome is
-// unknown, so the rooms the transaction wrote are failed and reload the durable document.
+// returns the first such error unchanged. So does a step the transaction takes just before its
+// COMMIT that refuses it (store.RolledBackBeforeCommit, the Legion fence's among them): the
+// transaction was rolled back and sent no COMMIT, so the outcome is known, the room cursors the
+// commit had advanced are set back to where they stood before the rollback lets go of the
+// document's advisory lock (roomCursorMarks.setBack, store.WithStepRefused), its live writes are
+// dropped and their slots released, and no room fails. When the commit itself returns any other
+// error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
+// durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -1238,10 +1244,15 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// left in its room's cursor. Nothing can read a cursor standing at a version this commit has
 	// not yet made durable and write durable state from it: every durable writer of the document
 	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
-	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
-	// the instance holding such a cursor is dropped with them.
-	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+	// such a cursor already names (catchUpRoom). A commit whose outcome is unknown fails these
+	// rooms (fail), so the instance holding such a cursor is dropped with them. One a step refused
+	// before its COMMIT is known to have rolled back: the step's refusal sets each cursor back to
+	// where it stood (roomCursorMarks.setBack) before the transaction rolls back
+	// (store.WithStepRefused), while it still holds the document's advisory lock, so the writer
+	// queued on that lock - a browser's append, which reads its room's cursor once it holds it -
+	// finds the cursor at the head the rollback leaves.
+	marks := l.takeRoomCursors()
+	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
 		// history the commit left from here.
 		l.endRebuilds()
@@ -1253,6 +1264,16 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.versions = nil
 	if err != nil {
+		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+			if l.service.afterRefusedCommit != nil {
+				for _, artifactID := range l.order {
+					l.service.afterRefusedCommit(artifactID)
+				}
+			}
+			marks.failStarted(l.service, err)
+			l.Discard()
+			return err
+		}
 		l.fail(err)
 		l.flushes = nil
 		return err
@@ -1321,7 +1342,7 @@ func (l *Ledger) noteAppended() {
 // into is one that loaded, or is loading, while the write ran, and advancing that room here is
 // the only thing that keeps it at the head across this window - a room still loading has no
 // document for ygo to hand out, so the version goes to the record its load leaves the instance
-// (tookResidentVersion, roomLoad). They are not one for a write whose room was replaced since its
+// (takeResidentVersions, roomLoad). They are not one for a write whose room was replaced since its
 // fork either, where the fork's cursor is the gone instance's. A room that loaded at or past
 // these versions takes nothing in - advanceRoomCursor only advances by the version that follows
 // the one it stands at - and the publish records them again on the room it reaches
@@ -1337,24 +1358,125 @@ func (l *Ledger) noteAppended() {
 // write is is decided in one place, the loop over the writes below: a flush of that write's
 // document made on the instance it wrote takes the write's versions in with its own, and a
 // flush no write of this transaction shares an instance with takes in its own alone.
-func (l *Ledger) takeRoomCursors() {
+//
+// It returns what it moved, each part as it stood before it moved it (roomCursorMarks), for a
+// commit that a step refuses before its COMMIT to set back (commitReading).
+func (l *Ledger) takeRoomCursors() roomCursorMarks {
+	var marks roomCursorMarks
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
 			taken[flush] = true
-			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
+			marks.advance(flush.cursor, flush.appended(write.versions))
 		} else {
-			advanceRoomCursorThrough(write.point.cursor, write.versions)
+			marks.advance(write.point.cursor, write.versions)
 		}
-		for _, version := range write.versions {
-			l.service.tookResidentVersion(artifactID, version)
-		}
+		l.service.takeResidentVersions(&marks, artifactID, write.versions)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
-			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
+			marks.advance(flush.cursor, flush.appended(nil))
 		}
+	}
+	return marks
+}
+
+// roomCursorMarks is what one commit moves of the room instances' records before it commits
+// (takeRoomCursors, commitSettlement), each part as it stood before the commit first moved it: the
+// cursors it advanced, and the record of each load under way whose instance had not started when
+// the commit took its versions in on that record (roomLoad.takeMarked). A commit that a step refused
+// before its COMMIT sets them back (setBack) before its transaction rolls back, and then fails the
+// room of each load that had started its instance by then (failStarted).
+type roomCursorMarks struct {
+	cursors []roomCursorMark
+	loads   []roomLoadMark
+	// started are the rooms whose marked load setBack found to have started its instance.
+	started []string
+}
+
+// roomCursorMark is cursor as it stood when it was marked.
+type roomCursorMark struct {
+	cursor  *roomCursor
+	through int64
+	above   []int64
+}
+
+// roomLoadMark is how many versions load's record of room held when it was marked.
+type roomLoadMark struct {
+	room     string
+	load     *roomLoad
+	appended int
+}
+
+// advance advances cursor through versions (advanceRoomCursorThrough), marking it first where
+// versions moves it.
+func (marks *roomCursorMarks) advance(cursor *roomCursor, versions []persistence.Version) {
+	if len(versions) > 0 {
+		marks.mark(cursor)
+	}
+	advanceRoomCursorThrough(cursor, versions)
+}
+
+// mark records cursor as it stands, once: a cursor marked already keeps its first mark, taken
+// before the commit first moved it. A nil cursor, which no advance moves, is not marked.
+func (marks *roomCursorMarks) mark(cursor *roomCursor) {
+	if cursor == nil || slices.ContainsFunc(marks.cursors, func(marked roomCursorMark) bool { return marked.cursor == cursor }) {
+		return
+	}
+	through, above := cursor.held()
+	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
+}
+
+// moved reports whether the commit moved anything a refusal would set back.
+func (marks *roomCursorMarks) moved() bool {
+	return len(marks.cursors) > 0 || len(marks.loads) > 0
+}
+
+// commitContext is ctx for the commit that moved marks: where it moved anything, ctx carrying a
+// step refusal that sets them back (setBack) before the transaction rolls back
+// (store.WithStepRefused). The refusal sets back these marks, not a copy, so failStarted reads the
+// rooms setBack found started.
+func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
+	if !marks.moved() {
+		return ctx
+	}
+	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
+}
+
+// setBack sets each marked cursor back to where it stood when it was marked, and takes off each
+// marked load's record the versions recorded on it since: the commit that moved them is refused
+// before its COMMIT, so no instance holds what they say. Its transaction's Commit calls it while
+// the transaction still holds the document's advisory lock, before it rolls back
+// (store.WithStepRefused), and while the commit holds the states of its captures
+// (commitConsuming), so it takes only the cursors' and the loads' own locks. A load that started
+// its instance since folded those versions into that instance's cursor, which no mark knows the
+// earlier state of; its room is left to failStarted.
+func (marks *roomCursorMarks) setBack() {
+	for _, marked := range marks.cursors {
+		marked.cursor.mu.Lock()
+		marked.cursor.through, marked.cursor.above = marked.through, marked.above
+		marked.cursor.mu.Unlock()
+	}
+	for _, marked := range marks.loads {
+		marked.load.mu.Lock()
+		started := marked.load.instance != nil
+		if !started {
+			marked.load.appended = marked.load.appended[:marked.appended]
+		}
+		marked.load.mu.Unlock()
+		if started {
+			marks.started = append(marks.started, marked.room)
+		}
+	}
+}
+
+// failStarted fails, with cause, the room of each load setBack found to have started its instance,
+// as a commit of unknown outcome fails it (Ledger.fail), so it reloads the durable document. Its
+// caller holds no room's state lock.
+func (marks *roomCursorMarks) failStarted(s *Service, cause error) {
+	for _, room := range marks.started {
+		s.failRoom(room, fmt.Errorf("a room started holding versions of a commit that rolled back: %w", cause))
 	}
 }
 
@@ -1771,10 +1893,12 @@ func (l *Ledger) publish() {
 	}
 }
 
-// fail fails the rooms a transaction wrote when its commit returned an error. The commit may
-// have gone through, so the rooms cannot tell whether they should hold the writes, or the room
-// updates the transaction flushed, whose versions their cursors already took in (takeRoomCursors);
-// failed, they reload the durable document, whichever way the commit went.
+// fail fails the rooms a transaction wrote when its commit returned an error whose outcome is
+// unknown: any but a step's refusal before the COMMIT (store.RolledBackBeforeCommit), which is
+// known to have rolled back and sets the cursors back instead (commitReading). The commit may have
+// gone through, so the rooms cannot tell whether they should hold the writes, or the room updates
+// the transaction flushed, whose versions their cursors already took in (takeRoomCursors); failed,
+// they reload the durable document, whichever way the commit went.
 func (l *Ledger) fail(cause error) {
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {

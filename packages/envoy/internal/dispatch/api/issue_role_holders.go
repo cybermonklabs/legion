@@ -68,10 +68,19 @@ import (
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each
-// write answers the set that it stored. Two writes of one issue at once store the set of the one
-// that finishes last. The daemon sends one write of an issue at a time: its outbox holds one
-// role_holders_publish row per issue, and a lane runs its issue's rows one at a time
-// (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
+// write answers the set that it stored. Two writes of one issue at once that name no revision store
+// the set of the one that finishes last. The daemon sends one write of an issue at a time: its
+// outbox holds one role_holders_publish row per issue, and a lane runs its issue's rows one at a
+// time (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
+//
+// The fold has a revision (issueRoleHolders.Revision), which the /api/v1 and role-holder-set routes
+// answer and which the triggers on issue_role_holders raise by one for each transaction that
+// changes a pair of the fold, the writes of the build before this one included (migration
+// 20261202231036_issue_role_holder_revisions). A write of those two routes may name
+// expected_revision, the revision of the fold it replaces: a stored fold at another revision answers
+// 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
+// set, decides, and writes loses no write made between its read and its write. The daemon names
+// none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
@@ -127,18 +136,27 @@ type issueRoleHolderRecord struct {
 // issueRoleHolders is the stored set the /api/v1 and role-holder-set routes answer: the issue and its holders, one
 // session per role, Legion's six in the order of legionclaim.Roles, the order of the default steps,
 // then every role the deployment defines by name. An issue where no session holds a role answers [].
+// Revision is the fold's revision (issue_role_holder_revisions, migration
+// 20261202231036_issue_role_holder_revisions, whose triggers on issue_role_holders keep it): 0 for
+// a fold that no transaction changed since that migration, and one more for each transaction that
+// changed its pairs since, from any build.
 type issueRoleHolders struct {
-	Issue   string                  `json:"issue"`
-	Holders []issueRoleHolderRecord `json:"holders"`
+	Issue    string                  `json:"issue"`
+	Holders  []issueRoleHolderRecord `json:"holders"`
+	Revision int64                   `json:"revision" minimum:"0"`
 }
 
 // issueRoleHoldersInput is the body the /api/v1/issues/{key}/role-holders and the role-holder-set PUTs take. Holders is the
 // issue's whole set, one entry per role. It is required, and a pointer, so a body that names no
 // list is refused rather than read as the empty one: a malformed publication cannot clear the roles
 // of an issue, while an explicit [] is the publication of an issue where no session holds a role.
+// ExpectedRevision is the revision of the fold the write replaces, as a read answered it. It is a
+// pointer, so a body that names no revision differs from one that names 0: a write that names none
+// replaces the set whatever its revision (putIssueRoleHoldersFrom).
 type issueRoleHoldersInput struct {
-	Holders *[]issueRoleHolder `json:"holders" required:"true"`
-	Actor   *model.Actor       `json:"actor"`
+	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
+	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
+	Actor            *model.Actor       `json:"actor"`
 }
 
 // asSetInput maps a v1-shaped body — the /api/v1/issues/{key}/role-holders and role-holder-set
@@ -312,23 +330,26 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 	return role, err
 }
 
-// issueRoleHoldersStatement reads an issue and its stored v1 set, $1 the issue's key and $2 Legion's
-// roles in the order of the default steps, which is the order the set is answered in, every other
-// role after them by name, then session, each compared by bytes (collate "C") so the read and the
-// Go order (compareRoleHolderOrder) are one. The left join answers one row with no holder for an
-// issue where no session holds a role, and no row for a key that no issue carries, so one statement
-// says both. issue_role_holders holds one session per role (the fold putIssueRoleHoldersFrom
-// writes), so the v1 set names each role once, as the release before answered it.
+// issueRoleHoldersStatement reads an issue, its fold's revision and its stored v1 set, $1 the
+// issue's key and $2 Legion's roles in the order of the default steps, which is the order the set
+// is answered in, every other role after them by name, then session, each compared by bytes
+// (collate "C") so the read and the Go order (compareRoleHolderOrder) are one. The left joins
+// answer one row with no holder for an issue where no session holds a role, and no row for a key
+// that no issue carries, so one statement says both; an issue with no row of
+// issue_role_holder_revisions reads revision 0. issue_role_holders holds one session per role (the
+// fold putIssueRoleHoldersFrom writes), so the v1 set names each role once, as the release before
+// answered it.
 const issueRoleHoldersStatement = `
-	select i.key, h.role, h.session, h.recorded_at
+	select i.key, coalesce(r.revision, 0), h.role, h.session, h.recorded_at
 	from issues i
+	left join issue_role_holder_revisions r on r.issue_key = i.key
 	left join issue_role_holders h on h.issue_key = i.key
 	where i.key = $1
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
 
-// readIssueRoleHolders answers the stored v1 set of issueKey, and false when no issue carries the
-// key.
+// readIssueRoleHolders answers the stored v1 set of issueKey with its revision, and false when no
+// issue carries the key.
 func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHoldersStatement, issueKey, legionclaim.Roles)
 	if err != nil {
@@ -340,7 +361,7 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	for rows.Next() {
 		var role, session *string
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &recordedAt); err != nil {
+		if err := rows.Scan(&read.Issue, &read.Revision, &role, &session, &recordedAt); err != nil {
 			return issueRoleHolders{}, false, err
 		}
 		found = true
@@ -421,14 +442,14 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 const maxRoleHolderSessionBytes = 256
 
 // v1RoleHoldersAnswer answers a v1 or role-holder-set publication: the stored v1 set, one session
-// per role.
-func v1RoleHoldersAnswer(issue string, storedV1 []issueRoleHolderRecord, _ []issueRoleHolderSetRecord) issueRoleHolders {
-	return issueRoleHolders{Issue: issue, Holders: storedV1}
+// per role, at the fold's revision.
+func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []issueRoleHolderRecord, _ []issueRoleHolderSetRecord) issueRoleHolders {
+	return issueRoleHolders{Issue: issue, Holders: storedV1, Revision: revision}
 }
 
 // sessionRoleHoldersAnswer answers a role-holder-session-set publication: the stored by-session
-// set, each holder with its claim and works_step.
-func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) issueRoleHolderSet {
+// set, each holder with its claim and works_step. It names no revision: the revision is the fold's.
+func sessionRoleHoldersAnswer(issue string, _ int64, _ []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) issueRoleHolderSet {
 	return issueRoleHolderSet{Issue: issue, Holders: storedSession}
 }
 
@@ -437,7 +458,7 @@ func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSes
 // travel as one value, so a route cannot fold one way and answer the other.
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
-	answer            func(issue string, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
+	answer            func(issue string, revision int64, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
 }
 
 // v1RoleHolderShape is the shape the /api/v1/issues/{key}/role-holders and role-holder-set routes
@@ -457,7 +478,7 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), v1RoleHolderShape, false)
+	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
 }
 
 // compareRoleHolderOrder orders holders as the role-holder reads answer them: Legion's roles in the
@@ -530,8 +551,11 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // holds every role-holder write route to a window of its writes and the COMMIT. Under the issue's
 // owner lock it reads the issue, the by-session set it replaces and the clock, then computes
 // in Go the set to store and the fold issue_role_holders keeps (roleHoldersToStore). It then clears
-// both tables and marks the project in one statement, inserts the new set and its fold in one
-// statement, and appends the issue.role_holders_changed event. It sets legion.role_holders_by_session
+// the by-session table, deletes each pair of the fold the new fold does not hold, and marks the
+// project in one statement, inserts the new set and upserts its fold in one statement, and appends
+// the issue.role_holders_changed event. The fold's write leaves each pair it keeps in its row, so
+// the revision triggers on issue_role_holders (migration 20261202231036) raise the revision only
+// where a pair of the fold changed. It sets legion.role_holders_by_session
 // for its transaction (set local), which the migration's mirror trigger reads and skips, so its own
 // write of issue_role_holders does not fire the trigger over the set it writes to
 // issue_role_session_holders; the release before writes issue_role_holders alone, with no setting, so
@@ -548,15 +572,28 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // ROLE_HOLDER_NOT_PROVEN, after those refusals; a write the route takes marks the issue's project in
 // its transaction (project_role_holder_marks).
 //
+// expectedRevision, where the body names it (the /api/v1 and role-holder-set routes), is a whole
+// number from 0, or the body is 400 INVALID_ROLE_HOLDER too. A write that names it compares it with
+// the stored fold's revision under the issue's owner lock, after its read of the stored set and
+// before its first write, as writeIssue compares expected_sequence: at another revision it answers
+// 409 ROLE_HOLDERS_CHANGED and writes nothing, also where its pairs are the stored ones. So of two
+// writes that read one revision, the one that takes the lock second is refused, where a write that
+// names no revision stores the set of the one that finishes last. The
+// answer's revision is the one the write leaves: the revision it read, one more where its fold's
+// pairs differ from the fold it replaced, since the triggers raise it then and only then.
+//
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
 // once the body has passed every check: an unchanged set answers the fold or the set it read and
 // writes nothing, once the proof the write would ask for has been asked too, and only on a project a
 // publication has marked already and where every stored pair's daemon_proven is what this write would
 // write. The /api/v1 route leaves it off and runs the write whatever the stored set is. shape.answer
 // builds the route's response from the set this write stored, the v1 fold or the by-session set.
+// checkUnchanged is not asked of a write that names expectedRevision, whose answer from pool reads
+// before the owner lock would compare no revision under it.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,
+	expectedRevision *int64,
 	shape roleHolderShape[A],
 	checkUnchanged bool,
 ) {
@@ -640,7 +677,13 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 	}
-	if checkUnchanged {
+	if expectedRevision != nil && *expectedRevision < 0 {
+		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
+			"expected_revision %d is no revision: a revision is a whole number from 0, as a read of the role holders of %s answers it.",
+			*expectedRevision, key))
+		return
+	}
+	if checkUnchanged && expectedRevision == nil {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, shape)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -721,26 +764,44 @@ func putIssueRoleHoldersFrom[A any](
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if expectedRevision != nil && *expectedRevision != previous.Revision {
+		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
+			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
+			issue, previous.Revision, *expectedRevision))
+		return
+	}
 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
+	foldRoles := make([]string, len(storedV1))
+	foldSessions := make([]string, len(storedV1))
+	foldAts := make([]time.Time, len(storedV1))
+	for index, record := range storedV1 {
+		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
+	}
 
-	// The writes, the whole of the xid window. Clear both tables and mark the project in one
-	// statement: the mark's insert is the main statement, the two deletes its data-modifying CTEs.
-	// The trigger the delete of issue_role_holders fires skips, since the transaction set the
-	// marker.
+	// The writes, the whole of the xid window. Clear the by-session table, delete each pair of the
+	// fold the new fold does not hold, and mark the project in one statement: the mark's insert is
+	// the main statement, the two deletes its data-modifying CTEs. A pair the new fold keeps stays in
+	// its row, so the revision triggers on issue_role_holders see no change of it. The mirror trigger
+	// the delete of issue_role_holders fires skips, since the transaction set the marker.
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
 			delete from issue_role_session_holders where issue_key = $1
-		), cleared_fold as (
-			delete from issue_role_holders where issue_key = $1
+		), dropped_fold as (
+			delete from issue_role_holders h
+			where h.issue_key = $1
+				and (h.role, h.session) not in (select f.role, f.session from unnest($3::text[], $4::text[]) as f(role, session))
 		)
 		insert into project_role_holder_marks (project_key) values ($2) on conflict do nothing
-	`, issue, project); err != nil {
+	`, issue, project, foldRoles, foldSessions); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Insert the new by-session set and its fold in one statement, when the body names a holder:
-	// the by-session insert is a data-modifying CTE, the fold's insert the main statement. The
-	// unnest reads each table's columns in any order, so the sorted records carry to it.
+	// Insert the new by-session set and upsert its fold in one statement, when the body names a
+	// holder: the by-session insert is a data-modifying CTE, the fold's upsert the main statement.
+	// A pair the fold keeps conflicts on (issue_key, role) with its own row, whose session is the
+	// same, and takes the new recorded_at and daemon_proven alone, which the revision triggers do
+	// not count. The unnest reads each table's columns in any order, so the sorted records carry to
+	// it.
 	if len(entries) > 0 {
 		sessRoles := make([]string, len(storedSession))
 		sessSessions := make([]string, len(storedSession))
@@ -751,28 +812,27 @@ func putIssueRoleHoldersFrom[A any](
 			sessRoles[index], sessSessions[index], sessClaims[index] = record.Role, record.Session, record.Claim
 			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
 		}
-		foldRoles := make([]string, len(storedV1))
-		foldSessions := make([]string, len(storedV1))
-		foldAts := make([]time.Time, len(storedV1))
-		for index, record := range storedV1 {
-			foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
-		}
 		if _, err := tx.Exec(r.Context(), `
 			with published as (
 				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
 				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at
 				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
 			)
-			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven)
+			insert into issue_role_holders as h (issue_key, role, session, recorded_at, daemon_proven)
 			select $1::text, f.role, f.session, f.recorded_at, $7::boolean
 			from unnest($8::text[], $9::text[], $10::timestamptz[]) as f(role, session, recorded_at)
+			on conflict (issue_key, role) do update
+				set recorded_at = excluded.recorded_at, daemon_proven = excluded.daemon_proven
+				where (h.recorded_at, h.daemon_proven) is distinct from (excluded.recorded_at, excluded.daemon_proven)
 		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, daemonProven, foldRoles, foldSessions, foldAts); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	var changed []model.Event
+	revision := previous.Revision
 	if !sameRoleHolders(previous.Holders, storedV1) {
+		revision++
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous.Holders}))
 		if err != nil {
@@ -786,7 +846,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.publish(r.Context(), changed...)
-	WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
+	WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
 }
 
 // roleHoldersToStore computes what a role-holder write stores from the validated body entries, the
