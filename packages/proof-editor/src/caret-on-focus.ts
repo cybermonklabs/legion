@@ -50,14 +50,13 @@ export const caretOnFocusPlugin = $prose(
         const editable = view.dom;
         const readTheFocusCaret = (): void => {
           if (!canReadTheCaret(view)) return;
-          let unread: { anchor: number; head: number } | undefined;
           try {
-            unread = pageSelectionProseMirrorWouldTake(view);
+            if (pageSelectionProseMirrorWouldTake(view) === undefined) return;
           } catch (error) {
             console.warn("caretOnFocusPlugin: could not read the page's selection", error);
             return;
           }
-          if (unread !== undefined) readThePage(view);
+          readThePage(view);
         };
         const readAfterTheFocus = (): void => queueMicrotask(readTheFocusCaret);
         editable.addEventListener("focus", readAfterTheFocus);

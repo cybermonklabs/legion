@@ -75,8 +75,12 @@ Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so 
 
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
 
-`src/caret-on-focus.ts` is legion's own module, not a patch: it reads the caret a click puts on the page as an editable that does not have the focus takes it.
-The focus hunk's timer, set where the page's selection at the focus is not the one ProseMirror last read, writes the editor's selection over the page's while the page's caret stands where it stood at the focus, and so over the click's caret where the browser reports that caret only after the timer.
-The module has ProseMirror read the page in a microtask after the focus event, through `canReadTheCaret`, `pageSelectionProseMirrorWouldTake` and `readThePage` from `src/progressive-build.ts`, so that the timer writes the caret the page already shows; where `EditorView.focus()` has written the selection its caller asked for, or keyboard focus without a recent pointer act found the caret at the document's start, it reads nothing.
-`tests/progressive-build-host.test.ts` holds it in `a focus of the built editor over a caret the browser has not reported`: `keeps the caret a click put in as the editable took the focus, through ProseMirror's focus timer` fails without the module, and the group's two other rows hold the selection `EditorView.focus()` writes and the focus with no click.
+`src/caret-on-focus.ts` is legion's own module, not a patch.
+After the editable takes the focus, it has ProseMirror read the page in a microtask, before the focus hunk's timer runs.
+The timer then writes the caret a click put on the page, not the editor's older selection.
+The read waits for that microtask so that `EditorView.focus()` first writes the selection its caller asked for.
+It reads only where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` from `src/progressive-build.ts` allow it.
+So for keyboard focus without a recent pointer act, ProseMirror still writes the editor's selection over a caret at the document's start.
+Where another plugin's `createSelectionBetween` throws, the module warns and reads nothing.
+`tests/progressive-build-host.test.ts`'s `a focus of the built editor over a caret the browser has not reported` holds these cases, and its click row fails without the module.
 In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document table edits the clicked cells and saves their words` types into each cell right after its click.
