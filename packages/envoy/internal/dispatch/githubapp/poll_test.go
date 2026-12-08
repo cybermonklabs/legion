@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // pollRequest is one request the conditional reads sent, as the stand-in GitHub saw it: sent

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // observedRun is one GitHub check run on a head: its name, its id, the times (UTC, one day) it

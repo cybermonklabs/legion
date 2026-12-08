@@ -4,7 +4,7 @@ package classify
 import (
 	"sort"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // AttemptSetOrder describes an incoming check-run set relative to the stored per-name fence.

@@ -3,8 +3,8 @@ package api
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // RunPriorityMembersFill runs store.FillPriorityMembers at boot in the background until the fill

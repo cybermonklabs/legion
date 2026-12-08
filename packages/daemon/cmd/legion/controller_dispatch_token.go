@@ -10,14 +10,14 @@ import (
 	"os"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 // controllerDispatchTradeWait bounds the one trade this start makes to prove the controller can

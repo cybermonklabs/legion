@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/wirecheck"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/wirecheck"
 )
 
 // The fixtures below are one throwaway module each, named fixture: its package fixture is the

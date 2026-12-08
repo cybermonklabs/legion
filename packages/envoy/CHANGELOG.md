@@ -20,7 +20,7 @@ releases, one per `legion-envoy-v*` tag.
   some but not all is refused at preview, naming the input it is missing, since the listener
   refuses a partial set when it boots.
 
-- `github.com/sjawhar/envoy/sessiontiming` is the one public door onto the generated Envoy
+- `github.com/cybermonklabs/legion/packages/envoy/sessiontiming` is the one public door onto the generated Envoy
   session-registration timings — `Heartbeat`, `LiveWindow`, `ClaimStale`, `CallTimeout`,
   `CallRetryDelay` and `CallAttempts` — for a caller in another Go module, which Go's internal
   rule bars from `internal/contracts`. The listener's own uses read `internal/contracts`

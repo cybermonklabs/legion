@@ -12,9 +12,9 @@ import (
 	pproperty "github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/infra/provider"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // schemaJSON serves the plugin in process and returns the schema it answers GetSchema with.

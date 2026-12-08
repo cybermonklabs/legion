@@ -100,7 +100,7 @@ go_library(
         "agents-probe.mjs",
         "probe.mjs",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/daemon",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/daemon",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
