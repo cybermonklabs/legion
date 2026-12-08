@@ -723,9 +723,43 @@ const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
 
-interface ShellOperands {
+/** Whether a literal program name identifies one of the shells inspected by both scorers. */
+export function isShell(name: string | undefined): boolean {
+  return name !== undefined && SHELL.test(basename(name));
+}
+
+export interface ShellOperands {
   start: number;
   end: number;
+}
+
+/** Read the shell options shared by command snippets and stdin scripts. */
+function shellOptions(words: readonly ShellWord[], first: number) {
+  let start = first + 1;
+  let readsCommand = false;
+  let readsStdin = false;
+  for (; start < words.length; start++) {
+    const option = literalWord(words[start]);
+    if (option === "--" || option === "-") {
+      start++;
+      break;
+    }
+    if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
+      start++;
+      continue;
+    }
+    if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
+    readsCommand ||= /^-[a-zA-Z]*c/.test(option);
+    readsStdin ||= /^-[a-zA-Z]*s/.test(option);
+  }
+  return { start, readsCommand, readsStdin };
+}
+
+/** Whether a known shell reads stdin as commands, rather than -c text or a script file. */
+export function shellReadsStdin(words: readonly ShellWord[], first: number): boolean {
+  if (!isShell(plainWord(words[first]))) return false;
+  const { start, readsCommand, readsStdin } = shellOptions(words, first);
+  return !readsCommand && (readsStdin || start === words.length);
 }
 
 export function shellOperands(
@@ -741,22 +775,8 @@ export function shellOperands(
   // A wrapper need not be known to the scorer. Look for literal shell names in its argv.
   for (let i = first; i < words.length; i++) {
     const name = literalWord(words[i]);
-    if (name === undefined || !SHELL.test(basename(name))) continue;
-    let start = i + 1;
-    let readsCommand = false;
-    for (; start < words.length; start++) {
-      const option = literalWord(words[start]);
-      if (option === "--" || option === "-") {
-        start++;
-        break;
-      }
-      if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
-        start++;
-        continue;
-      }
-      if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
-      readsCommand ||= /^-[a-zA-Z]*c/.test(option);
-    }
+    if (!isShell(name)) continue;
+    const { start, readsCommand } = shellOptions(words, i);
     if (readsCommand && start < words.length) {
       snippets ??= [];
       snippets.push({ start, end: start + 1 });
@@ -1130,8 +1150,7 @@ function* inputVerdicts(
   allowLogin: boolean
 ): Iterable<ReadCredential> {
   const inert = !opaqueInput && flow.outputData && flow.neverRuns;
-  const program = basename(plainWord(words[flow.first]) ?? "");
-  const shellInput = SHELL.test(program);
+  const shellInput = isShell(plainWord(words[flow.first]));
   for (const input of inputs) {
     const dispatchInput = !opaqueInput && input === stdin && flow.dispatchTextStdin;
     const data = inert || (dispatchInput && flow.outputData);

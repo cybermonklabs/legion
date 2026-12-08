@@ -70,11 +70,19 @@ function projectExpansion({ spelling, alternatives }: ShellExpansion, at: number
 
 export interface ShellCommand {
   words: ShellWord[];
-  // Keep the operator without its source descriptor: `>3` names a file, `>&3` a descriptor.
-  targets: { word: ShellWord; writes: boolean; operator: string }[];
+  // Record redirection facts once: `>3` names a file, `>&3` a descriptor.
+  targets: {
+    word: ShellWord;
+    writes: boolean;
+    descriptor: boolean;
+    stdout: boolean;
+    stderr: boolean;
+  }[];
   inputs: HereInput[];
   stdin: HereInput | undefined;
   group?: ShellScript;
+  // Parenthesized groups have their own shell; brace and compound groups share the caller's.
+  subshell?: true;
 }
 
 interface Pipeline {
@@ -521,6 +529,7 @@ class Scanner {
     const startGroup = (close: string, casePhase?: CompoundFrame["casePhase"]) => {
       if (command.words.length > 0) finishPipeline();
       command.group = emptyScript();
+      if (close === ")") command.subshell = true;
       blocks.push({
         close,
         casePhase,
@@ -608,12 +617,17 @@ class Scanner {
             expansions: word.expansions,
           };
         } else {
-          const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
+          const descriptor =
+            (op === ">&" || op === "<&") &&
+            (word.dynamic === true || /^(?:\d+-?|-)$/.test(word.value));
           const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
           command.targets.push({
             word,
-            writes: stdout && !descriptor && op.includes(">"),
-            operator: op,
+            // A dynamic >& operand can still expand to a filename.
+            writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
+            descriptor,
+            stdout,
+            stderr: /^0*2$/.test(fd) || op.startsWith("&>"),
           });
         }
         if (input !== undefined) command.inputs.push(input);
@@ -757,7 +771,9 @@ function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
   }
 }
 
-export function* activeShellExpansions({ expansions }: ShellWord): Iterable<ShellExpansion> {
+export function* activeShellExpansions({
+  expansions,
+}: Pick<ShellWord, "expansions">): Iterable<ShellExpansion> {
   if (expansions === undefined) return;
   // Keep the reader's order: top-level substitutions, then parameter arms.
   for (const expansion of expansions) if (expansion.substitution !== undefined) yield expansion;
