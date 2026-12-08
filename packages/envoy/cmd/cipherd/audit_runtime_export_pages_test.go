@@ -202,38 +202,76 @@ func accountRefill() time.Duration {
 	return time.Duration(api.DefaultAccountLimit.Burst)*api.DefaultAccountLimit.Every + time.Second
 }
 
-// metricSample is the value of metric's one unlabelled sample in text, a metrics port's scrape in
-// the Prometheus text format, and whether text holds it.
-func metricSample(text, metric string) (float64, bool) {
+// sampleValue is the value text of metric's one unlabelled sample in text, a metrics port's scrape
+// in the Prometheus text format, and whether text holds that sample's line.
+func sampleValue(text, metric string) (string, bool) {
 	for line := range strings.Lines(text) {
 		line = strings.TrimSuffix(line, "\n")
 		name, value, ok := strings.Cut(line, " ")
 		if !ok || name != metric {
 			continue
 		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		return v, err == nil
+		return strings.TrimSpace(value), true
 	}
-	return 0, false
+	return "", false
 }
 
-// readMetric scrapes the metrics port at addr through client and answers metric's unlabelled
-// sample, for a goroutine other than the test's: a failed scrape is false, never a failed t.
-func readMetric(ctx context.Context, client *http.Client, addr, metric string) (float64, bool) {
+// metricSample is the value of metric's one unlabelled sample in text, a metrics port's scrape in
+// the Prometheus text format, and whether text holds it: false for text with no such line and for
+// a line whose value does not parse.
+func metricSample(text, metric string) (float64, bool) {
+	value, ok := sampleValue(text, metric)
+	if !ok {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(value, 64)
+	return v, err == nil
+}
+
+// counterSample is the value of counter metric's one unlabelled sample in text, a metrics port's
+// whole scrape in the Prometheus text format, and whether it was read. Text with no such line
+// reads 0: a counter writes no sample before its first increment (internal/metrics Counter.Add),
+// and newPageLoad's scrape (scrapeMetric) reads an absent line as 0 too. A line whose value does
+// not parse is false.
+func counterSample(text, metric string) (float64, bool) {
+	value, ok := sampleValue(text, metric)
+	if !ok {
+		return 0, true
+	}
+	v, err := strconv.ParseFloat(value, 64)
+	return v, err == nil
+}
+
+// scrapeText scrapes the metrics port at addr through client and answers the scrape's whole body,
+// for a goroutine other than the test's: a failed scrape (an error, or a status other than 200) is
+// false, never a failed t.
+func scrapeText(ctx context.Context, client *http.Client, addr string) (string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
-		return 0, false
+		return "", false
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, false
+		return "", false
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	return string(body), true
+}
+
+// readMetric scrapes the metrics port at addr through client and answers metric's unlabelled
+// sample, for a goroutine other than the test's: a failed scrape (scrapeText), a scrape with no
+// such sample and a sample whose value does not parse (metricSample) are each false, never a
+// failed t.
+func readMetric(ctx context.Context, client *http.Client, addr, metric string) (float64, bool) {
+	text, ok := scrapeText(ctx, client, addr)
+	if !ok {
 		return 0, false
 	}
-	return metricSample(string(body), metric)
+	return metricSample(text, metric)
 }
 
 // gaugeSample is one 100-ms scrape of a broker's cipher_grant_log_pages_building: when it was
@@ -455,9 +493,12 @@ func (l *pageLoad) awaitFull(within time.Duration) bool {
 }
 
 // stop stops the readers, waits until every page in flight is answered, stops the gauge samples
-// and reads each broker's refusal counter again. A broker that answers no counter now (one that
-// exited under the load) leaves its entry out of refusedTo, so its refusal judgment is UNKNOWN
-// while every other judgment of the case still runs.
+// and scrapes each broker's refusal counter again. A scrape that answers 200 with no refusal
+// counter line reads 0, as newPageLoad's scrape before the load does: a counter writes no sample
+// before its first increment (counterSample). A broker whose scrape fails now (an error, or a
+// status other than 200: one that exited under the load), or whose counter line holds a value
+// that does not parse, leaves its entry out of refusedTo, so its refusal judgment is UNKNOWN while
+// every other judgment of the case still runs.
 func (l *pageLoad) stop() {
 	if l.cancel != nil {
 		l.cancel()
@@ -469,7 +510,11 @@ func (l *pageLoad) stop() {
 	l.gauges.Wait()
 	client := &http.Client{Timeout: 5 * time.Second}
 	for _, slot := range l.slots {
-		if value, read := readMetric(l.r.ctx, client, l.metrics[slot], pagesRefusedSeries); read {
+		text, answered := scrapeText(l.r.ctx, client, l.metrics[slot])
+		if !answered {
+			continue
+		}
+		if value, read := counterSample(text, pagesRefusedSeries); read {
 			l.refusedTo[slot] = value
 		}
 	}
