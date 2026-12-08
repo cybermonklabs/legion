@@ -358,11 +358,12 @@ func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 	ts, fake := newHoldServer(t)
 	enrollmentID, key, asked := ts.pendingRequest(t)
 	ctx := context.Background()
+	admin := storetest.AdminPool(t, ts.Store.Pool)
 	path := "/v1/requests/" + asked.RequestID
 
 	read := ts.startRead(t, key, enrollmentID, path, "wait=10")
 	step := heldStep(t, fake, read)
-	if _, err := ts.Store.Pool.Exec(ctx, `alter table requests rename to requests_away`); err != nil {
+	if _, err := admin.Exec(ctx, `alter table requests rename to requests_away`); err != nil {
 		t.Fatalf("rename the requests table away: %v", err)
 	}
 	fake.Set(step)
@@ -371,7 +372,7 @@ func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 		t.Fatalf("GET /v1/requests/{id}?wait=10 while the store fails = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
 	}
 
-	if _, err := ts.Store.Pool.Exec(ctx, `alter table requests_away rename to requests`); err != nil {
+	if _, err := admin.Exec(ctx, `alter table requests_away rename to requests`); err != nil {
 		t.Fatalf("rename the requests table back: %v", err)
 	}
 	read = ts.startRead(t, key, enrollmentID, path, "wait=10")

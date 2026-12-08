@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -145,13 +146,12 @@ const (
 	ExchangeRef        = "refs/heads/main"
 )
 
-// Rig is a live broker HTTP server (real handlers, real Postgres) plus a direct handle to its
-// store — enough to drive a machine login, a session enrollment, and an agent-secret request
-// end to end over genuine HTTP, and to reach into the store directly for what the API itself has
-// no route to do (e.g. forcing a launcher credential's expiry). A machine login is decided on one
-// of the routes Dispatch's server calls, with UIToken as the caller's credential and Operator
-// named in the body as the approver; a secret request on the broker's own approval page, by
-// Operator signed in at the Rig's provider (Decide).
+// Rig is a live broker HTTP server (real handlers, real Postgres) with a restricted serving Store
+// and an explicit Admin pool on the same database for schema changes and corruption fixtures.
+// It drives a machine login, a session enrollment, and an agent-secret request end to end over
+// genuine HTTP. A machine login is decided on one of the routes Dispatch's server calls, with
+// UIToken as the caller's credential and Operator named in the body as the approver; a secret
+// request on the broker's own approval page, by Operator signed in at the Rig's provider (Decide).
 type Rig struct {
 	// URL is the broker's own httptest.Server base URL: every proof's htu and every request
 	// object's aud must check against this one value.
@@ -173,7 +173,11 @@ type Rig struct {
 	// ListenerToken is ListenerAccount's own token, minted the same way: a listed caller that may
 	// introspect and nothing else, for a test driving what a caller's powers refuse.
 	ListenerToken string
-	Store         *store.Store
+	// Store is the restricted serving store used by every broker service.
+	Store *store.Store
+	// Admin changes schema and fixture state on Store's database without giving the broker
+	// administrator authority.
+	Admin *pgxpool.Pool
 	// Secrets is the memory store the broker reads, which a test writes to as a person would,
 	// before asking the broker to reread a secret; nil when WithSecretStore gave the broker
 	// another store.
@@ -419,7 +423,7 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
 // front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// them. It requires BROKER_TEST_DATABASE_URL (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -614,6 +618,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
+	rig.Admin = storetest.AdminPool(t, rig.Store.Pool)
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	return rig

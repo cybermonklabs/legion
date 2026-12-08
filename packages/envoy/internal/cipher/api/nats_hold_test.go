@@ -354,7 +354,7 @@ func TestASecondHoldCanBeSetAfterARelease(t *testing.T) {
 		t.Fatalf("nats_hold_log holds %d rows after the bootstrap and five moves, want 6", logged)
 	}
 
-	if _, err := rig.pool.Exec(context.Background(), `delete from nats_hold`); err != nil {
+	if _, err := storetest.AdminPool(t, rig.pool).Exec(context.Background(), `delete from nats_hold`); err != nil {
 		t.Fatal(err)
 	}
 	restored := rig.do(http.MethodPost, "/v1/nats-hold/restore", rig.operator(), rig.restoreBody(7, "released", "hold-2")).
@@ -802,7 +802,7 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	_ = json.Unmarshal(families[0]["hold_gen"], &holdGen)
 	rig.requireSigned("the dispatch cutover row", families[0], signedrecord.Cutover(family, state, holdID, holdGen))
 
-	if _, err := rig.pool.Exec(context.Background(), `delete from nats_hold`); err != nil {
+	if _, err := storetest.AdminPool(t, rig.pool).Exec(context.Background(), `delete from nats_hold`); err != nil {
 		t.Fatal(err)
 	}
 	refused := rig.do(http.MethodPost, "/v1/nats-hold/restore", op, rig.restoreBody(2, "held", "hold-s")).

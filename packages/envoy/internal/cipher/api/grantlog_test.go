@@ -245,7 +245,7 @@ func (ts *testServer) auditRows(t *testing.T, period grantLogPeriod) []auditRow 
 func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-	if _, err := ts.Store.Pool.Exec(context.Background(), fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, at.Format(time.RFC3339))); err != nil {
+	if _, err := storetest.AdminPool(t, ts.Store.Pool).Exec(context.Background(), fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, at.Format(time.RFC3339))); err != nil {
 		t.Fatalf("date the flow's audit rows in a closed period: %v", err)
 	}
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
