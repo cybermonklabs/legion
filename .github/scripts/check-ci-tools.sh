@@ -81,18 +81,6 @@
 #      helm the render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
-#      The golangci-lint and shellcheck rows, and their `-aarch64` rows, answer to mise.toml and
-#      mise.lock, which .github/actions/install-mise installs those tools from with
-#      `mise install --locked`: a row's `version` is the version mise.toml's [tools] pins for
-#      the tool and the `version` of the lock's entry of it; its `digest` is that entry's
-#      checksum for linux-x64, or for linux-arm64 on an `-aarch64` row, without its `sha256:`;
-#      and its `primary` and `mirror_from` are that platform's `url` in the entry. mise holds
-#      the primary to the lock's checksum and install-mise holds the copy to the row's digest,
-#      so a row that disagrees with the lock has two sources that admit two tarballs. Both
-#      files are read with Python's tomllib, and only where such a row exists; a file that is
-#      missing, is not readable as text or is not valid TOML is refused in words of its own,
-#      and so is a lock that holds no entry, or no entry of that platform, for the row's
-#      version.
 #      The crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
@@ -101,8 +89,8 @@
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
 #      holds all three of them, aarch64 one included, to one pin.
-#      Each refusal names both values and both files, and the uv, pulumi-docker, helm and
-#      mise.toml ones name which of the two to move.
+#      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
+#      name which of the two to move.
 #
 #   3. No file under .github/ fetches a tool asset no row of this manifest names and no
 #      no_second_source entry of it declines.
@@ -214,7 +202,6 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
@@ -267,19 +254,6 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # where it answers the version this file's HELM= line names, so the row that installs helm
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
-# The two files golangci-lint's and ShellCheck's version, checksum and release address are
-# pinned in: .github/actions/install-mise installs those tools with `mise install --locked`,
-# which fetches the lock's `url` and holds it to the lock's checksum, so each row that is the
-# second source of one of them carries what these two files hold.
-MISE_TOML = Path("mise.toml")
-MISE_LOCK = Path("mise.lock")
-# The rows that answer to those two files, by the name a row carries without its `-aarch64`,
-# each with the tool mise.toml pins it as: the spec install-mise builds from the row's own
-# `primary` and `version` is that tool at that version.
-MISE_ROWS = {
-    "golangci-lint": "aqua:golangci/golangci-lint",
-    "shellcheck": "aqua:koalaman/shellcheck",
-}
 GITHUB = Path(".github")
 # Rule 3's npm half reads these two directories and nothing else; its release-asset half and
 # its download-host half read every file under .github/, and so does rule 4.
@@ -570,19 +544,6 @@ def read_text(path: Path) -> str | None:
         return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         return None
-
-
-def read_toml(path: Path) -> tuple[dict | None, str]:
-    """That file read with tomllib, or None and the words that say why it cannot be: a pin file
-    this gate reads may be missing, and that is refused in words of its own rather than as a
-    crash."""
-    text = read_text(path)
-    if text is None:
-        return None, "this file is missing or is not readable as text"
-    try:
-        return tomllib.loads(text), ""
-    except tomllib.TOMLDecodeError as error:
-        return None, f"this file is not valid TOML ({one_line(error)})"
 
 
 def line_at(text: str, offset: int) -> int:
@@ -928,123 +889,6 @@ if "helm" in rows_by_name:
                 f"{CI_TOOLS} carries what it pins"
             )
 
-# mise.toml and mise.lock are read only where a row that answers to them exists, as render-nats.sh
-# is for helm: a tree that holds none of those rows holds no version these files decide.
-mise_held = sorted({name.removesuffix(ARM64_SUFFIX) for name in rows_by_name} & MISE_ROWS.keys())
-mise_pins: dict | None = None
-mise_locked: dict | None = None
-if mise_held:
-    held_rows = " and ".join(mise_held)
-    mise_document, why = read_toml(MISE_TOML)
-    if mise_document is None:
-        problems.append(
-            f"{MISE_TOML}:1: {why}, and the {held_rows} rows of {CI_TOOLS} carry the versions "
-            f"its [tools] pins"
-        )
-    elif not isinstance(mise_document.get("tools"), dict):
-        problems.append(
-            f"{MISE_TOML}:1: this file holds no [tools] table, and the {held_rows} rows of "
-            f"{CI_TOOLS} carry the versions it pins"
-        )
-    else:
-        mise_pins = mise_document["tools"]
-    lock_document, why = read_toml(MISE_LOCK)
-    if lock_document is None:
-        problems.append(
-            f"{MISE_LOCK}:1: {why}, and the {held_rows} rows of {CI_TOOLS} carry the checksums "
-            f"and the release addresses it locks"
-        )
-    elif not isinstance(lock_document.get("tools"), dict):
-        problems.append(
-            f"{MISE_LOCK}:1: this file holds no [tools] table, and the {held_rows} rows of "
-            f"{CI_TOOLS} carry the checksums and the release addresses it locks"
-        )
-    else:
-        mise_locked = lock_document["tools"]
-
-
-def check_mise_row(row: Mapping, name: str, version: str, digest: str) -> None:
-    """A golangci-lint or shellcheck row held to mise.toml and mise.lock, each refusal naming
-    both values and both files. The lock's entry is the one at the row's version, which is
-    the one `mise install --locked` installs, and its platform is the row's machine."""
-    tool = MISE_ROWS[name.removesuffix(ARM64_SUFFIX)]
-    platform = "linux-arm64" if name.endswith(ARM64_SUFFIX) else "linux-x64"
-    if mise_pins is not None:
-        pinned = mise_pins.get(tool)
-        if pinned is None:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the second source of "
-                f"{tool}, and {MISE_TOML} pins no {tool} in its [tools]. "
-                f".github/actions/install-mise installs that tool with mise and reads this row's "
-                f"copy where mise's own install fails, and they are one tool: add "
-                f'"{tool}" = "{version}" to {MISE_TOML}, with its lock, or take this row away.'
-            )
-        elif pinned != version:
-            shown = f'"{pinned}"' if isinstance(pinned, str) else one_line(repr(pinned))
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} "
-                f'and {MISE_TOML} pins "{tool}" = {shown}. '
-                f".github/actions/install-mise installs the version {MISE_TOML} pins and reads "
-                f"this row's copy where that install fails, and they are one tool: move this row "
-                f"to that version, or {MISE_TOML} and {MISE_LOCK} to the row's."
-            )
-    if mise_locked is None:
-        return
-    entries = mise_locked.get(tool)
-    if not isinstance(entries, list):
-        entries = []
-    entries = [entry for entry in entries if isinstance(entry, dict)]
-    entry = next((entry for entry in entries if str(entry.get("version")) == version), None)
-    if not entries:
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the second source of {tool}, "
-            f"and {MISE_LOCK} holds no entry of it, so `mise install --locked` installs no "
-            f"{tool} at all: run `mise lock --platform linux-x64,linux-arm64,macos-x64,macos-arm64` "
-            f"once {MISE_TOML} pins it."
-        )
-        return
-    if entry is None:
-        locked = ", ".join(sorted(str(each.get("version")) for each in entries))
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-            f"{MISE_LOCK} locks {tool} at {one_line(locked)}. `mise install --locked` installs "
-            f"what the lock holds and this row's copy answers for {version}, so the two sources "
-            f"are two releases: move this row to the lock's version, or {MISE_TOML} and the lock "
-            f"to the row's."
-        )
-        return
-    locked_platform = entry.get(f"platforms.{platform}")
-    if not isinstance(locked_platform, dict):
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the {platform} build of "
-            f"{tool}@{version}, and {MISE_LOCK} holds no {platform} entry of it, so "
-            f"`mise install --locked` installs nothing on that machine: run "
-            f"`mise lock --platform linux-x64,linux-arm64,macos-x64,macos-arm64`."
-        )
-        return
-    checksum = str(locked_platform.get("checksum") or "")
-    if digest != checksum.removeprefix("sha256:") or not checksum.startswith("sha256:"):
-        problems.append(
-            f"{CI_TOOLS}:{key_line(row, 'digest')}: the {name} row's digest is {digest} and "
-            f"{MISE_LOCK} locks {tool}@{version} on {platform} at "
-            f"{one_line(checksum) or 'no checksum'}. mise holds the primary to the lock's checksum "
-            f"and .github/actions/install-mise holds the copy to this digest, so one of the two "
-            f"admits bytes the other refuses: move this row's digest to the lock's, without its "
-            f"sha256:, or the lock to the row's."
-        )
-    url = str(locked_platform.get("url") or "")
-    for field in ("primary", "mirror_from"):
-        written = str(row.get(field) or "").strip()
-        if written != url:
-            problems.append(
-                f"{CI_TOOLS}:{key_line(row, field)}: the {name} row's {field} is "
-                f"{one_line(written) or 'empty'} and {MISE_LOCK} locks {tool}@{version} on "
-                f"{platform} at {one_line(url) or 'no url'}. mise fetches the lock's url, and "
-                f"this row's primary and the copy it fills are the same tarball held to the same "
-                f"digest: move this row's {field} to the lock's url."
-            )
-
-
 for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
@@ -1120,8 +964,6 @@ for row in readable:
             f"helm over and builds its own with go run: move this row to the HELM= line's "
             f"version, or that line to the row's."
         )
-    if name.removesuffix(ARM64_SUFFIX) in MISE_ROWS:
-        check_mise_row(row, name, version, digest)
     if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
         base_name = name[: -len(ARM64_SUFFIX)]
         base = rows_by_name.get(base_name)

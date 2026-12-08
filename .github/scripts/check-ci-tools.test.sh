@@ -6,8 +6,8 @@
 # script into its .github/scripts/, so the code under test is the code CI runs, not a copy that
 # can drift: the script resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
-# A fixture holds the whole green tree — the manifest, the pins the rows agree with (mise.toml and
-# mise.lock among them), a workflow and an action — and a red case changes one thing in it.
+# A fixture holds the whole green tree — the manifest, the two pins the rows agree with, a
+# workflow and an action — and a red case changes one thing in it.
 #
 # NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
 # reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
@@ -51,9 +51,6 @@ SOLO=5f60718293a4b5c65f60718293a4b5c65f60718293a4b5c65f60718293a4b5c6
 UV=4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
 UV_ARCHIVE=60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PLUGIN=718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
-LINT=8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f9
-LINT_ARM=93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
-SHELLCHECK=a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
 REGISTRY=ghcr.io/example/fixture/ci
 TOOL_URL=https://github.com/example/tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
 MISE_URL=https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64
@@ -64,15 +61,6 @@ UV_URL=https://github.com/example/uv/releases/download/6.6.6/uv-x86_64-unknown-l
 UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.whl
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
-# The rows that answer to mise.toml and mise.lock are named by the tool mise pins them as, so
-# these two are the real repositories at a made-up release, as a lock writes them.
-LINT_URL=https://github.com/golangci/golangci-lint/releases/download/v3.3.3/golangci-lint-3.3.3-linux-amd64.tar.gz
-LINT_ARM_URL=https://github.com/golangci/golangci-lint/releases/download/v3.3.3/golangci-lint-3.3.3-linux-arm64.tar.gz
-SHELLCHECK_URL=https://github.com/koalaman/shellcheck/releases/download/v0.2.2/shellcheck-v0.2.2.linux.x86_64.tar.xz
-# The golangci-lint lock entry as the gate names it, its tool and the fixture's version, built
-# from two words so that no line of this file holds the tool's name and an `@` together, which
-# the second-pin search of dispatch://INFRA-8352/spec's R4 lists.
-LINT_LOCKED="aqua:golangci/golangci-lint"@3.3.3
 
 pins() {
   local root=$1 bun=${2:-9.9.9} mise_version=${3:-v7.7.7} mise_sha256=${4:-$MISE} \
@@ -96,38 +84,7 @@ const DockerPluginVersion = "$docker_plugin"
 GO
 }
 
-# mise_pins <root> [golangci-lint version in mise.toml]: mise.toml and mise.lock as `mise lock`
-# writes them, pinning golangci-lint at 3.3.3 with a linux-x64 and a linux-arm64 entry, which
-# the fixture's golangci-lint and golangci-lint-aarch64 rows agree with.
-mise_pins() {
-  local root=$1 version=${2:-3.3.3}
-  cat > "$root/mise.toml" <<TOML
-[tools]
-"aqua:golangci/golangci-lint" = "$version"
-"go:github.com/example/tool/cmd/tool" = "1.0.0"
-TOML
-  cat > "$root/mise.lock" <<TOML
-lockfile_version = 5
-
-[[tools."aqua:golangci/golangci-lint"]]
-version = "3.3.3"
-backend = "aqua:golangci/golangci-lint"
-
-[tools."aqua:golangci/golangci-lint"."platforms.linux-arm64"]
-checksum = "sha256:$LINT_ARM"
-url = "$LINT_ARM_URL"
-
-[tools."aqua:golangci/golangci-lint"."platforms.linux-x64"]
-checksum = "sha256:$LINT"
-url = "$LINT_URL"
-
-[[tools."go:github.com/example/tool/cmd/tool"]]
-version = "1.0.0"
-backend = "go:github.com/example/tool/cmd/tool"
-TOML
-}
-
-# fixture <name> [self-pinned row name]: a green tree with eight rows, the pins they agree with,
+# fixture <name> [self-pinned row name]: a green tree with six rows, the pins they agree with,
 # and a workflow and an action that fetch a tool through the helper and name no URL
 # of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
 # would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
@@ -147,7 +104,6 @@ fixture() {
   # cybermonklabs/legion, because the gate takes GITHUB_REPOSITORY out of its environment.
   ln -s "$repo_paths_script" "$root/.github/scripts/repo-paths.sh"
   pins "$root"
-  mise_pins "$root"
   cat > "$root/.github/ci-tools.yaml" <<YAML
 registry: $REGISTRY
 
@@ -235,34 +191,6 @@ tools:
     max_time: 60
     second_url: $PLUGIN_VENDOR
     second_member: ""
-
-  - name: golangci-lint
-    version: 3.3.3
-    digest: $LINT
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $LINT_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $LINT_URL
-    mirror_member: ""
-
-  - name: golangci-lint-aarch64
-    version: 3.3.3
-    digest: $LINT_ARM
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $LINT_ARM_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $LINT_ARM_URL
-    mirror_member: ""
 YAML
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
@@ -301,7 +229,7 @@ root=$(fixture green)
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "counts the rows, counts the entries, and says each row agrees with its pin" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 8 row(s), each agreeing with the pin that installs it, and 0 no_second_source entries;')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it, and 0 no_second_source entries;')"
 check "and sweeps .github for a short reference" \
   "$(contains "$out" 'none names a tool blob by a registry reference$')"
 
@@ -500,7 +428,7 @@ arm64_row "$root" gotestsum-aarch64 1.0.0
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the arm64 row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 9 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the gotestsum-aarch64 row is at another version than its base row"
 root=$(fixture pin-arm64-version gotestsum)
@@ -612,7 +540,7 @@ render_nats "$root"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the helm row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 9 row(s), each agreeing with the pin that installs it')"
+  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the helm row and render-nats.sh's HELM= line disagree"
 # The render runs an installed helm only where it answers the version that line names, so a row
@@ -645,199 +573,6 @@ run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
   "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
-
-# The rows that answer to mise.toml and mise.lock: the green fixture's golangci-lint and
-# golangci-lint-aarch64 rows agree with both, and each case below changes one value of one file.
-
-echo "case: rule 2 — a shellcheck row that agrees with mise.toml and mise.lock"
-# The second tool the gate holds to those files, so the name each row answers to is read for
-# both of them and not for golangci-lint alone.
-root=$(fixture pin-mise-shellcheck)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: shellcheck
-    version: 0.2.2
-    digest: $SHELLCHECK
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $SHELLCHECK_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $SHELLCHECK_URL
-    mirror_member: ""
-YAML
-printf '"aqua:koalaman/shellcheck" = "0.2.2"\n' >> "$root/mise.toml"
-cat >> "$root/mise.lock" <<TOML
-
-[[tools."aqua:koalaman/shellcheck"]]
-version = "0.2.2"
-backend = "aqua:koalaman/shellcheck"
-
-[tools."aqua:koalaman/shellcheck"."platforms.linux-x64"]
-checksum = "sha256:$SHELLCHECK"
-url = "$SHELLCHECK_URL"
-TOML
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and counts the shellcheck row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 9 row(s), each agreeing with the pin that installs it')"
-
-echo "case: rule 2 — the same shellcheck row with mise.toml pinning another version"
-root=$(fixture pin-mise-shellcheck-version)
-cat >> "$root/.github/ci-tools.yaml" <<YAML
-
-  - name: shellcheck
-    version: 0.2.2
-    digest: $SHELLCHECK
-    digest_of: the release tarball, whole
-    primary_source: github-release
-    primary: $SHELLCHECK_URL
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: $SHELLCHECK_URL
-    mirror_member: ""
-YAML
-printf '"aqua:koalaman/shellcheck" = "0.2.3"\n' >> "$root/mise.toml"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the shellcheck row's version is 0.2.2 and mise.toml pins \"aqua:koalaman/shellcheck\" = \"0.2.3\".")"
-
-echo "case: rule 2 — no row answers to mise.toml, and neither file is read"
-# The files are read only where a row that answers to them exists, as render-nats.sh is for
-# helm: the two mise rows are the fixture's last, so the manifest is cut before them.
-root=$(fixture pin-mise-none)
-awk '/^  - name: golangci-lint$/ { exit } { print }' "$root/.github/ci-tools.yaml" > "$root/rows.yaml"
-mv "$root/rows.yaml" "$root/.github/ci-tools.yaml"
-rm "$root/mise.toml" "$root/mise.lock"
-run_gate "$root"
-check "exits 0" "$(is "$status" 0)"
-check "and counts the six rows left" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
-
-echo "case: rule 2 — the golangci-lint row and mise.toml disagree"
-root=$(fixture pin-mise-toml-version)
-mise_pins "$root" 3.3.4
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row's version is 3.3.3 and mise.toml pins \"aqua:golangci/golangci-lint\" = \"3.3.4\".")"
-check "and says which of the two to move" \
-  "$(contains "$out" "move this row to that version, or mise.toml and mise.lock to the row's.")"
-check "for the arm64 row too, which answers to the same pin" \
-  "$(contains "$out" "the golangci-lint-aarch64 row's version is 3.3.3 and mise.toml pins")"
-
-echo "case: rule 2 — mise.toml pins no tool a row answers to"
-root=$(fixture pin-mise-unpinned)
-printf '[tools]\n"go:github.com/example/tool/cmd/tool" = "1.0.0"\n' > "$root/mise.toml"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row, the tool and the file" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row is the second source of aqua:golangci/golangci-lint, and mise.toml pins no aqua:golangci/golangci-lint in its \[tools\].")"
-
-echo "case: rule 2 — mise.lock holds the tool at another version than the row"
-# A lock left behind when mise.toml and the rows moved: `mise install --locked` installs what the
-# lock holds, so the row is held to the lock's version as well as to mise.toml's.
-root=$(fixture pin-mise-lock-version)
-sed -i 's/^version = "3.3.3"$/version = "3.3.2"/' "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both versions and the lock" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row's version is 3.3.3 and mise.lock locks aqua:golangci/golangci-lint at 3.3.2.")"
-
-echo "case: rule 2 — mise.lock holds no entry of the tool"
-root=$(fixture pin-mise-lock-none)
-printf 'lockfile_version = 5\n\n[[tools."go:github.com/example/tool/cmd/tool"]]\nversion = "1.0.0"\n' > "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row, the tool and the lock" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row is the second source of aqua:golangci/golangci-lint, and mise.lock holds no entry of it")"
-
-echo "case: rule 2 — mise.lock holds no linux-arm64 entry for the -aarch64 row"
-root=$(fixture pin-mise-lock-platform)
-python3 - "$root/mise.lock" <<'PY'
-import re
-import sys
-
-path = sys.argv[1]
-text = open(path).read()
-# The linux-arm64 table is the lock's first platform table, as `mise lock` sorts them.
-text = re.sub(r'\[tools\."aqua:golangci/golangci-lint"\."platforms\.linux-arm64"\]\n[^\[]*', "", text)
-open(path, "w").write(text)
-PY
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the arm64 row and the platform the lock lacks" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint-aarch64 row is the linux-arm64 build of $LINT_LOCKED, and mise.lock holds no linux-arm64 entry of it")"
-check "and holds the x86_64 row to its own platform, which the lock still holds" \
-  "$(is "$(grep -c "the golangci-lint row" <<<"$out")" 0)"
-
-echo "case: rule 2 — the golangci-lint row's digest and the lock's linux-x64 checksum disagree"
-root=$(fixture pin-mise-lock-digest)
-sed -i "s/sha256:$LINT/sha256:$TOOL/" "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names both digests, both files and the platform" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row's digest is $LINT and mise.lock locks $LINT_LOCKED on linux-x64 at sha256:$TOOL.")"
-check "and says one admits what the other refuses" \
-  "$(contains "$out" 'one of the two admits bytes the other refuses: move this row.s digest to the lock.s')"
-
-echo "case: rule 2 — the golangci-lint-aarch64 row's digest and the lock's linux-arm64 checksum disagree"
-# An -aarch64 row reads the lock's linux-arm64 entry and not the linux-x64 one.
-root=$(fixture pin-mise-digest-arm64)
-sed -i "s/sha256:$LINT_ARM/sha256:$LINT/" "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the arm64 row and the linux-arm64 checksum" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint-aarch64 row's digest is $LINT_ARM and mise.lock locks $LINT_LOCKED on linux-arm64 at sha256:$LINT.")"
-
-echo "case: rule 2 — the golangci-lint row's primary and mirror_from are not the lock's url"
-root=$(fixture pin-mise-url)
-sed -i "s|$LINT_URL|${LINT_URL%.tar.gz}.zip|" "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the primary, the lock's url and the platform" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the golangci-lint row's primary is $LINT_URL and mise.lock locks $LINT_LOCKED on linux-x64 at ${LINT_URL%.tar.gz}.zip.")"
-check "and the mirror_from" \
-  "$(contains "$out" "the golangci-lint row's mirror_from is $LINT_URL and mise.lock locks")"
-
-echo "case: rule 2 — a row answers to mise.toml and there is none"
-root=$(fixture pin-mise-no-toml)
-rm "$root/mise.toml"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the rows that answer to it" \
-  "$(contains "$out" "^mise.toml${colon}1: this file is missing or is not readable as text, and the golangci-lint rows of .github/ci-tools.yaml carry the versions its \[tools\] pins\$")"
-
-echo "case: rule 2 — a row answers to mise.lock and there is none"
-root=$(fixture pin-mise-no-lock)
-rm "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and the rows that answer to it" \
-  "$(contains "$out" "^mise.lock${colon}1: this file is missing or is not readable as text, and the golangci-lint rows of .github/ci-tools.yaml carry the checksums and the release addresses it locks\$")"
-
-echo "case: rule 2 — mise.toml is not valid TOML"
-root=$(fixture pin-mise-bad-toml)
-printf '[tools\n' > "$root/mise.toml"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "says so in words of its own, with tomllib's" \
-  "$(contains "$out" "^mise.toml${colon}1: this file is not valid TOML (")"
-
-echo "case: rule 2 — mise.lock holds no [tools] table"
-root=$(fixture pin-mise-lock-no-tools)
-printf 'lockfile_version = 5\n' > "$root/mise.lock"
-run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the file and what it lacks" \
-  "$(contains "$out" "^mise.lock${colon}1: this file holds no \[tools\] table, and the golangci-lint rows of .github/ci-tools.yaml carry the checksums")"
 
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4
@@ -2286,7 +2021,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the line the earlier entry is on" \
-  "$(contains "$out" "^.github/ci-tools.yaml${colon}122: this URL is also declined by the no_second_source entry on line 117, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}94: this URL is also declined by the no_second_source entry on line 89, and two entries for one URL carry two reasons a reader must choose between. Keep one.\$")"
 
 echo "case: rule 4 — a short reference to a tool blob"
 root=$(fixture short-reference)

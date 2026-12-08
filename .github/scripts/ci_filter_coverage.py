@@ -2188,9 +2188,10 @@ ENV_ALLOWED = frozenset({
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
     # BASE: lint's comparison-base preparation, and envoy-go-build's edited-migrations check
-    # and pmdoc differential. GH_TOKEN and HEAD_SHA are still read by other CI steps.
-    # around_job reads every step's env in a job that runs a script Run, so these names
-    # must not turn its go commands into unreduced ones. go reads neither.
+    # and pmdoc differential. GH_TOKEN and HEAD_SHA: the token and the head commit of steps that
+    # call GitHub's API, ci-ok's among them. around_job reads every step's env in a job that runs
+    # a script Run, so these names must not turn its go commands into unreduced ones. go reads
+    # none of them.
     "BASE", "GH_TOKEN", "HEAD_SHA",
     # These configure mise's checks, never the Go commands whose closures this engine lists.
     # The boundary mode selects check or check --exact, not which packages go builds.

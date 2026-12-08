@@ -1,14 +1,14 @@
 # A second gate on tool_fallback: the tool-fallback-arm job proves the same two halves of
 # the Bun install on an arm64 runner, where no other job of this repository drives the second
 # half, the install from npm, and then the two halves of every other arm64 row: crane,
-# changie, gotestsum, mise, jj, elan, golangci-lint and ShellCheck, each through the same action
+# changie, gotestsum, mise, jj, elan, golangci-lint, ShellCheck, actionlint and Conftest, each through the same action
 # the x86_64 job drives. It drives
 # the same actions over the same manifest through the same helper, so one filter selects both
 # jobs, and check-ci-filters.sh keys a claim by (job, step), so the two gates claim different
 # steps and do not collide.
 # It runs no go command either, and reads less than the job above: the actions, install-mise
-# among them, which install-jj installs mise through and which installs golangci-lint and
-# ShellCheck itself, the version Bun's pins, the manifest rows the actions and the rig both read,
+# among them, which install-jj installs mise through and which installs golangci-lint,
+# ShellCheck, actionlint and Conftest itself, the version Bun's pins, the manifest rows the actions and the rig both read,
 # the helper that reads them, the Dockerfile install-jj reads the jj tool spec from, mise.toml
 # and mise.lock, which install-mise's `mise install --locked` reads, and the rig and the fault
 # proxy that put the release hosts out of reach.
@@ -28,8 +28,8 @@ GATE = gate("tool_fallback", "tool-fallback-arm", reads=reads(
                                            ".github/scripts/check-ci-tools.sh"),
     (".bun-version", f"{at('tool-fallback-arm', TOOL_ARM_READ_STEP)}: the rig holds what bun answers to the "
                      "version that file pins, and .github/actions/setup-bun installs the Bun it pins"),
-    ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint and "
-                  "ShellCheck inside the checkout, where mise reads the root file, and "
+    ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint, "
+                  "ShellCheck, actionlint and Conftest inside the checkout, where mise reads the root file, and "
                   f"{at('tool-fallback-arm', TOOL_ARM_ROWS_STEP)} runs each through mise there"),
     ("mise.lock", "`.github/actions/install-mise/action.yml#mise install --locked` fetches the url the lock "
                   "holds for each tool and holds it to the lock's checksum"),

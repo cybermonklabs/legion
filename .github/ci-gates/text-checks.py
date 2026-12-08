@@ -3,8 +3,10 @@
 # pins by name, and the tools module's unit tests. Four workspaces meet here - the root go.work
 # binds packages/daemon and packages/envoy, packages/envoy's own binds itself alone,
 # packages/envoy/infra's own binds itself and packages/envoy, and tools/go.work binds tools alone -
-# so each Run's workspace names the module files it reads. No Bun and no database: nothing here
-# starts either.
+# so each Run's workspace names the module files it reads. Bun is set up for the tools module's
+# tests alone: legion-carry's specifier pass runs TypeScript's parser in Bun, from the bun.lock its
+# own package embeds, so no step installs the workspace's dependencies (setup_bun, not bun_job). No
+# database: nothing here starts one.
 #
 # The mise tasks are pinned to their commands and directories. Their group and the tools tests
 # run through the harness pool; its wait is the verdict on both entries.
@@ -36,7 +38,7 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, exact=[
     ]),
 ], reads=(setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + install_gotestsum(TEXT_CHECK_JOB)
           + go_test_events(TEXT_CHECK_JOB) + harness_pool_reads(TEXT_CHECK_JOB)
-          + install_jj(TEXT_CHECK_JOB) + reads(
+          + install_jj(TEXT_CHECK_JOB) + setup_bun(TEXT_CHECK_JOB) + reads(
     (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)}: edited-migrations-base.sh fetches that commit through it"),

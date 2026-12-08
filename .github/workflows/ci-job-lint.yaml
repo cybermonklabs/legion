@@ -78,7 +78,7 @@ jobs:
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
       # once here, so the daemon API contract check and mise's tasks measure the group from one
       # commit even if main moves between them. Its fetch is bounded at 3 minutes, as ci.yaml's
-      # base step's is. It stays a plain step before the base fetch and mode steps below and
+      # base step's is. It is a plain step before the base fetch and mode steps below and
       # before the pool: fetches with a depth write .git/shallow under a lock and cannot overlap.
       # !cancelled() keeps this preparation running after an earlier failure, as the mise step
       # does, so its checks still receive the base.
@@ -144,8 +144,8 @@ jobs:
           if [[ -n $BASE ]]; then git cat-file -p "$BASE:.gitattributes" > /dev/null; fi
 
       # No setup-go cache: the go-notices family below holds the module and build caches.
-      # Each later pooled command takes the Go this plain step leaves on PATH, including
-      # mise's gofmt and boundary tasks and the install of actionlint from its Go module.
+      # Every later Go command of this job takes the Go this step leaves on PATH, the plain
+      # module-preparation step's and those of mise's tasks in the pooled `mise run` among them.
       - id: setup-go
         if: ${{ !cancelled() }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -160,7 +160,7 @@ jobs:
       # than saving another multi-gigabyte entry for every go.sum. The boundary task runs on
       # every lint run, so this restore does too, before any Go command can write its paths.
       # The fill also builds the boundary's packages: its warm objects avoid golangci-lint's
-      # cold load. A module step below still lists dependencies to fetch any trees a change
+      # cold load. A module step below lists dependencies as well, to fetch any trees a change
       # adds. Unlike go mod download, go list does not fetch zips for trees the restore holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       #
@@ -242,8 +242,9 @@ jobs:
           go -C packages/envoy list -deps ./cmd/dispatch-modules $patterns > /dev/null
           GOWORK=off go -C packages/envoy list -deps ./internal/cipher/oauthwire ./internal/explaintest > /dev/null
 
-      # Both preparations write Go's caches, so they follow the restore and finish before
-      # mise's checks start. The action installs every tool of mise.lock, including actionlint.
+      # The module preparation writes Go's caches, so it follows the restore and finishes before
+      # mise's checks start. The action installs every tool of mise.lock, each a release tarball
+      # held to the lock's checksum, actionlint among them, and builds nothing with Go.
       - uses: ./.github/actions/install-mise
         if: ${{ !cancelled() }}
         with:

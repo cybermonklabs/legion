@@ -375,8 +375,11 @@ WORKSPACES = root_workspaces()
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
-    installs the workspace's dependencies. The one job on this read without bun_job below is
-    sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
+    installs the workspace's dependencies. Three jobs are on this read without bun_job below:
+    sessions-script, whose test and the script it spawns import node: builtins and bun alone;
+    formal-models' legs whose model sets `bun`; and text-checks, for the tools module's tests,
+    where legion-carry's specifier pass installs its own TypeScript from
+    tools/moves/internal/tsbridge/bun.lock."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
         (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
@@ -455,7 +458,7 @@ def install_jj(job, workflow=""):
         ("mise.toml", "`.github/actions/install-jj/action.yml#mise install` and `.github/actions/install-jj/action.yml#mise x`, "
                       "and jdx/mise-action's own mise calls in `.github/actions/install-mise/action.yml#jdx/mise-action`, "
                       "run inside the checkout, and mise reads the root file there "
-                      "(dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9: a planted [env] of it "
+                      "(measured at mise 2026.12.4 on 2026-12-07: a planted [env] of it "
                       "reached such a call)"),
         ("mise.lock", "`.github/actions/install-jj/action.yml#mise install` runs inside the checkout, where mise reads "
                       "the lock beside the root mise.toml"),
@@ -2974,7 +2977,7 @@ TOOL_BASE_STEP = "Find main's commit under this merge group"
 TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
 TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
 TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
-TOOL_MISE_NOWHERE_STEP = "Check both mise-row installs with nowhere to go failed, and failed in their own time"
+TOOL_MISE_NOWHERE_STEP = "Check all four mise-row installs with nowhere to go failed, and failed in their own time"
 TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
 TOOL_FINAL_STEP = "Print what every tool answers now"
 TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"

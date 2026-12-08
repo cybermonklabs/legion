@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check:shellcheck of the root mise.toml (dispatch://INFRA-8352/spec, R3 and Decision 11):
+# check:shellcheck of the root mise.toml:
 # ShellCheck at error severity over the shell-class files of the change, with the ShellCheck that
 # mise.toml pins on the PATH that mise gives the task. It only selects files and passes
 # ShellCheck's own exit status through: it reads no diagnostic, and ShellCheck prints its own.
@@ -10,8 +10,9 @@
 # `git diff --name-only --no-renames --diff-filter=d <base> HEAD` names, and the whole class where
 # that diff holds .gitattributes, mise.toml, mise.lock or .github/workflows/ci-job-lint.yaml, each
 # of which can change what the class holds or how ShellCheck runs; a change to this script is held
-# by its harness. A base this clone lacks is refused, since the task fetches nothing
-# (GIT_NO_LAZY_FETCH=1; the spec's R2). With no base, or an empty one (the lint job's on a
+# by its harness. A base this clone lacks is refused, since the task fetches nothing: the root
+# mise.toml's header says no task downloads anything, and the lint job runs its Git checks with
+# GIT_NO_LAZY_FETCH=1. With no base, or an empty one (the lint job's on a
 # dispatched or scheduled run), they are the whole class.
 #
 # It runs one `shellcheck --norc --severity=error --format=gcc -- <file>` for each file, in
@@ -19,7 +20,7 @@
 # Measured with ShellCheck 0.11.0 on 4 CPUs in that order, the whole class took 137 s at 4 at once
 # with a peak of 2.58 GiB; the largest file, check-ci-filters.test.sh, peaks at 2.30 GiB alone.
 # Largest first would start the four largest files together, whose own peaks add to 4.38 GiB
-# (dispatch://INFRA-8352/comment/4fa6d71a-7dff-4ce8-82d8-16e9177412aa). ShellCheck 0.11.0 refuses
+# (measured on 2026-12-07). ShellCheck 0.11.0 refuses
 # GHC's heap limits, so nothing caps one process.
 #
 # It exits with the highest status any ShellCheck process returned: 0, 1 for findings, and 2 to 4

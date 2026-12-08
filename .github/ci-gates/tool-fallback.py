@@ -3,8 +3,8 @@
 # command, so the gate is its reads alone: the base script that finds a merge group's base, the
 # manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
 # drives, the eleven actions it installs through (install-jj installs mise through
-# install-mise, which this job also runs itself for golangci-lint and ShellCheck), and the four
-# files a row's version is pinned in that a step of it reads.
+# install-mise, which this job also runs itself for golangci-lint, ShellCheck, actionlint and
+# Conftest), and the four files a row's version is pinned in that a step of it reads.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
@@ -39,7 +39,7 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
      "faulted installs left to the version its row pins"),
     (".github/scripts/tool-fallback-final-state.sh",
      f"{at('tool-fallback', TOOL_FINAL_STEP)} is that script, which reads what this runner "
-     "holds after the twenty-four refusals"),
+     "holds after the twenty-eight refusals"),
     (".github/actions/install-crane/**", at("tool-fallback", "./.github/actions/install-crane")),
     (".github/actions/install-changie/**", at("tool-fallback", "./.github/actions/install-changie")),
     (".github/actions/install-gotestsum/**", at("tool-fallback", "./.github/actions/install-gotestsum")),
@@ -61,8 +61,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                                            "ARG MISE_VERSION and ARG MISE_SHA256 by .github/scripts/check-ci-tools.sh"),
     (".bun-version", f"{at('tool-fallback', TOOL_BUN_BYTE_STEP)} reads the pinned version out of it, and "
                      ".github/actions/setup-bun installs the Bun it pins"),
-    ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint and "
-                  "ShellCheck inside the checkout, where mise reads the root file, and "
+    ("mise.toml", "`.github/actions/install-mise/action.yml#mise install --locked` installs golangci-lint, "
+                  "ShellCheck, actionlint and Conftest inside the checkout, where mise reads the root file, and "
                   f"{at('tool-fallback', TOOL_VERSIONS_STEP)} runs each through mise there"),
     ("mise.lock", "`.github/actions/install-mise/action.yml#mise install --locked` fetches the url the lock "
                   "holds for each tool and holds it to the lock's checksum"),

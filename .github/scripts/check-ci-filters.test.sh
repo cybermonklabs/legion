@@ -6843,11 +6843,11 @@ check "and one to only .github/scripts/go-cpu-runner.py" \
 check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
   "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
 
-# The boundary task is ungated, but its preparation's go commands retain go_notices' Go closure.
+# The boundary task is ungated, and its preparation's go commands carry go_notices' Go closure.
 # The module step reads the package list and builds dispatch-modules; the mode step reads the
 # changes to the configuration and list, through its own script and fetch helper. The baseline
-# sits beside the command's source. Module notes and mise's pins are now inputs of the ungated
-# task alone, so changing one must not cross-build the notices and release commands.
+# sits beside the command's source. Module notes and mise's pins are inputs of the ungated task
+# alone, so a change to one must not cross-build the notices and release commands.
 echo "case: the Dispatch module preparation and mode inputs select go_notices, and task-only inputs do not"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp

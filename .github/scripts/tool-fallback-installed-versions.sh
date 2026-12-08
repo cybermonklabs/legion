@@ -36,16 +36,22 @@ wrong=""
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
-# golangci-lint and ShellCheck are mise's installs, which .github/actions/install-mise made from
-# their copies, so each is run through mise with the spec the rig builds from its row as that
+# golangci-lint, ShellCheck, actionlint and Conftest are mise's installs, which install-mise made
+# from their copies, so each is run through mise with the spec the rig builds from its row as that
 # action does: a bare `mise x -- <tool>` inside this checkout would first install every missing
-# tool of the root mise.toml, actionlint among them, and this job sets up no Go to build it.
+# tool of the root mise.toml from its release asset, outside the row's fallback this job reads.
 golangci_lint=$("$proof" mise-spec golangci-lint)
 "$proof" version-answers golangci-lint "$(mise x "$golangci_lint" -- golangci-lint version)" ||
   wrong="$wrong golangci-lint"
 shellcheck=$("$proof" mise-spec shellcheck)
 "$proof" version-answers shellcheck "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" ||
   wrong="$wrong shellcheck"
+actionlint=$("$proof" mise-spec actionlint)
+"$proof" version-answers actionlint "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" ||
+  wrong="$wrong actionlint"
+conftest=$("$proof" mise-spec conftest)
+"$proof" version-answers conftest "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" ||
+  wrong="$wrong conftest"
 # The docker provider plugin prints no version of its own: nothing is installed, and
 # what the action hands back is the tarball the live tests are given. Its reading is
 # therefore the row's own digest, read by the one digest reader of this repository.

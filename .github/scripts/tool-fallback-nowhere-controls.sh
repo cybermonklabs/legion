@@ -5,8 +5,8 @@
 #
 # Who runs it: two steps of .github/workflows/ci-job-tool-fallback.yaml's tool-fallback job. The
 # step "Check all nine installs with nowhere to go failed, and failed in their own time" reads the
-# nine that run before the head's own installs, and the step "Check both mise-row installs with
-# nowhere to go failed, and failed in their own time" reads the two that run after them, which
+# nine that run before the head's own installs, and the step "Check all four mise-row installs with
+# nowhere to go failed, and failed in their own time" reads the four that run after them, which
 # need the mise those installs left;
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
 # why the clock is read here at all. Its arguments are those installs, in the order the job ran
@@ -40,7 +40,7 @@ where_it_went() {
     gotestsum | pulumi-docker)
       echo "the head's action, since the original merge base has none: its primary is behind this fault, and its second source on a dead port"
       ;;
-    golangci-lint | shellcheck)
+    golangci-lint | shellcheck | actionlint | conftest)
       echo "the head's install-mise, with mise in place and this tool's install alone taken away: mise's own install meets this fault, and the row's copy is on a dead port"
       ;;
     *)
@@ -77,7 +77,7 @@ fi
 # and for the last of them to this step's own time. No install here may reach the
 # seconds .github/scripts/ci-tools-proof.sh holds every timed install to, which
 # this step reads from that script rather than writing the number again: the rig holds
-# the twenty-four corrupted cases below to that same bound, and a bound written in two
+# the twenty-eight corrupted cases below to that same bound, and a bound written in two
 # places is a bound that drifts, with the job then refusing two different things.
 # INSTALL_BOUND in that script is where the number lives, and the comment on it says
 # why it is the number it is. A window also names the install that hung.

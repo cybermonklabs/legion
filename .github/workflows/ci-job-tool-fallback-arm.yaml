@@ -58,9 +58,9 @@ jobs:
     # drive no such ladder, must not move.
     # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
     # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, and of
-    # golangci-lint and ShellCheck through .github/actions/install-mise's `tools: rows`, once
-    # from their release assets and once more under the fault, from their ghcr copies;
-    # those faulted installs try their primary first, as every install action does, so they run
+    # golangci-lint, ShellCheck, actionlint and Conftest through .github/actions/install-mise's
+    # `tools: rows`, once from their release assets and once more under the fault, from their ghcr
+    # copies; those faulted installs try their primary first, as every install action does, so they run
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
     # about a second, and the Bun halves above it are left as they were measured.
     # Their budget, added to the 15 of the Bun halves, from the slowest run that still passes:
@@ -71,10 +71,10 @@ jobs:
     # install is refused at once by the fault and cut to about a second by the stand-in, and the
     # slow source left is its ghcr copy. install-jj makes two fetches each time, mise and jj
     # itself (jdx/mise-action's download of mise and mise's own download of jj on the healthy
-    # half, the mise copy and the jj copy on the faulted half), and install-mise two, one for
+    # half, the mise copy and the jj copy on the faulted half), and install-mise four, one for
     # each tool (mise's own download of each tarball on the healthy half, each copy on the
-    # faulted half), so the seven healthy and seven faulted installs make (5 + 1 + 2) × 2 = 16
-    # fetches: 16 × 124 s, 33.1 minutes (34). The faulted install-jj also carries
+    # faulted half), so the nine healthy and nine faulted tool installs make (5 + 1 + 4) × 2 = 20
+    # fetches: 20 × 124 s, 41.3 minutes (42). The faulted install-jj also carries
     # jdx/mise-action's own six attempts at github.com before
     # .github/actions/install-mise's fallback reads the copy: the fault refuses each at once, the
     # action's back-off between them is at most 2 + 4 + 8 + 16 + 30 = 60 s (`download-retry.ts` at
@@ -82,12 +82,13 @@ jobs:
     # for the stand-in's bound to cut (2). The faulted install-mise carries mise's own attempts
     # at each tool's release asset before its tool step reads the copy, which no stand-in
     # shortens either, since mise fetches with a client of its own: about 8 s a tool behind a
-    # refusal (measured at mise 2026.12.4), 16 s for the two (1). The six probes that mark the
-    # log before these faulted installs each make two requests bounded at 15 s (3). The probe
+    # refusal (measured at mise 2026.12.4 in a gVisor issue pod), about 32 s for the four (1).
+    # The six probes that mark the log before these faulted installs each make two requests
+    # bounded at 15 s (3). The probe
     # that reads the fault before any install meets it is already in the Bun halves' 15. The rest
     # of these cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and
-    # 1 s in the every-job run 46131305951 at 8cc4da41 (1). That is 41, and with the Bun halves'
-    # 15 it is 56, so the limit is the next minute up, 57.
+    # 1 s in the every-job run 46131305951 at 8cc4da41 (1). That is 49, and with the Bun halves'
+    # 15 it is 64, so the limit is the next minute up, 65.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
@@ -100,12 +101,12 @@ jobs:
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
     # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
     # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 57 is reached first only when the steps before an install take more
-    # than about 45 minutes. Either way this job has a log. The thirty-five
+    # in, and the limit of 65 is reached first only when the steps before an install take more
+    # than about 53 minutes. Either way this job has a log. The forty-one
     # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 57
+    timeout-minutes: 65
     env:
-      JOB_TIMEOUT_MINUTES: 57 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 65 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,9 +133,9 @@ jobs:
       # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
       # the mise .github/actions/install-mise installs with jdx/mise-action is held to the
       # mise-aarch64 row, and the jj mise installs is held to the jj-aarch64 row. install-mise's
-      # `tools: rows` reads the golangci-lint-aarch64 and shellcheck-aarch64 rows, and mise holds
-      # each release tarball it fetches to mise.lock's linux-arm64 checksum, which is the row's
-      # digest.
+      # `tools: rows` reads the golangci-lint-aarch64, shellcheck-aarch64, actionlint-aarch64 and
+      # conftest-aarch64 rows, and mise holds each release tarball to mise.lock's linux-arm64
+      # checksum, which is the row's digest.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -159,7 +160,7 @@ jobs:
       # to its row once more where the job's PATH finds it. The tools mise installed are run
       # through mise with the spec the rig builds from each row, as install-mise builds it: a bare
       # `mise x -- <tool>` inside this checkout would first install every missing tool of the root
-      # mise.toml, actionlint among them, and this job sets up no Go to build it.
+      # mise.toml from its release asset, outside the row's fallback this job reads.
       - name: Read what the release assets served of the other arm64 rows
         run: |
           set -euo pipefail
@@ -177,6 +178,10 @@ jobs:
           "$proof" version-answers golangci-lint-aarch64 "$(mise x "$golangci_lint" -- golangci-lint version)" || wrong="$wrong golangci-lint-aarch64"
           shellcheck=$("$proof" mise-spec shellcheck-aarch64)
           "$proof" version-answers shellcheck-aarch64 "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" || wrong="$wrong shellcheck-aarch64"
+          actionlint=$("$proof" mise-spec actionlint-aarch64)
+          "$proof" version-answers actionlint-aarch64 "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" || wrong="$wrong actionlint-aarch64"
+          conftest=$("$proof" mise-spec conftest-aarch64)
+          "$proof" version-answers conftest-aarch64 "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" || wrong="$wrong conftest-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
@@ -268,11 +273,27 @@ jobs:
 
       # mise's own install of jj goes, so the faulted install must reach the release host and
       # read the copy, as in the tool-fallback job, and mise itself goes with it, from bin/ of that
-      # directory, so install-mise must fetch mise too. golangci-lint and ShellCheck, which the
-      # healthy half installed there, go with it as well, so the faulted install-mise below must
-      # read their copies.
+      # directory, so install-mise must fetch mise too. golangci-lint, ShellCheck, actionlint and
+      # Conftest, which the healthy half installed there, go with it as well, so the faulted
+      # install-mise below must read their copies. The directory is the one mise and install-mise
+      # read: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then ~/.local/share/mise. mise's download
+      # cache goes too, MISE_CACHE_DIR, then $XDG_CACHE_HOME/mise, then ~/.cache/mise: the healthy
+      # half filled it with each tarball, pinned by the lock's checksum, and with it in place the
+      # faulted install-mise installs golangci-lint, actionlint and Conftest from it, reading no
+      # copy, after mise's own 504s (measured at mise 2026.12.4 in a gVisor issue pod).
       - name: Take mise's install away, so the faulted install must read the copy
-        run: rm -rf "$HOME/.local/share/mise"
+        run: |
+          set -euo pipefail
+          dir=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+          cache=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
+          for path in "$dir" "$cache"; do
+            if [ -z "$path" ] || [ "$path" = / ]; then
+              echo "::error::mise's data or cache directory resolves to '$path', which this step does not remove" >&2
+              exit 1
+            fi
+          done
+          rm -rf -- "$dir" "$cache"
+          echo "$dir is gone, mise's own binary with it, and so is mise's download cache $cache"
 
       # Two rows meet the fault here: the mise-aarch64 binary, which jdx/mise-action cannot
       # download and install-mise's fallback then reads from its copy, and the jj-aarch64 binary
@@ -296,18 +317,19 @@ jobs:
           fi
           "$proof" refusals github.com
 
-      - name: Mark the fault's log before the faulted golangci-lint and ShellCheck install
+      - name: Mark the fault's log before the faulted golangci-lint, ShellCheck, actionlint and Conftest install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
       # mise is in place from its copy, so jdx/mise-action finds it and skips its download, and
       # the tool step's own `mise install --locked` of each tool meets the fault, so each of the
-      # golangci-lint-aarch64 and shellcheck-aarch64 rows' copies serves its tarball.
+      # golangci-lint-aarch64, shellcheck-aarch64, actionlint-aarch64 and conftest-aarch64 rows'
+      # copies serves its tarball.
       - timeout-minutes: 11
         uses: ./.github/actions/install-mise
         with:
           tools: rows
 
-      - name: Read the golangci-lint and the ShellCheck the copies served
+      - name: Read the golangci-lint, ShellCheck, actionlint and Conftest the copies served
         run: |
           set -euo pipefail
           proof=.github/scripts/ci-tools-proof.sh
@@ -316,6 +338,10 @@ jobs:
           "$proof" version-answers golangci-lint-aarch64 "$(mise x "$golangci_lint" -- golangci-lint version)" || wrong="$wrong golangci-lint-aarch64"
           shellcheck=$("$proof" mise-spec shellcheck-aarch64)
           "$proof" version-answers shellcheck-aarch64 "$(mise x "$shellcheck" -- shellcheck --version | sed -n 's/^version: //p')" || wrong="$wrong shellcheck-aarch64"
+          actionlint=$("$proof" mise-spec actionlint-aarch64)
+          "$proof" version-answers actionlint-aarch64 "$(mise x "$actionlint" -- actionlint -version | sed -n 1p)" || wrong="$wrong actionlint-aarch64"
+          conftest=$("$proof" mise-spec conftest-aarch64)
+          "$proof" version-answers conftest-aarch64 "$(mise x "$conftest" -- conftest --version | sed -n 's/^Conftest: //p')" || wrong="$wrong conftest-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
             exit 1

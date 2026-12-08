@@ -172,7 +172,9 @@
 #       packages/daemon/docker/worker.Dockerfile pins, which is where
 #       .github/actions/install-jj reads an installed jj from, and prints the path and the
 #       file's sha256. That directory is derived from the `ARG JJ_TOOL` spec rather than
-#       written here, so an ARG that moves to another fork moves the seed with it.
+#       written here, so an ARG that moves to another fork moves the seed with it, and it is
+#       under the data directory mise reads: MISE_DATA_DIR, then $XDG_DATA_HOME/mise, then
+#       ~/.local/share/mise.
 #       Measured at mise 2026.12.4 on 2026-12-07, with empty mise directories and HOME: with
 #       `$MISE_DATA_DIR/installs/<the spec's own directory>/<version>/jj` in place as a file of
 #       mode 0755 and nothing else there, `mise install github:sjawhar/jj@<version>` exits 0
@@ -196,8 +198,8 @@
 #       aqua name, the release repository the row's `primary` names, at the row's version,
 #       built as that action builds it. The steps that read a tool mise installed run it as
 #       `mise x "$spec" -- <tool>` with this spec, and never as a bare `mise x -- <tool>`, which
-#       inside this checkout would first install every missing tool of the root mise.toml,
-#       actionlint among them, which neither job sets up Go for.
+#       inside this checkout would first install every missing tool of the root mise.toml, from
+#       its release asset and outside the row's fallback this job is reading.
 #
 #   take-mise-install <row>
 #       Moves mise's install of that row's tool, every version of it, out of mise's data
@@ -216,9 +218,9 @@
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's two control steps over its eleven installs with nowhere to go read it through this
-#       verb, so the bound the rig holds the twenty-four corrupted cases to and the bound those
-#       steps hold those eleven installs to cannot drift apart.
+#       job's two control steps over its thirteen installs with nowhere to go read it through
+#       this verb, so the bound the rig holds the twenty-eight corrupted cases to and the bound
+#       those steps hold those thirteen installs to cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-once <name>] [--expect-untried <name>]
@@ -309,7 +311,7 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck"
+STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck actionlint conftest"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
@@ -396,7 +398,7 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# thirty-five installs whose control accepts a failure are the timed ones; the head's own eleven,
+# forty-one installs whose control accepts a failure are the timed ones; the head's own eleven,
 # which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
@@ -414,12 +416,12 @@ PROBE_BOUND=15
 # curl carries no `--retry` for the stand-in's bound to cut, so each is about a minute and a half
 # at most, well under this bound. The installs of install-mise's tools find mise in place and
 # meet only mise's own attempts at a release asset, about 8 s a tool behind a refused connection
-# (measured at mise 2026.12.4: three attempts at the asset and three at the lock's `url_api`,
-# which install-mise sends to a closed port).
+# (measured at mise 2026.12.4 in a gVisor issue pod: three attempts at the asset and three at the
+# lock's `url_api`, which install-mise sends to a closed port).
 # It is the one wall-clock bound `report` and the control steps judge an install by, and this
 # line is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which
 # the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its eleven installs with nowhere
+# bounds the probe's two requests. The `tool-fallback` job holds its thirteen installs with nowhere
 # to go to the same seconds, and its two control steps read them from here through the
 # `install-bound` verb rather than writing a second number that nothing keeps equal to this one.
 INSTALL_BOUND=600
@@ -1523,21 +1525,19 @@ payload_path() {
 # where it was.
 seed_mise_jj() {
   [ "$#" -eq 1 ] || die "seed-mise-jj takes the file to seed mise's install with, and this call gave $#"
-  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool spec version dir
+  local file=$1 dockerfile="$root/packages/daemon/docker/worker.Dockerfile" jj_tool version dir
   [ -f "$file" ] || die "seed-mise-jj: there is no file at '$file' to seed mise's install with"
   jj_tool=$(sed -n 's/^ARG JJ_TOOL=//p' "$dockerfile")
   [ -n "$jj_tool" ] || die "seed-mise-jj: $dockerfile names no ARG JJ_TOOL"
   version=${jj_tool##*@}
   [ "$version" != "$jj_tool" ] ||
     die "seed-mise-jj: the ARG JJ_TOOL '$jj_tool' names no version after an @, so this rig cannot name mise's install directory for it"
-  # mise's own directory for a tool is that tool's spec with its `:` and its `/` written as `-`,
-  # and it is derived here rather than written out: an ARG that moved to another fork would
-  # otherwise leave this rig seeding a directory mise never reads, and the case would download
-  # the real jj and fail as "did not refuse", naming the wrong cause.
-  spec=${jj_tool%@*}
-  spec=${spec//:/-}
-  spec=${spec//\//-}
-  dir="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/$spec/$version"
+  # mise's own directory for a tool is derived from the spec (mise_tool_dir) rather than written
+  # out: an ARG that moved to another fork would otherwise leave this rig seeding a directory mise
+  # never reads, and the case would download the real jj and fail as "did not refuse", naming the
+  # wrong cause. For the same reason it sits under the data directory mise reads, which is not
+  # always ~/.local/share/mise.
+  dir="$(mise_tool_dir "$jj_tool")/$version"
   # The directory holds this one file and nothing else, which is what the measurement above was
   # taken on: a half-written install an earlier `mise install` left behind is not that reading.
   rm -rf "$dir"
@@ -1549,10 +1549,13 @@ seed_mise_jj() {
 
 # mise_spec <row>: the spec .github/actions/install-mise installs that row's tool under, built as
 # its tool step builds it: mise's aqua name, which is the release repository the row's `primary`
-# names, at the row's version. .github/scripts/check-ci-tools.sh holds that URL and that version
+# names, at the row's version. check:tool-pins holds that URL and that version
 # to mise.lock and mise.toml, so the spec printed here is one the lock holds.
 mise_spec() {
   local row=$1 address repo version
+  # This first read runs in this shell, so the row it caches serves the two reads after it, each
+  # in a command substitution of its own; where it refuses, the rig ends on its refusal.
+  ci_tools_field "$row" primary > /dev/null
   address=$(ci_tools_field "$row" primary)
   case $address in
     https://github.com/*/*/releases/*) ;;
@@ -1570,9 +1573,9 @@ mise_spec_verb() {
 }
 
 # mise_tool_dir <spec>: mise's install directory of that spec's tool, which holds every version of
-# it. mise names it after the spec with its `:` and its `/` written as `-`, as seed_mise_jj
-# reads it, under the data directory install-mise reads: MISE_DATA_DIR, then
-# $XDG_DATA_HOME/mise, then ~/.local/share/mise.
+# it. mise names it after the spec with its `:` and its `/` written as `-`, under the data
+# directory mise reads, as install-mise reads it too: MISE_DATA_DIR, then $XDG_DATA_HOME/mise,
+# then ~/.local/share/mise.
 mise_tool_dir() {
   local tool=${1%@*}
   tool=${tool//:/-}
@@ -1630,7 +1633,7 @@ return_mise_install() {
 }
 
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the two steps of the `tool-fallback` job that hold its eleven installs with nowhere to
+# script: the two steps of the `tool-fallback` job that hold its thirteen installs with nowhere to
 # go to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
