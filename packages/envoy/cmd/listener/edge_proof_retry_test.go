@@ -241,9 +241,8 @@ func TestEdgeAloneGivesAProofBackOnA503(t *testing.T) {
 // answers the second write's refusal itself. The store sends its create under the request's
 // context (bus.KeyValue.CreateWithin), so the refusal arrives through the jetstream handle, as
 // jetstream's APIError, and is read through bus's mapping of it to the legacy handle's
-// (legacyAnswer); the legacy handle refuses it the same way. Control: the store reading only
-// nats.ErrKeyExists as spent; the lost create reads as a store that did not answer, and the row
-// fails naming it.
+// (legacyAnswer); the legacy handle refuses it the same way. Both codes must read as spent,
+// not as a store that did not answer.
 func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	t.Parallel()
 	for _, code := range []nats.ErrorCode{nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant} {

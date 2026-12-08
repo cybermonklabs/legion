@@ -87,10 +87,8 @@ func isNoStreamResponse(err error) bool {
 
 // noStreamMargin is how long before its context's deadline a write no stream took is no longer
 // sent again (nearEnd), and how much earlier than its caller's context a bucket write the jetstream
-// handle sends ends (writtenWithin). A deadline's context reports its end only when its timer fires,
-// which runs late under load: a probe of the stored path at 490 bounds on a loaded box sent again
-// after the deadline, its context not yet ended, in 5 and 11 of them, and in none with a 100 ms
-// margin.
+// handle sends ends (writtenWithin). Deadline timers can report late under load, so the retry
+// decision reads the deadline directly and keeps a 100 ms margin.
 const noStreamMargin = 100 * time.Millisecond
 
 // nearEnd reports whether ctx has ended or its deadline is within noStreamMargin, read from the
