@@ -15,8 +15,8 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { settled } from "@legion/test-fixtures/wait";
 import { appCredentialSources } from "./app-logins";
+import { libRowBoundMs, rowWaits, untilTrue } from "./row-waits";
 import {
   appPrivateKey,
   holdsNoKey,
@@ -29,6 +29,9 @@ import {
 const { url: standIn, seen, dir } = standInGitHub("github-apps-test");
 // The home every child of this file runs under, so none of them reads the caller's.
 const home = join(dir, "home");
+// The streaming row waits for the key command's first line on the run's stderr, which no fake
+// clock drives, until 20 s before the row's bound (lib/row-waits.ts).
+const waits = rowWaits(libRowBoundMs);
 
 // lib/github-apps.sh as a stage proof uses it: sourced under the stage scripts' shell options with
 // their check helpers, the inputs in the environment, and `then` run after. The seams are bun,
@@ -988,8 +991,7 @@ echo done`
   test("the key command's first line reaches the run's stderr while that command is still running", async () => {
     // What the relay is for: an operator whose key command prints progress — a line before a slow
     // read of their own store, or a prompt — reads it while the command runs, not after it ends.
-    // Every stage between that command and the run's stderr can hold a line it has read, and
-    // each of them held it until the command exited before the lib's two probes released them
+    // Every stage between that command and the run's stderr can hold a line it has read
     // (github-apps.sh, above app_token_flag_taken, says which stage holds a line and which flag
     // releases it).
     // The key command prints its progress line and then blocks on a FIFO gate; the test releases
@@ -1023,32 +1025,41 @@ echo written`
       );
       const keyFile = join(work, "app-key", "review", "key.pem");
       let stderr = "";
-      let firstLine = "";
-      const firstLineArrived = Promise.withResolvers<void>();
+      let firstLine: string | undefined;
+      let stderrEnded = false;
       const decoder = new TextDecoder();
       const readingStderr = (async () => {
         for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
           stderr += decoder.decode(chunk, { stream: true });
-          if (firstLine === "" && stderr.includes("\n")) {
+          if (firstLine === undefined && stderr.includes("\n")) {
             firstLine = stderr.slice(0, stderr.indexOf("\n"));
-            firstLineArrived.resolve();
           }
         }
         stderr += decoder.decode();
       })();
+      // Marks the reader's end for the wait below, and so handles a failed read at once: the wait
+      // or the await after the release reports it, rather than the row failing on a rejection that
+      // nothing handled.
+      const markStderrEnded = () => {
+        stderrEnded = true;
+      };
+      readingStderr.then(markStderrEnded, markStderrEnded);
       const readingStdout = new Response(child.stdout).text();
       try {
-        const arrived = await settled(
+        await untilTrue(
           "the key command's first stderr line while it is blocked at the gate",
-          Promise.race([
-            firstLineArrived.promise.then(() => "line" as const),
-            readingStderr.then(() => "eof" as const),
-          ])
+          waits.end(),
+          async () => {
+            if (firstLine !== undefined) return true;
+            if (stderrEnded) {
+              // A read that failed throws its own error here.
+              await readingStderr;
+              throw new Error(`stderr ended before a newline: ${JSON.stringify(stderr)}`);
+            }
+            return `the run's stderr so far: ${JSON.stringify(stderr)}`;
+          }
         );
-        expect(arrived, `stderr ended before a newline: ${JSON.stringify(stderr)}`).toBe("line");
         expect(firstLine).toBe(progress);
-        // The progress line arrived while the key command was still parked at the gate and the
-        // run had neither exited nor written the key file.
         expect(child.exitCode).toBeNull();
         expect(existsSync(keyFile)).toBe(false);
 
@@ -1059,7 +1070,6 @@ echo written`
         expect(code).toBe(0);
         expect(stdout).toContain("written");
         expect(stderr.trim()).toBe(progress);
-        // And the key the command printed after the gate opened still reached its file alone.
         expect(readFileSync(keyFile, "utf8")).toBe(reviewKey);
         holdsNoKey(stdout + stderr, keyIDs);
         holdsNoKeyLine(stdout + stderr);

@@ -52,7 +52,7 @@ function tool(name: string): string {
 const work = join(dir, "work");
 // The run's claude is a copy of sleep, under a directory whose name holds a space. Beside it: a
 // chain of two wrapper scripts, as a devbox's dotfiles shim is one, the first run by bash and the
-// second by sh, each holding at CLAUDE_STAGE_HOLD when set before it execs the next, the last a
+// second by sh, each holding at CLAUDE_STAGE_HOLD before it execs the next, the last a
 // copy of sleep elsewhere; a Claude Code that is a copy of bash, which runs the cwd's script `600`
 // (the bridge hands it that argument) and so runs an Oh My Pi tool below itself; and that Oh My Pi,
 // a copy of sleep.
@@ -79,14 +79,14 @@ beforeAll(() => {
   writeFileSync(
     wrapper,
     `#!${tool("bash")}\n` +
-      `if [ -n "$CLAUDE_STAGE_HOLD" ]; then ${holdAt("wrapper1", "$$")}fi\n` +
+      `${holdAt("wrapper1", "$$")}\n` +
       `exec ${JSON.stringify(wrapper2)} "$@"\n`,
     { mode: 0o755 }
   );
   writeFileSync(
     wrapper2,
     `#!${tool("sh")}\n` +
-      `if [ -n "$CLAUDE_STAGE_HOLD" ]; then ${holdAt("wrapper2", "$$")}fi\n` +
+      `${holdAt("wrapper2", "$$")}\n` +
       `exec ${JSON.stringify(wrapped)} "$@"\n`,
     { mode: 0o755 }
   );
