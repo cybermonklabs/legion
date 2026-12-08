@@ -920,7 +920,8 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // sequence, at the sequence it is stored at, so it is deleted there like any other record. A delete
 // the bucket refuses at that revision is a write that landed between the read and the delete, and
 // the refusal stands, that writer's record kept (DeleteAt), unless DeleteAt's own leader read finds
-// a record the server wrote since, which it deletes and this answers as LeaderServerWritten. A
+// a record the server wrote since, which it deletes and this answers as LeaderServerWritten. If
+// DeleteAt's leader read fails, DeleteAtRead returns that read's error rather than the refusal. A
 // writer's put the leader answers can still be no record of key - a writer of the bucket can store
 // a copy of another key's value under it, another session's manifest among them - so a caller acts
 // on the value only behind a guard of its own (store's deleteInterest deletes chunks only for a
@@ -960,7 +961,9 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // revision the delete landed at. A delete the bucket refuses as a compare-and-swap conflict
 // (IsCASConflict: wrong last sequence, 10071, or 10164 from a replicated bucket whose winning write
 // is still being replicated) is followed by one read of the key from the stream's
-// leader: a record the server wrote (ReadFromLeader, LeaderServerWritten), which a direct get reports at another
+// leader: a failed leader read returns its own error with revision, not the preceding
+// compare-and-swap refusal, because the caller cannot judge a conflict it could not read; a record
+// the server wrote (ReadFromLeader, LeaderServerWritten), which a direct get reports at another
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
 // write that landed between the read and the delete being kept. A delete refused for any other
@@ -972,9 +975,13 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 	}
 	// A record the server wrote, which a direct get reports at another stream's sequence however
 	// its value reads (ReadFromLeader, LeaderServerWritten), is deleted at the sequence the leader
-	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker,
-	// none - and a leader read that failed, leave the refusal standing for the caller to answer.
-	if leader, readErr := kv.ReadFromLeader(ctx, key); readErr == nil && leader.WrittenByServer() {
+	// reports it stored at, fenced there. Any other newest message - a writer's record, a marker, none -
+	// leaves the refusal standing for the caller to answer.
+	leader, readErr := kv.ReadFromLeader(ctx, key)
+	if readErr != nil {
+		return revision, readErr
+	}
+	if leader.WrittenByServer() {
 		return leader.Revision, kv.Delete(key, nats.LastRevision(leader.Revision))
 	}
 	return revision, err

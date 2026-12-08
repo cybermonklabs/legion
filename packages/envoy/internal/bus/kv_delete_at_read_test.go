@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -269,5 +270,69 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {
 		t.Fatalf("ses_raced_live after the refused delete is %v (%v), want the record written under the delete's read", entry, err)
+	}
+}
+
+// failingLeaderReadKV counts deletes handed to the bucket and answers every read from the stream's
+// leader (LeaderReads) with leaderErr, recording how many deletes had run before that read.
+type failingLeaderReadKV struct {
+	nats.KeyValue
+	leaderErr     error
+	deletes       int
+	leaderReads   int
+	deletesAtRead int
+	readKey       string
+}
+
+func (kv *failingLeaderReadKV) Delete(key string, opts ...nats.DeleteOpt) error {
+	kv.deletes++
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *failingLeaderReadKV) NewestFromLeader(_ context.Context, key string) (nats.KeyValueEntry, error) {
+	kv.leaderReads++
+	kv.deletesAtRead = kv.deletes
+	kv.readKey = key
+	return nil, kv.leaderErr
+}
+
+// A fenced delete that hits a compare-and-swap conflict reads the key from the stream's leader to
+// see whether a server-written record sits there. When that fallback leader read fails, DeleteAt
+// returns the leader read's own error rather than the preceding compare-and-swap refusal, because
+// the caller cannot judge a conflict it could not read, and sends no further delete.
+func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
+	t.Parallel()
+	const (
+		bucket = "kv_delete_at_leader_read_err"
+		key    = "ses_fenced"
+	)
+	_, kv := leaderReadBucket(t, bucket)
+	first, err := kv.Put(key, []byte("first"))
+	if err != nil {
+		t.Fatalf("put %s first: %v", key, err)
+	}
+	second, err := kv.Put(key, []byte("second"))
+	if err != nil {
+		t.Fatalf("put %s second: %v", key, err)
+	}
+
+	errLeaderRead := errors.New("leader read failed")
+	wrapped := &failingLeaderReadKV{KeyValue: kv.Legacy(), leaderErr: errLeaderRead}
+	gotRev, err := NewKeyValue(wrapped, kv.WatchHandle(), kv.Streams()).DeleteAt(t.Context(), key, first)
+	if wrapped.leaderReads != 1 || wrapped.readKey != key {
+		t.Fatalf("DeleteAt made %d fallback leader reads (last key %q), want 1 for %q", wrapped.leaderReads, wrapped.readKey, key)
+	}
+	if gotRev != first {
+		t.Fatalf("DeleteAt returned revision %d, want %d", gotRev, first)
+	}
+	if !errors.Is(err, errLeaderRead) || IsCASConflict(err) {
+		t.Fatalf("DeleteAt answered %v, want the failed leader read error %v rather than a compare-and-swap conflict", err, errLeaderRead)
+	}
+	if after := wrapped.deletes - wrapped.deletesAtRead; after != 0 || wrapped.deletes != 1 {
+		t.Fatalf("DeleteAt made %d delete calls after the failed leader read (%d total), want 0 after (1 total)", after, wrapped.deletes)
+	}
+	entry, getErr := kv.Get(key)
+	if getErr != nil || entry.Revision() != second || string(entry.Value()) != "second" {
+		t.Fatalf("Get(%s) after the failed leader read = %v (%v), want the record at revision %d (%q) kept", key, entry, getErr, second, "second")
 	}
 }
