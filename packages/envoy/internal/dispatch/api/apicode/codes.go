@@ -463,9 +463,9 @@ var (
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
 	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
-	// that names one (dispatch://INFRA-4071/spec R7), and, since #4179 on main, of the form of The
-	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
-	// same name.
+	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
+	// which /api/v1 answers under the same name, and of the version a Define body names
+	// (definitions.go) in both.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
@@ -564,6 +564,31 @@ var (
 	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
 	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
+)
+
+// The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and
+// reader_words.go) and of the test model hook (test_model.go). Each of their routes is a row served
+// at /api/v1 and /api/v2 by one declaration, so each code answers alike in both versions.
+var (
+	// RewriteNoModel and DefineNoModel answer a Rewrite and a Define on a deployment that sets no
+	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
+	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
+	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
+	// long selections, neither or both of an ask and a document, a document with no words, or a
+	// version with an ask that is no decision block's.
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
+	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
+	// another person's answers it too, so an id tells nobody whose it is.
+	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
+	// DefinitionAnswerLate is the asking session's answer to a definition's side question after
+	// the side question's wait ended.
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
+	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
+	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
+	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
