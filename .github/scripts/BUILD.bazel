@@ -590,7 +590,6 @@ harness_test(
         "test-lib.sh",
         "//bazel/go:defs.bzl",
         "//packages/envoy/cmd/listener:test_files",
-        "//packages/envoy/scripts:forced-order.sh",
     ],
 )
 
