@@ -508,9 +508,9 @@ const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
  *  its own takes its dot with it rather than leaving it at the end of the line above. */
 const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 
-/** Words centred on the copy control's height (`--copy-box`). Wide `NoTooltips` values may
- *  wrap on lines of their own text's height; narrow names keep just one line. */
-const WRAPPING_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
+/** Words on one line of their own text's height, centred on the copy control's height
+ *  (`--copy-box`). */
+const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
 
 /** The kind's first text line, centred on the copy control's height. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
@@ -526,7 +526,6 @@ const LED = {
   label:
     "absolute top-0 right-0 @max-[32rem]/ask-body:static @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box)",
   left: "flow-root @max-[32rem]/ask-body:contents",
-  nameAndTime: "@min-[32rem]/ask-body:flex-wrap",
   row: "flex flex-wrap",
 } as const;
 
@@ -550,20 +549,21 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  *
  * Below 32rem of the ask body's container (`@container/ask-body`), the kind and state/copy group
  * occupy the first line; provenance always occupies its own full-width second line, including
- * before Rewrite. Both lines use the copy control's height (`--copy-box`). The name truncates
- * on one line before the time/badge group gives up width, so a badge state cannot add a line or
- * move the question. Provenance keeps its top and left; the time may move horizontally.
+ * before Rewrite. Both lines use the copy control's height (`--copy-box`).
  *
- * From 32rem the wide layout is unchanged: the kind, provenance and state/copy group share the
- * first line where they fit, and provenance may wrap below the floats. Outside `NoTooltips`,
- * names keep their full tooltip and the time uses its short form below 32rem, its long form
- * above. Inside `NoTooltips`, names still truncate below 32rem but their full accessible text
- * remains; no title is added. The time keeps its full long form, unwrapped below 32rem, and wide
- * names and times may wrap as values.
+ * From 32rem, the kind, provenance and state/copy group share the first line where they fit.
+ * Provenance moves below the floats where its least width does not fit beside them.
+ *
+ * At every width, provenance is one line of the copy control's height. The asker's name and a
+ * session's attribution truncate on that line before the time or badge gives up width, so a
+ * badge state cannot add a line or move the question. The time and badge never wrap or shrink.
+ * Provenance keeps its top and left; the time may move horizontally. Outside `NoTooltips`, names
+ * keep their full tooltip and the time uses its short form below 32rem, its long form above.
+ * Inside `NoTooltips`, no title is added and the time keeps its full long form at every width.
+ * Truncated names and attribution keep their full accessible text in both modes.
  *
  * A session's host control, state mark and separate live link keep their own minimum widths.
- * Its name and attribution text can truncate below 32rem, with their full accessible text
- * retained. The badge follows the time in a `--copy-box`-high wrapper,
+ * The badge follows the time in a `--copy-box`-high wrapper,
  * centred in every state and absent from layout while empty. Nothing reserves badge width
  * before it appears. Dots belong to the part after them (`SEPARATOR`); provenance's leading
  * dot is hidden on its own narrow line, as is the state label's dot where no kind precedes it.
@@ -594,41 +594,25 @@ function CardAskHeader({
   // one-line clamp gives the flex control a small text floor without making the whole name its
   // minimum width.
   const askerPart = `max-w-max ${layout("asker")}`;
-  const askerName = (name: ReactNode, part = "") =>
-    tooltips ? (
-      // The clamp's min-content width is its text floor; `truncate` would ask for the whole name.
-      <span
-        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${part}`}
-        data-ask-asker-name=""
-        title={asker?.title ?? ASK_LINE_WORDS.asked}
-      >
-        {name}
-      </span>
-    ) : (
-      <span
-        className={`min-w-0 text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} @max-[32rem]/ask-body:min-w-4 @max-[32rem]/ask-body:line-clamp-1 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:max-w-max @max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]`}
-        data-ask-asker-name=""
-      >
-        {name}
-      </span>
-    );
-  // Below 32rem the wrapper can shrink below its min-content width: the attribution's full
-  // text plus the phone's fixed control/link targets otherwise push the time out of the row.
-  // The control keeps its content minimum, the live link its width, and only text truncates.
-  const narrowSessionParts =
-    "@max-[32rem]/ask-body:[&>button]:min-w-min @max-[32rem]/ask-body:[&>a]:shrink-0 @max-[32rem]/ask-body:[&>[data-agent-attribution]]:min-w-3 @max-[32rem]/ask-body:[&>[data-agent-attribution]]:overflow-hidden @max-[32rem]/ask-body:[&>[data-agent-attribution]]:text-ellipsis";
-  // The wrapper gives live and cached controls the same narrow flex sizing. Wide NoTooltips
-  // keeps its previous layout through `contents`. The live link remains outside the control.
-  const sessionName = (name: ReactNode) => (
+  const askerName = (name: ReactNode, part = "") => (
+    // The clamp's min-content width is its text floor; `truncate` would ask for the whole name.
     <span
-      className={
-        tooltips
-          ? `flex min-h-(--copy-box) items-center @max-[32rem]/ask-body:min-w-0 ${askerPart}`
-          : `contents @max-[32rem]/ask-body:flex @max-[32rem]/ask-body:min-h-(--copy-box) @max-[32rem]/ask-body:min-w-0 @max-[32rem]/ask-body:items-center ${askerPart}`
-      }
+      className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${tooltips ? part : "max-w-max grow basis-[min-content]"}`}
+      data-ask-asker-name=""
+      title={tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined}
     >
       {name}
     </span>
+  );
+  // A live session draws its attribution after the host control. It uses the name's one-line
+  // clamp, so its least width is a small text floor rather than the whole suffix. The control
+  // keeps its content minimum and the live link its width.
+  const sessionParts =
+    "[&>button]:min-w-min [&>a]:shrink-0 [&>[data-agent-attribution]]:min-w-3 [&>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-attribution]]:whitespace-pre-wrap";
+  // The wrapper gives live and cached controls the same flex sizing. The live link remains
+  // outside the control.
+  const sessionName = (name: ReactNode) => (
+    <span className={`flex min-h-(--copy-box) items-center ${askerPart}`}>{name}</span>
   );
   const named =
     author === undefined
@@ -646,7 +630,7 @@ function CardAskHeader({
           ? sessionName(
               <AgentName
                 actor={session}
-                className={`flex min-h-(--copy-box) min-w-0 items-center ${narrowSessionParts} ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap @max-[32rem]/ask-body:whitespace-pre"}`}
+                className={`flex min-h-(--copy-box) min-w-0 items-center whitespace-pre ${sessionParts}`}
                 control={(name) => control(askerName(name))}
                 kind="control"
               />
@@ -720,25 +704,17 @@ function CardAskHeader({
               {leads ? (
                 <span className={`${SEPARATOR} @max-[32rem]/ask-body:hidden`}>{dot}</span>
               ) : null}
-              {/* Narrow names keep one line, so centring the name on the time also keeps their
-                  tops fixed. Wide NoTooltips values retain their top-aligned wrapping. */}
-              <span
-                className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? `items-center ${layout("nameAndTime")}` : "items-start"}`}
-              >
+              {/* One-line names and times are centred on each other, so their tops stay fixed. */}
+              <span className={`flex min-w-0 grow items-center gap-x-3 ${CLIPPED_START}`}>
                 {named}
-                {/* The time and badge never split. Narrow NoTooltips keeps the full long time
-                    on one line; the name gives up width instead. */}
-                <span
-                  className={`flex items-start @max-[32rem]/ask-body:shrink-0 @max-[32rem]/ask-body:whitespace-nowrap ${tooltips ? "shrink-0" : "min-w-0"}`}
-                >
+                {/* The time and badge never split, wrap or shrink. The name and attribution give
+                    up width instead. */}
+                <span className="flex shrink-0 items-start whitespace-nowrap">
                   {separator}
                   {tooltips ? (
                     <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
                   ) : (
-                    <Timestamp
-                      at={ask.created_at}
-                      className={`${WRAPPING_WORDS} @max-[32rem]/ask-body:shrink-0`}
-                    />
+                    <Timestamp at={ask.created_at} className={`shrink-0 ${LINE_WORDS}`} />
                   )}
                   {badge == null ? null : (
                     // A box of the copy control's height whatever the badge's state, its badge

@@ -175,9 +175,15 @@ menu and Quote reply specs in Chromium and the iPhone project against the real s
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
 Below 32rem of ask body, provenance occupies its own second line even without a badge.
-At any body width, only the name's width and the time's horizontal position may change when the metadata line had insufficient room before Rewrite for that badge and its spacing; with enough room, both stay fixed too.
-The spec measures that room independently of any displacement, including space occupied by the state/copy group and its reserved float.
-Hiding the failed badge restores every box to its reading before Rewrite; showing it again restores the failed reading without exemptions.
+At every body width, provenance stays on one line.
+The time and badge do not wrap or shrink.
+The name and a session's attribution truncate when the line has insufficient room.
+Then only the name's width and the time's horizontal position change.
+When the line has enough room, the name and time stay fixed.
+The spec measures room before Rewrite and does not use displacement.
+It includes the state/copy group and its reserved float.
+When the failed badge is hidden, every box returns to its position before Rewrite.
+When the badge is shown again, every box returns to its failed-state position.
 Run it with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts`.
 `e2e:ask-card:run` does not name it, so it runs on the full lane.
 
