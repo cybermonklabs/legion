@@ -1,0 +1,70 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "holdrecord",
+    srcs = [
+        "client.go",
+        "client_journal.go",
+        "journal.go",
+        "table.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/holdrecord",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "holdrecord_test",
+    timeout = "long",  # keep
+    srcs = [
+        "barrier_test.go",
+        "client_test.go",
+        "journal_answers_test.go",
+        "journal_bind_test.go",
+        "journal_clock_test.go",
+        "journal_ended_test.go",
+        "journal_fork_test.go",
+        "journal_history_test.go",
+        "journal_keyid_test.go",
+        "journal_keys_test.go",
+        "journal_prepare_test.go",
+        "journal_reader_test.go",
+        "journal_repair_test.go",
+        "journal_replica_test.go",
+        "journal_residual_test.go",
+        "journal_restore_test.go",
+        "journal_rotation_test.go",
+        "journal_strict_test.go",
+        "journal_test.go",
+        "journal_wayout_test.go",
+        "model_classes_test.go",
+        "model_state_test.go",
+        "model_test.go",
+        "model_transitions_test.go",
+        "table_test.go",
+    ],
+    data = [
+        "//packages/envoy:infra/README.md",  # keep
+    ],
+    embed = [":holdrecord"],
+    # The database skip counter's harness compiles this package's tests (go_srcs of
+    # //packages/envoy/scripts:database_skips_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/natsgrant",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

@@ -1,0 +1,149 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/sh:defs.bzl", "step_test")
+
+# Job docs: the site's typecheck (`bun run typecheck`: contracts' gen-api.ts,
+# then tsc over tsconfig.tools.json's scripts, generators and media scripts). The site's build and
+# its screenshots are the docs job's own target, :build below.
+bun_script_test(
+    name = "typecheck",
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:e2e_files",
+        "//packages/envoy-client:srcs",
+    ],
+)
+
+# Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job
+# build): the build of the Dispatch dashboard the screenshots show (`bun run
+# build:web` in packages/dispatch), the screenshots (`bun run docs:media`, which boots Dispatch on
+# the e2e harness against the job's Postgres, DATABASE_URL) and the site's build (`bun run
+# docs:build`, whose generator builds six Go commands with the host go, then the listing of the
+# notices it writes), in that order, from the checkout, outside the sandbox. The job's uploads
+# read what those commands write there. Its data are what those commands read, each as a label:
+# this directory (its own outputs left out: dist, .astro, media/.work), the install, the web app's
+# build inputs (not a bun_script_test target, whose data would fetch Bazel's Bun and install: this
+# target builds it with the job's own), the six commands' go_srcs (each command's whole Go closure,
+# with no binary compiled, since Bazel runs none), and the files of other packages the generator
+# and the screenshot harness read.
+step_test(
+    name = "build",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "(cd packages/dispatch && bun run build:web) && bun run docs:media && bun run docs:build && " +
+        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
+    ],
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        ":commands_go_srcs",
+        "//:bun_install_inputs",
+        "//:deploy_kubernetes",
+        "//.github/scripts:repo-paths.sh",
+        "//:go_work",
+        "//packages/contracts:api_documents",
+        "//packages/dispatch:build_inputs",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        # cipher-refgen's parseDir follows imports and parses every non-test Go file of each
+        # directory it reads (source.go). Hold the module's go_tree (bazel/go/defs.bzl), so a
+        # new directory it reads needs no hand-kept list and its build constraints omit no file.
+        "//packages/envoy:go_tree",
+        # cipher-refgen's storeExitCalls walks every non-test Go file under the secretstore
+        # directory, its test-support packages (secretstoretest, aws/awstest, gcp/gcptest) included,
+        # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
+        "//packages/envoy/internal/cipher/secretstore:tree",
+        "//scripts/e2e/lib:held-port.py",
+        "//skills:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The six commands docs/site/scripts/build-binaries.sh builds with the host go, as their sources
+# (bazel/go:srcs.bzl): :build never runs a binary Bazel built, so Bazel compiles none of them.
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/cipher-refgen",
+        "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dispatch",
+    ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/legion/concepts.md",
+        "src/content/docs/legion/running-legion.md",
+        "src/content/docs/legion/troubleshooting.md",
+        "src/content/docs/legion/using-legion.md",
+        "src/content/docs/legion/walkthrough.md",
+    ],
+    visibility = [
+        "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/dispatch/running-dispatch.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/processes:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/dispatch/for-agents.md",
+    ],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+    ],
+)
+
+# The broker screenshots' rig, which a suite of //scripts/e2e/lib reads.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["media/broker/rig.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
