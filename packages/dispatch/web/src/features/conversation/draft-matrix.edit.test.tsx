@@ -1,21 +1,20 @@
 /**
- * The draft matrix, comment edit row (INFRA-1503).
+ * The draft matrix, comment edit row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): a move of the host's carries nothing: the text stays with the address it
- * was written for, and is there when the reader comes back to it. An edit's address
- * is the comment it edits, and what the reader wrote there was written over one body of that
- * comment. A kept edit comes back in the field only while the comment still holds that body. If
- * another writer changed the comment meanwhile, the field shows the newer body, the kept edit is
- * offered beside it with words saying the comment changed since the edit was written, and nothing
- * is saved over the newer body until the reader presses. Nor is a save made over a body the
- * editor did not read: it is held to the ETag of the body the editor read (`If-Match`), and one
- * Dispatch refuses because another writer changed the comment since waits beside the newer body
- * the same way (the fifth part below). Each cell writes an edit in one state - typed and never
- * saved, refused by Dispatch, or stopped by the reader - takes it off the screen with the host's
- * move, leaves the comment's body as it was or has another writer change it, comes back, and
- * asserts what the editor holds and that no save went out meanwhile.
+ * Every composer host is held to one rule (`useKeptDrafts`): a move of the host's carries nothing:
+ * the text stays with the address it was written for, and is there when the reader comes back to
+ * it. An edit's address is the comment it edits, and what the reader wrote there was written over
+ * one body of that comment. A kept edit comes back in the field only while the comment still holds
+ * that body (`changedUnder` in `useKeptDrafts`). If another writer changed the comment meanwhile,
+ * the field shows the newer body, the kept edit is offered beside it with words saying the comment
+ * changed since the edit was written, and nothing is saved over the newer body until the reader
+ * presses. Nor is a save made over a body the editor did not read: it is held to the ETag of the
+ * body the editor read (`If-Match`), and one Dispatch refuses because another writer changed the
+ * comment since waits beside the newer body the same way (the fifth part below). Each cell writes
+ * an edit in one state - typed and never saved, refused by Dispatch, or stopped by the reader -
+ * takes it off the screen with the host's move, leaves the comment's body as it was or has another
+ * writer change it, comes back, and asserts what the editor holds and that no save went out
+ * meanwhile.
  *
  * Hosts: a comment's thread card draws the editor (`ThreadCard`'s Edit, `MentionComposer`'s
  * `edit`) in the Conversation's list, in the Conversation's phone thread view, in the margin's
