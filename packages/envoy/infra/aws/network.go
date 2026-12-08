@@ -182,8 +182,8 @@ func (n taskNetwork) egress() []pulumi.Resource {
 // exported is the network's VPC and subnets as the component outputs them. On a network the
 // component made, both depend on its egress, so a second component given them waits for the NAT
 // gateway and the routes as the first one's service does, whether or not it orders itself after
-// that service. A network the consumer names they return as given. Each output is built from its own
-// value and the egress alone, so an unknown subnet in a preview leaves the VPC known.
+// that service. A network the consumer names they return as given. On a made network each output is
+// built from its own value and the egress alone, so an unknown subnet in a preview leaves the VPC known.
 func (n taskNetwork) exported() (pulumi.StringOutput, pulumi.StringArrayOutput) {
 	subnets := pulumi.StringArray(n.subnets).ToStringArrayOutput()
 	if n.made == nil {

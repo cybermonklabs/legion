@@ -235,6 +235,43 @@ func TestNatsServiceRefusesANameTooLongForItsRoles(t *testing.T) {
 	}
 }
 
+// NATS bounds the Cloud Map names it derives from its own name as the listener does: 63 characters
+// fit and 64 do not, and when it would derive both the service's name and the namespace's, the one
+// refusal names both inputs. A 64-character name registers once both are given.
+func TestNatsServiceBoundsTheCloudMapNamesItDerives(t *testing.T) {
+	named := func(args *envoyaws.NatsServiceArgs) *envoyaws.NatsServiceArgs {
+		args.NamePrefix = "example-" // lifts the role bound, which is not under test here
+		return args
+	}
+	register := func(name string, args *envoyaws.NatsServiceArgs) (int, error) {
+		m := newMocks()
+		err := m.Run(func(ctx *pulumi.Context) error {
+			prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
+			if err != nil {
+				return err
+			}
+			_, err = envoyaws.NewNatsService(ctx, name, args, pulumi.Providers(prov))
+			return err
+		})
+		return len(m.Registrations()), err
+	}
+
+	_, err := register(strings.Repeat("n", 63), named(minimalNatsArgs()))
+	require.NoError(t, err, "63 characters fit a DNS label")
+
+	tooLong := strings.Repeat("n", 64)
+	registered, err := register(tooLong, named(minimalNatsArgs()))
+	requireInputError(t, err, "cloudMapServiceName")
+	require.ErrorContains(t, err, "name a namespace", "the one refusal names both inputs")
+	require.Equal(t, 1, registered, "only the provider registers before the refusal")
+
+	given := named(minimalNatsArgs())
+	given.CloudMapServiceName = "nats"
+	given.CloudMapNamespaceId, given.CloudMapNamespaceName = pulumi.String("ns-x"), pulumi.String("example.internal")
+	_, err = register(tooLong, given)
+	require.NoError(t, err, "a name the component no longer derives anything from is not bounded")
+}
+
 // On a named network the service waits for no egress: only its inputs' resources and what each
 // file system needs before the task can mount it, its mount targets and its NFS rules.
 func TestNatsServiceOnANamedNetworkWaitsForNoEgress(t *testing.T) {
