@@ -17,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
@@ -248,7 +250,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		}
 	}
 	for i, process := range processes {
-		if output := process.Output.String(); strings.Contains(output, "53300") || strings.Contains(output, "remaining connection slots") {
+		if output := process.Output.String(); store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots") {
 			t.Errorf("process %d met a server out of connections:\n%s", i, output)
 		}
 	}
