@@ -96,7 +96,7 @@ func TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the captured envelope: %v", err)
 		}
-		decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.artifact.approved", "CAPTURE", capturedRepositories, data)
+		decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.artifact.approved", "CAPTURE", capturedRepositories, data, nil)
 		if err != nil {
 			t.Fatalf("decode the captured envelope: %v", err)
 		}

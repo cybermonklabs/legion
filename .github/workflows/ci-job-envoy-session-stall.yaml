@@ -35,8 +35,8 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -339,6 +339,13 @@ jobs:
       # open approval request back from the person is the field the CLI reads and prints.
       - name: Moved-approval advice of the real CLI against a real Dispatch
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts
+        working-directory: packages/envoy-client
+      # The typed-block insert over the same real CLI and real Dispatch: it proves the anchor
+      # `dispatch doc-edit` sends for a paragraph inside a requirement lands the markdown inside
+      # that requirement, where the coverage reading finds its check serving it, which the server's
+      # own Go rows of that route cannot show for the CLI.
+      - name: Typed-block insert of the real CLI against a real Dispatch
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/typed-block-insert.live.test.ts ../../.github/scripts/bun_test_run.py typed-block-insert bun test src/__tests__/typed-block-insert.live.test.ts
         working-directory: packages/envoy-client
       # The role a recorded result stores, over the same real CLI and real Dispatch
       # (dispatch://INFRA-3994): Dispatch stores the role the recording session holds on the issue,

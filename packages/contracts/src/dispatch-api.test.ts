@@ -442,6 +442,65 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
+// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
+// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
+// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
+// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
+// reading drops the member, as it drops the due date: a frame with it reads as the same frame
+// without it.
+test("an issue event parses with a write id and without the member", () => {
+  const issue = {
+    key: "ACME-3",
+    project: "ACME",
+    number: 3,
+    title: "Start the next change",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: ["legion"],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-3",
+    last_seq: 9,
+    changed: ["status"],
+  };
+  for (const [reading, fields] of [
+    ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    ["no member, as every other write's event and an older Dispatch's send it", {}],
+  ] as const) {
+    const payload = { ...issue, ...fields };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = {
+      title: issue.title,
+      status: issue.status,
+      priority: issue.priority,
+      changed: issue.changed,
+    };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
+  expect(
+    WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
+    "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
+  ).toBe(false);
+});
+
 test("keeps the thread logins on comment, message and ask event payloads", () => {
   const thread_logins = ["alice@example.com", "bob@example.com"];
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", thread_logins })).toMatchObject({
@@ -1693,6 +1752,8 @@ test("models a comment's and a direct message's blocks", () => {
       changed_at: "2026-10-28T00:00:00Z",
       parent: { kind: "issue", id: "CORE-1", ref: "dispatch://CORE-1" },
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     revision: 2,
     indexed: true,
@@ -1722,6 +1783,8 @@ test("models a comment's and a direct message's blocks", () => {
       // A direct message belongs to no issue, so its node has no parent.
       parent: null,
       parent_version: null,
+      state: "live",
+      visibility: "project",
     },
     indexed: true,
     blocks: [

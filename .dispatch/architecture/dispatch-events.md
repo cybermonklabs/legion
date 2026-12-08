@@ -1,6 +1,6 @@
 ---
 title: Event broker and outbound Envoy client
-parent: dispatch-server
+parent: dispatch-platform
 depends_on: [contracts, dispatch-model, dispatch-store]
 paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
 ---
@@ -30,7 +30,7 @@ Each session answer, a registry read (`Session`, `SessionIncludingStopped`) or a
 Unless its caller hands it an HTTP client (`WithHTTPClient`), the client builds its own transport (`listenerTransport`): Go's default transport, keeping 32 idle connections to the listener (`listenerIdleConnections`) rather than Go's default of 2 per host, since one comment request makes up to 11 listener lookups at once.
 
 Every `ask.*` payload a write appends names `scope_artifact_id`, the document whose question map the event changes: the ask's scope at the write, as refs reads it for no reader, the document its block is on, else the one its anchor names, else the one that owns it, else its issue's primary spec.
-It rides `model.AskEventPayload` (and so `model.AskAnsweredEventPayload`, which embeds it), `model.AskEditEventPayload` and `model.AskFollowerEventPayload`, each with `omitempty`, and each writer passes it in: read with the ask's row its write already reads (`refs.AskScopeColumn` over `refs.AskScopeJoin`), taken from the fields of an ask the write has only queued or read without it (`refs.AskScopeOf`), or, for a settlement's event of a block ask, the document of the block it settles.
+It rides `model.AskEventPayload` (and so `model.AskAnsweredEventPayload`, which embeds it), `model.AskEditEventPayload`, `model.AskFollowerEventPayload` and `model.AskRewriteEventPayload`, each with `omitempty`, and each writer passes it in: read with the ask's row its write already reads (`refs.AskScopeColumn` over `refs.AskScopeJoin`), taken from the fields of an ask the write has only queued or read without it (`refs.AskScopeOf`), or, for a settlement's event of a block ask, the document of the block it settles.
 It is one id, the ask's own document, not every document whose map holds a copy of the ask, and a stored payload keeps the scope of its write after the ask moves or its document is removed.
 Readers take it as optional: an event written before the field, or by a process of the release before during a rollout, holds none, and neither does an event of an ask on no document (an issue's ask whose issue holds no spec, which only raw SQL makes).
 `model.Ask`, `/api/v1`'s ask answer, never carries it.
@@ -93,10 +93,11 @@ The three event logs at a cut, an issue's, a document's and `GET /api/v1/events/
 Ids are not commit order, so a page of the whole log at a cut ends its id range at the largest id of the events at the cut (`asof.NewestEventIDStatement`).
 A page of an issue's or a document's log pages by `seq`, and the shadow alone holds it to the cut.
 `attachPostMarks` runs over a page at a cut as over a present page and reads each post's present `deleted_at`, so a post deleted after the cut answers its own events with no body, and a reply's event keeps the preview that it holds of that post.
-Ten indexes on `events` serve the shadows' reads.
+Twelve indexes on `events` serve the reads at a cut.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 Each partial index that serves a shadow uses the shadow's list of types in its predicate.
-The ten indexes are `events_issue_state` (`20261120004315`, the newest state of each issue), `events_ask_state` (`20261120004316`, the newest state of each ask), `events_created_at` (`20261120004317`, the newest id at the cut), `events_issue_claim` (`20261120140001`, an issue's claim), `events_issue_activity` (`20261120140002`, an issue's `updated_at` and `last_seq`), `events_comment_state` (`20261120140003`, a comment's events), `events_message_state` (`20261120140004`, a message's events), `events_ask_follower` (`20261120140006`, an ask's follows), `events_artifact_renamed` (`20261120140007`, a document's name) and `events_project_setting` (`20261120140008`, a project's settings).
+The twelve indexes are `events_issue_state` (`20261120004315`, the newest state of each issue), `events_issue_parent` (`20261205233000`, the issues whose state events name a parent), `events_issue_blocked_by` (`20261205233001`, the issues whose state events name a target in `blocked_by`), `events_ask_state` (`20261120004316`, the newest state of each ask), `events_created_at` (`20261120004317`, the newest id at the cut), `events_issue_claim` (`20261120140001`, an issue's claim), `events_issue_activity` (`20261120140002`, an issue's `updated_at` and `last_seq`), `events_comment_state` (`20261120140003`, a comment's events), `events_message_state` (`20261120140004`, a message's events), `events_ask_follower` (`20261120140006`, an ask's follows), `events_artifact_renamed` (`20261120140007`, a document's name) and `events_project_setting` (`20261120140008`, a project's settings).
+The two candidate indexes let a read at a cut by an issue's parent or by a link's target take the issues whose state events name it, before it builds the state of those issues alone (`asof.IssuesNamingParent`, `asof.IssuesNamingBlocker`).
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` gives each index's key and the read that it serves.

@@ -112,9 +112,14 @@ type liveOperation struct {
 	// fork for whatever updates holds.
 	panicked bool
 	// upload is whether the operation replaces the whole document (ReplaceText, through
-	// applyLiveOperation's upload): the one write whose live state, refused at the decode cap, is
-	// stored as a fresh history instead (rebuildUpload).
+	// applyLiveOperation's upload), and may rebuild a live state refused at the decode cap
+	// (rebuildUpload).
 	upload bool
+	// decisionsStep gives only issueRestore's own writes the upload's rebuild permission
+	// (applyDecisionsStep), never an ordinary live write, whatever actor it names.
+	//
+	// kept for one release: decisions-step
+	decisionsStep bool
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -194,25 +199,27 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). An upload (liveOperation.upload) whose live state
-// refuseUndecodable refuses is stored as a fresh history in place of the append, unless a room of
-// the document is open (rebuildUpload). Only once all of that is done is op recorded, so a refusal
-// anywhere in it leaves abandon to drop the fork and the rendering. rendering and marginRoom are
-// recorded beside the update, index for index (liveWrite.renderings, liveWrite.marginRooms), so
-// none of the three can fall out of step with the others: rendering is what the room's update
-// observer may take in place of rendering the room after the update (publishedRendering), the
-// zero value for a fork read cold; marginRoom is the room a margin write's fork was warm-built
-// from, which its publish tags the update against, and the zero pointer for every other write.
+// transaction (writeVersionTx). An upload (liveOperation.upload), or a write of the decisions step
+// (applyDecisionsStep), whose live state refuseUndecodable refuses is stored as a fresh history in
+// place of the append, unless a room of the document may be open (rebuildUpload). Only once all of
+// that is done is op recorded, so a refusal anywhere in it leaves abandon to drop the fork and the
+// rendering. rendering and marginRoom are recorded beside the update, index for index
+// (liveWrite.renderings, liveWrite.marginRooms), so none of the three can fall out of step with the
+// others: rendering is what the room's update observer may take in place of rendering the room
+// after the update (publishedRendering), the zero value for a fork read cold; marginRoom is the
+// room a margin write's fork was warm-built from, which its publish tags the update against, and
+// the zero pointer for every other write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc]) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload, which then rebuilds the
-	// document's history where nothing holds its room (rebuildUpload) and is refused otherwise.
+	// that decodes a whole second copy of the document, except an upload or the decisions step's
+	// own write, which rebuilds where nothing may hold its room (rebuildUpload) or is refused.
 	// The caller has let go of whatever tree it held from before the change, so the decode runs
 	// beside the fork and the tree the change left, not a third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		if !op.upload {
+		// kept for one release: decisions-step
+		if !op.upload && !op.decisionsStep {
 			return refusal
 		}
 		var err error
@@ -278,11 +285,12 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     do: an unjoined write would reach no transaction to be weighed and appended in.
 //   - It weighs what the write leaves, and refuses one that would grow the document past what one
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
-//     (refuseUndecodable), before anything is appended. An upload past the decode cap is the one
-//     exception: it is stored as a rebuilt history where no room of the document may be open
-//     (applyLiveOperation's upload, rebuildUpload). applyLive takes every measure of the growth
-//     weigh; a margin record, which leaves the rendering and the anchor marks as they were, is
-//     weighed by the margin bound alone (applyMargin).
+//     (refuseUndecodable), before anything is appended. An upload past the decode cap is stored
+//     as a rebuilt history where no room of the document may be open (applyLiveOperation's
+//     upload, rebuildUpload), as the decisions step's own writes are (applyDecisionsStep).
+//     applyLive takes every measure of the growth weigh; a margin record, which leaves the
+//     rendering and the anchor marks as they were, is weighed by the margin bound alone
+//     (applyMargin).
 //   - applyLive refuses a write introducing a check block that breaks a rule of a check CI proves
 //     or of `ci_repo` (refuseCICheckText, then refuseCICheckBlocks for the recorded result) or a
 //     block pointer at a block the attribute may not name — one no document holds, one of a type
@@ -318,7 +326,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // attributes, and both trees render through pmdoc.RenderWithBlockOffsets - so either is the very
 // string the render would make. A fork no rendering is known for is rendered here.
 func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
-	return s.applyLiveOperation(ctx, artifactID, actor, nil, mutate)
+	return s.applyLiveOperation(ctx, artifactID, actor, nil, false, mutate)
 }
 
 // applyLiveOperation is applyLive's body, run by every write applyLive runs and by an upload
@@ -331,15 +339,18 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // layout too (renderTreeWithLayout). A write that put another tree in the fork - an upload that
 // marked its replacement with the anchors it carried over - renders the fork here, as every other
 // write does. Passing upload also lets the write rebuild the document's stored history, with no
-// person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload): only
-// a whole replacement of the document may.
-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+// person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload).
+//
+// kept for one release: decisions-step
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, decisionsStep bool, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer op.abandon()
 	op.upload = upload != nil
+	// kept for one release: decisions-step
+	op.decisionsStep = decisionsStep
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -888,7 +899,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// roomRead is the tree the write read, the room's browser edits no settlement has versioned
 	// among it, nil for a repair, whose tree has no readable blocks.
 	var roomRead *pmdoc.Node
-	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, &written, false, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -974,7 +985,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		type reanchor struct {
 			mark   anchoredMark
 			range_ pmdoc.Range
-			attrs  pmdoc.Attrs
+			attrs  pmdoc.MarkAttrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
 		if !repairing {
@@ -1030,11 +1041,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					if err != nil {
 						return reanchorError(reanchor.mark, err)
 					}
-					mark := MarkSpec{
-						Kind:  MarkKind(reanchor.mark.markType),
-						ID:    reanchor.mark.anchor.MarkID,
-						Attrs: reanchor.attrs,
-					}.pmMark()
+					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
 					// Every occurrence the schema refuses the mark on is kept, so a quote with
 					// nowhere left to stand names each place it stands, and how many places of each
 					// kind, rather than the last place tried, and one fix of the markdown resolves
@@ -1395,9 +1402,9 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks b
-			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = 'ask'))
+			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = any($3::text[])))
 		order by k.block_id
-	`, artifactID, standing)
+	`, artifactID, standing, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read answered ask blocks: %w", err)
 	}
@@ -1436,8 +1443,8 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q Queryer, artifactID string
 		retyped[blockID] = ""
 	}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		if held, wanted := retyped[id]; wanted && held == "" && node.Type != "ask" {
+		id := node.ID()
+		if held, wanted := retyped[id]; wanted && held == "" && !pmdoc.TypeWaitsOnPerson(node.Type) {
 			retyped[id] = node.Type
 		}
 		return true
@@ -2276,7 +2283,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = err
 				return
 			}
-			if err := requirePreconditionCoverage(start, ops, *precondition, before); err != nil {
+			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before)
+			if err != nil {
 				mutationErr = err
 				return
 			}
@@ -2284,6 +2292,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops), dropperOf(ctx, actor)); mutationErr != nil {
 				return
 			}
+			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
 				if err := pmdoc.UpdateDocument(transaction, fragment, written); err != nil {
 					return err
@@ -2479,12 +2488,12 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		tree := valid.Node()
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == *ask.BlockID {
+			if node.ID() == *ask.BlockID {
 				block = node
 			}
 			return block == nil
 		})
-		if block == nil || block.Type != "ask" {
+		if block == nil || !pmdoc.TypeWaitsOnPerson(block.Type) {
 			return nil
 		}
 		kept := attributesOf(block)
@@ -2504,9 +2513,10 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 				}
 			}
 		}
-		attributes := pmdoc.Attrs{}
-		for _, name := range storedAskAttributes() {
-			attributes[name] = kept.Attrs[name]
+		names := pmdoc.ServerAttributesInMarkdown(kept.Type)
+		attributes := make(pmdoc.BlockValues, len(names))
+		for _, name := range names {
+			attributes[name] = kept.Attrs.Block[name]
 		}
 		next, err := pmdoc.SetBlockAttributes(tree, *ask.BlockID, attributes)
 		if err != nil {
@@ -2814,7 +2824,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		taken := attributesOf(node)
 		strip := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); withAsk[id] {
+		if withAsk[node.ID()] {
 			strip = withoutUnkeptAskAttributes
 		}
 		if !strip(taken) {
@@ -2827,15 +2837,15 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 }
 
 // holdsStoredAskAttribute reports whether an ask block of tree holds an attribute a version can
-// store (storedAskAttributes): the one tree storableVersionTree reads the fleet for, since it
+// store (pmdoc.ServerAttributesInMarkdown): the one tree storableVersionTree reads the fleet for, since it
 // stores every other as it is.
 //
 // kept for one release: roll-window-attributes
 func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "ask" && slices.ContainsFunc(storedAskAttributes(), func(name string) bool {
-			_, present := node.Attrs[name]
+		held = pmdoc.TypeWaitsOnPerson(node.Type) && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
+			_, present := node.Attrs.Block[name]
 			return present
 		})
 		return !held
@@ -2852,7 +2862,7 @@ func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
 	kept := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		kept = node.Type == "ask" && holdsKeptAskAttribute(node)
+		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
 		return !kept
 	})
 	if !kept {

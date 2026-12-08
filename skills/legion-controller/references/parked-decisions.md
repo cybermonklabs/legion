@@ -23,7 +23,7 @@ A root still in the workflow whose architect stopped takes `backlog`, then `todo
    - `phase` is not `done`: the tree runs.
      When its `architect.state` is `failed` or `retired`, nobody heard:
      judge it in steps 3 and 4, and re-admit a tree whose decision gives a next step with the restart procedure in `skill://legion-controller/references/session.md#restarting-a-root`, once the `worker-died` cause is gone.
-     In those comments write `<root>'s architect has stopped, so it` for `<root> is parked, so its architect` and `The tree waits.` for `The tree stays parked.`.
+     In those comments write `the architect of this tree's root (dispatch://<root>) has stopped (read_state shows its claim <failed | retired>), so it` for `this tree's root (dispatch://<root>) is parked, so its architect` and `The tree waits.` for `The tree stays parked.`.
      Otherwise its architect runs again by the time you read it and reads the decision itself: take nothing.
 
    - `phase` is `done`: `dispatch read --issue <root>`.
@@ -49,19 +49,20 @@ A root still in the workflow whose architect stopped takes `backlog`, then `todo
 
    - It gives the work a next step: an approval (every `gatedSteps` entry `approved`; an `approvedVersion` below `currentVersion` counts), a change request that says what to change, an answer that picks an option or supplies the fact, a reply that tells the agent to go on.
 
-     - Your own hold: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and comment `Parked decision read: <ref> by <login> gives this tree its next step (<one sentence>). Legion runs it again.`
+     - Your own hold: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and comment `Parked decision read: <login>'s decision, <what it decides, in a few words> (<ref>), gives this tree its next step (<one sentence>). Legion runs it again.`
 
-     - Another's park, or one you cannot read, whose words ask Legion to start the tree: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and comment `Parked decision read: <ref> by <login> asks Legion to start this tree. Legion runs it again.`
+     - Another's park, or one you cannot read, whose words ask Legion to start the tree: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and comment `Parked decision read: <login>'s decision, <what it decides, in a few words> (<ref>), asks Legion to start this tree. Legion runs it again.`
 
-     - Another's park otherwise: set nothing, and comment `Parked decision read: <ref> by <login> gives this tree its next step (<one sentence>).`, then `<parker> parked the tree, so it stays parked until a person sets it to todo, approves its spec when it has no parent or a parent of another project, or asks Legion to start it.` (the login, `session <id>`, or "The tree was parked through Legion (session legion-daemon:<PROJECT>) for no hold of its own"), then, for an ask's answer or reply, `Its architect then starts with this decision.`
+     - Another's park otherwise: set nothing, and comment `Parked decision read: <login>'s decision, <what it decides, in a few words> (<ref>), gives this tree its next step (<one sentence>).`, then `<parker> parked the tree, so it stays parked until a person sets it to todo, approves its spec when it has no parent or a parent of another project, or asks Legion to start it.` (the login, `session <id>`, or "The tree was parked through Legion (session legion-daemon:<PROJECT>) for no hold of its own"), then, for an ask's answer or reply, `Its architect then starts with this decision.`
 
-   - It only questions the work: leave it parked, and reply `Parked decision read: <ref> by <login> asks <the question in a few words>.`, then the answer and where in the record it is (issue, spec, handoffs, pull request) and `The tree stays parked. Set <root> to todo to run it.`; or, when the record does not answer it, `The record does not answer it, and <root> is parked, so its architect cannot answer either. Set <root> to todo to bring its architect back to answer.` For another's park, end with that park's sentence instead of `Set <root> to todo …`.
+   - It only questions the work: leave it parked, and reply `Parked decision read: <login>'s question (<ref>) asks <the question in a few words>.`, then the answer and where in the record it is (issue, spec, handoffs, pull request) and `The tree stays parked. Set this tree's root (dispatch://<root>) to todo to run it.`; or, when the record does not answer it, `The issue, its spec, its handoffs and its pull request do not answer it, and this tree's root (dispatch://<root>) is parked, so its architect cannot answer either. Set this tree's root (dispatch://<root>) to todo to bring its architect back to answer.` For another's park, end with that park's sentence instead of `Set this tree's root (dispatch://<root>) to todo …`.
 
    - Post on the issue where the decision was made:
      under its ask, `dispatch comment --issue <KEY> --reply-to-ask <ask id> --turn human --body-file -`;
      under a reply, `--reply-to <comment id>`; for a change request, a plain comment on that issue.
      When that issue is not the root, post a short copy on the root as well.
-     Several decisions on one tree get one comment naming each `ref`.
+     For several decisions on one tree, use one comment.
+     Say what each decision decides before its link.
 
 ## The walk
 
@@ -89,7 +90,7 @@ A root still in the workflow whose architect stopped takes `backlog`, then `todo
 4. Decide each tree's decisions as [Deciding](#deciding) says.
 
 5. For each root that is your own hold and had no decision this walk, check its wait:
-   for an `event:` key, read what its reference names;
+   for an event's key, in either form, read what its reference names;
    for any other mark, judge the cause by step 3 of `skill://legion-controller/references/escalation.md#an-escalated-hold` (a missing `capabilities` row proves nothing, since a parked tree runs no session).
    When the event has happened or the cause is gone, `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), with a comment that cites the mark and what you checked.
    Otherwise move nothing, and name the root and its wait in your summary.

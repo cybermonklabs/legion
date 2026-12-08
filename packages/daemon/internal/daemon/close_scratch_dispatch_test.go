@@ -126,6 +126,11 @@ func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (j
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
+// SetStatusMarked is refused as SetStatusAt is: without it the embedded client would write.
+func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —
 // Dispatch answering 5xx, the daemon restarting before the write — leaves the close to a fresh
 // attempt, which begins at the first attempt's own path and never reaches the retry's rule. A
