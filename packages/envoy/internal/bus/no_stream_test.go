@@ -333,6 +333,81 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	}
 }
 
+// streamReadFunc replaces the stream-info read while retaining the rest of a JetStream handle.
+type streamReadFunc struct {
+	jetstream.JetStream
+	stream func(context.Context, string) (jetstream.Stream, error)
+}
+
+func (s streamReadFunc) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	return s.stream(ctx, name)
+}
+
+// BoundedOn may leave its closure running, but canceling its caller after a no-stream answer
+// ends the write's retry span too. The first completed stream read is held until BoundedOn has
+// answered, and the closure's answer is held separately so an answer cannot win the cancellation.
+func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothingLater(t *testing.T) {
+	t.Parallel()
+	kv, legacy, js, config := countedBucket(t, "envoy_bounded_no_stream_caller")
+	serve := keyUnserved(t, js, config)
+	caller, giveUp := context.WithCancel(rowWait(t))
+	defer giveUp()
+	read := make(chan struct{})
+	releaseRead := make(chan struct{})
+	releaseAnswer := make(chan struct{})
+	var unblockRead, unblockAnswer sync.Once
+	openRead := func() { unblockRead.Do(func() { close(releaseRead) }) }
+	openAnswer := func() { unblockAnswer.Do(func() { close(releaseAnswer) }) }
+	defer openRead()
+	defer openAnswer()
+	streams := kv.streams
+	var first sync.Once
+	kv.streams = streamReadFunc{JetStream: streams, stream: func(ctx context.Context, name string) (jetstream.Stream, error) {
+		info, err := streams.Stream(ctx, name)
+		first.Do(func() {
+			close(read)
+			<-releaseRead
+		})
+		return info, err
+	}}
+	type answer struct {
+		answered bool
+		err      error
+	}
+	answers := make(chan answer, 1)
+	exited := make(chan struct{})
+	go func() {
+		_, answered, err := BoundedOn(caller, kv, func() (uint64, error) {
+			defer close(exited)
+			revision, err := kv.PutWithin(caller, "key", []byte("abandoned"))
+			<-releaseAnswer
+			return revision, err
+		})
+		answers <- answer{answered: answered, err: err}
+	}()
+	testwait.Receive(t, "the abandoned write's first no-stream answer and completed stream read", read)
+	giveUp()
+	if got := testwait.Receive(t, "BoundedOn to give up", answers); got.answered || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("BoundedOn after its caller canceled = answered %t, %v; want false, context.Canceled", got.answered, got.err)
+	}
+	afterGiveUp := legacy.conn.Stats().OutMsgs
+	openRead()
+	openAnswer()
+	testwait.Receive(t, "the abandoned BoundedOn closure to exit", exited)
+	if sent := legacy.conn.Stats().OutMsgs - afterGiveUp; sent != 0 {
+		t.Errorf("the abandoned BoundedOn write sent again after its caller gave up: %d additional messages", sent)
+	}
+	if err := serve(); err != nil {
+		t.Fatalf("move the bucket's stream back onto its keys: %v", err)
+	}
+	if _, err := kv.PutWithin(rowWait(t), "key", []byte("next")); err != nil {
+		t.Fatalf("the caller's next write: %v", err)
+	}
+	if entry, err := kv.Get("key"); err != nil || string(entry.Value()) != "next" {
+		t.Fatalf("the abandoned BoundedOn write landed after its caller gave up: key = %v, %v; want next", entry, err)
+	}
+}
+
 // A put its caller gave up on (PutWithin) sends nothing after the caller has: here the stream does
 // not take the key, the caller gives up during nats.go's own sends again, then the stream takes
 // the key again and the caller's next write deletes it, and the key stays deleted once the
@@ -566,9 +641,9 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 // A stored publish to a subject the notification stream does not capture fails with
 // nats.ErrNoStreamResponse without ErrUnacknowledged after one send of one message, and stores
 // nothing: the read after the answer finds the stream, and none of its subjects captures the
-// publish's, so sending it again cannot be taken. It is the case of #6201's keep during a
-// narrowing: a hub move's quiesce moves the stream off a role's kept lane while the listener's
-// client still holds subjects that capture it, so the keep's publish goes through JetStream. Here
+// publish's, so sending it again cannot be taken. A hub move's quiesce can narrow the stream off
+// a role's kept lane while the listener's client still holds subjects that capture it, so the
+// keep's publish goes through JetStream. Here
 // the stream is moved off the subjects of agent notifications behind the client, which still holds
 // subjects that capture them, and the read of the stream after a second send ends the context, so
 // a loop that sends again fails at once rather than at the row's bound.

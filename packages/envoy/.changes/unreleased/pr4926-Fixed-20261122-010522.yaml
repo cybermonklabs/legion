@@ -10,19 +10,24 @@ body: |-
   stream that has been deleted, and a stored publish whose subject the stream does not capture, as
   during a hub move's narrowing of a role's kept lane, are not sent again by the bus: each is
   answered `no response from stream`, as before. Such a stored publish is now sent once, where
-  nats.go sent it three times over about half a second. A write that keeps getting this answer
-  fails when its bound ends: the caller's own context and at most 10 seconds of sending again for
-  a bucket write, or the publish's bound for a stored publish. No send again starts within 100 ms
-  of that bound, and a send already out runs to its own wait. It fails
-  with `no response from stream`, or, for a bucket write under its caller's context, with that
-  context's deadline or cancel when the bound ends inside one of nats.go's own pauses; every caller
+  nats.go sent it three times over about half a second. A bucket write's first send retains its
+  caller's configured wait and cancellation: a reply later than the ten-second resend limit still
+  succeeds inside a longer caller deadline. Only a no-stream answer starts sending again, within
+  ten seconds of the first send's start and the caller's context. A stored publish keeps its own
+  bound. No send again starts within 100 ms of that bound. A legacy bucket send already out runs
+  to its handle's configured MaxWait, which need not be ten seconds. The write fails with
+  `no response from stream`, or, for a bucket write under its caller's context, with that context's
+  deadline or cancel when its bound ends inside a send; every caller
   reads those as a write that was not answered, as before. A stored publish that failed this way is
   not reported as one that may have stored the message; a send already in flight when the bound
   ends is still reported that way, as before. Every bucket write a caller can give up on, such as a
   session registration whose HTTP request ended, is now sent under that caller's context, deletes
-  included (`DeleteWithin`, which `DeleteAt` and `DeleteAtRead` use), so it sends nothing after the
-  caller cancels, nor after the caller's deadline while a deadline's timer runs less than 100 ms
-  late. The pause between two sends grows from about 50 ms up to 2 seconds.
+  included (`DeleteWithin`, which `DeleteAt` and `DeleteAtRead` use). Legion project-record writes
+  (`Store.PutProject`) keep both the request's context and the store's per-call read/write timeout,
+  including a `WithReadWait` override. A context-bound write sends nothing after the caller cancels,
+  nor after the caller's deadline while a deadline's timer runs less than 100 ms late; a request
+  already on the wire can still reach the server. The pause between two sends grows from about
+  50 ms up to 2 seconds.
 time: 2026-11-22T01:05:22Z
 custom:
-    Issue: pr4926
+    Issue: pr7800

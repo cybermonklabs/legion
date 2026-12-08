@@ -1036,10 +1036,11 @@ func (w inspectedAgentWrites) Put(ctx context.Context, key string, value []byte)
 	return w.KeyValue.Put(ctx, key, value)
 }
 
-// Each claim and index write keeps the caller's context and the store's existing per-call
-// ReadTimeout. Canceling the caller just before nats.go sends leaves that key unchanged: an
-// absent key stays absent, and a rewrite keeps the revision it read.
+// Each claim, index and project write keeps the caller's context and the store's existing
+// per-call ReadTimeout. Canceling the caller inside the write, just before nats.go sends, leaves
+// that key unchanged: an absent key stays absent, and a rewrite keeps its revision and value.
 func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, key string
 		rewrite   bool
@@ -1048,12 +1049,20 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 		{name: "update", key: "session.ses-context", rewrite: true},
 		{name: "role index", key: "role.legion-acme-acme-448-tester.ses-context"},
 		{name: "issue index", key: "issue.ACME-448.ses-context"},
+		{name: "project", key: "project.acme", rewrite: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := openRegistry(t)
 			entry := agent("acme", "ACME-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
+			project := legionagents.Project{Answering: true, UpdatedAt: "2026-10-26T03:15:00Z"}
 			if row.rewrite {
-				if _, err := r.store.Put(ctx(t), entry); err != nil {
+				if row.name == "project" {
+					if _, err := r.store.PutProject(ctx(t), "acme", project); err != nil {
+						t.Fatalf("seed the project: %v", err)
+					}
+					project.Answering = false
+				} else if _, err := r.store.Put(ctx(t), entry); err != nil {
 					t.Fatalf("seed the entry: %v", err)
 				}
 				entry.Title = "the rewritten entry"
@@ -1081,7 +1090,13 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 					}
 				}}
 			})
-			if _, err := r.store.Put(caller, entry); !errors.Is(err, context.Canceled) {
+			var err error
+			if row.name == "project" {
+				_, err = r.store.PutProject(caller, "acme", project)
+			} else {
+				_, err = r.store.Put(caller, entry)
+			}
+			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("write canceled before its send = %v, want context.Canceled", err)
 			}
 			if inspected != 1 {

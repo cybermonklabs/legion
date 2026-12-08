@@ -43,10 +43,6 @@ func (kv *inFlightDeletes) Delete(ctx context.Context, key string, opts ...jetst
 // a send's context just before the send, so a send that read it just before the caller gave up can
 // still go out a moment after, and the stream must not take the key again until such a send has
 // been answered. Every send after that reads a context that has ended, and sends nothing.
-//
-// Control: DeleteWithin sent through the legacy kv.Delete with no context; its sends go on after
-// the caller gave up and land once the stream takes the key, and the row fails with
-// `the given-up delete removed the key`.
 func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
 	t.Parallel()
 	counted, legacy, js, config := countedBucket(t, "envoy_no_stream_fenced_delete_test")
@@ -142,9 +138,6 @@ type callerMark struct{}
 // caller's deadline less noStreamMargin (writtenWithin), which only a context derived from the
 // caller's holds: the handle's noStreamWait reaches past the caller's deadline, so a context
 // derived from none would end later. None goes through the legacy handle, which takes no context.
-//
-// Control: each of those deletes, one at a time, through the legacy kv.Delete; the row fails with
-// `through the legacy handle`.
 func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_under_caller"

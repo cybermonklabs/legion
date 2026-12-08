@@ -48,8 +48,10 @@ var censusContextWrites = map[string]bool{
 // that gave the request's proof back.
 //
 // The census reads every non-test Go file under the module's root (testdata, vendor and
-// node_modules left out) and finds each function literal passed to one of those calls
-// (censusGiveUps), whose first argument is its caller's context. Inside the literal:
+// node_modules left out). Every function or method with a context.Context parameter is checked
+// for legacy bus.KeyValue writes, including writes through its fields and returned handles.
+// No such direct write is allowlisted. It also finds each function literal passed to a give-up
+// call (censusGiveUps), whose first argument is its caller's context. Inside the literal:
 //
 //   - a call of Put, PutString, Create, Update, Delete or Purge is a write through a handle given
 //     no context. One whose first argument is the caller's context is a jetstream handle's, which
@@ -116,14 +118,6 @@ var censusContextWrites = map[string]bool{
 //     receiver's type, and a function's calls are found by its name, a method's in its own
 //     package alone, so a function called through a value of its own (f := kvchunk.Write)
 //     hands its parameters values the census does not read.
-//
-// Control: the give-up sites with each of their legacy writes sent through a handle given no
-// context. With this file laid over that code, the census fails there naming each by file and
-// line, `through a handle given no context`: `s.kv.Create(key, nil)` in cmd/listener's
-// CheckAndSetDPoPProofUsed, `kv.Put(key, buf)` in cistore's requestVerify, the head writes
-// kvchunk.Write's head reaches in session's known.go and known_principal.go and store's
-// interest_chunks.go, and the writes of a roleClaimWrite's send in store's role_release.go and
-// role_renewal.go.
 func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")
@@ -137,8 +131,8 @@ func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	for _, site := range census.unfollowed {
 		t.Log(site)
 	}
-	t.Logf("%d Go files, %d function literals passed to a give-up call, %d bucket writes in them, one call deep or in a function they call given their caller's context, %d given none or another, %d calls not followed",
-		census.files, census.literals, len(census.bound), len(census.unbound), len(census.unfollowed))
+	t.Logf("%d Go files, %d context-bearing functions, %d function literals passed to a give-up call, %d bucket writes given their caller's context, %d given none or another, %d calls not followed",
+		census.files, census.contextFunctions, census.literals, len(census.bound), len(census.unbound), len(census.unfollowed))
 	for _, site := range census.unbound {
 		t.Error(site)
 	}
@@ -148,6 +142,40 @@ func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	if len(census.bound) == 0 {
 		t.Errorf("UNKNOWN: the census read no bucket write given its caller's context under %s; it recognised none, so it shows nothing", root)
 	}
+	if census.contextFunctions == 0 {
+		t.Errorf("UNKNOWN: the census read no function with a context.Context parameter under %s", root)
+	}
+	t.Run("a reverted PutProject is rejected", func(t *testing.T) {
+		path := filepath.Join(root, "internal", "legionagents", "project.go")
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := parser.ParseFile(census.fset, path, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reverted := false
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "PutWithin" {
+				sel.Sel.Name = "Put"
+				call.Args = call.Args[1:]
+				reverted = true
+			}
+			return true
+		})
+		probe := *census
+		probe.unbound = nil
+		probe.readContextWrites(path, file)
+		if !reverted || len(probe.unbound) != 1 || !strings.Contains(probe.unbound[0], "internal/legionagents/project.go:") {
+			t.Fatalf("the census did not reject PutProject reverted to legacy Put: reverted %t, findings %v", reverted, probe.unbound)
+		}
+		t.Log(probe.unbound[0])
+	})
 }
 
 // censusModule is what the census read of the module under root.
@@ -159,8 +187,8 @@ type censusModule struct {
 	importers map[string][]string       // the non-test files that import each package of the module, by its import path
 	parsed    map[string]*ast.File      // files read again with their names resolved, by path
 
-	files, literals            int
-	bound, unbound, unfollowed []string
+	files, literals, contextFunctions int
+	bound, unbound, unfollowed        []string
 }
 
 // censusPackage is one directory's declarations: its non-test files, the files that declare each
@@ -208,8 +236,8 @@ type censusParam struct {
 	at int
 }
 
-// readCensus reads every non-test Go file under root once for its declarations, and then each
-// file that may hold a give-up call again, with its names resolved, for the writes in it.
+// readCensus indexes every non-test Go file under root, then reads give-up closures and direct
+// context-bearing entry points. Parsed files are shared by both passes.
 func readCensus(root string) (*censusModule, error) {
 	c := &censusModule{root: root, fset: token.NewFileSet(), packages: map[string]*censusPackage{}, importers: map[string][]string{}, parsed: map[string]*ast.File{}}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
@@ -226,6 +254,7 @@ func readCensus(root string) (*censusModule, error) {
 		return nil, fmt.Errorf("%s declares no module path", filepath.Join(root, "go.mod"))
 	}
 	var sites []string
+	var contextual []string
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -246,6 +275,12 @@ func readCensus(root string) (*censusModule, error) {
 		}
 		c.files++
 		c.index(path, file)
+		for _, spec := range file.Imports {
+			if imported, err := strconv.Unquote(spec.Path.Value); err == nil && imported == "context" {
+				contextual = append(contextual, path)
+				break
+			}
+		}
 		if censusMayGiveUp(file) {
 			sites = append(sites, path)
 		}
@@ -258,6 +293,13 @@ func readCensus(root string) (*censusModule, error) {
 		if err := c.readSites(path); err != nil {
 			return nil, err
 		}
+	}
+	for _, path := range contextual {
+		file, err := c.file(path)
+		if err != nil {
+			return nil, err
+		}
+		c.readContextWrites(path, file)
 	}
 	return c, nil
 }
@@ -368,6 +410,195 @@ func (c *censusModule) readSites(path string) error {
 		return true
 	})
 	return nil
+}
+
+// readContextWrites rejects legacy writes on a bus.KeyValue in every context-bearing function.
+// Receiver types are resolved from parameters, locals, struct fields and declared call results,
+// so unrelated Put/Delete methods (caches, sync.Map and other stores) are not bucket writes.
+func (c *censusModule) readContextWrites(path string, file *ast.File) {
+	in := censusScope{dir: c.dirOf(path), imports: c.importsOf(file)}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		hasContext := false
+		for _, field := range fn.Type.Params.List {
+			pkg, name := c.namedType(in, field.Type)
+			hasContext = hasContext || pkg == "context" && name == "Context"
+		}
+		if !hasContext {
+			continue
+		}
+		c.contextFunctions++
+		in.fn = fn
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := censusWrite(call, in.imports)
+			if !ok || !censusLegacyWrites[sel.Sel.Name] {
+				return true
+			}
+			pkg, name := c.expressionType(in, sel.X, map[ast.Node]bool{})
+			if pkg == c.importPath("internal/bus") && name == "KeyValue" {
+				c.unbound = append(c.unbound, c.at(call)+": "+c.text(sel)+" inside context-bearing "+fn.Name.Name+", through a handle given no context")
+			}
+			return true
+		})
+	}
+}
+
+// namedType resolves a named type in its declaring file; pointer and generic wrappers do not
+// change the package and name. Anonymous types have no name.
+func (c *censusModule) namedType(in censusScope, typ ast.Expr) (string, string) {
+	if star, ok := typ.(*ast.StarExpr); ok {
+		return c.namedType(in, star.X)
+	}
+	switch typ := censusCallee(typ).(type) {
+	case *ast.Ident:
+		return c.importPath(in.dir), typ.Name
+	case *ast.SelectorExpr:
+		if pkg, ok := censusPackagePath(typ.X, in.imports); ok {
+			return pkg, typ.Sel.Name
+		}
+	}
+	return "", ""
+}
+
+// expressionType follows the declarations that give x its type, without building the module.
+// Each expression is followed once, so recursive declarations cannot loop.
+func (c *censusModule) expressionType(in censusScope, x ast.Expr, seen map[ast.Node]bool) (string, string) {
+	if x == nil || seen[x] {
+		return "", ""
+	}
+	seen[x] = true
+	switch x := censusCallee(x).(type) {
+	case *ast.Ident:
+		typ, value := censusDeclared(x)
+		if typ != nil {
+			return c.namedType(in, typ)
+		}
+		if value != nil {
+			return c.expressionType(in, value, seen)
+		}
+		if x.Obj != nil {
+			if decl, ok := x.Obj.Decl.(*ast.AssignStmt); ok && len(decl.Rhs) == 1 {
+				if call, ok := decl.Rhs[0].(*ast.CallExpr); ok {
+					for at, lhs := range decl.Lhs {
+						if lhs == x || c.text(lhs) == x.Name {
+							return c.resultType(in, call, at, seen)
+						}
+					}
+				}
+			}
+		}
+	case *ast.UnaryExpr:
+		return c.expressionType(in, x.X, seen)
+	case *ast.StarExpr:
+		return c.expressionType(in, x.X, seen)
+	case *ast.CompositeLit:
+		return c.namedType(in, x.Type)
+	case *ast.CallExpr:
+		return c.resultType(in, x, 0, seen)
+	case *ast.SelectorExpr:
+		pkg, name := c.expressionType(in, x.X, seen)
+		dir, local := c.moduleDir(pkg)
+		if !local || c.packages[dir] == nil {
+			break
+		}
+		for _, path := range c.packages[dir].files {
+			file, err := c.file(path)
+			if err != nil {
+				continue
+			}
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					spec, ok := spec.(*ast.TypeSpec)
+					if !ok || spec.Name.Name != name {
+						continue
+					}
+					st, ok := spec.Type.(*ast.StructType)
+					if !ok {
+						continue
+					}
+					scope := censusScope{dir: dir, imports: c.importsOf(file)}
+					for _, field := range st.Fields.List {
+						for _, fieldName := range field.Names {
+							if fieldName.Name == x.Sel.Name {
+								return c.namedType(scope, field.Type)
+							}
+						}
+						if _, embedded := c.namedType(scope, field.Type); len(field.Names) == 0 && embedded == x.Sel.Name {
+							return c.namedType(scope, field.Type)
+						}
+					}
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+// resultType is the named type of result at of call, resolved through its function declaration.
+func (c *censusModule) resultType(in censusScope, call *ast.CallExpr, at int, seen map[ast.Node]bool) (string, string) {
+	dir, name, receiver := in.dir, "", ""
+	switch fun := censusCallee(call.Fun).(type) {
+	case *ast.Ident:
+		name = fun.Name
+	case *ast.SelectorExpr:
+		name = fun.Sel.Name
+		pkg, imported := censusPackagePath(fun.X, in.imports)
+		if !imported {
+			pkg, receiver = c.expressionType(in, fun.X, seen)
+		}
+		var local bool
+		if dir, local = c.moduleDir(pkg); !local {
+			return "", ""
+		}
+	default:
+		return "", ""
+	}
+	p := c.packages[dir]
+	if p == nil {
+		return "", ""
+	}
+	files := p.funcs[name]
+	if receiver != "" {
+		files = p.methods[name]
+	}
+	for _, path := range files {
+		file, err := c.file(path)
+		if err != nil {
+			continue
+		}
+		scope := censusScope{dir: dir, imports: c.importsOf(file)}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != name || fn.Type.Results == nil || (fn.Recv != nil) != (receiver != "") {
+				continue
+			}
+			if fn.Recv != nil {
+				if _, got := c.namedType(scope, fn.Recv.List[0].Type); got != receiver {
+					continue
+				}
+			}
+			index := 0
+			for _, result := range fn.Type.Results.List {
+				count := max(1, len(result.Names))
+				if at >= index && at < index+count {
+					return c.namedType(scope, result.Type)
+				}
+				index += count
+			}
+		}
+	}
+	return "", ""
 }
 
 // giveUpName is call as written when it is a give-up call (censusGiveUps), and "" otherwise.

@@ -19,14 +19,12 @@ import (
 // gives up, and once the stream takes its keys again the create the request left running lands,
 // and the same proof reads as spent. A 503 is what such a check answers (refuseBrokerToken's
 // check_failed), and the client and the balancer in front of an edge both send the request again
-// with the same proof, which #4820 exists to serve.
+// with the same proof.
 //
 // Here no clock decides: the create's first send is held at a gate once it has started, the
 // request's context ends while it is held, the check answers, and only then does the send go on.
 // Sent under the request's context (bus.KeyValue.CreateWithin) it sends nothing, so the
-// proof presented again is unspent. Control: the create through the handle given no context,
-// `s.kv.Create(key, nil)` in CheckAndSetDPoPProofUsed; the held send goes on, stores the record
-// after the request answered, and the proof presented again reads as spent.
+// proof presented again is unspent.
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
