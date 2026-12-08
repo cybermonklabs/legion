@@ -41,8 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -519,7 +521,8 @@ func (r *edgeLiveRig) roleClaim(session string) string {
 // either is a defect whichever row met it, and a line that names no user may be any of them. The
 // other rows' edge users are theirs to read. Without the edge's own inbox prefix in its grant the
 // start ends, naming the prefix, since every reply the listener asks for comes under it: that
-// start's read of the stream draws no answer, and ends at the deployed bound (edgeStreamRead).
+// start's read of the stream draws no answer, and ends at the deployed bound (edgeStreamRead),
+// which the row's held start clock reaches without waiting it out.
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {
@@ -562,25 +565,41 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
 		}
 		rig := newEdgeLiveRig(t, grant)
-		edge := rig.startEdge(t)
-		edge.WaitExit(t, "its start")
-		output := edge.Output.String()
-		if code := edge.Cmd.ProcessState.ExitCode(); code != 1 {
-			t.Fatalf("the edge listener exited %d under a grant without its inbox prefix, want 1:\n%s", code, output)
+		// Main's start step runs in this process (openListenerBus, as start_credential_wait_test.go
+		// runs it) against the row's own hub, on a held start clock (heldStart), so the deployed
+		// 10 s read (edgeStreamRead) is the clock moved to its deadline and costs no wall time. What
+		// a built binary's run also checked, and this does not: main's reading of the environment
+		// into the edge's configuration and grant, and the process's own exit; the other rows that
+		// run the binary (startEdge) hold the first, and the step's exit call stands in for the
+		// second.
+		run := newListenerStartRun(t)
+		seed := rig.seeds[rig.edgeUser]
+		start, clock := heldStart(t, seed)
+		edge, err := newEdgeGrant(rig.machine, []string{edgeProject}, metrics.New())
+		if err != nil {
+			t.Fatalf("the edge listener's grant: %v", err)
 		}
-		// The start's own refusal, wherever it falls in the output: a closing client can log its
-		// recovery's end after it.
+		cfg := config.Service{MachineID: rig.machine, NATSURLs: []string{rig.uri}, NATSReplicas: 1, EdgeProjects: []string{edgeProject}}
+		run.beginStep(cfg, edge, start, clock, testnats.SeedOnly(seed))
+		read := run.nextRead(t, clock)
+		if read.at != 0 || read.wait != edgeStreamRead {
+			t.Fatalf("the edge listener's read of the stream armed a deadline %s ahead at %s on the start's clock, want %s ahead at its first try", read.wait, read.at, edgeStreamRead)
+		}
+		read.end()
+		got, waits := run.finish(t, clock, edgeStreamRead)
+		if len(waits) != 0 || got.took != edgeStreamRead {
+			t.Fatalf("the edge listener's start waited %v between its tries and ended %s after its first try on its clock, want an end at the read's deadline, %s, with no wait: error %v", waits, got.took, edgeStreamRead, got.err)
+		}
+		if !slices.Equal(got.exited.codes, []int{1}) {
+			t.Fatalf("main's step called its exit with %v under a grant without its inbox prefix, want once, with 1: %v", got.exited.codes, got.err)
+		}
+		// The start's own refusal, the one line the step ends the process with.
+		line := got.exited.atExit
 		refusal := "connect to NATS and reconcile the " + bus.Stream + " stream: "
-		var line string
-		for candidate := range strings.SplitSeq(output, "\n") {
-			if strings.Contains(candidate, refusal) {
-				line = candidate
-			}
+		if strings.Count(line, "\n") != 1 || !strings.Contains(line, refusal) || !strings.Contains(line, prefix) {
+			t.Fatalf("the edge listener's start did not end, in one line, with %q naming %s; its last line was %q", refusal, prefix, line)
 		}
-		if !strings.Contains(line, prefix) {
-			t.Fatalf("the edge listener's start did not end naming %s; its refusal was %q:\n%s", prefix, line, output)
-		}
-		t.Logf("the start ended: %s", line)
+		t.Logf("the start ended: %s", strings.TrimSuffix(line, "\n"))
 	})
 }
 
