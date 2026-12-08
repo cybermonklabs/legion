@@ -36,21 +36,24 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
 //
-// The most one test of cmd/dispatch holds at once is three with multiprocess and twobuild.
-// The multiprocess admission and key-set rows reserve three, as does runAcknowledgedEdits for a
-// replacement that can start before its predecessor exits. The twobuild priority-members row runs
-// three processes at once in a serial test. A test that comes to need more than MaxProcessesAtOnce
-// is refused by name, and MaxProcessesAtOnce is raised to what it runs. FewestProcesses covers
-// the largest of these peaks.
+// The most one test of cmd/dispatch holds at once is four, with twobuild; with multiprocess it is
+// three. The multiprocess admission and key-set rows reserve three, as does runAcknowledgedEdits
+// for a replacement that can start before its predecessor exits. The twobuild priority-members row
+// (TestTwoBuildsKeepThePriorityMembersEqualToTheWalk) runs four processes at once in a serial
+// test: one of the previous build and three of this tree. A test that comes to need more than
+// MaxProcessesAtOnce is refused by name, and MaxProcessesAtOnce is raised to what it runs.
+// FewestProcesses covers the largest of these peaks.
 const MaxProcessesAtOnce = 8
 
 // FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
 // any of its builds, can run: the floor below which the binary's take of the test connection
 // budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
-// No test holds a process across t.Parallel, so the floor is the largest single test's peak,
-// three. A reservation the lowered pool cannot give names this constant; one above
-// MaxProcessesAtOnce names that ceiling instead (processSlots.reserve).
-const FewestProcesses = 3
+// No test holds a process across t.Parallel, so the floor is the largest single test's peak:
+// four, the twobuild priority-members row's, one more than the multiprocess rows' three. A
+// reservation the lowered pool cannot give names this constant; one above MaxProcessesAtOnce
+// names that ceiling instead (processSlots.reserve). A serial test's start beside its own running
+// processes, when no slot is free, names both (processSlots.poolSlot).
+const FewestProcesses = 4
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess

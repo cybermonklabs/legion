@@ -25,7 +25,9 @@ In an issue pod every role's tests share one budget, since every role's `$TMPDIR
 A binary whose slots are all held waits, and writes one line to stderr when its wait begins: `testdb: waiting for <k> of <n> test connection slots on <host:port> in <dir>; held by pid <p> (<binary>) x<j>, …`.
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>` once it holds them.
 A binary that asks for more slots than the count takes every slot and runs fewer tests at once, and that line then ends `; -test.parallel <old> -> <new>`.
-`cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses` (3), the most one test holds at once in any build.
+`cmd/dispatch` also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), but never fewer than `testlimits.FewestProcesses` (4), the most one test holds at once in any build.
+Under the `twobuild` tag, `TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` holds four in a serial test: one process of the previous build and three of this tree's.
+Under the `multiprocess` tag, the admission and key-set tests and `runAcknowledgedEdits` reserve three each (`dispatchSlots.reserve`).
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
 A binary uses more connections than its slots in two cases: `cmd/dispatch` at that floor, and a binary that takes one slot, which runs one test beside its harness.
 At a slot count of 1 the binaries run one after the other.
