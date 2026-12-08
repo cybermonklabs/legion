@@ -723,15 +723,17 @@ func (w *Watcher) watchKeys(ctx context.Context, kv bus.KeyValue) (jetstream.Key
 // consume feeds the cache what the watcher of generation delivers, as the read read, and reads it
 // until nats.go closes its updates, whether or not it is still current. The first nil ends the
 // read's scan, and a complete scan does not complete the read on its own: the read then waits past
-// a barrier (settle) until its own consumer has delivered a record at or past the barrier's
-// sequence, and completes once the stream's leader was asked about every key it has no evidence
-// of, whether the copy holds it or only the stream does (finishSettle, completeRead). A watcher
-// whose holder writes no key of its bucket (WithoutWrites) writes no barrier: its read reads every
-// key the stream lists from the leader once its scan has ended, and completes then
-// (settleWithoutBarrier). Every record delivered until then is applied as the read's, and every
-// barrier delivered moves the read's applied sequence (passBarrier). A scan that delivers nothing
-// for the idle timeout, counted from since (when its idle wait was armed) and then from its last
-// entry, ends as timed out instead (idleExpired, signalled on idle by the scan's idle wait): the
+// a barrier (beginSettle). acknowledgeSettle handles the barrier's acknowledgement, expireSettle
+// its wait's idle signal, and deliverSettle each delivery while it waits. Once its consumer has
+// delivered a record at or past the barrier's sequence, completeSettle asks the stream's leader
+// about every key it has no evidence of, whether the copy holds it or only the stream does, and
+// completes the read (completeRead). A watcher whose holder writes no key of its bucket
+// (WithoutWrites) writes no barrier: its read reads every key the stream lists from the leader
+// once its scan has ended, and completes then (settleWithoutBarrier).
+// Every record delivered until then is applied as the read's, and every barrier delivered moves
+// the read's applied sequence (passBarrier). A scan that delivers nothing for the idle timeout,
+// counted from since (when its idle wait was armed) and then from its last entry, ends as timed
+// out instead (idleExpired, signalled on idle by the scan's idle wait): the
 // read completes nothing and is read again (readAgainLater). Until the re-read replaces it, the
 // watcher goes on applying what it delivers, its scan's nil included as nothing more than a late
 // marker; a watcher with a re-read backoff retires it at once instead (retire). A watcher that
@@ -757,41 +759,15 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			}
 			delivered = entry
 		case <-idle:
-			switch {
-			case scanning && w.idleExpired(generation, last, idle):
+			if scanning && w.idleExpired(generation, last, idle) {
 				scanning = false
 				w.endScan(generation, scan, started, true)
-			case settle != nil && settle.barrier != 0 && w.settleExpired(generation, idle):
-				// A consumer left on a bucket deleted and created again never reaches a barrier
-				// written to the new one: the stream check says so, and reads the new bucket.
-				if w.confirmStream(generation) == streamReplaced {
-					w.settleReplaced(generation)
-				} else {
-					w.settleFailed(generation, read, settle.since, fmt.Errorf("%w: no record at or past the read barrier at %d within %s",
-						errSettleTimedOut, settle.barrier, w.scanIdle))
-				}
-				settle = nil
+			} else {
+				settle = w.expireSettle(generation, read, settle, idle)
 			}
 			continue
 		case ack := <-settleAcks(settle):
-			switch {
-			case ack.err != nil:
-				w.settleFailed(generation, read, settle.since, fmt.Errorf("write the read barrier of KV bucket %s: %w", w.bucket, ack.err))
-				settle = nil
-			case settle.caughtUp(ack.sequence):
-				since := settle.since
-				settle = nil
-				w.finishSettle(generation, read, since, w.verifyUnmarked(generation, read, ack.sequence))
-			case w.confirmStream(generation) == streamReplaced:
-				// The barrier went to a bucket other than the one the read was installed on, which
-				// was deleted and created again during the scan: the check has stopped the copy
-				// following and arms the read of the new bucket, so this read waits for nothing.
-				settle = nil
-				w.settleReplaced(generation)
-			default:
-				settle.barrier = ack.sequence
-				w.armSettle(generation, idle)
-			}
+			settle = w.acknowledgeSettle(generation, read, settle, ack, idle)
 			continue
 		}
 		if delivered == nil {
@@ -831,10 +807,8 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		} else {
 			w.passBarrier(entry.Revision, generation, read)
 		}
-		if settle != nil && settle.delivered(delivered) {
-			since, barrier := settle.since, settle.barrier
-			settle = nil
-			w.finishSettle(generation, read, since, w.verifyUnmarked(generation, read, barrier))
+		if settle != nil {
+			settle = w.deliverSettle(generation, read, settle, delivered)
 		}
 	}
 }

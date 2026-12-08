@@ -72,7 +72,7 @@ func (s *settling) caughtUp(barrier uint64) bool {
 }
 
 // errSettleTimedOut is what a read that did not read its consumer past its barrier within the idle
-// timeout fails with (consume).
+// timeout fails with (expireSettle).
 var errSettleTimedOut = errors.New("the read did not settle past its barrier")
 
 // beginSettle starts generation's wait past a barrier, once its scan has ended: it writes the
@@ -98,8 +98,69 @@ func (w *Watcher) beginSettle(generation uint64, read Read) *settling {
 	return settle
 }
 
+// expireSettle handles an idle signal while settle waits past its barrier. An unarmed wait, or
+// one whose bound has not expired (settleExpired), stays as it is; an expired wait ends and
+// returns nil.
+func (w *Watcher) expireSettle(generation uint64, read Read, settle *settling, idle chan<- struct{}) *settling {
+	if settle == nil || settle.barrier == 0 || !w.settleExpired(generation, idle) {
+		return settle
+	}
+	// A consumer left on a bucket deleted and created again never reaches a barrier
+	// written to the new one: the stream check says so, and reads the new bucket.
+	if w.confirmStream(generation) == streamReplaced {
+		w.settleReplaced(generation)
+	} else {
+		w.settleFailed(generation, read, settle.since, fmt.Errorf("%w: no record at or past the read barrier at %d within %s",
+			errSettleTimedOut, settle.barrier, w.scanIdle))
+	}
+	return nil
+}
+
+// acknowledgeSettle handles settle's barrier acknowledgement: a failed write ends the read, a
+// consumer already past the barrier completes it (completeSettle), and otherwise the stream check
+// either ends the wait on a replaced bucket or arms its bound (armSettle). It returns the wait
+// that remains, nil once it ended.
+func (w *Watcher) acknowledgeSettle(generation uint64, read Read, settle *settling, ack barrierAck, idle chan<- struct{}) *settling {
+	switch {
+	case ack.err != nil:
+		w.settleFailed(generation, read, settle.since, fmt.Errorf("write the read barrier of KV bucket %s: %w", w.bucket, ack.err))
+		return nil
+	case settle.caughtUp(ack.sequence):
+		return w.completeSettle(generation, read, settle, ack.sequence)
+	case w.confirmStream(generation) == streamReplaced:
+		// The barrier went to a bucket other than the one the read was installed on, which
+		// was deleted and created again during the scan: the check has stopped the copy
+		// following and arms the read of the new bucket, so this read waits for nothing.
+		w.settleReplaced(generation)
+		return nil
+	default:
+		settle.barrier = ack.sequence
+		w.armSettle(generation, idle)
+	}
+	return settle
+}
+
+// deliverSettle records a delivery while settle waits, and completes the read once the consumer
+// has delivered a record at or past its barrier (completeSettle). It returns the wait that remains,
+// nil once it ended. consume calls it only while a wait is under way.
+func (w *Watcher) deliverSettle(generation uint64, read Read, settle *settling, delivered jetstream.KeyValueEntry) *settling {
+	if settle.delivered(delivered) {
+		return w.completeSettle(generation, read, settle, settle.barrier)
+	}
+	return settle
+}
+
+// completeSettle verifies the keys the read has no evidence of and ends the read (finishSettle),
+// returning nil for no wait left. Both a delivery past the barrier and an acknowledgement arriving
+// after such a delivery end the wait here.
+func (w *Watcher) completeSettle(generation uint64, read Read, settle *settling, through uint64) *settling {
+	since := settle.since
+	w.finishSettle(generation, read, since, w.verifyUnmarked(generation, read, through))
+	return nil
+}
+
 // armSettle arms generation's bound on its wait past the barrier, on the scan's idle wait, which
-// the scan's end disarmed: the idle timeout from now. consume calls it once the barrier's
+// the scan's end disarmed: the idle timeout from now. acknowledgeSettle calls it once the barrier's
 // acknowledgement has arrived and the stream check that follows it (confirmStream, bounded by
 // bus.RequestTimeout) has returned, so the bound starts when that check returns, not at the
 // acknowledgement. The bound's deadline is kept (settleDeadline), so a signal on that channel
@@ -207,10 +268,10 @@ const RewrittenReadAttempts = 5
 // barrier makes one key listing: one STREAM.INFO per page of 100,000 subjects, normally one page,
 // and one more for each step back past a subject removed between two pages
 // (bus.KeyValue.StoredKeys), of one entry per key of the watcher's keys the bucket holds a message
-// on. That is beside the barrier write and the stream check (confirmStream, a STREAM.INFO) consume
-// makes when the barrier's acknowledgement arrives before the consumer has passed the barrier,
-// which is the usual order. The scan delivers every key's newest message, delete markers included,
-// so the leader reads only what the scan and the wait did not deliver.
+// on. That is beside the barrier write and the stream check (confirmStream, a STREAM.INFO)
+// acknowledgeSettle makes when the acknowledgement arrives before its consumer has passed the
+// barrier, which is the usual order. The scan delivers every key's newest message, delete markers
+// included, so the leader reads only what the scan and the wait did not deliver.
 //
 // At most unmarkedReads reads are in flight, each bounded as the list is (bus.RequestTimeout, or
 // the bound the bus client's WithBucketReadTimeout set), and the first failure ends the rest. A
