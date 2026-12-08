@@ -628,7 +628,6 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   actionFailure: undefined,
                   answeredAsksPending: false,
                   arriving: false,
-                  asksPending: false,
                   commentsError: false,
                   commentsPending: false,
                   decisions: [],
