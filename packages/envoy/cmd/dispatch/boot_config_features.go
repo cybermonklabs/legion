@@ -31,10 +31,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", err)
+	mergeWindowReposValid := err == nil
 	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
 	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
-	boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
-	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
+		problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	}
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
@@ -49,8 +52,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
-	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
-		problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if mergeWindowReposValid {
+		if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
+			problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+		}
 	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {

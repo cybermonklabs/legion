@@ -266,6 +266,36 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	}
 }
 
+func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"} {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{
+				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":      peer.URL,
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
+			}
+			env[name] = configCheckCases[name].value
+			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
+				t.Run(strings.Join(args, " "), func(t *testing.T) {
+					code, out, errOut := runReleaseCommand(t, env, args...)
+					if code != 1 || out != "" || errOut != name+": invalid\n" {
+						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1 and only %s: invalid", strings.Join(args, " "), code, out, errOut, name)
+					}
+				})
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with invalid merge-window settings made %d connections, want none", n)
+	}
+}
+
 func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64

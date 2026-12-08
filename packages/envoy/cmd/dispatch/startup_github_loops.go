@@ -88,13 +88,13 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
 	// with the reader ciReconciler builds on the pass's own client and the rename pairs openDatabase
 	// read.
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
-	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()

@@ -50,22 +50,19 @@ func verdictAppID(env settingValues, logger *slog.Logger) (string, error) {
 	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
 }
 
-// registeredInstance carries this process's row in the registry of live server processes from
-// the registration to whatever runs before it. The CI reconcile loop is started before
-// joinRegistry is called -- registration waits out a live peer whose signing keys do not match
-// this process's, and the loops must not wait on that -- and each of its passes records its
-// counts under that instance id (cireconcile.Reconciler.Instance), so the id reaches the pass
-// through this rather than as a value nothing holds yet.
+// registeredInstance carries this process's registry id to each CI reconcile pass
+// (cireconcile.Reconciler.Instance). Step-on boot registers before the loops start.
+// Step-off boot starts the loops before registration, so the loops do not wait for admission.
 //
-// A pass that runs before the registration reads "" and records no row, which is the honest
-// answer: there is no process row for its record to be read against.
+// In both modes, serve fills the holder after registration. Until then, a pass reads ""
+// and records no row.
 type registeredInstance struct{ id atomic.Pointer[string] }
 
-// set records the id Register gave this process. It is called once, from the one goroutine that
-// boots the server, after every loop that reads it has started.
+// set records the id Register gave this process. The boot goroutine calls it once,
+// in serve after registration and after the loops that read it have started.
 func (r *registeredInstance) set(id string) { r.id.Store(&id) }
 
-// get is that id, and "" until the process is registered.
+// get is that id, and "" until set records it.
 func (r *registeredInstance) get() string {
 	if id := r.id.Load(); id != nil {
 		return *id
@@ -87,10 +84,10 @@ func (r *registeredInstance) get() string {
 // next, so the loop's lease is never held past the pass that is due next. The pass leaves
 // cireconcile.RequestPace between two of its requests.
 //
-// instance is the holder the registration fills in (registeredInstance), which each pass records
-// its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
-// the pass's client counts on for the rate reading (nil counts none).
+// instance is the holder serve fills after registration (registeredInstance). Each pass reads
+// its current id to record its row, or records no row while the holder is empty.
+// counted is the process's one count of its calls to GitHub, which the pass's client counts on
+// for the rate reading (nil counts none).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
