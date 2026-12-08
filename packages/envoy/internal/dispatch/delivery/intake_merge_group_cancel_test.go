@@ -293,7 +293,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			t.Fatalf("publish the merge group: %v", err)
 		}
 		var info *natsgo.ConsumerInfo
-		waitFor(t, 45*time.Second, func() bool {
+		waitFor(t, func() bool {
 			info = deliveryConsumerInfo(t, natsClient)
 			return info.Delivered.Consumer-before >= 2
 		}, func() string {
@@ -318,7 +318,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
-		waitFor(t, 45*time.Second, func() bool {
+		waitFor(t, func() bool {
 			info = deliveryConsumerInfo(t, natsClient)
 			return info.AckFloor.Stream >= stream.State.LastSeq && info.NumAckPending == 0
 		}, func() string {

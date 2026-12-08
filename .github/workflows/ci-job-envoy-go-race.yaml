@@ -374,10 +374,11 @@ jobs:
   # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
   # a hooked nats-server and the packages above it under the detector and runs under
   # forced-order.sh's -timeout of 10 minutes, and Bazel ends each of the four targets at its
-  # --test_timeout of 900 s, its compile included. No tag holds them apart, so Bazel runs the four
-  # side by side on the runner's four CPUs: the step ends 15 minutes past its own start and
-  # analysis at the latest, two at a time 30, and with the setup's minute that is under 45, the
-  # most a new job may hold. Cold (no Bazel cache): every other step 24 s, the step 124 s.
+  # --test_timeout of 900 s, its compile included. Bazel runs three of them side by side on the
+  # runner's four CPUs, and then forced_order_v2_10_29_test alone, which its `exclusive` tag asks
+  # (packages/envoy/scripts/BUILD.bazel says why): the step ends 30 minutes past its own start and
+  # analysis at the latest, and with the setup's minute that is under 45, the most a new job may
+  # hold. Cold (no Bazel cache), with the four side by side: every other step 24 s, the step 124 s.
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null

@@ -1,23 +1,9 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
 # its image target. Its data are the Dockerfile, the .dockerignore that shapes the

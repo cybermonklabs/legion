@@ -2572,7 +2572,7 @@ each unit's reached targets across its legs:
   `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that a load on the
   runner can fail; `envoy-go-race-impossible`, the plain runs the race build cannot make
-  (`natscred.HoldsSeed`'s allocation count, the API's two counts of the work of the walks of the
+  (natscred's count of HoldsSeed's allocations, the API's two counts of the work of the walks of the
   list of terms, its 1 MB bound on the read route's judgment and its three tests of the fill of
   priority_members' fields, and the documents package's memory bounds, render
   storms, upload past the decode cap and settlement past ygo's default queue, and the four

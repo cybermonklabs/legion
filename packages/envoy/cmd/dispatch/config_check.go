@@ -170,6 +170,11 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		serverURL = cfg.Dispatch.ServerURL
 	}
 	collectServedOrigins(boot, serverURL, &problems)
+	// The sites that may frame the conversation page are judged beside the same addresses, as the
+	// boot judges them once the canonical origin resolves (checkAddresses).
+	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		problems.add(conversationFrameSetting, "conflict", checkConversationFrameOrigins(boot, serverURL))
+	}
 	if boot.DevSignIn && cfg != nil && !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
 		_, err := routes.DevSignInOrigin(serverURL)
 		problems.invalid("DISPATCH_SERVER_URL", err)

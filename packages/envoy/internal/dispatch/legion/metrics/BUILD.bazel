@@ -92,14 +92,3 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
     ],
 )
-
-# File read by //packages/envoy/internal/dispatch/api (legion_board_read_path_test.go).
-# keep
-exports_files(
-    [
-        "grow.go",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

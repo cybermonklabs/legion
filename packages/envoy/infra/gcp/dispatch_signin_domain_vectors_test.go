@@ -16,6 +16,7 @@ import (
 
 // dispatchDomainVectors are the DISPATCH_SIGNIN_DOMAIN values Dispatch accepts and refuses.
 // The server and the component each read the same file and check their own copy of the rule.
+// The component's gcp_test target declares the shared file in data.
 type dispatchDomainVectors struct {
 	SignInDomain dispatchDomainVectorSet `json:"signInDomain"`
 }

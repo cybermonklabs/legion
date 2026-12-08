@@ -129,8 +129,7 @@ func askRepairDrops(ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
 	if len(drop) == 0 {
 		return nil, nil
 	}
-	id, _ := ask.Attrs[pmdoc.BlockIDAttr].(string)
-	return drop, append([]string{id}, nested...)
+	return drop, append([]string{ask.ID()}, nested...)
 }
 
 // askRepairKeepsNothingOfItsOwn reports whether deleting the blocks ask's content rule leaves no
@@ -181,7 +180,7 @@ func nestedAsks(blocks []*pmdoc.Node) []*pmdoc.Node {
 	collect = func(node *pmdoc.Node) {
 		switch {
 		case node == nil:
-		case node.Type == "ask":
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			found = append(found, node)
 		default:
 			for _, child := range node.Children {
@@ -267,10 +266,10 @@ func withoutNodes(node *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) *pmdoc.Nod
 func asksByBlockID(tree *pmdoc.Node) map[string]*pmdoc.Node {
 	found := map[string]*pmdoc.Node{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := node.ID(); id != "" {
 			found[id] = node
 		}
 		return true
@@ -287,8 +286,8 @@ func askHolderIDs(tree, ask *pmdoc.Node) []string {
 			holders = holding
 			return true
 		}
-		if node.Type == "ask" {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			if id := node.ID(); id != "" {
 				holding = append(slices.Clone(holding), id)
 			}
 		}
@@ -310,8 +309,7 @@ func droppedBlockIDs(ask *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) []string
 	var collect func(node *pmdoc.Node)
 	collect = func(node *pmdoc.Node) {
 		if _, drop := dropped[node]; drop {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			ids = append(ids, strconv.Quote(id))
+			ids = append(ids, strconv.Quote(node.ID()))
 			return
 		}
 		for _, child := range node.Children {

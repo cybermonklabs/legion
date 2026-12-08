@@ -534,13 +534,13 @@ jobs:
           .github/scripts/postgres-roundtrips.sh start
           --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
-      # Plain tests the race build cannot run (natscred's HoldsSeed allocation count,
-      # internal/dispatch/api's two counts of the work of the walks of the list of terms, its 1 MB
-      # bound on the read route's judgment, the priorities read's four tests, its two across the
-      # fill of priority_members' fields and the append-cost measurement beside that fill, which
-      # skips unless DISPATCH_APPEND_COST is 1, and internal/dispatch/docs memory bounds,
-      # render-reuse storms, upload past the decode cap and settlement past ygo's default queue),
-      # the unit's four targets at once. api_pg_stat_test reads its server from
+      # Plain tests the race build cannot run (natscred's allocation count, internal/dispatch/api's
+      # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
+      # judgment, the priorities read's four tests, its two across the fill of priority_members'
+      # fields and the append-cost measurement beside that fill, which skips unless
+      # DISPATCH_APPEND_COST is 1, and internal/dispatch/docs memory bounds, render-reuse storms,
+      # upload past the decode cap and settlement past ygo's default queue), the unit's four targets
+      # at once. api_pg_stat_test reads its server from
       # DISPATCH_PG_STAT_DATABASE_URL (its env names that variable), the others from the service's
       # DISPATCH_TEST_DATABASE_URL.
       # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts

@@ -312,21 +312,6 @@ go_test(
     }),
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
 # The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
 # its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
 # compiles nothing of it.

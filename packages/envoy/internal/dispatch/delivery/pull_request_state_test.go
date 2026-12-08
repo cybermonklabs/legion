@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -91,7 +92,8 @@ func (s stateIntake) subjects(issue string) []int {
 // reconcileAnswering runs one pass of the reconcile's read of the heads
 // (ListStalePullRequestHeads), with GitHub answering every pull request of acme/widgets as
 // issue's, in state, last updated at updatedAt, and answers how many pull requests the pass read
-// from GitHub.
+// from GitHub. The pass's page reads wait between their tries on a fake the row moves past each
+// wait once the read has armed it (movePastPageRetries), so a retry costs the row no time.
 func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	s.t.Helper()
 	fake := newFakeGitHub(s.t)
@@ -104,7 +106,15 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(s.t, w, []any{})
 	})
-	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
+	reconcile := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed())
+	// The pass's moment, read once: the stamp of each row it reads, and where the fake its page
+	// reads wait on starts.
+	now := time.Now()
+	waits := clocktest.New(now)
+	reconcile.clock = waits
+	var err error
+	movePastPageRetries(s.t, waits, func() { err = reconcile.reconcilePullRequestHeads(s.ctx, now) })
+	if err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	return reads.Load()
@@ -331,7 +341,7 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 // carries none (`coalesce(excluded.checked_at, stored.checked_at)` for a complete write): the guess
 // then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	intake := newStateIntake(t)
 	const number = 6465
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
@@ -373,7 +383,7 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // The negative control is headLaidRules without its `moved` term, so a copy no newer than the row
 // keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	intake := newStateIntake(t)
 	const number = 6475
 	const at = "2026-11-23T21:10:00Z"
@@ -422,7 +432,7 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 // headWriteKeepsMerge held to an event's copy, under which a stale read over a merge stores the row
 // open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	intake := newStateIntake(t)
 	const number, merged = 6485, 6486
 	const at = "2026-11-23T21:20:00Z"
@@ -473,7 +483,7 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 // The negative control is headReadConflict without its `not merged` term: the read then leaves the
 // row unread, and the next pass reads it.
 func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	intake := newStateIntake(t)
 	const number = 6487
 	const at = "2026-11-23T21:30:00Z"
@@ -507,7 +517,7 @@ func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
 // 20261129203708_pull_request_heads_open_unread leaves every open row unread once
 // (store's TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread): this is the row as it leaves it.
 func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	intake := newStateIntake(t)
 	const number = 6470
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)

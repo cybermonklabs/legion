@@ -18,7 +18,8 @@ type bootConfig struct {
 	// MigrateStep makes the server wait for release work instead of running it at boot.
 	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
-	// token, the first the current one.
+	// token, the first the current one. Nil when the setting is unset or empty: the API then
+	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
@@ -64,8 +65,13 @@ type bootConfig struct {
 	MergeGroupCancels []mergecancel.Entry
 	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
-	CancelApp      *auth.AppConfig
-	IdentityHeader string
+	CancelApp *auth.AppConfig
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -258,7 +264,7 @@ type bootConfig struct {
 	ProofOrigins []string
 	// ServedOrigins is DISPATCH_SERVED_ORIGINS, the other addresses the server serves beside the
 	// canonical origin, and FormerOrigins is DISPATCH_FORMER_ORIGINS, the addresses it served
-	// before, each entry as weborigin.Parse returns it; nil for none (parseAddressLists,
+	// before, each entry as weborigin.Parse returns it; nil for none (parseOriginList,
 	// checkServedOrigins). The router answers by both (routes.AppContextOptions), every reader of a
 	// dashboard link reads a link at either as a reference (text.ServerOrigins: the document
 	// service, the API, the form of The Spec, rebuild-refs and the backfill commands), and the
@@ -266,6 +272,12 @@ type bootConfig struct {
 	// (brokerTokenVerifier, proofOrigins).
 	ServedOrigins []string
 	FormerOrigins []string
+	// ConversationFrameOrigins is DISPATCH_CONVERSATION_FRAME_ORIGINS, the https origins that may
+	// frame an issue's conversation page, each as weborigin.Parse returns it; nil for none, which
+	// leaves that page with no frame protection (parseConversationFrameOrigins,
+	// checkConversationFrameOrigins). The router renders it (routes.AppContextOptions); every other
+	// page refuses every frame whatever it holds.
+	ConversationFrameOrigins []string
 	// TrustedProxyRanges is DISPATCH_TRUSTED_PROXY_RANGES, the proxies whose X-Forwarded-For
 	// Dispatch trusts (parseTrustedProxyRanges): the caller address the router resolves for every
 	// request is read under them (routes.AppContextOptions, auth.ResolveForwardedAddress), which

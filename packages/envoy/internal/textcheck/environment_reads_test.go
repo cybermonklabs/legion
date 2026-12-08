@@ -156,9 +156,7 @@ func writeFile(t *testing.T, name, contents string) string {
 
 // Dispatch reads its settings in processSettings, over the table. processEnvironNames reads
 // variable names, not their values, so config check can report names absent from the table.
-// Any other reference to the process environment under cmd/dispatch or internal/dispatch is a
-// reader the table, `envoy-dispatch settings` and the generated configuration reference do not
-// list, but a test-support package's (testSupport), which only test files import.
+// Test-support packages (testSupport) may read the environment, but only test files import them.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
 	reads, supportImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))

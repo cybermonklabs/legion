@@ -44,7 +44,18 @@
 #                              below names a target, a file or a directory ending in / (every
 #                              file git tracks under it), and why the target reads it.
 #                              Every tracked tagged non-test Go file absent from all Go rules'
-#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason.
+#                              srcs needs such a row or a TAGGED_GO_EXEMPT entry with its reason;
+#                              each entry is such a file, and the search finds at least one.
+#                              row_names, which says whether a row names a file, gives each of
+#                              ROW_NAMES_ROWS below its answer.
+#                              Each path the models command itself reads for a model of
+#                              tests/models/manifest.json, as its verb reads prints them with
+#                              their roles, is held by the data of
+#                              //.github/ci/jobs:formal-models_steps by the rule
+#                              MODEL_READ_ROLES below gives its role (role_files, which gives
+#                              each of ROLE_FILES_ROWS its answer); the verb must pass and name a
+#                              model, each model a path, each path a role with a rule, and git
+#                              must track a file the rule asks for.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
@@ -747,15 +758,6 @@ def step_directories_declared():
         if len(missing) > 5:
             problems.append(f"envoy-go-build: and {len(missing) - 5} more files under {directory}")
 
-# Transitive reads a step's script or install performs that every-step-file-declared's direct path
-# walk does not reach: (target, path, why). A path is a file, which must be a source file of
-# deps(target), or a directory ending in /, every file of which git tracks must be one. The rows of
-# a non-test Go file whose build constraint Gazelle reads as false (packages/envoy/cmd/cipherd's
-# test_time_unit.go and packages/envoy/cmd/cipher's renew_test_unit.go, both cipher_test_time_unit)
-# name each target that runs a reader of it other than Bazel's own compile: cipher-refgen's
-# parseDir, dispatch-modules' check, and a host go build with -tags cipher_test_time_unit. The
-# repository- and module-wide walks of the Go tests hold such a file through a tree aggregate,
-# which tree-aggregates-complete holds whole.
 STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:tool-fallback_steps",
@@ -1005,33 +1007,188 @@ STEP_TRANSITIVE_READS = [
 # name a file without holding it, and a glob or select can hold one without spelling its name.
 TAGGED_GO_EXEMPT = {
     "scripts/e2e/lib/live-rig-grants.go":
-        "read only by lib/live-rig.sh, which no target or workflow runs",
+        "//scripts/e2e/lib:bun_test holds it and live-rig.sh (its data's glob of **) and runs functions of "
+        "live-rig.sh by name (`scripts/e2e/lib/live-rig.test.ts#harness`), none of which reads this file: only "
+        "`scripts/e2e/lib/live-rig.sh#live_rig_proof` does, which no Bazel target runs. e2e.yaml runs it, "
+        "through scripts/e2e/live-rig-smoke.sh, on the e2e label, nightly and on dispatch, whatever a change touches",
 }
 
 
+def row_names(row, path):
+    """Whether the path of a STEP_TRANSITIVE_READS row names the file path: a row that ends in / is
+    a directory, which names every file under it, and any other row names the one file it is."""
+    return path.startswith(row) if row.endswith("/") else path == row
+
+
+# row_names' answers, which step-transitive-reads holds it to: a row's path, a file, whether the
+# row names the file, and why.
+ROW_NAMES_ROWS = [
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/main.go", True, "a file under a directory row"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch/x/y.go", True, "a file in a directory under a directory row"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch.go", False, "a file beside a directory row, whose name starts with the directory's"),
+    ("packages/envoy/cmd/dispatch/", "packages/envoy/cmd/dispatch-modules/x.go", False, "a file in a sibling directory whose name starts the same"),
+    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/test_time_unit.go", True, "a file row and its own file"),
+    ("packages/envoy/cmd/cipherd/test_time_unit.go", "packages/envoy/cmd/cipherd/config.go", False, "a file row and a file beside it"),
+    ("packages/envoy/cmd/dispatch", "packages/envoy/cmd/dispatch/main.go", False, "a row with no / at its end, which is a file, and a file under a directory of that name"),
+]
+
+
 def tagged_go_readers():
-    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption."""
+    """Every tracked tagged non-test Go file in no Go rule's srcs has a reader row or exemption, each
+    exemption is such a file, and the search finds at least one."""
     sources, error = query('labels(srcs, kind("go_library|go_binary|go_test|go_source", //...))')
     if sources is None:
         problems.append(f"tagged Go files: bazel query of Go rules' srcs fails: {error}")
         return
     held = {path_of(label) for label in sources}
     rows = {path for _, path, _ in STEP_TRANSITIVE_READS}
+    found = set()
     for path in sorted(tracked()):
         if not path.endswith(".go") or path.endswith("_test.go") or path in held:
             continue
         if not re.search(r"^//(?:go:build[ \t]|[ \t]+\+build[ \t])", Path(path).read_text(), re.M):
             continue
-        if path not in rows and path not in TAGGED_GO_EXEMPT:
+        found.add(path)
+        if not any(row_names(row, path) for row in rows) and path not in TAGGED_GO_EXEMPT:
             problems.append(f"{path}: has a build constraint and is in no Go rule's srcs, but no "
                             "STEP_TRANSITIVE_READS row or TAGGED_GO_EXEMPT entry names it")
+    if not found:
+        problems.append("tagged Go files: the search finds no tracked, tagged, non-test Go file in no Go rule's srcs, "
+                        "so this check reads nothing")
+    for path in sorted(set(TAGGED_GO_EXEMPT) - found):
+        problems.append(f"{path}: TAGGED_GO_EXEMPT exempts it, and it is no tracked, tagged, non-test Go file in no "
+                        "Go rule's srcs, so the entry exempts nothing")
+
+
+# The target whose data holds what the models command reads beside the files of the formal-models
+# job's steps, and the command's verb that prints, for each model of the manifest, the paths the
+# command reads for it with their roles, run from the repository's root as the job builds the
+# command.
+MODELS_STEPS = "//.github/ci/jobs:formal-models_steps"
+MODELS_READS = ["go", "-C", "tools", "run", "./models/cmd/models", "reads"]
+
+# The rule for each role the models command gives a path it reads
+# (`tools/models/internal/manifest/reads.go#validationPaths`), keyed on the role alone. A Go
+# workspace module and a Go replacement path, the directory a local replacement declares, are each
+# held by their go.mod and their go.sum, each where git tracks it, and fail where git tracks
+# neither: the command loads such a module through those two, and the rest of it is what
+# `tools/models/internal/manifest/workspace.go#GoWorkspace` calls a copy and a selection too many.
+# Every other role is held whole: a file itself, a directory every file git tracks under it. A Go
+# replacement target, a path the walk found missing, is held whole too, so one always fails.
+MODULE_FILES, WHOLE = "its go.mod and go.sum", "whole"
+MODEL_READ_ROLES = {
+    "model directory": WHOLE,
+    "modelled code path": WHOLE,
+    "fault patch": WHOLE,
+    "fault patch target": WHOLE,
+    "input path": WHOLE,
+    "generator tool pin": WHOLE,
+    "generator program": WHOLE,
+    "Lean proofs file": WHOLE,
+    "Lean axioms script path": WHOLE,
+    "Go module file": WHOLE,
+    "Go package directory": WHOLE,
+    "Go workspace module": MODULE_FILES,
+    "Go replacement path": MODULE_FILES,
+    "Go replacement target": WHOLE,
+}
+
+
+def role_files(path, role, files):
+    """The files of files, those git tracks, that the data must hold for a path the models command
+    reads in role, by the rule MODEL_READ_ROLES gives the role; None for a role it gives none."""
+    rule = MODEL_READ_ROLES.get(role)
+    if rule is None:
+        return None
+    if rule == MODULE_FILES:
+        return [name for name in (f"{path}/go.mod", f"{path}/go.sum") if name in files]
+    prefix = path + "/"
+    return [path] if path in files else sorted(name for name in files if row_names(prefix, name))
+
+
+# role_files' answers, which step-transitive-reads holds it to: a path, its role, the files git
+# tracks, the files the data must hold, and why.
+ROLE_FILES_ROWS = [
+    ("m", "Go workspace module", {"m/go.mod", "m/go.sum", "m/m.go"}, ["m/go.mod", "m/go.sum"],
+     "a workspace module: its go.mod and go.sum, not the rest of it"),
+    ("m", "Go workspace module", {"m/go.mod", "m/m.go"}, ["m/go.mod"],
+     "a workspace module whose go.sum git does not track: its go.mod alone"),
+    ("r", "Go replacement path", {"r/go.mod", "r/go.sum", "r/r.go"}, ["r/go.mod", "r/go.sum"],
+     "a replacement path: its go.mod and go.sum, not the rest of it"),
+    ("r", "Go replacement path", {"r/r.go"}, [],
+     "a replacement path with neither file tracked: nothing to hold, which models_reads_held fails"),
+    ("d", "model directory", {"d/a", "d/b/c", "d-x/e", "d.go"}, ["d/a", "d/b/c"],
+     "a directory: every file under it, and no file of a sibling whose name starts the same"),
+    ("d/a", "modelled code path", {"d/a", "d/b"}, ["d/a"], "a file: itself"),
+    ("d", "no role the command gives", {"d/a"}, None, "a role with no rule: none"),
+]
+
+
+def models_reads_held():
+    """Each path the models command reads for a model, as its verb reads prints them, is held by
+    the data of MODELS_STEPS as role_files says for its role. A path with a role no rule names
+    fails, and so does one where git tracks nothing the rule asks for, a verb that fails or prints
+    no model, and a model with no path, so a broken read never holds the data to nothing."""
+    command = " ".join(MODELS_READS)
+    run = subprocess.run(MODELS_READS, capture_output=True, text=True)
+    if run.returncode != 0:
+        problems.append(f"{command} exits {run.returncode}: {(run.stderr.strip().splitlines() or ['no output'])[-1]}")
+        return
+    try:
+        reads = json.loads(run.stdout)
+    except ValueError as error:
+        problems.append(f"{command} prints no JSON: {error}")
+        return
+    if not isinstance(reads, dict) or not reads:
+        problems.append(f"{command} names no model, so nothing holds the data of {MODELS_STEPS} to what a model reads")
+        return
+    sources, error = query(f'kind("source file", deps(labels(data, {MODELS_STEPS})))')
+    if sources is None:
+        problems.append(f"{MODELS_STEPS}: bazel query of the source files of its data fails: {error}")
+        return
+    held = {path_of(label) for label in sources}
+    files = tracked()
+    for model, paths in sorted(reads.items()):
+        if not isinstance(paths, list) or not paths:
+            problems.append(f"model {model}: {command} names no path the command reads for it")
+            continue
+        for entry in paths:
+            path, role = (entry.get("path"), entry.get("role")) if isinstance(entry, dict) else (None, None)
+            if not isinstance(path, str) or not isinstance(role, str):
+                problems.append(f"model {model}: {command} prints {entry!r}, which is no path with its role")
+                continue
+            want = role_files(path, role, files)
+            if want is None:
+                problems.append(f"model {model}: {path} has the role {role!r}, for which MODEL_READ_ROLES names "
+                                "no rule: give the role its rule there")
+                continue
+            if not want:
+                problems.append(f"model {model}: git tracks nothing at {path} ({role}) that the data could hold")
+                continue
+            missing = [name for name in want if name not in held]
+            for name in missing[:5]:
+                where = "" if name == path else f", for {path}"
+                problems.append(f"model {model}: {name}{where} ({role}) is no source file of the data of "
+                                f"{MODELS_STEPS}, and the models command reads it")
+            if len(missing) > 5:
+                problems.append(f"model {model}: and {len(missing) - 5} more files under {path} ({role}) are none")
 
 
 def step_transitive_reads():
     """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
     is a source file of the target that runs it. A path that ends in / is a directory the step
-    reads whole: every file git tracks under it must be a source file of the target."""
+    reads whole: every file git tracks under it must be a source file of the target. row_names
+    gives each of ROW_NAMES_ROWS its answer, role_files each of ROLE_FILES_ROWS its own, and the
+    data of MODELS_STEPS holds what the models command reads (models_reads_held)."""
+    for row, path, want, why in ROW_NAMES_ROWS:
+        if row_names(row, path) != want:
+            problems.append(f"row_names({row!r}, {path!r}) is {not want}, not {want}: {why}")
+    for path, role, files, want, why in ROLE_FILES_ROWS:
+        got = role_files(path, role, files)
+        if got != want:
+            problems.append(f"role_files({path!r}, {role!r}, {sorted(files)}) is {got}, not {want}: {why}")
     tagged_go_readers()
+    models_reads_held()
     reached = step_closures()
     for target, path, why in STEP_TRANSITIVE_READS:
         if reached is not None:
@@ -1046,7 +1203,7 @@ def step_transitive_reads():
             if path not in held:
                 problems.append(f"{target}: {path} is no source file of it ({why})")
             continue
-        under = sorted(name for name in tracked() if name.startswith(path))
+        under = sorted(name for name in tracked() if row_names(path, name))
         if not under:
             problems.append(f"{path}: git tracks no file there, so this row checks nothing ({why})")
         missing = [name for name in under if name not in held]
