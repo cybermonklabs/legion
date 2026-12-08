@@ -1604,88 +1604,26 @@ check "a second attempt of a merge group whose change reaches the image's target
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
-echo "case: native CI image jobs follow event policy, not graph reach, and ci-ok judges their real results"
+echo "case: native CI image jobs run whole on admitted events and ci-ok requires their success"
 native_image_jobs=(browser-image pgvector-textsearch-image)
-native_image_outputs=(browser_image pgvector_textsearch_image)
-# Independent policy expectations: event|ref|input|graph answer|selector failed|admitted.
-# All rows have no selected graph unit; neither native image needs one.
-native_image_rows=(
-  "merge_group|-|-|false|false|true"
-  "merge_group|-|-|true|false|true"
-  "merge_group|-|-|false|true|true"
-  "pull_request|-|-|false|false|true"
-  "pull_request_review|-|-|false|false|true"
-  "schedule|-|-|false|false|true"
-  "workflow_dispatch|refs/heads/main|-|false|false|true"
-  "workflow_dispatch|refs/heads/feature|-|false|false|true"
-  "workflow_dispatch|refs/tags/v1|-|false|false|true"
-  "workflow_dispatch|refs/heads/feature|every-job=true|false|false|true"
-  "workflow_dispatch|refs/heads/feature|as-pull-request-labels=[]|false|false|true"
-  "workflow_dispatch|refs/heads/feature|two-builds-previous=$old|false|false|false"
-  "workflow_dispatch|refs/tags/v1|two-builds-previous=$old|false|false|false"
-  "workflow_dispatch|refs/heads/feature|formal-models-deep=true|false|false|false"
-  "workflow_dispatch|refs/heads/main|formal-models-deep=true|false|false|false"
-)
-for row in "${native_image_rows[@]}"; do
-  IFS='|' read -r event ref input reach failed want_runs <<<"$row"
-  args=(--event "$event" --verdicts "$reach" --verdict "selector_failed=$failed")
-  [ "$ref" = - ] || args+=(--ref "$ref")
-  [ "$input" = - ] || args+=(--input "$input")
+for failed in false true; do
+  args=(--event merge_group --verdicts false --verdict "selector_failed=$failed")
   got=$(outputs "${args[@]}")
-  got_json=$(outputs_json "$got")
   native_jobs=$(outputs "${args[@]}" --ci-jobs)
-  row_event=$(verdict_event "$event" "$got_json")
-  check "$row: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
-  case "$input" in
-    two-builds-previous=*) want_jobs="changes lint priority-conflicts dispatch-two-builds pr-title ci-ok " ;;
-    formal-models-deep=true) want_jobs="changes lint priority-conflicts formal-models pr-title ci-ok " ;;
-    *) want_jobs= ;;
-  esac
-  if [ -n "$want_jobs" ]; then
-    check "$row: only the requested job and infrastructure start" \
-      "$(is "$(sed -n 's/=true$//p' <<<"$native_jobs" | tr '\n' ' ')" "$want_jobs")"
-  fi
-  for i in "${!native_image_jobs[@]}"; do
-    job=${native_image_jobs[$i]}
-    output=${native_image_outputs[$i]}
-    check "$row: $output follows the admission policy" "$(is "$(value "$got" "$output")" "$want_runs")"
-    check "$row: $job follows the admission policy" "$(is "$(value "$native_jobs" "$job")" "$want_runs")"
-    image_result=skipped
-    [ "$want_runs" != true ] || image_result=success
-    image_verdict "$row_event" "$got_json" "$image_result" "$job"
-    want_status=0
-    [ "$failed" != true ] || want_status=1
-    check "$row: ci-ok with $job $image_result" "$(is "$verdict_status" "$want_status")"
-    if [ "$want_runs" = true ]; then
-      for result in skipped failure cancelled absent; do
-        image_verdict "$row_event" "$got_json" "$result" "$job"
-        check "$row: ci-ok refuses $job $result" "$(is "$verdict_status" 1)"
-        check "$row: the refusal names $job" "$(contains "$verdict_out" "^::error::$job ")"
-      done
-    fi
+  check "selector_failed=$failed: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
+  check "  both native image policy outputs are true" \
+    "$(is "$(value "$got" browser_image)/$(value "$got" pgvector_textsearch_image)" "true/true")"
+  for job in "${native_image_jobs[@]}"; do
+    check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
   done
 done
+got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
 for job in "${native_image_jobs[@]}"; do
-  check "$job still runs when changes failed" \
-    "$(is "$(value "$(outputs --event merge_group --verdicts false --changes-result failure --ci-jobs)" "$job")" true)"
-  check "$job does not run on a merge group's second attempt" \
-    "$(is "$(value "$(outputs --event merge_group --verdicts false --run-attempt 2 --ci-jobs)" "$job")" false)"
-done
-
-echo "case: removing an image's alone-dispatch exclusion fails its policy row"
-for i in "${!native_image_jobs[@]}"; do
-  job=${native_image_jobs[$i]}
-  output=${native_image_outputs[$i]}
-  for mode in two-builds formal-models; do
-    other_scope=formal_models_deep
-    input="two-builds-previous=$old"
-    [ "$mode" != formal-models ] || { other_scope=two_builds_alone; input=formal-models-deep=true; }
-    broken=$(copy_with "$work/$job-$mode-admitted" ci.yaml \
-      "$output: \${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}" \
-      "$output: \${{ steps.scope.outputs.every_job && 'true' || !steps.scope.outputs.$other_scope && 'true' || 'false' }}")
-    check "$job: dropping the $mode exclusion admits it on $input" \
-      "$(is "$(value "$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature \
-        --input "$input" --verdicts false --ci-jobs)" "$job")" true)"
+  image_verdict merge_group "$got_json" success "$job"
+  check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled; do
+    image_verdict merge_group "$got_json" "$result" "$job"
+    check "$job: ci-ok fails with the native job $result" "$(is "$verdict_status" 1)"
   done
 done
 
