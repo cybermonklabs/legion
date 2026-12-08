@@ -25,7 +25,11 @@ import {
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
   BLANK_UPLOAD_GLUE,
+  BLOCK_ID_GLUE,
   blankUploadGlue,
+  blockIdGlue,
+  COVERAGE_GLUE,
+  coverageGlue,
   DOCUMENT_TEXT_GLUE,
   docsGlueForm,
   documentTextGlue,
@@ -90,7 +94,9 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The control is this repository's envoy module, which the tests build the program in and which
+// The module declares what the ask-state, coverage and block-id glues read, which have no form for
+// a package that declares none of it, so the selector chooses a form of each and Go runs. The
+// control is this repository's envoy module, which the tests build the program in and which
 // declares writeHandlerError with the request and the four names DOCS_NAMES lists.
 test("a module the program does not build against is a rig error naming the build's error", () => {
   const module = apiModule(WITH_REQUEST);
@@ -98,8 +104,11 @@ test("a module the program does not build against is a rig error naming the buil
   mkdirSync(docs, { recursive: true });
   writeFileSync(
     path.join(docs, "ask.go"),
-    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\n"
+    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
   );
+  const pmdoc = path.join(module, "internal/dispatch/pmdoc");
+  mkdirSync(pmdoc, { recursive: true });
+  writeFileSync(path.join(pmdoc, "node.go"), "package pmdoc\ntype Attrs map[string]any\n");
   const commit = "b".repeat(40);
   expect(() => buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))).toThrow(
     new RegExp(
@@ -1696,4 +1705,227 @@ test("the document-text glue's form is the one the api package's documentTextRef
   const missing = runProbe(probedModule(documentTextModule(), [], "api"));
   expect(missing.exitCode).not.toBe(0);
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+/** The pmdoc package's declarations the block-id glue reads, as a commit declares each, beside
+ *  held, a node that holds the block id "parsed": Attrs as a map of any value to a string key;
+ *  Attrs as a struct, with the methods that read and replace its block id, each naming itself in
+ *  what it reads or writes; and Attrs as a map of another value, which no form reads. */
+const BLOCK_ID_DECLARATIONS = {
+  map: [
+    "type Attrs map[string]any",
+    "",
+    'func held() *Node { return &Node{Attrs: Attrs{BlockIDAttr: "parsed"}} }',
+  ],
+  struct: [
+    "type Attrs struct {",
+    "\tBlockID string",
+    "}",
+    "",
+    'func (n *Node) ID() string { return "ID " + n.Attrs.BlockID }',
+    'func (n *Node) SetID(id string) { n.Attrs.BlockID = "SetID " + id }',
+    "",
+    'func held() *Node { return &Node{Attrs: Attrs{BlockID: "parsed"}} }',
+  ],
+  other: ["type Attrs map[string]string"],
+} as const;
+
+/** A planted module whose pmdoc package declares a Node that holds Attrs, BlockIDAttr and the
+ *  declarations `form` names (BLOCK_ID_DECLARATIONS), beside a Probe that reads held's block id
+ *  through the block-id glue's form, gives it another and reads it again. */
+function blockIdModule(form: keyof typeof BLOCK_ID_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      "",
+      "type Node struct {",
+      "\tType  string",
+      "\tAttrs Attrs",
+      "}",
+      "",
+      'const BlockIDAttr = "blockId"',
+    ],
+    "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "", ...BLOCK_ID_DECLARATIONS[form]],
+    "internal/dispatch/pmdoc/probe.go": [
+      "package pmdoc",
+      "",
+      "func Probe() []string {",
+      "\tnode := held()",
+      "\tread := SkillScenariosBlockID(node)",
+      '\tSkillScenariosSetBlockID(node, "named")',
+      "\treturn []string{read, SkillScenariosBlockID(node)}",
+      "}",
+    ],
+  });
+}
+
+// Catches: a block-id glue's form chosen by anything but how the module's pmdoc package declares
+// Attrs and the methods that read and replace a node's block id, so a commit whose Attrs is a map
+// of any value gets the form that calls Node.ID and Node.SetID, which it does not declare (the
+// control: that form placed by hand in such a module fails, naming the method), or a commit whose
+// Attrs is a struct the form that indexes it as a map, which does not build there; a form that
+// reads or writes a block id otherwise than its commit's declarations hold it;
+// or a module that declares Attrs in another way given a form anyway rather than refused naming
+// that declaration. This repository's envoy module declares the struct; the other modules are
+// planted, as glueForm's rows plant theirs.
+test("the block-id glue's form is the one the pmdoc package's Attrs chooses, builds there and reads and writes a node's block id, and another declaration is a rig error", () => {
+  const commit = "7".repeat(40);
+  const { map, struct } = BLOCK_ID_GLUE.forms;
+  expect(blockIdGlue(ENVOY_MODULE, commit)).toBe(struct.source);
+  const mapped = blockIdModule("map");
+  const structured = blockIdModule("struct");
+  expect([mapped, structured].map((module) => blockIdGlue(module, commit))).toEqual([
+    map.source,
+    struct.source,
+  ]);
+  const other = blockIdModule("other");
+  expect(() => blockIdGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its block-id glue matches what ${path.join(other, "internal", "dispatch", "pmdoc")} declares of Attrs, Node.ID, Node.SetID: ${BLOCK_ID_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[BLOCK_ID_GLUE.placed, source]], "pmdoc"));
+  for (const [module, answered] of [
+    [mapped, ["parsed", "named"]],
+    [structured, ["ID parsed", "ID SetID named"]],
+  ] as const) {
+    const called = probe(module, blockIdGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(blockIdModule("map"), struct.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("node.ID undefined");
+});
+
+/** The docs package's declarations the coverage glue reads, as a commit declares each: an
+ *  EditOutcome and a requirePreconditionCoverage that answers its refusal alone; an EditOutcome
+ *  that holds UnguardedBlocks and a requirePreconditionCoverage that answers them beside its
+ *  refusal; each refuses the guard "refused" naming the op it was given, and the second answers,
+ *  for any other guard, that op as an unguarded block whose token names the guard; and a
+ *  requirePreconditionCoverage of another signature, which no form calls. */
+const COVERAGE_DECLARATIONS = {
+  refusalOnly: [
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error {",
+    '\tif precondition.Document == "refused" {',
+    '\t\treturn errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
+    "\t}",
+    "\treturn nil",
+    "}",
+  ],
+  unguarded: [
+    "type EditOutcome struct {",
+    "\tApplied         int",
+    "\tUnguardedBlocks []model.EditBlockPrecondition",
+    "}",
+    "",
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {",
+    '\tif precondition.Document == "refused" {',
+    '\t\treturn nil, errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
+    "\t}",
+    '\treturn []model.EditBlockPrecondition{{ID: ops[0].Op, Token: "read " + precondition.Document}}, nil',
+    "}",
+  ],
+  other: [
+    "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition) error { return nil }",
+    "",
+    "type EditOutcome struct {",
+    "\tApplied int",
+    "}",
+  ],
+} as const;
+
+/** A planted module whose model package declares EditBlockPrecondition and whose docs package
+ *  declares batchTree and the declarations `form` names (COVERAGE_DECLARATIONS), beside a Probe
+ *  that holds the guards "refused" and "taken" of one op through the coverage glue's form and
+ *  puts what each answers on an outcome. */
+function coverageModule(form: keyof typeof COVERAGE_DECLARATIONS): string {
+  return plantedModule({
+    "internal/dispatch/model/edits.go": [
+      "package model",
+      "",
+      "type EditBlockPrecondition struct {",
+      "\tID    string",
+      "\tToken string",
+      "}",
+    ],
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n)`,
+      "",
+      "var _ = errors.New",
+      "",
+      "type batchTree struct{}",
+      "",
+      ...COVERAGE_DECLARATIONS[form],
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import "${DISPATCH}/model"`,
+      "",
+      "func Probe() []any {",
+      "\tanswers := []any{}",
+      '\tfor _, guard := range []string{"refused", "taken"} {',
+      '\t\tunguarded, err := skillScenariosCoverage(&batchTree{}, []model.EditOp{{Op: "replace"}}, model.EditPrecondition{Document: guard})',
+      "\t\tanswers = append(answers, text(err), skillScenariosUnguarded(EditOutcome{Applied: 1}, unguarded))",
+      "\t}",
+      "\treturn answers",
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// Catches: a coverage glue's form chosen by anything but how the module's docs package declares
+// requirePreconditionCoverage and EditOutcome's UnguardedBlocks, so a commit whose
+// requirePreconditionCoverage answers its refusal alone gets the form that takes the unguarded
+// blocks from it and puts them on the outcome, which does not build there (the control: that form
+// placed by hand in such a module fails, naming the member), or a commit that answers them the
+// form that calls it for one result, which does not build there either; a form that refuses
+// otherwise than requirePreconditionCoverage does, puts other blocks on the outcome than it
+// answered, or puts any where its commit's outcome holds none; or a module that declares it in
+// another way given a form anyway rather than refused naming that declaration. This repository's
+// envoy module answers the blocks; the other modules are planted, as glueForm's rows plant theirs.
+test("the coverage glue's form is the one the docs package's requirePreconditionCoverage chooses, builds there and puts the blocks it answers on the outcome, and another signature is a rig error", () => {
+  const commit = "6".repeat(40);
+  const { unguarded, refusalOnly } = COVERAGE_GLUE.forms;
+  expect(coverageGlue(ENVOY_MODULE, commit)).toBe(unguarded.source);
+  const answering = coverageModule("unguarded");
+  const refusing = coverageModule("refusalOnly");
+  expect([answering, refusing].map((module) => coverageGlue(module, commit))).toEqual([
+    unguarded.source,
+    refusalOnly.source,
+  ]);
+  const other = coverageModule("other");
+  expect(() => coverageGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its coverage glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of requirePreconditionCoverage, EditOutcome.UnguardedBlocks: ${COVERAGE_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[COVERAGE_GLUE.placed, source]], "docs"));
+  const refused = "requirePreconditionCoverage refused replace";
+  for (const [module, answered] of [
+    [
+      answering,
+      [
+        refused,
+        { Applied: 1, UnguardedBlocks: null },
+        "",
+        { Applied: 1, UnguardedBlocks: [{ ID: "replace", Token: "read taken" }] },
+      ],
+    ],
+    [refusing, [refused, { Applied: 1 }, "", { Applied: 1 }]],
+  ] as const) {
+    const called = probe(module, coverageGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(coverageModule("refusalOnly"), unguarded.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("outcome.UnguardedBlocks undefined");
 });

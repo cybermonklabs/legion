@@ -29,7 +29,7 @@
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 //
-// Three steps a commit's docs package declares in more than one way are each a glue of its own,
+// Four steps a commit's docs package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
 // dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
@@ -45,7 +45,17 @@
 // dispatch-blocks-docs-with-read-back.go (editBatch.readBack) or
 // dispatch-blocks-docs-without-read-back.go (nothing read back); each defines
 // skillScenariosReadBack, which skillScenariosEdit calls, and SkillScenariosWritten, the edit's
-// `written` where the route answers one.
+// `written` where the route answers one. The coverage glue holds ApplyOps' hold of a block guard to
+// the blocks its batch requires: dispatch-blocks-docs-with-unguarded-blocks.go
+// (requirePreconditionCoverage, which also answers the typed blocks a replace rewrote that the
+// guard left unnamed, and EditOutcome.UnguardedBlocks) or
+// dispatch-blocks-docs-without-unguarded-blocks.go (requirePreconditionCoverage, which answers its
+// refusal alone); each defines skillScenariosCoverage and skillScenariosUnguarded, which
+// skillScenariosEdit calls.
+//
+// A node's block id is read and written through the block-id glue's form in the pmdoc package,
+// pmdoc.SkillScenariosBlockID, as the checkout's pmdoc package declares its attributes
+// (dispatch-blocks-pmdoc-with-attribute-map.go or dispatch-blocks-pmdoc-with-attribute-struct.go).
 
 package docs
 
@@ -98,8 +108,7 @@ func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) e
 	}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			if held, ok := byBlock[id]; ok {
+			if held, ok := byBlock[pmdoc.SkillScenariosBlockID(node)]; ok {
 				skillScenariosSetCapturedAsk(node, held.ask, held.copied)
 			}
 		}
@@ -181,11 +190,13 @@ type SkillScenariosTokens struct {
 // as it stands once the precondition is checked; any other has the precondition checked
 // (skillScenariosPrecondition, then the layout glue's form's skillScenariosPreconditionRefusal),
 // the missing ask block ids stamped, the batch applied (applyBatch), the blocks it resolves held to
-// the precondition (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the
-// result lacks, the asks' content rule, the outcome and, where the batch changed the document,
-// what the read-back glue's form reads back, skillScenariosReadBack), then applyLiveOperation's
-// checks of the text the batch leaves (refuseWrittenText). Its error is ApplyOps', an edit's
-// refusal as the batch made it and any other wrapped as ApplyOps wraps it.
+// the precondition (the coverage glue's form's skillScenariosCoverage, requirePreconditionCoverage),
+// and finishBatch's steps of the text (the ids the result lacks, the asks' content rule, the
+// outcome and, where the batch changed the document, what the read-back glue's form reads back,
+// skillScenariosReadBack), the blocks the coverage answered put on the outcome where the commit's
+// ApplyOps puts them (skillScenariosUnguarded), then applyLiveOperation's checks of the text the
+// batch leaves (refuseWrittenText). Its error is ApplyOps', an edit's refusal as the batch made it
+// and any other wrapped as ApplyOps wraps it.
 func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
 	if len(ops) == 0 {
 		if precondition != nil {
@@ -222,8 +233,9 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
+	var unguarded []model.EditBlockPrecondition
 	if precondition != nil {
-		if err := requirePreconditionCoverage(start, ops, *precondition, ""); err != nil {
+		if unguarded, err = skillScenariosCoverage(start, ops, *precondition); err != nil {
 			return EditOutcome{}, nil, err
 		}
 	}
@@ -241,6 +253,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, err
 		}
 	}
+	outcome = skillScenariosUnguarded(outcome, unguarded)
 	after, err := renderTree(written.Node())
 	if err != nil {
 		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })

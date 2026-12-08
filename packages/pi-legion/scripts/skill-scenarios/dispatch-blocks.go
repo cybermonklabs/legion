@@ -29,7 +29,10 @@
 // declaration of documentTextRefusal chooses, dispatch-blocks-api-with-document-text.go or
 // dispatch-blocks-api-without-document-text.go; and the form of the schema glue the checkout's
 // pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
-// dispatch-blocks-pmdoc-without-install.go), which reach the steps those packages keep unexported.
+// dispatch-blocks-pmdoc-without-install.go, and the form of the block-id glue its declarations of
+// Attrs and of Node's ID and SetID choose, dispatch-blocks-pmdoc-with-attribute-map.go or
+// dispatch-blocks-pmdoc-with-attribute-struct.go, through which every read and write of a node's
+// block id here goes), which reach the steps those packages keep unexported.
 // One program serves each checkout's version of those packages: the replay of a case builds it at
 // the commit production Dispatch served at the case's time, the commit the case's block schema is
 // staged from, else at the case's commit.
@@ -406,7 +409,7 @@ func refused(err error) answer {
 func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" && node.Type != "doc" {
+		if pmdoc.SkillScenariosBlockID(node) != "" && node.Type != "doc" {
 			nodes = append(nodes, node)
 		}
 		return true
@@ -428,7 +431,7 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	nodes := blockNodes(tree)
 	ids := make([]string, len(nodes))
 	for index, node := range nodes {
-		ids[index], _ = node.Attrs[pmdoc.BlockIDAttr].(string)
+		ids[index] = pmdoc.SkillScenariosBlockID(node)
 	}
 	held := &text{
 		Markdown: markdown, IDs: ids, Blocks: renderedBlocks(markdown, listed), Pointers: pointersOf(tree),
@@ -488,7 +491,7 @@ func heldTree(held document) (*pmdoc.Node, error) {
 		return nil, fmt.Errorf("the held document reads as %d blocks, and names %d ids", len(nodes), len(held.IDs))
 	}
 	for index, node := range nodes {
-		node.Attrs[pmdoc.BlockIDAttr] = held.IDs[index]
+		pmdoc.SkillScenariosSetBlockID(node, held.IDs[index])
 	}
 	return tree, nil
 }
@@ -524,8 +527,7 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	}
 	byID := map[string]*pmdoc.Node{}
 	for _, node := range blockNodes(tree) {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		byID[id] = node
+		byID[pmdoc.SkillScenariosBlockID(node)] = node
 	}
 	complete := len(listed) == len(offsets)
 	if complete {
@@ -565,7 +567,7 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 // The paragraph a cell holds is named in no read of the blocks, and keeps the id the parse gave it.
 func nameAs(node *pmdoc.Node, entry listedBlock) {
 	if entry.ID != "" {
-		node.Attrs[pmdoc.BlockIDAttr] = entry.ID
+		pmdoc.SkillScenariosSetBlockID(node, entry.ID)
 	}
 	if entry.Table == nil || node.Type != "table" || !rowsAgree(node, entry.Table.Rows) {
 		return
@@ -573,11 +575,11 @@ func nameAs(node *pmdoc.Node, entry listedBlock) {
 	for index, row := range entry.Table.Rows {
 		held := node.Children[index]
 		if row.ID != "" {
-			held.Attrs[pmdoc.BlockIDAttr] = row.ID
+			pmdoc.SkillScenariosSetBlockID(held, row.ID)
 		}
 		for column, cell := range row.Cells {
 			if cell.ID != "" {
-				held.Children[column].Attrs[pmdoc.BlockIDAttr] = cell.ID
+				pmdoc.SkillScenariosSetBlockID(held.Children[column], cell.ID)
 			}
 		}
 	}
@@ -636,7 +638,7 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 		if node.Type != "ask" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := pmdoc.SkillScenariosBlockID(node)
 		entry, ok := byID[id]
 		if !ok {
 			entry = docs.SkillScenariosAsk{BlockID: id}

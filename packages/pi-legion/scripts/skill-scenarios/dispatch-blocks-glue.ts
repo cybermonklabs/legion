@@ -602,6 +602,74 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
+/** The block-id glue, the program's read and write of a node's block id
+ *  (pmdoc.SkillScenariosBlockID and SkillScenariosSetBlockID, which dispatch-blocks.go and
+ *  dispatch-blocks-docs.go call), by how a commit's pmdoc package declares Attrs:
+ *  dispatch-blocks-pmdoc-with-attribute-map.go, for a package that declares it as
+ *  map[string]any, reads and writes the string it maps BlockIDAttr to;
+ *  dispatch-blocks-pmdoc-with-attribute-struct.go, for one that declares it as a struct and
+ *  declares Node.ID and Node.SetID, which read and replace the block id it holds, calls them. */
+export const BLOCK_ID_GLUE = {
+  reads: "pmdoc",
+  placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
+  declarations: {
+    Attrs: linesOf(/^type Attrs\b.*$/gm),
+    "Node.ID": declaredFunction("Node.ID"),
+    "Node.SetID": declaredFunction("Node.SetID"),
+  },
+  forms: {
+    map: {
+      source: "dispatch-blocks-pmdoc-with-attribute-map.go",
+      declares: { Attrs: /^type Attrs map\[string\]any\b/ },
+    },
+    struct: {
+      source: "dispatch-blocks-pmdoc-with-attribute-struct.go",
+      declares: {
+        Attrs: /^type Attrs struct \{/,
+        "Node.ID": /^func \(\w+ \*Node\) ID\(\) string/,
+        "Node.SetID": /^func \(\w+ \*Node\) SetID\(\w+ string\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("block-id glue"),
+} as const satisfies Glue;
+
+/** The coverage glue, a commit's docs package's hold of an edit's block guard to the blocks its
+ *  batch requires and what its edit's outcome holds of the blocks the guard left unnamed
+ *  (skillScenariosCoverage and skillScenariosUnguarded, which dispatch-blocks-docs.go's
+ *  skillScenariosEdit calls): dispatch-blocks-docs-with-unguarded-blocks.go, for a package whose
+ *  requirePreconditionCoverage answers those blocks beside its refusal and whose EditOutcome
+ *  holds them (UnguardedBlocks), puts what it answers on the outcome, as that commit's ApplyOps
+ *  does; dispatch-blocks-docs-without-unguarded-blocks.go, for one whose
+ *  requirePreconditionCoverage answers its refusal alone and whose EditOutcome holds no such
+ *  member, leaves the outcome as it is. */
+export const COVERAGE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_coverage.go",
+  declarations: {
+    requirePreconditionCoverage: declaredFunction("requirePreconditionCoverage"),
+    "EditOutcome.UnguardedBlocks": declaredMember("EditOutcome", "UnguardedBlocks"),
+  },
+  forms: {
+    unguarded: {
+      source: "dispatch-blocks-docs-with-unguarded-blocks.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
+    refusalOnly: {
+      source: "dispatch-blocks-docs-without-unguarded-blocks.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) error/,
+      },
+    },
+  },
+  refusal: namedRefusal("coverage glue"),
+} as const satisfies Glue;
+
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -611,6 +679,8 @@ type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
+type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -692,6 +762,26 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
+/** The form of the block-id glue (BLOCK_ID_GLUE) `module` at `commit` takes, whose pmdoc
+ *  package's code is `pmdoc`. */
+export function blockIdGlue(
+  module: string,
+  commit: string,
+  pmdoc: readonly string[] = goSources(pmdocPackage(module))
+): BlockIdGlue {
+  return formSource(BLOCK_ID_GLUE, module, commit, pmdoc);
+}
+
+/** The form of the coverage glue (COVERAGE_GLUE) `module` at `commit` takes, whose docs package's
+ *  code is `docs`. */
+export function coverageGlue(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): CoverageGlue {
+  return formSource(COVERAGE_GLUE, module, commit, docs);
+}
+
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -706,6 +796,8 @@ const CHOSEN_GLUES: readonly Glue[] = [
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
+  BLOCK_ID_GLUE,
+  COVERAGE_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -726,6 +818,8 @@ export type ParserBuildForms = {
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
+  blockIdGlue: BlockIdGlue;
+  coverageGlue: CoverageGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -769,6 +863,8 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
+      blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
+      coverageGlue: coverageGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -798,6 +894,8 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
+    placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);
 }
 
