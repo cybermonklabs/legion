@@ -48,7 +48,9 @@ Each item below names a variable, then its purpose.
   Each boot logs one seed outcome: `written`, `already_present`, or `unset`.
   The insertion's affected-row count distinguishes a new grant from one already present.
   Changing or unsetting this value does not revoke a stored grant.
-  Every cookie request resolves the person's current stored grant.
+  A cookie request reads the person's current stored grant only when it requires or delegates `force-start`, or reports the caller's scopes (`GET /api/v1/whoami` and `GET /api/v2/me`, which the dashboard reads to show the control).
+  It keeps that grant or read error for the request alone; the next request reads it afresh, so revocation takes effect without waiting for the cookie to expire.
+  Ordinary reads and writes send no grant lookup.
   Other browser users, ordinary broker tokens and new personal tokens gain no `force-start` by default.
 
 - `DISPATCH_SIGNING_KEY`

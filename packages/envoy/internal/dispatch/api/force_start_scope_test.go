@@ -34,7 +34,7 @@ func requireForceStartRefusal(t *testing.T, response *httptest.ResponseRecorder)
 // Each request is fresh: a broker proof is spent by one resolution, not reusable by the gate.
 func requireForceStartCredential(t *testing.T, served *server, request func() *http.Request, want bool) {
 	t.Helper()
-	actor, _, err := served.optionalActor(request())
+	actor, _, err := served.callerWithScopes(request())
 	if err != nil {
 		t.Fatalf("resolve credential: %v", err)
 	}
@@ -228,6 +228,50 @@ func TestForceStartIsGrantedOnlyExplicitly(t *testing.T) {
 	t.Run("credentialPersonalToken grant is its own not its person's", func(t *testing.T) {
 		requireForceStartCredential(t, rig.served, bearer(granted.Token), true)
 	})
+}
+
+func TestCookieForceStartGrantIsReadOnlyWhenNeeded(t *testing.T) {
+	t.Parallel()
+	recorder := &statementRecorder{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: recorder})
+	if _, err := database.SeedForceStartOwner(t.Context(), forceStartOwner); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, method, path string
+		body               any
+		status, grants     int
+	}{
+		{name: "ordinary read", method: http.MethodGet, path: "/api/v1/users", status: http.StatusOK},
+		{name: "ordinary scope gate", method: http.MethodGet, path: agentTokensPath, status: http.StatusOK},
+		{name: "whoami", method: http.MethodGet, path: "/api/v1/whoami", status: http.StatusOK, grants: 1},
+		{name: "me", method: http.MethodGet, path: "/api/v2/me", status: http.StatusOK, grants: 1},
+		{name: "default mint", method: http.MethodPost, path: agentTokensPath,
+			body: map[string]any{"name": "ordinary defaults"}, status: http.StatusCreated},
+		{name: "explicit delegation", method: http.MethodPost, path: agentTokensPath,
+			body: map[string]any{"name": "explicit grant", "scopes": []string{model.ScopeForceStart}}, status: http.StatusCreated, grants: 1},
+		{name: "force-start scope gate", method: http.MethodPost, path: "/api/v2/issues/NOPE-404/force-start-requests",
+			status: http.StatusNotFound, grants: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := newDispatchRequest(t, row.method, row.path, row.body, forceStartOwner)
+			request = request.WithContext(context.WithValue(request.Context(), recordingKey{}, true))
+			response := httptest.NewRecorder()
+			statements := recorder.record(func() { handler.ServeHTTP(response, request) })
+			if response.Code != row.status {
+				t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), row.status)
+			}
+			grants := 0
+			for _, statement := range statements {
+				if strings.Contains(statement.SQL, "select exists (select 1 from explicit_scope_grants where person") {
+					grants++
+				}
+			}
+			if grants != row.grants {
+				t.Errorf("sent %d cookie grant lookups, want %d: %+v", grants, row.grants, statements)
+			}
+		})
+	}
 }
 
 func TestCookieForceStartGrantIsConsistentWithinARequestAndFreshOnTheNext(t *testing.T) {
