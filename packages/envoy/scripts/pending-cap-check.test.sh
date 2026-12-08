@@ -61,6 +61,121 @@ incomplete_controls() (
 )
 check 'missing mutants fail before any stack boot' exit_is 1 incomplete_controls
 check 'the incomplete manifest never boots a stack' test ! -e "$work/unexpected-boot"
+# These stand-ins execute the shared setup functions, never the million-row SQL.
+mkdir -p "$work/history-bin"
+cat >"$work/history-bin/requestseed" <<'EOF'
+#!/usr/bin/env bash
+mode="$1"; shift
+jq -cn --arg mode "$mode" --args '{mode:$mode,args:$ARGS.positional}' -- "$@" >>"$HISTORY_COMMANDS"
+case "$mode" in
+ ask) printf '{"requests":[{"request_id":"fixture-request","record_id":"%064d"}]}\n' 1 ;;
+ withdraw) [[ "$HISTORY_DEFECT" != withdraw ]] ;;
+ state)
+  if [[ "$HISTORY_DEFECT" == pending ]]; then state=pending; else state=cancelled; fi
+  jq -cn --arg state "$state" '{requests:[{request_id:"fixture-request",state:$state}]}'
+  ;;
+ *) exit 1 ;;
+esac
+EOF
+chmod 700 "$work/history-bin/requestseed"
+cat >"$work/history-counts.json" <<'EOF'
+{"history_rows":1000000,"history_grants":1000000,"history_enrollments":10000,"history_enrollments_used":10000,"grants_per_enrollment_min":100,"grants_per_enrollment_max":100,"additional_stack_enrollments":4,"additional_live_stack_enrollments":3,"measured_viewer_decided":100000,"other_viewer_decided":900000,"expired_grants":1000000,"revoked_grants":500000,"long_lifetime_requests":250000,"invalid_rows":0}
+EOF
+history_setup() (
+	local defect="$1"
+	export HISTORY_DEFECT="$defect" HISTORY_COMMANDS="$work/history-$defect-commands.jsonl"
+	WORK="$work/history-$defect"; EVIDENCE="$WORK/evidence"; BINARIES="$work/history-bin"
+	AGENT_SECRETS_URL=http://127.0.0.1:1; DEV_STACK_ISSUER_URL=http://127.0.0.1:2; AGENT_SECRETS_APPROVER=viewer@example.com
+	mkdir -p "$EVIDENCE"
+	: >"$HISTORY_COMMANDS"
+	broker_sql() {
+		local phase
+		case "$1" in
+		 --single-transaction)
+			phase=seed
+			[[ "$2" == -f && "$3" == "$HISTORY_SQL" && -r "$3" ]] || return 1
+			sha256sum "$3" >"$WORK/shared-sql.sha256" || return 1 ;;
+		 -c) phase=analyze ;;
+		 -At) phase=counts; cat >/dev/null ;;
+		 *) phase=template; cat >/dev/null ;;
+		esac
+		jq -cn --arg phase "$phase" --args '{phase:$phase,args:$ARGS.positional}' -- "$@" >>"$HISTORY_COMMANDS"
+		[[ "$defect" != "$phase" ]] || return 1
+		if [[ "$phase" == counts ]]; then
+			case "$defect" in
+			 viewer) jq '.measured_viewer_decided=0' "$work/history-counts.json" ;;
+			 grants) jq '.history_grants=999999' "$work/history-counts.json" ;;
+			 enrollments) jq '.history_enrollments=9999' "$work/history-counts.json" ;;
+			 distribution) jq '.invalid_rows=1' "$work/history-counts.json" ;;
+			 *) cat "$work/history-counts.json" ;;
+			esac
+		fi
+	}
+	seed_history
+)
+check 'history setup withdraws a real seed and invokes the one shared SQL fixture' exit_is 0 history_setup good
+check 'history setup uses the measured viewer and one explicit template before loading and counting' jq -se --arg sql "$HISTORY_SQL" '
+ (map(.mode//.phase)==["ask","withdraw","state","template","seed","analyze","counts"]) and
+ (.[0].args|index("--count"))!=null and
+ (.[1].args==.[2].args) and
+ (.[3].args|index("approver=viewer@example.com"))!=null and
+ (.[3].args|index("template="+("0"*63)+"1"))!=null and
+ .[4].args==["--single-transaction","-f",$sql]' "$work/history-good-commands.jsonl"
+for defect in withdraw pending template seed analyze counts viewer grants enrollments distribution; do
+	check "history setup propagates $defect failure" exit_is 1 history_setup "$defect"
+done
+scenario_history_once() (
+	local kind="$1" measured=0
+	EVIDENCE="$work/scenario-$kind"; mkdir -p "$EVIDENCE"
+	AGENT_SECRETS_APPROVER=viewer@example.com
+	: >"$work/scenario-$kind-order"
+	stack_start() { printf 'boot\n' >>"$work/scenario-$kind-order"; }
+	seed() {
+		printf 'seed-%s\n' "$2" >>"$work/scenario-$kind-order"
+		[[ "$2" == other ]] || measured=$((measured+$1))
+	}
+	broker_sql() {
+		if [[ "$1" == -Atc ]]; then printf '7\n'
+		else printf 'sql\n' >>"$work/scenario-$kind-order"; cat >/dev/null; fi
+	}
+	seed_history() { printf 'history\n' >>"$work/scenario-$kind-order"; }
+	history_corpus() { printf 'history-end\n' >>"$work/scenario-$kind-order"; }
+	expected() {
+		jq -cn --argjson n "$measured" '[range($n)|tostring]' >"$2"
+		jq -cn --argjson n "$measured" --arg who "$AGENT_SECRETS_APPROVER" '
+		 [range($n)|{approver:$who,state:(if .<7 then "expired" else "pending" end)}]' >"$WORK/corpus.json"
+	}
+	tie_boundary() { :; }
+	verify_signed_fixture() { :; }
+	unmarked() { printf 'read-%s\n' "$2" >>"$work/scenario-$kind-order"; }
+	traverse() { :; }
+	relays() { :; }
+	approval_page() { :; }
+	script_readers() { :; }
+	scenario "$kind" unused unused || return
+	jq -Rse 'split("\n")|map(select(length>0))|
+	 (map(select(.=="history"))|length)==1 and
+	 index("history")<index("read-rows-0-none") and
+	 index("read-rows-0-none")<index("seed-1") and .[-1]=="history-end" and
+	 map(select(startswith("seed-")))==["seed-other","seed-1","seed-99","seed-100","seed-101","seed-251"] and
+	 map(select(startswith("read-rows-")))==[([0,1,99,100,101,251][]|tostring) as $n|
+	   "read-rows-"+$n+"-none","read-rows-"+$n+"-states"]' "$work/scenario-$kind-order" >/dev/null
+)
+check 'run seeds history once before n0 and then reaches every boundary' scenario_history_once all
+check 'capture seeds history once before n0 and then reaches every boundary' scenario_history_once capture
+history_control_selection() (
+	EVIDENCE="$work/history-controls"; BINARIES="$work/history-controls-bin"; SOURCE_ROOT="$root"
+	mkdir -p "$EVIDENCE" "$BINARIES"
+	mutant_declarations | jq -s '{mutants:.}' >"$BINARIES/manifest.json"
+	runtime_inputs() { :; }
+	scenario() { printf '%s %s\n' "${EVIDENCE##*/}" "$4" >>"$work/history-controls-selection"; return 3; }
+	positive_controls() { :; }
+	controls_mode
+)
+check 'plan controls remain unknown until their history-backed scenarios complete' exit_is 3 history_control_selection
+check 'every control that runs statement assertions requires the full corpus' bash -c '
+ [[ "$(<"$1")" == *"count-before-refuse true"* && "$(<"$1")" == *"legacy-truncate true"* ]] &&
+ [[ "$(wc -l <"$1")" == 10 && "$(grep -c " true$" "$1")" == 9 && "$(<"$1")" == *"cap-complete-method false"* ]]' _ "$work/history-controls-selection"
 cat >"$work/properties.jsonl" <<'EOF'
 {"property":"stack-boot","status":"PASS"}
 {"property":"corpus-seeded","status":"PASS"}

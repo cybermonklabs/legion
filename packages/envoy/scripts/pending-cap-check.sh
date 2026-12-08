@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PARSER="$ROOT/scripts/e2e/lib/pending-cap-evidence.ts"
 PREDICATE="$ROOT/scripts/e2e/pending-relay-predicate.sh"
+HISTORY_SQL="$ROOT/packages/envoy/internal/cipher/store/storetest/bulk_history.sql"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/stack-entries.sh
@@ -219,8 +220,81 @@ seed() {
 	jq '{record_ids:[.requests[].record_id],count:(.requests|length)}' "$WORK/seed-$label.json" >"$EVIDENCE/seed-$label.json" || return 1
 	jq -e --argjson count "$count" '.requests|length==$count and ([.[].record_id]|unique|length)==$count and all(.[];.record_id|test("^[a-f0-9]{64}$"))' "$WORK/seed-$label.json" >/dev/null
 }
+# The template is a real signed request, cancelled by its own pod before the n0 read.
+# Its enrollment is one of the history's 10,000; other live stack enrollments are additional.
+seed_history() {
+	local template
+	seed 1 history-template || return 1
+	template="$(jq -er '.requests|select(length==1)|.[0].record_id' "$WORK/seed-history-template.json")" || return 1
+	"$BINARIES/requestseed" withdraw --broker "$AGENT_SECRETS_URL" --state "$WORK/seed-history-template.state" >"$WORK/history-withdraw.json" 2>"$WORK/history-withdraw.txt" || return 1
+	"$BINARIES/requestseed" state --broker "$AGENT_SECRETS_URL" --state "$WORK/seed-history-template.state" >"$WORK/history-state.json" 2>"$WORK/history-state.txt" || return 1
+	jq -e '.requests|length==1 and .[0].state=="cancelled"' "$WORK/history-state.json" >/dev/null || return 1
+	broker_sql -v template="$template" -v approver="$AGENT_SECRETS_APPROVER" <<'SQL' >/dev/null || return 1
+create table hot_history_template as
+ select cr.enrollment_id,cr.approver from credential_requests cr join requests r on r.record_id=cr.id
+ where cr.id=:'template' and cr.approver=:'approver' and r.state='cancelled';
+select 1 / ((count(*)=1 and min(approver)<>'history@example.com')::integer) from hot_history_template;
+-- The one real template must outlive the load just as its 9,999 history copies do.
+update enrollments set lease_expires_at=now()+interval '1 day'
+ where id=(select enrollment_id from hot_history_template);
+SQL
+	broker_sql --single-transaction -f "$HISTORY_SQL" >"$WORK/history-seed.txt" 2>&1 || return 1
+	broker_sql -c 'analyze grants,requests,request_secrets,enrollments,credential_requests,credential_request_events,credential_request_dismissals' >/dev/null || return 1
+	history_corpus "$EVIDENCE/history-corpus-start.json"
+}
+history_corpus() {
+	broker_sql -At -v approver="$AGENT_SECRETS_APPROVER" <<'SQL' >"$1" || return 1
+with populations as (select enrollment_id,count(*) n from hot_history group by enrollment_id)
+select json_build_object(
+ 'history_rows',count(*),'history_grants',count(g.id),
+ 'history_enrollments',(select count(*) from hot_enrollments h join enrollments e on e.id=h.id),
+ 'history_enrollments_used',(select count(*) from populations),
+ 'grants_per_enrollment_min',(select min(n) from populations),
+ 'grants_per_enrollment_max',(select max(n) from populations),
+ 'additional_stack_enrollments',(select count(*) from enrollments e where not exists(select 1 from hot_enrollments h where h.id=e.id)),
+ 'additional_live_stack_enrollments',(select count(*) from enrollments e where e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+   and not exists(select 1 from hot_enrollments h where h.id=e.id)),
+ 'measured_viewer_decided',count(*) filter(where cr.approver=:'approver' and r.state='granted'),
+ 'other_viewer_decided',count(*) filter(where cr.approver='history@example.com' and r.state='granted'),
+ 'expired_grants',count(*) filter(where g.expires_at<now()),
+ 'revoked_grants',count(*) filter(where g.revoked_at is not null),
+ 'long_lifetime_requests',count(*) filter(where r.lifetime_seconds=43200),
+ 'invalid_rows',count(*) filter(where not coalesce(
+   cr.id=replace(h.request_id::text,'-','')||replace(h.grant_id::text,'-','') and
+   cr.body='historical' and cr.kind='agent_secret' and
+   cr.approver=case when h.i%10=0 then :'approver' else 'history@example.com' end and
+   cr.enrollment_id=h.enrollment_id and cr.expires_at=cr.created_at+interval '1 day' and cr.expires_at<now() and
+   r.enrollment_id=h.enrollment_id and r.state='granted' and r.reason='hot-history' and
+   r.lifetime_seconds=case when h.i%4=0 then 43200 else 900 end and
+   r.created_at=case when h.i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour'
+     else cr.created_at+interval '1 day' end and
+   s.name='HISTORY_KEY' and s.decision='automatic' and s.source='memory' and
+   g.id=h.grant_id and g.enrollment_id=h.enrollment_id and
+   g.expires_at=cr.created_at+interval '47 hours' and
+   g.created_at=cr.created_at+interval '2 days'-h.i*interval '1 millisecond' and
+   case when h.i%2=0 then g.revoked_at is not null and g.revoked_by='broker'
+     else g.revoked_at is null and g.revoked_by is null end,false)))
+ from hot_history h
+ left join requests r on r.id=h.request_id
+ left join credential_requests cr on cr.id=r.record_id
+ left join request_secrets s on s.request_id=h.request_id
+ left join grants g on g.request_id=h.request_id;
+SQL
+	jq -e '.history_rows==1000000 and .history_grants==1000000 and
+	 .history_enrollments==10000 and .history_enrollments_used==10000 and
+	 .grants_per_enrollment_min==100 and .grants_per_enrollment_max==100 and
+	 .additional_stack_enrollments>=0 and .additional_live_stack_enrollments>=0 and
+	 .additional_live_stack_enrollments<=.additional_stack_enrollments and
+	 .measured_viewer_decided==100000 and .other_viewer_decided==900000 and
+	 .expired_grants==1000000 and .revoked_grants==500000 and
+	 .long_lifetime_requests==250000 and .invalid_rows==0' "$1" >/dev/null
+}
 expected() {
-	broker_sql -Atc "select coalesce(json_agg(json_build_object('record_id',cr.id,'at',cr.created_at,'state',r.state,'approver',cr.approver)), '[]') from credential_requests cr join requests r on r.record_id=cr.id" >"$WORK/corpus.json" || return 1
+	broker_sql -At -v approver="$AGENT_SECRETS_APPROVER" <<'SQL' >"$WORK/corpus.json" || return 1
+select coalesce(json_agg(json_build_object('record_id',cr.id,'at',cr.created_at,'state',r.state,'approver',cr.approver)), '[]')
+ from credential_requests cr join requests r on r.record_id=cr.id
+ where cr.approver=:'approver' and r.state in ('pending','expired');
+SQL
 	jq --arg who "$AGENT_SECRETS_APPROVER" --arg shape "$1" '[.[]|select(.approver==$who)|select(.state=="pending" or ($shape=="states" and .state=="expired"))] |
 		(sort_by(.at,.record_id)|reverse) | if $shape=="states" then ([.[]|select(.state=="pending")]+[.[]|select(.state=="expired")]) else . end | map(.record_id)' "$WORK/corpus.json" >"$2"
 }
@@ -410,6 +484,7 @@ script_readers() (
 )
 scenario() (
 	local check="$1" broker="$2" dispatch="$3" count current=0 shape stage prefix deadline
+	local HISTORY_SEEDED=false with_history="${4:-true}"
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-run.XXXXXX")" || return 1
 	STACK_PID=""; trap 'stack_stop; rm -rf "$WORK"' EXIT
 	begin_run || return 1
@@ -418,6 +493,7 @@ scenario() (
 	broker_sql -c "begin;set local session_replication_role=replica;update credential_requests set approver='other@example.com';commit" >/dev/null || return 3
 	local sizes=(251)
 	[[ "$check" != all && "$check" != capture ]] || sizes=(0 1 99 100 101 251)
+	if [[ "$with_history" == true ]]; then seed_history || return 3; HISTORY_SEEDED=true; fi
 	[[ "$check" != unmarked-bound ]] || sizes=(100 101)
 	for count in "${sizes[@]}"; do
 		if ((count>current)); then seed "$((count-current))" "$count" || return 3; fi
@@ -463,6 +539,7 @@ SQL
 			traverse "$shape" 1000 "$prefix-limit-1000" "$EVIDENCE/$prefix-expected.json" || return 3
 		done
 	fi
+	if [[ "$HISTORY_SEEDED" == true ]]; then history_corpus "$EVIDENCE/history-corpus-end.json" || return 3; fi
 	property scenario-complete true
 	jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null
 )
@@ -516,7 +593,7 @@ positive_controls() (
 )
 controls_mode() (
 	runtime_inputs || return $?
-	local base="$EVIDENCE" control name declaration broker dispatch verdict status=0 code
+	local base="$EVIDENCE" control name declaration broker dispatch verdict status=0 code with_history
 	mutant_declarations >"$EVIDENCE/expected-mutants.jsonl" || return 1
 	jq -e --slurpfile expected "$EVIDENCE/expected-mutants.jsonl" '
 	 ($expected|length)==10 and
@@ -529,8 +606,9 @@ controls_mode() (
 		broker="$BINARIES/broker"; dispatch="$BINARIES/dispatch"
 		if [[ "$(jq -r .binary <<<"$control")" == broker ]]; then broker="$BINARIES/mutants/$name/broker"; else dispatch="$BINARIES/mutants/$name/dispatch"; fi
 		declaration="$(jq '{check,must_fail,must_pass}' <<<"$control")" || return 1
+		with_history="$(jq -r '.check!="approval"' <<<"$declaration")" || return 1
 		code=0
-		scenario "$(jq -r .check <<<"$control")" "$broker" "$dispatch" || code=$?
+		scenario "$(jq -r .check <<<"$control")" "$broker" "$dispatch" "$with_history" || code=$?
 		verdict=UNKNOWN
 		[[ ! -s "$EVIDENCE/properties.jsonl" ]] || verdict="$(control_verdict "$EVIDENCE/properties.jsonl" "$declaration")"
 		[[ "$code" != 3 ]] || verdict=UNKNOWN

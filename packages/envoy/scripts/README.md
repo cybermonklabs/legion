@@ -123,7 +123,17 @@ Evidence hashes that actual binary, not merely the wrapper.
 No server-wide or template-database setting changes.
 
 `run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver and mixed pending/expired rows.
-It compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
+`run` and `capture` each seed the same 1,000,000 historical grants over 10,000 history enrollments as `storetest.SeedBulkHistory`, once per disposable broker database, before checking n0.
+Both callers use `internal/cipher/store/storetest/bulk_history.sql`; there is no reduced runtime corpus.
+The harness creates one real signed request for the measured viewer, withdraws it through `requestseed`'s pod client, and verifies that it is cancelled before loading history.
+That request's enrollment and approver explicitly select the history template; another approver's earlier seed cannot select the viewer.
+The template enrollment's disposable lease is extended to a day, matching its 9,999 history copies, so the load cannot cause its lapse sweep to change the grant distribution.
+The cancelled template is naturally absent from pending/expired membership, not removed from expected lists by its id.
+`history-corpus-start.json` and `history-corpus-end.json` report actual history grants, history enrollments, additional stack enrollments and the additional enrollments still live separately.
+Setup and completion fail unless the history has exactly 100 grants per enrollment, 100,000 granted records for the measured viewer, 900,000 for the other history viewer, and the original lifetime, expired/revoked and per-row distributions.
+Additional live stack enrollments, including the signed boundary requests, do not count toward the history's 10,000.
+
+`run` compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
 Each route-call window retains every auto_explain statement and top-node shared hit plus read blocks, with a summary of their sum.
 Every statement and the call total must read fewer than 50 shared blocks, including continuations past hidden candidates.
 Only the exact harness sentinel statement is excluded from the total; unrelated background work in a process window may conservatively fail a call but cannot make it pass.
@@ -138,6 +148,8 @@ Each patch declares its scenario and causal assertions.
 A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
 Boot or seed failure is UNKNOWN, never a catch.
 All ten mutant identities and declarations must match the patch files before any control stack boots.
+Every control scenario that runs statement assertions also loads the full shared history once; approval-only and healthy telemetry controls need no additional history load.
+Statement assertions and their per-call totals are unchanged; an unfinished upstream page query can fail them on this required corpus, and that failure is not a pass.
 Every mutant is compiled during `build`, not merely checked for patch application, with its retained build log printed on failure.
 The healthy positive controls require a scopeless token's 403 to remain pending and a dismiss POST to be skipped.
 `proof-control` checks the predicate's committed captured cases and replays any control lines saved under its evidence directory.

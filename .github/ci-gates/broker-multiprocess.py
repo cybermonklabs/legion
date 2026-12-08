@@ -33,6 +33,7 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
     (f"{ENVOY}/scripts/audit-check.test.sh", at("broker-multiprocess", "Test the audit harness parsers")),
     (f"{ENVOY}/scripts/pending-cap-check.sh", "the pending cap parser test sources its shared verdict functions and invokes its captured-document modes"),
     (f"{ENVOY}/scripts/pending-cap-check.test.sh", at("broker-multiprocess", "Test the pending cap harness parsers")),
+    (f"{ENVOY}/internal/cipher/store/storetest/bulk_history.sql", "the cap harness regression verifies and hashes the shared history fixture passed to psql without loading its million rows"),
     (f"{ENVOY}/scripts/testdata/pending-cap-check/**", "the cap parser test reads captured health and synthetic rollout documents"),
     (f"{ENVOY}/scripts/testdata/pending-cap-mutants/**", "the cap parser test validates every mutant declaration and patch"),
     (f"{ENVOY}/internal/dispatch/cipher/client.go", "pending-cap-check.test.sh applies traversal mutants to this exact Dispatch client source"),
