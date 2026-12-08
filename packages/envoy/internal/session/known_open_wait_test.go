@@ -18,6 +18,7 @@ import (
 // wait, knownBucketOpenWait; the other is 1 s, so a wait fixed at 2 s fails it. The bucket's name
 // is fixed, so each case starts a server of its own.
 func TestAKnownBucketCreateSentAgainWaitsTheOpenWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		openWait time.Duration
