@@ -4848,13 +4848,22 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 
 The verdict, one of the checks main's ruleset requires of this router. It needs every
 job of this file but the jobs outside its accounting
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
-skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
-verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `!cancelled()`, and fails when
+.github/scripts/ci-ok.sh's verdict over `toJSON(needs)` is failure.
+Failed or skipped needs still reach a verdict, as does a job cancelled without cancelling the whole run.
+ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
 /repos/.../check-runs under GITHUB_TOKEN joins the Actions App's first suite at that commit
 instead, which is another workflow's as often as not (.github/scripts/post-check-run.sh's header
 holds that measurement).
+
+A whole-run cancellation makes `!cancelled()` false, so GitHub ends the verdict without starting
+a new runner wait; `always()` stays true on a cancelled run and can still queue that job.
+A verdict that already concluded keeps its conclusion.
+The cancellation rule in ci_workflow_rules.py refuses calls of `always()` in the job condition of
+any job whose default name, plain name or name expression can carry ci-ok.
+It leaves step conditions alone and ignores quoted strings.
+This is a structural check, not proof of GitHub's actual cancellation behavior.
 
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
@@ -4872,7 +4881,7 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+This job's `if:` is `!cancelled()` and nothing else. On a draft, `changes` and the jobs that use its
 outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
 job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by

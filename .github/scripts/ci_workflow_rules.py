@@ -7,11 +7,11 @@ that no other workflow of this repository runs on a merge group, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
-engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25 and 27, and
+engine beside them; check-ci-filters.sh's header numbers them 7, 10, 12, 11, 13, 14, 16, 25 and 27, and
 ci_filter_coverage.main()
 is what runs them, over the documents it already loaded where the rule reads only those - the
-rerun-guard rule over ci.yaml alone, since the `if:` it reads is the caller job's; the cache
-rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
+rerun-guard and verdict-cancellation rules over ci.yaml alone, since the `if:` they read is the
+caller job's; the cache rule over ci.yaml and every workflow its jobs call, since a job's restore moves with its steps,
 and over every other workflow of the directory, which it reads itself, for the key and paths,
 since a release build's restore misses as silently; the push-condition rule over
 ci.yaml and the called files that are ci.yaml's alone (ci_only_documents says why not the
@@ -51,6 +51,7 @@ from ci_filter_coverage import (
     CACHE_WORKFLOWS,
     EXPRESSION,
     REPO,
+    VERDICT_JOB,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -62,6 +63,7 @@ from ci_filter_coverage import (
     job_up_to,
     load_repository_yaml,
     pin_difference,
+    quoted_names,
     read_repository_text,
     script_lines,
     squash,
@@ -244,6 +246,31 @@ def check_rerun_guard(document: dict, problems: list) -> None:
                                         f"merge-group run runs it again on a group that is tested already; `gh run rerun --failed` "
                                         f"does not re-run the `changes` that succeeded, so no job may lean on that job's skip for "
                                         f"this"))
+
+
+# ------------------------------------------------------- cancellation of a verdict's run
+# A job whose name can be ci-ok must not keep always() true after the whole run is cancelled.
+# Read names as check_ci_ok does, and only job conditions: the verdict's reconcile step still
+# needs always(). Single-quoted expression strings call nothing; '' escapes a quote inside one.
+STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
+
+
+def check_ci_ok_cancellation(document: dict, problems: list) -> None:
+    """Refuse always() in a ci-ok carrier's job condition, not in its steps or string literals.
+
+    This checks the workflow's structure; it does not measure GitHub's cancellation behavior."""
+    for job_id, job in (document.get("jobs") or {}).items():
+        job = job or {}
+        named = str(job.get("name", job_id))
+        if named != VERDICT_JOB and VERDICT_JOB not in quoted_names(named):
+            continue
+        condition = str(job.get("if", ""))
+        if ALWAYS_FUNCTION.search(STRING_LITERAL.sub("''", condition)):
+            problems.append(error(WORKFLOW, f"job {job_id} can carry {VERDICT_JOB} (`name: {squash(named)}`) and its "
+                                            f"`if:` calls `always()` (`if: {squash(condition)}`), which is true on a "
+                                            f"cancelled run too: use `!cancelled()` so failures and skips still reach "
+                                            f"the verdict without starting it after the whole run is cancelled"))
 
 
 # ---------------------------------------------------------------- the cache round trip

@@ -768,7 +768,7 @@ jobs:
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs: [changes, app, image, lint]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Judge every job of this run
@@ -3186,6 +3186,56 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "a name expression that names no required check passes" "$(is "$status" 0)"
 
+echo "case: R6, a cancellation-aware verdict passes with step-level always() unchanged"
+root=$(fixture ci-ok-cancel-aware)
+run_check "$root"
+check "!cancelled() passes the normal checker" "$(is "$status" 0)"
+
+echo "case: R6, a ci-ok carrier keeping always() is refused regardless of case and spacing"
+n=0
+for given in 'always()' 'AlWaYs ( )'; do
+  n=$((n + 1))
+  root=$(fixture "ci-ok-cancel-always-$n")
+  replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' "    if: \${{ $given }}"
+  run_check "$root"
+  check "$given fails, naming the carrier and the always() call" \
+    "$(is "$status $(has "$out" "job ci-ok can carry ci-ok (\`name: $ciok_name\`) and its \`if:\` calls \`always()\`")" '1 true')"
+done
+
+echo "case: R6, a carrier named by its default job ID cannot keep always()"
+root=$(fixture ci-ok-cancel-default-name)
+replace "$root/.github/workflows/ci.yaml" "    name: $ciok_name"$'\n' ""
+replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' '    if: ${{ always() }}'
+run_check "$root"
+check "the cancellation rule finds the default name, independently of the required-name refusal" \
+  "$(is "$status $(has "$out" 'job ci-ok can carry ci-ok (`name: ci-ok`) and its `if:` calls `always()`')" '1 true')"
+
+echo "case: R6, plain and name-expression ci-ok carriers cannot evade the cancellation rule"
+for form in plain expression; do
+  root=$(fixture "ci-ok-cancel-extra-$form")
+  named=ci-ok
+  if [ "$form" = expression ]; then
+    named="\${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}"
+  fi
+  replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n'"    name: $named"$'\n'
+  replace "$root/.github/workflows/ci.yaml" \
+    "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
+    "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
+  run_check "$root"
+  check "$form carrier fails with its own cancellation diagnostic, not just the duplicate-name refusal" \
+    "$(is "$status $(has "$out" "job image can carry ci-ok (\`name: $named\`) and its \`if:\` calls \`always()\`")" '1 true')"
+done
+
+echo "case: R6, quoted always() text and a non-carrier's always() call are allowed"
+root=$(fixture ci-ok-cancel-boundaries)
+replace "$root/.github/workflows/ci.yaml" '    if: ${{ !cancelled() }}' \
+  "    if: \${{ !cancelled() && 'always()' != '' && 'it''s AlWaYs ( )' != '' }}"
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'" \
+  "    if: always() && github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'"
+run_check "$root"
+check "strings, escaped quotes, non-carrier job conditions and step conditions pass" "$(is "$status" 0)"
+
 echo "case: the verdict job's reconcile step runs on a dispatch of another ref, or after the hold"
 # On a dispatch of another ref every other ci-ok of the head is a pull request's or the queue's,
 # and the step would set each posted one to that run's verdict; `if: always()` alone was the shape
@@ -3292,8 +3342,8 @@ check "names the if: it must carry and why" \
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" "    if: \${{ always() }}" \
-  "    if: \${{ always() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
+replace "$root/.github/workflows/ci.yaml" "    if: \${{ !cancelled() }}" \
+  "    if: \${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the verdict and what a skip would hand the group" \
@@ -3390,7 +3440,7 @@ echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
 # so the block to cut starts at the newline before it and ends at its last line.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \

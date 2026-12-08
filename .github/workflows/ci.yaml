@@ -1174,7 +1174,7 @@ jobs:
       - worker-image
       - browser-image
       - merge-window-image
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
