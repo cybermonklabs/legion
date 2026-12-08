@@ -73,6 +73,7 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin } from "./connection";
@@ -122,8 +123,8 @@ export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
  *  costs no read; a block the editor draws twice carries its id twice, which is that one block. */
 function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
   const ids: string[] = [];
-  for (const element of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
-    ids.push(element.getAttribute("data-block-id") ?? "");
+  for (const element of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
+    ids.push(element.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "");
   }
   return uniquePrefixMatch(ids, prefix);
 }

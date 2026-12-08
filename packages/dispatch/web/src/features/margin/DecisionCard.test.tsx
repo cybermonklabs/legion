@@ -576,9 +576,7 @@ test("each placement report places a decision card again where its block and its
 
 // A reader's selection in a decision's passage stays on its words while the margin draws the card
 // again for what is not its text: the block it stands beside moved by the document's layout, the
-// pointer over it, the card selected. The card hands its renderer a new text object on each of
-// those renders, and a passage painted again from it put new words on the page, which left the
-// selection on words the page no longer held. A decision whose words change still draws them.
+// pointer over it, the card selected. A decision whose words change still draws them.
 test("a selection in a decision's passage outlasts the card's move, hover and selection, and new words still draw", async () => {
   const shown = item({});
   // `useMarginItems` makes a new item for each placement it reads, holding the same entry.
