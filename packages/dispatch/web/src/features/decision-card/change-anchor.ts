@@ -1,6 +1,7 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
   CreateCommentInput,
@@ -34,9 +35,9 @@ import { storedReading } from "./stored-reading";
  * `issue-page/decision-review.ts` reads `decisionDocumentId`, `decisionBlockId`, `decisionWords`
  * and `flat` to find the Changes a person asked. Keep and Change are written by the same rules on
  * both pages (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the entry a Keep settles
- * (`keptDecisions`), the comment a Change is (`changeCommentInput`) and the anchor it is sent with
- * (`readChangeAnchor`). This module, as every file under `features/decision-card/`, imports no
- * file under `features/issue-page/` (R22).
+ * (`keptDecisions`) and how its answer is stored (`applyDecisionKeep`), the comment a Change is
+ * (`changeCommentInput`) and the anchor it is sent with (`readChangeAnchor`). This module, as
+ * every file under `features/decision-card/`, imports no file under `features/issue-page/` (R22).
  */
 
 /** The fields of the issue read a decision's document is found by, where the decisions read names
@@ -265,7 +266,7 @@ export function changeCommentInput(
 /** The decisions read `view` once a Keep of `decision`, of the text whose sum it holds, has landed
  *  (`kept`). The Keep is of the text the card showed, which the server took, so it applies to the
  *  entry of the decision's node that still holds that text. */
-export function keptDecisions(
+function keptDecisions(
   view: IssueDecisions | undefined,
   kept: DecisionKeep,
   decision: Pick<DecisionEntry, "ref" | "text_sha256">
@@ -280,6 +281,24 @@ export function keptDecisions(
             : row
         ),
       };
+}
+
+/** Stores the answer of a Keep of `decision` (`kept`) in the decisions read `queryKey` names.
+ *  An answer that holds no Keep says nothing of the decision, so the read is asked again. A Keep
+ *  is written over any read of the decisions still out, which was asked before the Keep and would
+ *  put the decision back as waiting (`replaceQueryData`), and settles the entry `keptDecisions`
+ *  finds. */
+export function applyDecisionKeep(
+  client: QueryClient,
+  queryKey: QueryKey,
+  kept: DecisionKeep | null,
+  decision: Pick<DecisionEntry, "ref" | "text_sha256">
+): void {
+  if (kept === null) {
+    void client.invalidateQueries({ exact: true, queryKey });
+    return;
+  }
+  replaceQueryData<IssueDecisions>(client, queryKey, (view) => keptDecisions(view, kept, decision));
 }
 
 /** Where the `decision` block of id `blockId` stands in `node`'s reading, as the index of each

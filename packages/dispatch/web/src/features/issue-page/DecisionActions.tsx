@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
+import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -34,10 +34,10 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import {
   anchorBlock,
   anchorQuote,
+  applyDecisionKeep,
   type ChangeAnchor,
   changeCommentInput,
   decisionBlockId,
-  keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -236,14 +236,7 @@ function DecisionControls({
       // The tree notes the node before the answer is drawn (`own-act.ts`).
       noteOwnAct(decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-      if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
-        return;
-      }
-      // The Keep is of the text this node showed, which the server took (`keptDecisions`).
-      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
-      );
+      applyDecisionKeep(queryClient, decisionsKey, kept, decision);
     },
   });
   return (
