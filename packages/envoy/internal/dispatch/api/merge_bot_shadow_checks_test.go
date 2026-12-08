@@ -209,7 +209,7 @@ func TestTheShadowDayRequiresAnOutcomeNotAMatchingUnknownRun(t *testing.T) {
 
 func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"event and read together", "event judged before queue read", "same head reentered", "earlier entry has the only readable proposal", "older head entered before the current head", "no readable proposal", "first member bounds a two-member entry"} {
+	for _, scenario := range []string{"event and read together", "event judged before queue read", "timed read before enqueue", "timed read then event judged before queue read", "first entry hours after the proposal", "unnamed read within the same entry", "same head reentered", "earlier entry has the only readable proposal", "older head entered before the current head", "no readable proposal", "first member bounds a two-member entry"} {
 		t.Run(scenario, func(t *testing.T) {
 			ready := mergebot.Group{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4,
 				Mode: mergebot.ModePrint, Members: []mergebot.Member{{Number: 1, Head: "h1"}}}
@@ -223,6 +223,22 @@ func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T)
 			switch scenario {
 			case "event judged before queue read":
 				records.groups = append(records.groups, gap)
+			case "timed read before enqueue", "timed read then event judged before queue read":
+				records.reads = []mergebot.QueueRead{{Repo: shadowRepo, ReadAt: shadowAt(0, 0)},
+					{Repo: shadowRepo, ReadAt: shadowAt(0, 40)}, shadowQueueRead(shadowAt(1, 0), "g1", 1)}
+				if scenario == "timed read then event judged before queue read" {
+					records.groups = append(records.groups, gap)
+				}
+			case "first entry hours after the proposal":
+				records.reads = []mergebot.QueueRead{{Repo: shadowRepo, ReadAt: shadowAt(0, 0)}}
+				for minute := 35; minute < 7*60; minute += 5 {
+					records.reads = append(records.reads, mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(0, minute)})
+				}
+				records.reads = append(records.reads, shadowQueueRead(shadowAt(7, 0), "g1", 1))
+				started = shadowAt(7, 10)
+			case "unnamed read within the same entry":
+				records.reads = []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 40), "earlier-group", 1),
+					shadowQueueRead(shadowAt(0, 50), "unknown-member", 0), shadowQueueRead(shadowAt(1, 0), "g1", 1)}
 			case "same head reentered", "older head entered before the current head":
 				old := ready
 				old.ID, old.BaseSHA = uuid.Must(uuid.NewV7()), "old-base"
@@ -234,7 +250,9 @@ func TestTheShadowReportSelectsQueueReadableProposalWithinTheEntry(t *testing.T)
 				empty := mergebot.Group{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 55), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint}
 				ready.PassAt, gap.PassAt = shadowAt(1, 5), shadowAt(1, 10)
 				records.groups = []mergebot.Group{old, empty, ready, gap}
-				records.reads = []mergebot.QueueRead{oldRead, {Repo: shadowRepo, ReadAt: shadowAt(1, 0)}, shadowQueueRead(shadowAt(1, 20), "g1", 1)}
+				records.reads = []mergebot.QueueRead{oldRead, {Repo: shadowRepo, ReadAt: shadowAt(1, 0)},
+					{Repo: shadowRepo, ReadAt: shadowAt(1, 10)}, {Repo: shadowRepo, ReadAt: shadowAt(1, 15)},
+					shadowQueueRead(shadowAt(1, 20), "g1", 1)}
 				started = shadowAt(1, 30)
 			case "earlier entry has the only readable proposal":
 				gap.PassAt = shadowAt(1, 10)

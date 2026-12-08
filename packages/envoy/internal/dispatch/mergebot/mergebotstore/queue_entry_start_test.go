@@ -23,12 +23,14 @@ func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
 	}{
 		{name: "continuous since yesterday", reads: []read{{day.Add(-time.Hour), "h1"}, {day, "h1"}}, at: day.Add(time.Hour), want: day.Add(-time.Hour), found: true},
 		{name: "same head removed and reentered", reads: []read{{day.Add(-time.Hour), "h1"}, {day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(2 * time.Hour), want: day.Add(time.Hour), after: new(day), found: true},
-		{name: "head never read", reads: []read{{day, "h2"}}, at: day.Add(time.Hour), after: new(day)},
+		{name: "head never read", reads: []read{{day, "h2"}}, at: day.Add(time.Hour)},
 		{name: "missing read between holding reads", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}, {day.Add(2 * time.Hour), "h1"}}, at: day.Add(3 * time.Hour), want: day.Add(2 * time.Hour), after: new(day.Add(time.Hour)), found: true},
-		{name: "held then absent through cutoff", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(2 * time.Hour), after: new(day.Add(time.Hour))},
+		{name: "held then absent through cutoff", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(2 * time.Hour)},
 		{name: "future absence does not break entry", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}}, at: day.Add(30 * time.Minute), want: day, found: true},
-		{name: "holding read at cutoff counts", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(time.Hour), want: day.Add(time.Hour), after: new(day), found: true},
-		{name: "future holding read does not count", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(30 * time.Minute), after: new(day)},
+		{name: "holding read at cutoff counts", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(time.Hour), want: day.Add(time.Hour), found: true},
+		{name: "future holding read does not count", reads: []read{{day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(30 * time.Minute)},
+		{name: "absent reads before the first entry are not removals", reads: []read{{day.Add(-3 * time.Hour), ""}, {day, ""}, {day.Add(time.Hour), "h1"}}, at: day.Add(2 * time.Hour), want: day.Add(time.Hour), found: true},
+		{name: "previous entry ends at its first absent read", reads: []read{{day, "h1"}, {day.Add(time.Hour), ""}, {day.Add(2 * time.Hour), ""}, {day.Add(3 * time.Hour), "h1"}}, at: day.Add(4 * time.Hour), want: day.Add(3 * time.Hour), after: new(day.Add(time.Hour)), found: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			repo := fmt.Sprintf("acme/episode-%d", i)
@@ -46,7 +48,41 @@ func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
 				t.Fatalf("QueueEntryStart = %v, %t, %v; want %v, %t", got, found, err, row.want, row.found)
 			}
 			if (after == nil) != (row.after == nil) || (after != nil && !after.Equal(*row.after)) {
-				t.Errorf("latest absent read = %v, want %v", after, row.after)
+				t.Errorf("previous entry ended at %v, want %v", after, row.after)
+			}
+		})
+	}
+}
+
+func TestQueueEntryStartDoesNotTreatUnnamedEntriesAsAbsence(t *testing.T) {
+	t.Parallel()
+	holding := `[{"entries":[{"number":7,"head":"h1","position":1}]}]`
+	unnamed := `[{"entries":[{"position":1}]}]`
+	for _, removal := range []bool{false, true} {
+		name := "unnamed read keeps one continuous entry"
+		if removal {
+			name = "unnamed read is not the previous entry's removal"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, pool := openStore(t)
+			groups := []string{holding, unnamed, holding}
+			want, wantAfter := day, (*time.Time)(nil)
+			if removal {
+				groups = []string{holding, unnamed, `[]`, `[]`, holding}
+				want, wantAfter = day.Add(4*time.Hour), new(day.Add(2*time.Hour))
+			}
+			for i, body := range groups {
+				if _, err := pool.Exec(t.Context(), `insert into merge_bot_queue_reads (repo, read_at, groups) values ('acme/widgets', $1, $2::jsonb)`,
+					day.Add(time.Duration(i)*time.Hour), body); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, after, found, err := s.QueueEntryStart(t.Context(), "acme/widgets", 7, "h1", day.Add(5*time.Hour))
+			if err != nil || !found || !got.Equal(want) {
+				t.Fatalf("unnamed read broke the entry: start=%v found=%t error=%v, want %v", got, found, err, want)
+			}
+			if (after == nil) != (wantAfter == nil) || (after != nil && !after.Equal(*wantAfter)) {
+				t.Fatalf("unnamed read became a removal: got %v, want %v", after, wantAfter)
 			}
 		})
 	}
