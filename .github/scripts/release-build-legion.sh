@@ -46,8 +46,8 @@
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion";
 # .github/scripts/check-legion-release-paths.sh runs list, env and modules in ci.yaml's lint job.
-# CI requests the native binaries tagged release-cross-build; this helper's real-Go harness retains
-# the link mode's non-string -X negative control.
+# release-build-legion.test.sh runs link; CI's links are the release-cross-build binaries
+# declared by bazel/go/release.bzl.
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | link <os>/<arch>]'

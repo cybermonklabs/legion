@@ -8,9 +8,10 @@
 // The inventory includes every merge-group configuration, including suites held back on PRs.
 // A file compiles in a required target in one of two ways:
 //   - Bazel compiles it as a source of a go_library, go_test, go_binary or go_source.
-//     cquery supplies configured edges, platforms, tags and transitions. A go_srcs ends the walk
-//     because it holds sources without compiling them. Manual targets count only where the
-//     configuration names them, or a requested target depends on them.
+//     cquery supplies configured edges, platforms, tags and transitions. go_srcs and
+//     go_srcs_for_platform end the walk because they hold sources without compiling them.
+//     Manual targets count only where the configuration names them, or a requested target
+//     depends on them.
 //   - The target's own command compiles it with the host go: a cross build, a go vet, a build
 //     with more tags, which hostgo.json beside this file lists; `go list -deps` of each entry's
 //     packages under its platform and tag sets says which files that is, and the Darwin vets'

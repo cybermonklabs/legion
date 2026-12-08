@@ -97,8 +97,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
 	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
-	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
-	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
+	shardsX64 := flags.Int("shards-x64", 0, "the number of numbered x86-64 shard entries")
+	shardsArm64 := flags.Int("shards-arm64", 0, "the number of numbered arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
@@ -330,7 +330,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 	// configurations declare.
 	shardEntry := func(name, arch string, byConfiguration map[string][]string, seconds float64) entry {
 		e := entry{Entry: name, Architecture: arch, RunsOn: runners[arch], ColdSeconds: seconds}
-		for _, c := range sortedKeys(byConfiguration) {
+		for _, c := range slices.Sorted(maps.Keys(byConfiguration)) {
 			labels := byConfiguration[c]
 			slices.Sort(labels)
 			e.Groups = append(e.Groups, groupOf(c, labels))
@@ -605,15 +605,6 @@ func writeSummary(path, cold string, p *shardPlan) error {
 		return err
 	}
 	return f.Close()
-}
-
-func sortedKeys(m map[string][]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // entries is every entry of the plan: the shards, the browser jobs, lint.

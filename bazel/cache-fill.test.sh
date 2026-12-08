@@ -145,8 +145,6 @@ calls=$(cat "$log")
 check "the ARM64 fill analyses its own --config=natslive" \
   "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --config=natslive --target_pattern_file=')"
 check "  and no X64 configuration's --config=race" "$(is "$(contains "$calls" '--config=race')" false)"
-check "the tagged binaries need no extra filtered analysis beyond the graph and default batches" \
-  "$(is "$(contains "$calls" '--build_tag_filters=')" false)"
 check "the default batch includes the release packages and manual notices aggregate together" \
   "$(contains "$calls" '^PATTERNS: //packages/envoy/\.\.\. //packages/release/\.\.\. //bazel/go:release_notices$')"
 

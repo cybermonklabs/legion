@@ -425,7 +425,7 @@ check "a test file a step of a job that runs on every change names is that job's
 echo "case: untagged build sets retain test-target ownership while tagged binary sets exclude tests"
 build_root="$work/root-build-only"
 cp -r "$root" "$build_root"
-jq '.configurations |= map(.command = "build" | .entry = .name) |
+jq '.configurations |= map(.command = "build") |
     .configurations[1].pattern_sets += [{"from": "release/builds", "target_tag": "release-cross-build", "patterns": ["//tools/..."]}] |
     .configurations[1].pattern_sets[0].patterns |= map(select(. != "//tools/..."))' \
   "$root/.github/ci/configurations.json" > "$build_root/.github/ci/configurations.json"

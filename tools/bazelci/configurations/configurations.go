@@ -397,7 +397,7 @@ func (c Configuration) Expression() string {
 		sets[i] = setExpression(set.Patterns)
 		if set.TargetTag != "" {
 			// Validated tags need no escaping; Bazel's quoted words preserve backslashes.
-			pattern := `(^|[^a-z0-9-])` + set.TargetTag + `($|[^a-z0-9-])`
+			pattern := `(^|[\[ ])` + set.TargetTag + `([,\]]|$)`
 			sets[i] = `attr(tags, "` + pattern + `", ` + sets[i] + `)`
 		}
 	}

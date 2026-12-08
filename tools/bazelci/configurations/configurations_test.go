@@ -257,7 +257,7 @@ func TestExpressionBuildTargetTag(t *testing.T) {
 			TargetTag: "release-cross-build",
 		}},
 	}
-	want := `attr(tags, "(^|[^a-z0-9-])release-cross-build($|[^a-z0-9-])", "//packages/daemon/cmd/legion:all")`
+	want := `attr(tags, "(^|[\[ ])release-cross-build([,\]]|$)", "//packages/daemon/cmd/legion:all")`
 	if got := configuration.Expression(); got != want {
 		t.Fatalf("Expression() = %s; want %s", got, want)
 	}

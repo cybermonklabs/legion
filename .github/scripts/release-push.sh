@@ -234,8 +234,9 @@
 #            would read either another way. An empty list, an entry of
 #            another shape, named as JSON, a list jq cannot read and a
 #            legion key that is no list are each an ::error:: and exit 1,
-#            with nothing printed, so no caller keeps a rule of its own for
-#            them. It reads the list beside this script, at
+#            with nothing printed. This helper and bazel/go/release_repositories.bzl each
+#            validate the list for their shell and repository-rule callers.
+#            It reads the list beside this script, at
 #            ../go-release-targets.json, so the checkout whose copy runs is
 #            the one whose list it reads.
 # no-credential: the tripwire a build job runs last: fail when a credential is

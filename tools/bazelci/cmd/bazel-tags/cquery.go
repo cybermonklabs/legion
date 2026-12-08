@@ -174,7 +174,8 @@ func (c buildConfig) goPlatform(goos, goarch string) (string, string, bool, erro
 }
 
 // compiledByBazel finds Go sources compiled by the required configuration's top targets.
-// It follows configured edges, including transitions, but stops at go_srcs, which compiles nothing.
+// It follows configured edges, including transitions, but stops at go_srcs and
+// go_srcs_for_platform, which return sources without compiling them.
 // It calls found only when the source's build constraint holds in its configured target.
 func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match func(file string, ctx goContext) (bool, error), found func(file, target string, ctx goContext)) error {
 	type key struct{ label, checksum string }
@@ -233,7 +234,7 @@ func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match fun
 				}
 			}
 		}
-		if rule.RuleClass == "go_srcs" {
+		if rule.RuleClass == "go_srcs" || rule.RuleClass == "go_srcs_for_platform" {
 			continue
 		}
 		for _, input := range rule.ConfiguredRuleInput {

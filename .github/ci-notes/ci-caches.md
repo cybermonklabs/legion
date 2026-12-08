@@ -141,12 +141,11 @@ The separate release_notices root declares one action and one output file per ar
 | Source | Native links | Notice filenames |
 | --- | --- | --- |
 | .github/go-release-targets.json, legion | cmd/legion in packages/daemon, Linux and Darwin on amd64 and arm64 | `legion-<os>-<arch>` |
-| .github/go-release-targets.json, envoy | None added here | `legion-envoy-<arch>` for cmd/listener; `agent-secrets-<arch>` for cmd/cipher and cmd/cipher-helper together, Linux on amd64 and arm64 |
+| .github/go-release-targets.json, envoy | None | `legion-envoy-<arch>` for cmd/listener; `agent-secrets-<arch>` for cmd/cipher and cmd/cipher-helper together, Linux on amd64 and arm64 |
 | .github/agent-secrets-client-targets.json | cmd/cipher in packages/envoy, Darwin on amd64 and arm64 | `agent-secrets-darwin-<arch>` |
 | .github/envoy-infra-targets.json | Every Gazelle command under packages/envoy/infra/cmd, Linux and Darwin on amd64 and arm64 | `pulumi-resource-envoy-infra-<os>-<arch>` and `envoy-infra-<os>-<arch>` for the two published archives |
 
-The ten former host build invocations linked fourteen binaries: four Legion, two Darwin cipher and two infra commands in each of four infra invocations.
-The native build set requests those same fourteen links, with cgo off and without VCS stamping.
+The native build set requests fourteen links: four Legion, two Darwin cipher and two infra commands on each of four platforms, with cgo off and without VCS stamping.
 rules_go's builders invoke the SDK compiler and linker directly, rather than the go build driver that adds VCS metadata.
 There is therefore no native -buildvcs flag or go_binary stamp attribute to set; the production shell build retains -buildvcs=false.
 The literal CI x_defs below remain explicit linker assertions, not workspace-status substitutions.
@@ -165,8 +164,8 @@ The helper receives that directory in GO_SDK_LICENSE_DIR and the execution-confi
 Both license check and report still run, including replaced-module records, and the final file is replaced only after success.
 The checker remains `//tools:go_licenses`: tools/go.mod and tools/go.sum alone, GOWORK=off, -mod=readonly, host OS/architecture and cgo off.
 Release and Docker callers keep the helper's normal cached-host and --install behavior.
-The former notices-only host cache job is removed; checker compilation is still part of the complete cold native path.
-No passing native or complete-job timing is established by this conversion.
+Checker compilation is part of the complete cold native path; no notices-only host cache job runs.
+No passing native or complete-job timing is established for these entries.
 
 ## What the go-envoy fill builds, and why it runs no vet
 

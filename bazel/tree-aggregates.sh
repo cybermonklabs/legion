@@ -104,7 +104,7 @@ for dir in "${GO_TREES[@]}"; do
 done
 # The release cross-builds (bazel/go/release.bzl) are go_binary targets beside each command's host
 # binary; go_tree_srcs holds the host targets alone.
-release='(^|[^a-z0-9-])release-cross-build($|[^a-z0-9-])'
+release='(^|[\[ ])release-cross-build([,\]]|$)'
 if ! "$bazel" query --output=label_kind \
   "kind(\"go_library|go_binary\", set(${patterns[*]})) - attr(tags, \"$release\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then

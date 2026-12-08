@@ -178,6 +178,79 @@ func TestTagsFollowsTransitionsFromANamedManualBuild(t *testing.T) {
 	}
 }
 
+// Source-only rules expose configured Go dependencies without compiling them. An independently
+// requested binary still compiles its own sources in the dependency's transitioned configuration.
+func TestTagsSourceOnlyRulesDoNotCompileDependencies(t *testing.T) {
+	for _, ruleClass := range []string{"go_srcs", "go_srcs_for_platform"} {
+		for _, required := range []bool{false, true} {
+			t.Run(ruleClass+"/required="+map[bool]string{false: "no", true: "yes"}[required], func(t *testing.T) {
+				root := fixtureRepo(t, map[string]string{
+					runnerlogSource:     "//go:build e2e && race\n\npackage main\n",
+					runnerlogTestSource: "//go:build ignore\n\npackage main\n",
+				})
+				const sourceTarget = "//packages/envoy/internal/runnerlog:notice_srcs"
+				binaryTarget := strings.TrimSuffix(runnerlogTarget, "_test")
+				patterns := []string{sourceTarget}
+				if required {
+					patterns = append(patterns, binaryTarget)
+				}
+				writeConfigurations(t, root, configurations.File{Configurations: []configurations.Configuration{{
+					Name: "required", Architecture: "arm64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=900"},
+					PatternSets: []configurations.PatternSet{{From: "release/notices", Patterns: patterns}},
+				}}})
+				src := sources{
+					modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
+					hostGo:  []hostGoEntry{},
+					cquery: func(_, _ []string, expr string) (*cqueryOutput, error) {
+						out := capturedQuery(t, "runnerlog-race-e2e-closure.json")
+						out.Results[0].Target.Rule.Name = sourceTarget
+						out.Results[0].Target.Rule.RuleClass = ruleClass
+						binary := -1
+						for i, r := range out.Results {
+							if r.Target.Rule.Name == binaryTarget {
+								binary = i
+								break
+							}
+						}
+						if binary < 0 {
+							t.Fatal("the captured closure holds no binary dependency")
+						}
+						out.Results[binary].Target.Rule.RuleClass = "go_binary"
+						if !strings.HasPrefix(expr, `kind("rule",`) {
+							binaryResult := out.Results[binary]
+							out.Results = out.Results[:1]
+							if required {
+								out.Results = append(out.Results, binaryResult)
+							}
+						}
+						return out, nil
+					},
+				}
+				list := filepath.Join(t.TempDir(), "inventory.tsv")
+				out, code := runTags(t, src, "-root", root, "-list", list)
+				if required {
+					if code != 0 || out != "" {
+						t.Fatalf("independently requested binary: exit %d, uncovered files %q", code, out)
+					}
+				} else if want := runnerlogSource + "\te2e && race\n"; code != 1 || out != want {
+					t.Fatalf("source-only dependency: exit %d, uncovered files %q, want %q", code, out, want)
+				}
+				raw, err := os.ReadFile(list)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := runnerlogSource + "\te2e && race\tNONE\n"
+				if required {
+					want = runnerlogSource + "\te2e && race\trequired\t" + binaryTarget + "\tlinux/arm64 tags=e2e race (--config=ci --test_timeout=900)\n"
+				}
+				if string(raw) != want {
+					t.Fatalf("inventory = %q; want %q", raw, want)
+				}
+			})
+		}
+	}
+}
+
 // Full required membership does not depend on the PR's held-back-suite metadata or job type.
 // Independent sets subtract locally: the second set restores the explicitly named test.
 func TestTagsIncludesFullConfigurationsAcrossJobs(t *testing.T) {

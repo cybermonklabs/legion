@@ -109,10 +109,8 @@ At that point the file held 818 rows, and the arm64 labels cost 66.9 s more than
 The 16 labels with no time in either run cost their configuration's median: eight of the `arm64` group that failed analysis in `shard (arm64-1)`, which #6877's head did not define (`//.github/actions/setup-bazel:remote_cache_test`, `//.github/ci/jobs:proof_sdk_offline_test`, `//.github/ci/jobs:tool_fallback_arm_test`, `//.github/scripts:check_workflow_secrets_test`, gone since with the checker, `//.github/scripts:dispatch_browser_report_test`, `//.github/scripts:dispatch_browser_target_test`, `//bazel/bun:tool_row_test`, `//bazel/dispatch:source_digest_mismatch_test`), `//packages/envoy/infra:provider_schema_test` of arm64-race-1800, also new since #6877, and seven of arm64-envoy that no #6877 summary read lists (`proxyrulestest_test`, `backends_listing_test` and `secretstoretest_test` under `packages/envoy/internal/cipher`; `seed-issue-shape_test`, `githubapptest_test`, `independent_test` and `specgraphtest_test` under `packages/envoy/internal/dispatch`).
 Thirteen groups, 1,735.5 s of Elapsed time, gave it to no label: the browser groups of `alone`, `multiprocess` and `visual`, `x86-64-browser-full`, `x86-64-two-builds-browser`, `x86-64-heldport-image`, `x86-64-smoke` and `x86-64-smoke-image`, and arm64-4's `arm64-envoy-stacks` and arm64-1's `arm64-base`, each of whose rows failed and passed in #6877; and the three that failed analysis, arm64-1's `arm64` and `arm64-timeout-900` and arm64-4's `arm64-forced-order`.
 A label added later costs its configuration's median until a cold run's logs give it a row, by the same method.
-The obsolete notices test's 521.0 s timeout-derived row is removed rather than assigned to native actions that have not been timed.
 The file holds 817 rows.
 The native builds and notices configurations have no measured rows yet; the planner's unmeasured-label policy still applies.
-Neither the failed four-part estimates nor unobserved native times are scheduling measurements.
 
 ci.yaml plans five x86-64 and four arm64 numbered shard entries, plus the dedicated arm64 release-builds and release-notices entries: eleven shard entries in total.
 A pull-request run gives at most 22 jobs a runner (`changes`, 11 shards, 4 browser, `lint`, `browser-report`, `priority-conflicts`, `changelog-fragments`, `pr-title` and `ci-ok`), and a merge-group run at most 23 (no `changelog-fragments`; `private-names` and `cancel-started`), as each job's `if:` gives.
@@ -244,7 +242,6 @@ The notices entry builds the separate `//bazel/go:release_notices` root, which r
 A test configuration would wrap these selections in tests() and silently omit their build actions.
 It does not compile the Linux listener or cipher pair again: those families need notices only here.
 The source and output mapping is in .github/ci-notes/ci-caches.md, under Native Go release builds and notices.
-The shell cross-build loop and its host build-cache fill are removed.
 The Go-module fallback remains until main has a go-modules entry; no release action reads the legacy build cache.
 
 ## What the lint job runs
