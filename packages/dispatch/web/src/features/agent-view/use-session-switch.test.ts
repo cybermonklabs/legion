@@ -170,9 +170,9 @@ test("a delivery the session's own error reply later fails is the session's answ
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
-  // An attempt the session accepted as its user's turn has not failed, whatever came after.
+  // The session taking the attempt as its user's turn is not yet its answer.
   const accepted = switchMessage("s1", "/model anthropic/model-b", [
-    attempt({ accepted_as: "user_turn", error: "listener closed", state: "failed" }),
+    attempt({ accepted_as: "user_turn" }),
   ]);
   hook.rerender({ thread: [{ message: accepted, replies: [] }] });
   expect(hook.result.current.pending).toBe(true);

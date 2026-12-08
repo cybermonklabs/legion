@@ -177,15 +177,16 @@ export interface DeliveryOutcome {
    *  write receipt nor a stored reply. Absent on every other attempt, and once a host failure, a
    *  stored reply or a positive receipt has replaced that outcome. */
   readonly writeReceiptExpiredAt?: MessageDelivery["write_receipt_expired_at"];
-  /** A legacy attempt's envelope-based error interpretation, used only for retry guidance.
+  /** Whether a legacy attempt's envelope records the session's own error reply.
    *  Receipt-aware failures cannot identify whether the host or the listener wrote them. */
   readonly answeredWithError?: boolean;
   readonly replyId?: MessageDelivery["reply_id"];
   readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
 }
 
-/** Legacy failed rows use the envelope-based interpretation for retry guidance. Receipt-aware
- *  failures do not identify their writer: an old listener can fail an accepted attempt too. */
+/** Legacy failed rows use the envelope-based error interpretation for outcomes and retry guidance.
+ *  Receipt-aware failures do not identify their writer: an old listener can fail an accepted
+ *  attempt too. */
 export function rowAnsweredWithError(row: {
   readonly state: string;
   readonly envelope_id: string | null;
@@ -216,14 +217,14 @@ export function deliveryOutcome(
 }
 
 /** The latest attempt's outcome, not the reservation that prevents retrying the same message.
- *  A stored reply wins. A failed row with an error and no `writeReceiptExpiredAt` records a
- *  non-expiry failure: it wins over withdrawal and legacy acceptance, without proving which
- *  writer stored it. Otherwise a withdrawal wins over a positive native receipt and everything
- *  below it. Without a withdrawal, a positive native receipt keeps its precedence over failure.
- *  Dispatch's own expiry reads unconfirmed with its late-arrival warning, then comes waiting for
- *  the session. A failure stored after the expiry clears that fact, so it is told from the expiry
- *  by the fact, never by its words. Missing receipts otherwise retain the older protocol's
- *  acceptance precedence. */
+ *  A stored reply wins. An envelope-backed legacy error reply or a receipt-aware non-expiry
+ *  failure wins over withdrawal and legacy acceptance. The receipt-aware failure does not prove
+ *  which writer stored it. Otherwise a withdrawal wins over a positive native receipt and
+ *  everything below it. Without a withdrawal, a positive native receipt keeps its precedence
+ *  over failure. Dispatch's own expiry reads unconfirmed with its late-arrival warning, then
+ *  comes waiting for the session. A failure stored after the expiry clears that fact, so it is
+ *  told from the expiry by the fact, never by its words. Missing receipts otherwise retain the
+ *  older protocol's acceptance precedence. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
@@ -244,6 +245,7 @@ export function attemptOutcome(
         | "state"
         | "error"
         | "acceptedAs"
+        | "answeredWithError"
         | "writeReceipt"
         | "writeReceiptExpiredAt"
         | "replyId"
@@ -257,11 +259,14 @@ export function attemptOutcome(
     latest.state === "failed" &&
     latest.error != null &&
     latest.writeReceiptExpiredAt == null &&
+    (latest.writeReceipt != null || latest.answeredWithError === true) &&
     (latest.withdrawnAt != null || latest.writeReceipt !== "written")
   )
     return "refused";
   if (latest.withdrawnAt != null) return "withdrawn";
   if (latest.writeReceipt === "written") return "written";
+  // With no receipt or envelope-backed error reply, the older plugin's acceptance still means
+  // delivered: a later listener failure cannot undo the session's claim that it took the Send.
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
   if (latest.writeReceiptExpiredAt != null) return "unconfirmed";
   if (latest.state === "failed") return "refused";

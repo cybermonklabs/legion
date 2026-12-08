@@ -79,6 +79,38 @@ for (const receipt of ["pending", "legacy"] as const) {
   });
 }
 
+test("a receipt-less acceptance survives a listener failure without an envelope", () => {
+  for (const write_receipt of [undefined, null]) {
+    const failed = deliveryOutcome(
+      row({
+        envelope_id: null,
+        error: "The host refused this input.",
+        state: "failed",
+        write_receipt,
+      })
+    );
+    expect(failed.answeredWithError).toBe(false);
+    expect(attemptOutcome(failed)).toBe("legacy-accepted");
+    expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("withdrawn");
+  }
+});
+
+test("receipt-aware non-expiry failures keep precedence without a legacy error reply", () => {
+  for (const write_receipt of ["pending", "unconfirmed"] as const) {
+    const failed = deliveryOutcome(
+      row({
+        envelope_id: null,
+        error: "The host refused this input.",
+        state: "failed",
+        write_receipt,
+      })
+    );
+    expect(failed.answeredWithError).toBe(false);
+    expect(attemptOutcome(failed)).toBe("refused");
+    expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("refused");
+  }
+});
+
 test("a positive native receipt still wins over an ordinary failed row", () => {
   expect(
     attemptOutcome(
