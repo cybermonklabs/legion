@@ -251,8 +251,9 @@ shown it. The stream keeps it, so a reader that follows each issue's priority, s
 daemon, reads it there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
-`ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added` and
-`ask.follower_removed`) carries `scope_artifact_id`: the UUID of the document whose question map the
+`ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
+`ask.follower_removed`, `ask.rewriting` and `ask.rewrite_failed`) carries `scope_artifact_id`: the
+UUID of the document whose question map the
 event changes at the time of the write — the document the ask's block is on, else the document its
 anchor names, else the project document that owns it, else its issue's primary specification. It is
 one id, the ask's own document, not every document holding a copy of the ask. Events written before
