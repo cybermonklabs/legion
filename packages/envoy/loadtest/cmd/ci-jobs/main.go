@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/loadtest/cijobs"
 )
 
-const usage = "usage: ci-jobs <population|census|collect|upload|next-at|sweep-readings|summarize|verify|reread|scrub> [flags]"
+const usage = "usage: ci-jobs <population|census|collect|upload|next-at|sweep-readings|summarize|verify|projection|reread|scrub> [flags]"
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 func run(args []string, stderr io.Writer) int {
@@ -30,6 +30,8 @@ func run(args []string, stderr io.Writer) int {
 		return summarizeCommand(args, os.Stdout, stderr)
 	case "verify":
 		return verifyCommand(args, os.Stdout, stderr)
+	case "projection":
+		return projectionCommand(args, os.Stdout, stderr)
 	case "scrub":
 		flags := flag.NewFlagSet("scrub", flag.ContinueOnError)
 		flags.SetOutput(stderr)

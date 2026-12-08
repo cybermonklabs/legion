@@ -1,7 +1,7 @@
 # CI job collection
 
 This package collects the records needed to measure CI jobs and preserves every response as a raw answer envelope.
-The `ci-jobs` command exposes `population`, `census`, `collect`, `upload`, `next-at`, `sweep-readings`, `summarize`, `verify`, `reread` and `scrub`.
+The `ci-jobs` command exposes `population`, `census`, `collect`, `upload`, `next-at`, `sweep-readings`, `summarize`, `verify`, `projection`, `reread` and `scrub`.
 Each subcommand has `-h` help.
 `summarize` counts the collected records into the inventory, `verify` holds an inventory to its evidence, and `reread` collects one day of named repositories again and compares it.
 A successful collection exit means that every scheduled read has a result or a recorded cause, not that the inventory is complete.
@@ -470,6 +470,116 @@ They also include an unfinished window, answers beyond the uploaded frontier, un
 An INCOMPLETE inventory says it supports no enablement, and the first line of `ci-inventory.md` names every cause code.
 The producer proof records the operator's reads of the producer check's pass at the producer's merge commit and of the deployed image's digest, source and revision labels.
 The collector checks only the record's shape and never repeats those reads.
+
+## The private 72-hour projection
+
+```sh
+ci-jobs projection -dir "$dir" \
+  -inventory "$inventory_dir/ci-inventory.json" \
+  -private "$inventory_dir/ci-inventory-private.json" \
+  -compact-inputs "$input_dir/compact-inputs.json" \
+  -out "$fresh_projection_dir"
+```
+
+The command writes `ci-projection.json`, `ci-projection.md`, compact distribution parts and the private original-record stream and execution evidence.
+The output directory must be fresh and is made private (`0700`, files `0600`).
+An interrupted pass leaves diagnostic files but no final projection.
+Do not use a previous output directory to fill a missing proof.
+The command makes no post, upload or GitHub request.
+Artifact encoders are freshly fetched by `dispatch api` inside the gate; `-dispatch` selects that executable, not an alternative trusted artifact file.
+
+`compact-inputs.json` has schema `ci-projection-inputs-v1`.
+Its `inventory` and `private` members each contain `reference`, integer `version` and `file_sha256`.
+The private map must bind the exact inventory bytes, not a rendered document or an unversioned latest path.
+Its `evidence` member is `{path, identity}`, where `identity` has the same immutable artifact/version/file-hash form.
+That private index has schema `ci-projection-evidence-v1`, the same `inventory` and `private` identities, and `files` entries `{root, path, identity}`.
+The root is `inventory` for distribution/use-evidence files beside the inventory, or `collection` for `population.json`, the pinned states and raw parts under `-dir`.
+List every referenced inventory file and every pinned state and source part.
+Paths inside bindings stay relative to their manifest directory.
+No key or credential belongs in a public fixture or shared build input.
+
+The input manifest's `kinds` array contains exactly `workflow_job`, `check_run` and `workflow_run`, each with an ordered `candidates` id array, a fallback `cause` and `waiting_issue`.
+An empty candidate array is an explicit absence of a supplied format, not a numeric compact value.
+Its `candidates` array defines those ids:
+
+- An encoder has `id` and `source: {kind: "encoder", encoder: ...}`.
+  The encoder names a tagged `revision`: either `{kind: "artifact", artifact: {reference, version, file_sha256}}` or `{kind: "commit", commit: {repository, commit, module, package}}`.
+  `format` and `source` each name a `member` and its `sha256`.
+  An artifact also names `manifest`, the member linking source and format.
+  `driver` names its repository `path`, full source `commit` and `file_sha256`.
+  Omit `driver_file` for the embedded same-package candidate driver; otherwise it names a manifest-relative file whose bytes must match the driver identity.
+
+- A field-list candidate has `source: {kind: "field-list", field_list: {document, version, transformation_commit}}`, a hash-bound `document: {path, identity}`, and `transformation`, a commit-held encoder-gate adapter at that exact transformation commit.
+  The document's schema is `ci-compact-field-list-v1`; `kinds` maps each covered kind to its nonempty field-path list.
+  The transformation must produce the gate's ordinary per-input outcome lines.
+  This is a producer field list, never the privacy scrubber's allow-list.
+  Field-list results are always MODEL.
+
+The gate compares the whole artifact-version file hash, then the format member, source/format links and driver hash, before any build, conformance, execution or cache lookup.
+The inner source hash cannot replace the artifact-file hash.
+The embedded companion calls the candidate's unchanged projection and Envelope assembly with standard JSON escaping.
+It first reproduces every pinned conformance row, then encodes the private stream through `TestEncodeInputs`.
+It never launches the candidate's original hard-coded collector or `main`.
+The stage log records fetch, comparisons, conformance and execution, with build/runtime argv, toolchain, source/driver/binary hashes and per-kind outcomes.
+Integrity or conformance failure is fatal and cannot be hidden by a field-list fallback.
+A valid unsupported or non-running source is an explicit ineligible probe before the next source is considered.
+One failed record makes that kind unusable; no partial numeric distribution survives.
+
+Selection is per kind: the first covering/running encoder, then the first covering/running versioned field-list transformation, otherwise `not known`.
+Some actual records may represent a larger counted population as a named M/S MODEL.
+The stream names original integer ids, exact source part/hash/answer/record identities, repository identity, action, framing and component weights.
+A template is not a collected record.
+A kind with no actual record has unknown compact size and retained bytes even when its raw template model is numeric.
+Unknown compact output contains only status, cause, waiting issue and probes, without numeric or null size/retention fields.
+
+Compact bins use each actual output's final Envelope bytes plus the common full subject and `71 + len(subject)` header block.
+Line weights and represented M/S shares reconcile by repository/component/action before merging bins by size.
+Actual distinct source-record counts remain separate from message mass and input-line counts.
+Raw statistics and retained bytes come from the inventory's weighted distribution, not from sample n or quantiles.
+Counts use the sum of a kind's seven-day `mean_per_second` values times 259,200; expected counts are not rounded.
+Ten-times values are exactly ten times their one-times values.
+The projection checks the authoritative raw `retained_72h` total rather than giving that field a second interpretation.
+An empty raw kind has empty bins, null statistics with provenance and zero retained values.
+A positive population without size evidence fails.
+
+Every metric carries units, a mark, actual-input ids, a basis and a lower-bound flag.
+Used MODEL zeros and modelled time/window/weight/framing/representation inputs propagate even when there is no positive bin.
+Unused catalogue defaults do not taint unrelated metrics.
+Missing repositories resolve through the pinned private map; an unresolved name is stated as unknown.
+Omitted runs, incomplete installations, unproven population, unsampled/deleted history, timer-only waiting and uncounted check actions remain named coverage boundaries.
+Counted approval waiting, Actions copies and other Apps' checks are not dropped.
+Affected counts and retained totals are lower bounds.
+Sweep writes and requests remain separate from CI-stream messages.
+These bytes describe one logical stream copy present at each replica, not JetStream internal allocation or a capacity pass.
+
+Optional `deployed_format` evidence has state `none`, `hash-unavailable` with a build, or `observed` with build, byte source, read command/time and format SHA-256.
+Only an observed equal format hash and all actually used inputs MEASURED permit an encoder size marked MEASURED.
+An honest MODEL needs no deployment read and does not wait for deployment.
+Reconstructed records, synthetic framing and representative weights remain MODEL after successful encoding.
+Commit/OCI metadata identifies a build, not its format hash.
+
+Optional `stream_directory` and `cache_directory` retain hash-bound progress outside a fresh output directory for bounded passes.
+A paused stream reports the directory to retain; repeat with that `stream_directory` and a new `-out`.
+A partial encoder pass likewise requires its unchanged stream and cache.
+Every invocation still refetches and checks the artifact and format before reusing completed work.
+Computation identity includes the driver, stream, full framing and used-input marks.
+
+Both the writer and `ReadProjection` validate `testdata/ci-projection-v1.schema.json`.
+`ReadProjection` also hashes every referenced private evidence file.
+For a controlled comparison, `-check <projection-json>` runs the same fresh source workflow, then checks counts, raw/known compact arithmetic, source eligibility, provenance, coverage and replacement identity.
+This is not the fresh agent's independent recomputation.
+Semantic controls keep a valid wire shape so a parser refusal cannot stand in for the intended numeric/provenance failure.
+Wrong artifact and inner-format hashes stop at their respective comparison with no encoder start, including with prior numeric cache evidence.
+
+The short Markdown contains summaries and immutable input/evidence/predecessor links, never full bins.
+Output evidence identities use content-addressed artifact slugs and version 1.
+Before posting, upload every file to the exact immutable identity that `ci-projection.json` lists, and upload the JSON under the identity linked by the post.
+Those links are publication destinations until the upload succeeds, not a claim that the command uploaded them.
+Use the final uploaded inventory after collection terminates, preserving INCOMPLETE status where appropriate.
+A later adopted inventory version requires a full replacement JSON and post even if every figure is unchanged.
+Pass `predecessor: {identity, post}` in the same input manifest, use this command again, and reply through the same receiver with the predecessor and new immutable inputs.
+Arithmetic and provenance checks still run on a metadata-only replacement.
+Do not silently update old artifact bytes or claim that an old projection names a new inventory version.
 
 ## Verification
 

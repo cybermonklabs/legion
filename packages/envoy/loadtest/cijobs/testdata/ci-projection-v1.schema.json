@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cijobs:ci-projection-v1",
+  "title": "Private CI stream population projection",
+  "description": "Known numeric claims are shape checked here and checked against executed immutable sources by CheckProjection. A null known source remains representable for semantic source-eligibility controls, never publishable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "inventory", "private", "evidence_index", "compact_inputs_sha256", "window", "retention_seconds", "basis", "status", "missing_repositories", "omissions", "predecessor", "framing", "stream", "deployed_format", "used_inputs", "kinds", "files", "command"],
+  "properties": {
+    "schema": {"const": "ci-projection-v1"},
+    "inventory": {"$ref": "#/$defs/artifact"},
+    "private": {"$ref": "#/$defs/artifact"},
+    "evidence_index": {"$ref": "#/$defs/artifact"},
+    "compact_inputs_sha256": {"$ref": "#/$defs/sha256"},
+    "window": {
+      "type": "object", "additionalProperties": false,
+      "required": ["start", "end", "discovery_start", "seconds", "basis"],
+      "properties": {"start": {"$ref": "#/$defs/text"}, "end": {"$ref": "#/$defs/text"}, "discovery_start": {"$ref": "#/$defs/text"}, "seconds": {"const": 604800}, "basis": {"$ref": "#/$defs/text"}}
+    },
+    "retention_seconds": {"const": 259200},
+    "basis": {"$ref": "#/$defs/text"},
+    "status": {"enum": ["COMPLETE", "INCOMPLETE"]},
+    "missing_repositories": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["id", "name", "cause"],
+      "properties": {"id": {"$ref": "#/$defs/text"}, "name": {"$ref": "#/$defs/text"}, "cause": {"$ref": "#/$defs/text"}}
+    }},
+    "omissions": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["code", "detail", "kinds"],
+      "properties": {"code": {"$ref": "#/$defs/text"}, "detail": {"$ref": "#/$defs/text"}, "repository": {"$ref": "#/$defs/text"}, "kinds": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/kind_name"}}}
+    }},
+    "predecessor": {"anyOf": [{"type": "null"}, {
+      "type": "object", "additionalProperties": false, "required": ["identity", "post"],
+      "properties": {"identity": {"$ref": "#/$defs/artifact"}, "post": {"$ref": "#/$defs/text"}}
+    }]},
+    "framing": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "mark", "guid_characters", "header_fixed_bytes", "basis"],
+      "properties": {"version": {"const": "ci-full-topic-forward-msg-id-v1"}, "mark": {"enum": ["MODEL", "MEASURED"]}, "guid_characters": {"const": 36}, "header_fixed_bytes": {"const": 71}, "basis": {"$ref": "#/$defs/text"}, "used_inputs": {"type": ["array", "null"], "items": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"$ref": "#/$defs/text"}}}}}
+    },
+    "stream": {"anyOf": [{"type": "null"}, {
+      "type": "object", "additionalProperties": false, "required": ["path", "sha256", "inventory_sha256", "private_sha256", "framing"],
+      "properties": {"path": {"$ref": "#/$defs/text"}, "sha256": {"$ref": "#/$defs/sha256"}, "inventory_sha256": {"$ref": "#/$defs/sha256"}, "private_sha256": {"$ref": "#/$defs/sha256"}, "framing": {"const": "ci-full-topic-forward-msg-id-v1"}}
+    }]},
+    "deployed_format": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/deployed"}]},
+    "used_inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}},
+    "kinds": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "allOf": [
+        {"contains": {"properties": {"kind": {"const": "workflow_job"}}, "required": ["kind"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"kind": {"const": "check_run"}}, "required": ["kind"]}, "minContains": 1, "maxContains": 1},
+        {"contains": {"properties": {"kind": {"const": "workflow_run"}}, "required": ["kind"]}, "minContains": 1, "maxContains": 1}
+      ],
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["kind", "messages", "raw", "compact"],
+        "properties": {"kind": {"$ref": "#/$defs/kind_name"}, "messages": {"$ref": "#/$defs/scale"}, "raw": {"$ref": "#/$defs/form"}, "compact": {"$ref": "#/$defs/compact"}}
+      }
+    },
+    "files": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["path", "bytes", "sha256", "identity"],
+      "properties": {"path": {"$ref": "#/$defs/text"}, "bytes": {"type": "integer", "minimum": 0, "maximum": 26214400}, "sha256": {"$ref": "#/$defs/sha256"}, "identity": {"$ref": "#/$defs/artifact"}}
+    }},
+    "command": {"type": "array", "minItems": 2, "items": {"type": "string"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "kind_name": {"enum": ["workflow_job", "check_run", "workflow_run"]},
+    "ids": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+    "artifact": {
+      "type": "object", "additionalProperties": false, "required": ["reference", "version", "file_sha256"],
+      "properties": {"reference": {"type": "string", "pattern": "^dispatch://[A-Z][A-Z0-9]*-[1-9][0-9]*/artifact/[a-z0-9]+(-[a-z0-9]+)*$"}, "version": {"type": "integer", "minimum": 1}, "file_sha256": {"$ref": "#/$defs/sha256"}}
+    },
+    "metric": {
+      "type": "object", "additionalProperties": false, "required": ["value", "unit", "mark", "inputs", "lower_bound", "basis"],
+      "properties": {"value": {"type": ["number", "null"], "minimum": 0}, "unit": {"enum": ["messages", "messages/window", "bytes", "bytes/message"]}, "mark": {"enum": ["MEASURED", "MODEL"]}, "inputs": {"$ref": "#/$defs/ids"}, "lower_bound": {"type": "boolean"}, "basis": {"$ref": "#/$defs/text"}}
+    },
+    "scale": {
+      "type": "object", "additionalProperties": false, "required": ["one_times", "ten_times"],
+      "properties": {"one_times": {"$ref": "#/$defs/metric"}, "ten_times": {"$ref": "#/$defs/metric"}}
+    },
+    "part": {
+      "type": "object", "additionalProperties": false, "required": ["path", "bytes", "rows", "sha256"],
+      "properties": {"path": {"type": "string", "pattern": "^[^/\\\\]+$"}, "bytes": {"type": "integer", "minimum": 1, "maximum": 26214400}, "rows": {"type": "integer", "minimum": 1}, "sha256": {"$ref": "#/$defs/sha256"}}
+    },
+    "form": {
+      "type": "object", "additionalProperties": false, "required": ["distribution", "represented_messages", "source_records", "statistics", "retained_bytes"],
+      "properties": {
+        "distribution": {"type": "array", "items": {"$ref": "#/$defs/part"}},
+        "represented_messages": {"$ref": "#/$defs/metric"},
+        "source_records": {"type": "integer", "minimum": 0},
+        "statistics": {"type": "object", "additionalProperties": false, "required": ["p50", "mean", "max"], "properties": {"p50": {"allOf": [{"$ref": "#/$defs/metric"}, {"properties": {"value": {"type": ["integer", "null"]}}}]}, "mean": {"$ref": "#/$defs/metric"}, "max": {"allOf": [{"$ref": "#/$defs/metric"}, {"properties": {"value": {"type": ["integer", "null"]}}}]}}},
+        "retained_bytes": {"$ref": "#/$defs/scale"}
+      }
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false, "required": ["candidate", "status", "detail"],
+      "properties": {"candidate": {"$ref": "#/$defs/text"}, "status": {"enum": ["selected", "ineligible", "no-records"]}, "detail": {"$ref": "#/$defs/text"}, "evidence": {"$ref": "#/$defs/text"}}
+    },
+    "compact": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["status", "candidate", "source", "form", "probes"], "properties": {"status": {"const": "known"}, "candidate": {"$ref": "#/$defs/text"}, "source": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/compact_source"}]}, "form": {"$ref": "#/$defs/form"}, "probes": {"type": "array", "items": {"$ref": "#/$defs/probe"}}}},
+        {"type": "object", "additionalProperties": false, "required": ["status", "cause", "waiting_issue", "probes"], "properties": {"status": {"const": "not known"}, "cause": {"$ref": "#/$defs/text"}, "waiting_issue": {"$ref": "#/$defs/text"}, "probes": {"type": "array", "items": {"$ref": "#/$defs/probe"}}}}
+      ]
+    },
+    "compact_source": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "encoder"], "properties": {"kind": {"const": "encoder"}, "encoder": {"$ref": "#/$defs/encoder"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "field_list"], "properties": {"kind": {"const": "field-list"}, "field_list": {"type": "object", "additionalProperties": false, "required": ["document", "version", "transformation_commit"], "properties": {"document": {"$ref": "#/$defs/text"}, "version": {"type": "integer", "minimum": 1}, "transformation_commit": {"$ref": "#/$defs/commit"}}}}}
+      ]
+    },
+    "revision": {
+      "oneOf": [
+        {"type": "object", "additionalProperties": false, "required": ["kind", "artifact"], "properties": {"kind": {"const": "artifact"}, "artifact": {"$ref": "#/$defs/artifact"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "commit"], "properties": {"kind": {"const": "commit"}, "commit": {"type": "object", "additionalProperties": false, "required": ["repository", "commit", "module", "package"], "properties": {"repository": {"$ref": "#/$defs/text"}, "commit": {"$ref": "#/$defs/commit"}, "module": {"$ref": "#/$defs/text"}, "package": {"$ref": "#/$defs/text"}}}}}
+      ]
+    },
+    "member": {"type": "object", "additionalProperties": false, "required": ["member", "sha256"], "properties": {"member": {"$ref": "#/$defs/text"}, "sha256": {"$ref": "#/$defs/sha256"}}},
+    "encoder": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "format", "source", "driver"],
+      "properties": {"revision": {"$ref": "#/$defs/revision"}, "format": {"$ref": "#/$defs/member"}, "source": {"$ref": "#/$defs/member"}, "manifest": {"$ref": "#/$defs/text"}, "driver": {"type": "object", "additionalProperties": false, "required": ["path", "commit", "file_sha256"], "properties": {"path": {"$ref": "#/$defs/text"}, "commit": {"$ref": "#/$defs/commit"}, "file_sha256": {"$ref": "#/$defs/sha256"}}}}
+    },
+    "deployed": {
+      "type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {"state": {"enum": ["none", "hash-unavailable", "observed"]}, "build": {"$ref": "#/$defs/text"}, "byte_source": {"$ref": "#/$defs/text"}, "read_command": {"$ref": "#/$defs/text"}, "read_at": {"$ref": "#/$defs/text"}, "format_sha256": {"$ref": "#/$defs/sha256"}},
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "observed"}}}, "then": {"required": ["build", "byte_source", "read_command", "read_at", "format_sha256"]}},
+        {"if": {"properties": {"state": {"const": "hash-unavailable"}}}, "then": {"required": ["build"], "not": {"required": ["format_sha256"]}}},
+        {"if": {"properties": {"state": {"const": "none"}}}, "then": {"not": {"required": ["format_sha256"]}}}
+      ]
+    },
+    "input": {
+      "type": "object", "additionalProperties": false, "required": ["id", "purpose", "mark", "reason"],
+      "properties": {"id": {"$ref": "#/$defs/text"}, "purpose": {"$ref": "#/$defs/text"}, "count_use": {"type": "boolean"}, "timing_use": {"type": "boolean"}, "size_or_weight_use": {"type": "boolean"}, "mark": {"enum": ["MEASURED", "MODEL"]}, "reason": {"$ref": "#/$defs/text"}, "inputs": {"$ref": "#/$defs/ids"}, "source_count": {"type": "integer", "minimum": 0}}
+    }
+  }
+}

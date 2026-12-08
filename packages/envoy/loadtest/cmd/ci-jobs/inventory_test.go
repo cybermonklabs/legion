@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/loadtest/cijobs"
 )
 
@@ -35,30 +36,27 @@ func copyFixture(t *testing.T) string {
 func TestTheInventoryCommandsSummarizeVerifyAndRefuseACorruptedCopy(t *testing.T) {
 	t.Parallel()
 	dir := copyFixture(t)
-	var stdout, stderr bytes.Buffer
-	if code := summarizeCommand([]string{"summarize", "-dir", dir, "-sweep", filepath.Join(dir, "sweep-readings.json"), "-producer-proof", filepath.Join(dir, "producer-proof.json")}, &stdout, &stderr); code != 0 || !strings.HasPrefix(stdout.String(), "COMPLETE: ") {
-		t.Fatalf("summarize exit %d: %s %s", code, &stdout, &stderr)
+	binary := cmdtest.Build(t, "ci-jobs")
+	summaryOutput := projectionCLI(t, binary, 0, "summarize", "-dir", dir, "-sweep", filepath.Join(dir, "sweep-readings.json"), "-producer-proof", filepath.Join(dir, "producer-proof.json"))
+	if !strings.HasPrefix(summaryOutput, "COMPLETE: ") {
+		t.Fatalf("summarize output: %s", summaryOutput)
 	}
 	inv, _, err := cijobs.ReadInventory(filepath.Join(dir, cijobs.InventoryFile))
 	if err != nil || len(inv.StoredSizeDistributions) != 12 || inv.Framing == nil || inv.Framing.Version != cijobs.CommonFraming || inv.Evidence.UsedInputs == nil {
 		t.Fatalf("summary extension: %v", err)
 	}
 	for _, part := range inv.ReferencedFiles() {
-		if !strings.Contains(stdout.String(), part.Path) {
+		if !strings.Contains(summaryOutput, part.Path) {
 			t.Errorf("CLI did not publish referenced file %s", part.Path)
 		}
 	}
 	verify := []string{"verify", "-inventory", filepath.Join(dir, "ci-inventory.json"), "-private", filepath.Join(dir, "ci-inventory-private.json"), "-dir", dir, "-sweep", filepath.Join(dir, "sweep-readings.json"), "-producer-proof", filepath.Join(dir, "producer-proof.json")}
-	stdout.Reset()
-	if code := verifyCommand(verify, &stdout, &stderr); code != 0 || !strings.HasPrefix(stdout.String(), "PASS") {
-		t.Fatalf("verify exit %d: %s %s", code, &stdout, &stderr)
+	if text := projectionCLI(t, binary, 0, verify...); !strings.HasPrefix(text, "PASS") {
+		t.Fatalf("verify output: %s", text)
 	}
 	t.Run("summarize again keeps the opaque ids", func(t *testing.T) {
 		before, _ := os.ReadFile(filepath.Join(dir, "ci-inventory.json"))
-		var stdout bytes.Buffer
-		if code := summarizeCommand([]string{"summarize", "-dir", dir, "-out", dir, "-key-from", filepath.Join(dir, "ci-inventory-private.json"), "-sweep", filepath.Join(dir, "sweep-readings.json"), "-producer-proof", filepath.Join(dir, "producer-proof.json")}, &stdout, &stdout); code != 0 {
-			t.Fatal(stdout.String())
-		}
+		projectionCLI(t, binary, 0, "summarize", "-dir", dir, "-out", dir, "-key-from", filepath.Join(dir, "ci-inventory-private.json"), "-sweep", filepath.Join(dir, "sweep-readings.json"), "-producer-proof", filepath.Join(dir, "producer-proof.json"))
 		after, _ := os.ReadFile(filepath.Join(dir, "ci-inventory.json"))
 		if strings.Contains(string(after), filepath.Join(dir, "ci-inventory-private.json")) {
 			t.Error("the public inventory leaked the prior private-map path")
@@ -97,9 +95,8 @@ func TestTheInventoryCommandsSummarizeVerifyAndRefuseACorruptedCopy(t *testing.T
 			t.Fatal(err)
 		}
 		args := []string{"verify", "-inventory", path, "-private", filepath.Join(copied, "ci-inventory-private.json"), "-dir", copied, "-sweep", filepath.Join(copied, "sweep-readings.json"), "-producer-proof", filepath.Join(copied, "producer-proof.json")}
-		var stdout, stderr bytes.Buffer
-		if code := verifyCommand(args, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "FAIL count: workflow_job.completed totals 8; its records give 7") {
-			t.Fatalf("exit %d: %s %s", code, &stdout, &stderr)
+		if text := projectionCLI(t, binary, 1, args...); !strings.Contains(text, "FAIL count: workflow_job.completed totals 8; its records give 7") {
+			t.Fatalf("corrupted count output: %s", text)
 		}
 	})
 	t.Run("a missing late distribution file is refused", func(t *testing.T) {
@@ -111,9 +108,8 @@ func TestTheInventoryCommandsSummarizeVerifyAndRefuseACorruptedCopy(t *testing.T
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
-		var output bytes.Buffer
-		if code := verifyCommand(verify, &output, &output); code != 1 || !strings.Contains(output.String(), "distribution-weight") {
-			t.Fatalf("missing part exit %d: %s", code, &output)
+		if text := projectionCLI(t, binary, 1, verify...); !strings.Contains(text, "distribution-weight") {
+			t.Fatalf("missing distribution output: %s", text)
 		}
 	})
 }

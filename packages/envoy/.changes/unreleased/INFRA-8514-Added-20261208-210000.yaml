@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `ci-jobs projection` writes a private, immutable-input-bound 72-hour CI stream
+  projection and short Markdown post for all three CI kinds. It uses seven-day
+  mean rates, count-weighted raw and compact distributions, exact ten-times
+  scaling, actual-input model marks and explicit coverage lower bounds. Per-kind
+  compact selection runs a hash-checked encoder or a versioned field-list
+  transformation, otherwise records unknown without numeric substitutes. Fresh
+  artifact and format comparisons precede execution or cache reuse, and full
+  replacements retain their inventory version and predecessor.
+time: 2026-12-08T21:00:00Z
+custom:
+    Issue: INFRA-8514
