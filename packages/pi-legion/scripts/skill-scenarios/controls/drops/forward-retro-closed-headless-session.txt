@@ -1,0 +1,1 @@
+Your session is kept while your issue runs and after it leaves the workflow. While it runs, other roles on this issue may ask you questions through Envoy; answer them. 

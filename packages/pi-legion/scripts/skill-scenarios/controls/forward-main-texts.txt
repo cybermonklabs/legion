@@ -1,0 +1,2 @@
+# ctl-main-texts: remove the retro and merger defect reporting, the retro's review-thread handling and the merger's default-base rule.
+unpatch controls/patches/forward-main-texts.patch

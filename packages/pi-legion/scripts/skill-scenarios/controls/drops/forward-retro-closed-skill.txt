@@ -1,0 +1,2 @@
+After your issue's close, or where its pull request merged into another issue's branch, each goes instead to the tree's root architect with your other findings, as your task says.
+`DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.

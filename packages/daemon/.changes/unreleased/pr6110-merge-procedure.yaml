@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Role prompts distinguish missing integration proof from a missing result record after a merge of the base.
+  Finished workers judge earlier passes without restarting their phases, and conflict resolutions get an independent approval of the new head.
+  The merger's merge-forward messages and its task at a merged head send it to that same approval rule.
+  An architect asks the implementer for a clean merge of the base only in reviewing or accepting, for a base rule requiring a current head while GitHub reads the head BEHIND, or for a retarget that lacks its predecessor's merge commit.
+  A conflicting merge queue entry stays in the queue while GitHub retains it.
+time: 2026-12-06T20:47:29Z
+custom:
+    Issue: pr6110

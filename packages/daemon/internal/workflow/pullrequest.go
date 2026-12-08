@@ -815,9 +815,9 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
 	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	reason += stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
 	if issue.Phase == phase.Done {
-		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
-			" The issue was already done before this merge. Do not write its status."
+		return reason + " The issue was already done before this merge. Do not write its status."
 	}
 	reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
 	if checksProduction {
@@ -827,6 +827,14 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		return reason + " " + endRootWords
 	}
 	return reason + " " + endChildWords
+}
+
+// stackedBaseMergeClause is the sentence that the change reaches defaultBranch only with the merge
+// of base, directly or through later base merges. otherIssueBaseReason appends it to the reason of
+// every merge notice of a pull request merged into another issue's branch
+// (record.PRMergedIntoBaseNotice), whatever the phase of its issue.
+func stackedBaseMergeClause(defaultBranch, base string) string {
+	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
 }
 
 // stackedDefaultBranchClause gives the facts that the check clause does not say.

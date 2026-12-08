@@ -1,12 +1,17 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
+Read it when GitHub reports the pull request `CONFLICTING`, a merge-forward message asks you to merge the base forward or to stop writing the workspace, your architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a pushed commit is wrong.
 
 ## Reintegrating the base
 
-The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
-Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
+The implementer merges the base into the issue branch only for a conflict GitHub reports, code only the base has that the change or a check needs, a retarget, or a base rule requiring a current head.
+The daemon's merge-forward message (*The daemon's ask*, below) or the architect's ask about another tree's reported conflict names such a need.
+In `reviewing` or `accepting` alone, the architect's merge request on the implementer's role topic links its record of the base commit and one of two facts: a base rule requiring a current head while GitHub reads the head `BEHIND`, or a retarget lacking the stacked-on issue's merge commit.
+For it, merge once, push, and name that fact and base commit in step 4's comment; wait for no acknowledgment, and restart no phase.
+In `merging` the merger owns the merge, so the implementer merges then only for an outstanding daemon request or the merger's ask.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
+A head behind its base needs no merge without such a need.
+A queue entry, re-entry or jump by itself asks for no fresh merge of the base.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
@@ -22,9 +27,10 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
    For a file with no such header, such as a JSON document, find the command that writes it by searching the repository's docs and CI workflows for the file's name.
 
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
-   Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
+   Run affected checks again as *Reading a merge of the base*, below, says, each with its negative control where you record its result.
+   Record each unaffected pass at the merge head as carried, naming its earlier head and why it still holds (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
-   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
+   The merger records none itself (*Reading a merge of the base*, below).
 
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 
@@ -35,9 +41,26 @@ Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj un
 
 Every role reads a merge of the base the same way:
 
-- `git show --remerge-diff <merge>` shows its resolution, and `git diff --stat <merge>^1 <merge>` lists the files the base brought in.
+- Read the resolution with `git show --remerge-diff <merge>`.
+  `git diff --stat <merge>^1 <merge>` lists the files the base brought in.
+  Compare the pull request's own change before (`git diff <base tip>...<old head>`) and after the merge (`git diff <base tip> <merge>`).
 
-- A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
+- Run a check again where the merge changes what it drives or an input it reads; the role that records its result runs its negative control too.
+  This includes the resolution and code the base brought in that the check's path calls or reads through an untouched file.
+  File overlap alone proves neither that a check is affected nor that it is not.
+  A check the merge was made for has no pass to carry.
+
+- A merge of the base restarts no phase, and a missing carried record restarts none.
+  The merger or the architect asks the finished worker of the step that decides each check to judge its earlier pass, as `skill://legion-worker/references/results.md#what-a-result-is` says.
+
+- A clean merge needs no new approval.
+  A merge that resolved a conflict needs an agent that made neither the merge nor an implementation commit of the change.
+  That agent reads the resolution, compares the change before and after as above, and approves the new head by its SHA: no new review round.
+  Its approval is a GitHub `APPROVE` review with `commit_id` that SHA and a Legion footer whose `head` is it, as the reviewer submits one.
+  A tester or an architect-named reader approves so too, with no handoff or completion; one whose identity cannot approve asks the architect for another.
+  Where neither the behaviour nor an input of an existing check changed, that read is the whole review.
+  Otherwise, the affected checks run again first, and the reader reviews the changed part before approving.
+  Code that no reviewer has read still gets its first review.
 
 For a reviewer, this lists your session's reviews, oldest first; no line, or `no head` on the last one, means you read the whole diff:
 
@@ -51,24 +74,24 @@ A head that conflicts with its base keeps the issue in its phase.
 The daemon reads GitHub twice, at least a minute apart, and acts only on a conflict both reads report.
 It acts only when the next step needs a mergeable head, which is so in four cases.
 The issue stands in `merging`.
-A check the base requires has no green result on the head once the head's checks end: while a check of the head still runs, the daemon waits, since a merge pushed then would cancel that run, and the ask names each required check with no pass.
+A check the base requires has no green result on the head once the head's checks end: the daemon waits while a check of the head runs, since a merge pushed then would cancel it, and the ask names each required check with no pass.
 The base requires a pull request to be current with it.
 The daemon could not read the base's rules.
-Where every step of the task has run, in `accepting` with no step of its task after it, or in `retro` on a run that started before this release, which keeps the retro before the merge, the conflict waits for the merger.
+Where every step of the task has run, in `accepting` with no step after it, or in `retro` on a run started before this release (which keeps the retro before the merge), the conflict waits for the merger.
 
 - Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
-  Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
+  Merge the base forward in `$LEGION_WORKSPACE`, which every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff or completion for the merge.
   In `implementing` the phase is the implementer's, and its assignment and its completion stand.
 
 - In `testing` and `reviewing`, the phase's worker is told to stop:
-  the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone of the issue, stops its review.
+  the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone, stops its review.
   Stop at once and complete nothing at the old head.
   The tester keeps its turn and its jobs.
-  The reviewer keeps its session, but it is started again in a clone at the new head before it is told that head, and that relaunch ends its process and the jobs of its turn.
-  When the push lands you are told the new head: read the merge as above and go on at that head.
+  The reviewer keeps its session but is relaunched in a clone at the new head before it is told that head, which ends its process and its turn's jobs.
+  When the push lands you are told the new head: read the merge as above and go on there.
 
-- `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for has landed above the head your completion names, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.
-  Read the merge (*Reading a merge of the base*, above), then complete again at the new head with a handoff that names it.
+- `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for landed above your completion's head, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.
+  Read the merge (*Reading a merge of the base*), then complete again at the new head with a handoff that names it.
 
 ## A wrong pushed commit
 

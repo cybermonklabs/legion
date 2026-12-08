@@ -1,0 +1,43 @@
+diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
+index cb9a7eb10..f7eb46ce0 100644
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -1782,9 +1782,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
+ 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
+ 	}
+ 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
+-		if topic, err := rootArchitectTopic(issue); err == nil {
+-			text += findingsClause(topic)
+-		}
++		text += openMergedFindingsClause
+ 	}
+ 	if issue.Phase == phase.Retro && record.MergedIntoIssueBranch(pr) {
+ 		topic, err := rootArchitectTopic(issue)
+diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+index e76c985b1..b7ef232e4 100644
+--- a/packages/daemon/internal/workflow/retro.go
++++ b/packages/daemon/internal/workflow/retro.go
+@@ -318,11 +318,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
+ 		}
+ 		text = retroAfterCloseTask(stood, at, pr, topic)
+ 	case mergeClosesAtMove(pr, phase.Merging):
+-		topic, err := rootArchitectTopic(issue)
+-		if err != nil {
+-			return err
+-		}
+-		text = retroMergedTask(stood, at, pr, topic)
++		text = retroMergedTask(stood, at, pr)
+ 	case record.MergedIntoIssueBranch(pr):
+ 		topic, err := rootArchitectTopic(issue)
+ 		if err != nil {
+@@ -486,8 +482,8 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
+ // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
+ // not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
+ // the retro moves the issue nowhere and holds no close.
+-func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+-	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
++func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
++	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
+ 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+ }
+ 

@@ -1,0 +1,4 @@
+Decide a head whose base moved, parent integration and stacked work included, by **A head whose base
+moved** in the shared daemon prompt.
+A later base commit that carries no needed child's merge asks for no new round.
+A merge of the base by itself restarts no phase.

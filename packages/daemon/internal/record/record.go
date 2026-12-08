@@ -2290,7 +2290,7 @@ type PullRequest struct {
 	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
 	// at the head of any merge forward of Earlier the record's head is not
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
-	// the head to merge once the checks the repository requires pass.
+	// the head to merge as MergedHeadApproval says.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
@@ -2688,6 +2688,16 @@ func LetsImplementationMove(pr *PullRequest) bool {
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+}
+
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
+// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
+// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
+// root architect, since the issue never reaches a next change, and the two readers that say so
+// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
+// start in retro (workflow's startReport).
+func MergedIntoIssueBranch(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
 
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged

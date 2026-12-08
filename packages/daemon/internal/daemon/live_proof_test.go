@@ -24,7 +24,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +33,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -114,7 +115,12 @@ func newLiveProof(t *testing.T, script string) liveProof {
 // on cfg before it boots: nothing here reads more of it than the project and the store.
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	t.Helper()
-	cfg := workflowConfig(t, natsURL)
+	return newLiveProofWithConfig(t, workflowConfig(t, natsURL), true)
+}
+
+// newLiveProofWithConfig keeps an existing notification stream when createStream is false.
+func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream bool) liveProof {
+	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
@@ -125,8 +131,10 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	p.js = workflowJetStream(t, natsURL)
-	testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	p.js = workflowJetStream(t, cfg.NatsURLs[0])
+	if createStream {
+		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	}
 	ctx := context.Background()
 	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -195,9 +203,10 @@ func (p *liveProof) issue(key string) api.Issue {
 	return issue
 }
 
-// subjectRepo is liveRepo as a GitHub envelope's subject spells it.
-func (p *liveProof) subjectRepo() string {
-	return strings.ReplaceAll(liveRepo, "/", ".")
+// githubSubjectPrefix is the subject prefix the daemon's GitHub consumer hears liveRepo's
+// envelopes under (intake.GitHubRepositoryPrefix).
+func (p *liveProof) githubSubjectPrefix() string {
+	return intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo))
 }
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
@@ -234,7 +243,7 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	if err != nil {
 		p.t.Fatalf("encode the merge payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), number)
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 }
 
@@ -275,7 +284,7 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	if err != nil {
 		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), event.number)
 	return p.publish(subject, "github", eventID, string(payload))
 }
 

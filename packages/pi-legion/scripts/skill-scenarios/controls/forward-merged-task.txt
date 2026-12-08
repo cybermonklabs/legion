@@ -1,0 +1,3 @@
+# ctl-merged-task (W14): restore the base's task and remove the retro's unmet-requirement rule.
+unpatch controls/patches/forward-merged-task.patch
+drop skills/legion-retro/SKILL.md controls/drops/forward-merged-task-unmet.txt

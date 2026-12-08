@@ -1,0 +1,2 @@
+# ctl-return-names: remove only the merger's instruction to name each defect in the return reason.
+drop packages/daemon/internal/prompts/roles/merger.md controls/drops/forward-return-names.txt

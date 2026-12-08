@@ -1,0 +1,39 @@
+diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
+index ce32e0972..a9ad57f5c 100644
+--- a/packages/daemon/internal/prompts/roles/merger.md
++++ b/packages/daemon/internal/prompts/roles/merger.md
+@@ -69,6 +69,18 @@ Neither report holds your merge.
+    ```
+ 
+    `squash_merge_commit_message` of `COMMIT_MESSAGES` is GitHub's default, and it joins every commit message of the pull request into the squash commit: this tree's `Dispatch:` keys and its `Omp-Session:` and `Legion-Role:` trailers would land on the default branch, where they are no part of the change's history. Step 3 passes the message itself and never lets GitHub write it; step 4 cannot, which is why the setting is read here.
++
++   Do not merge or enqueue a pull request whose base is the recorded head of another Legion issue's pull request in this project and repository, whatever the base's rules allow.
++   This applies whether the base's pull request is open, merged or closed without a merge.
++   Use `gh pr list --repo <o>/<r> --head <base> --state all --json number,title,body` to find pull requests on that base.
++   Take a candidate issue key from the task or the pull request's explicit `Dispatch: <KEY>` line.
++   With no candidate key, resolve the pull request with `dispatch read --issue '<o>/<r>#<number>'`.
++   Read that issue with `legion({ op: "read_record", issue: "<KEY>" })`.
++   Apply this rule only when its recorded `pullRequest` matches the result's repository and number for another issue in this project.
++   Do not infer an issue from branch spelling or from a pull request's body alone.
++   Other bases merge as usual.
++
++   If this rule holds your pull request, do not complete or send the task back. A merge into that base closes nothing and moves no phase. The pull request's change reaches the default branch only with the base's own merge. Tell the architect the pull request and its base with `envoy_publish` to its encoded role token. End your turn with a line that starts `WAITING` and names the base. Merge only when the base's change is on the default branch and your pull request targets it. If the repository deletes the base branch after its merge, GitHub can retarget your pull request to the default branch. Start again at step 1 on each task or message that wakes you.
+ 3. Merge at that head, writing the message yourself:
+ 
+    ```bash
+diff --git a/skills/legion-architect/references/acceptance.md b/skills/legion-architect/references/acceptance.md
+index 43d634f89..fccc1ef35 100644
+--- a/skills/legion-architect/references/acceptance.md
++++ b/skills/legion-architect/references/acceptance.md
+@@ -90,6 +90,11 @@ When the merger reports:
+   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
+   The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
+ 
++- the base is another Legion issue's recorded pull-request branch in this project and repository:
++  the merger waits, whatever that pull request's state, until the base's change reaches the default branch and this pull request targets it.
++  Start nothing.
++  Other bases merge as usual.
++
+ - a squash into a base other than the default branch:
+   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
+   Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).

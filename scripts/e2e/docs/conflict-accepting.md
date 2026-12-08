@@ -4,7 +4,7 @@
 
   an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
   the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
-  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head with no approval wait
+  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

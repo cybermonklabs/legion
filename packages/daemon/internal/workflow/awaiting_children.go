@@ -469,7 +469,11 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the copy as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: task(moved.issue, at, handoff, pr, reason),
+	work, err := task(moved.issue, at, handoff, pr, reason)
+	if err != nil {
+		return err
+	}
+	return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: to, Task: work,
 		Cause: heldCause(trigger, issue.Phase, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }
@@ -639,7 +643,10 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		if hold.Task, err = task(issue, at, report, pr, ""); err != nil {
+			return false, err
+		}
+		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		hold.Task = entryWork(issue, entry, at)
 		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, s, role); err != nil {
@@ -1112,7 +1119,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 	if merged != "" {
 		reason += ". " + merged
 	}
-	return task(back, at, implementer, pr, reason), nil
+	return task(back, at, implementer, pr, reason)
 }
 
 // mergedChildren names each of children, the children a wait of parent was on

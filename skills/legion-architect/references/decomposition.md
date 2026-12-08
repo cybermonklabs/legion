@@ -1,6 +1,6 @@
 # Decomposing a tree
 
-Read this before you read a child's handoff, create or adopt children, review a child's spec, split work across repositories, record a wait on other work, or attach architecture components.
+Read before child handoffs, child creation or adoption, child spec review, repository splits, waits on other work, or architecture attachments.
 
 ## Reading the tree
 
@@ -16,9 +16,14 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 ## Creating children
 
-1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
-   Cite no item number of another document and copy no text that does not apply to the child.
-   Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
+1. Write each child's spec and `verification.md` as `skill://dispatch-writing-specs` says, scaled to the child, each requirement in a `requirement` block.
+   Its workers read only these.
+   Cite no item numbers from other documents.
+   Copy only text that applies to the child.
+   File a child only for work that needs its own owner: another repository, a design that needs its own approval, or work that you accept separately.
+   Do not file a child just for another pull request, because one issue can merge several pull requests from `main`.
+   Compare separate pull requests with combined work: each round tests a large pull request again.
+   Each small one costs a workspace, admission, review, CI, a queue wait and a deploy.
    A repeated change is one child, and deleting what this tree replaced is this tree's work.
 
 2. File each child:
@@ -36,9 +41,10 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox while no explicit recipient overrides it.
 
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
-  The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
-  Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
+- When you file children as a child's architect, send one `envoy_publish` to the agent holding its plan: its planner if the task names one, else its implementer, at `notifications.role.<token>`.
+  Name each child's key and repository.
+  Say the plan now covers only this issue's part and its join with those children.
+  Send this even if you stop the task or give a later plan: that agent retains the whole-issue context.
 
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
   building a missing path is this tree's work.
@@ -53,7 +59,8 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 ## Reviewing a child's spec
 
-No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
+No person reads a child's spec.
+Review every spec and Verification version before its work uses it, whoever wrote it.
 
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
    Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
