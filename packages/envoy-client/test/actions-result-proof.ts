@@ -7,7 +7,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { z } from "zod";
 import { dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
-import { untilStopped } from "./envoy-stack";
+import { releaseAll, untilStopped } from "./envoy-stack";
 import {
   type FakeGitHubActions,
   GITHUB_ACTIONS_ISSUER,
@@ -530,19 +530,6 @@ async function clientResults(
   }
 }
 
-/** Attempts every registered cleanup in order, even when another one fails. */
-export async function cleanupProof(cleanups: readonly (() => Promise<void>)[]): Promise<boolean> {
-  let complete = true;
-  for (const cleanup of cleanups) {
-    try {
-      await cleanup();
-    } catch {
-      complete = false;
-    }
-  }
-  return complete;
-}
-
 /** Runs the real candidate. The sole artifact is an allow-listed, credential-free receipt. */
 export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
   const receipt: Receipt = {
@@ -584,6 +571,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
   let work: string | undefined;
   let github: FakeGitHubActions | undefined;
   let stack: DispatchStack | undefined;
+  const releases: (() => Promise<void>)[] = [];
   const stopped = new AbortController();
   let receiptFile: number | undefined;
   const onSignal = (): void => {
@@ -651,6 +639,25 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     }
     receipt.stage = "candidate startup";
     work = mkdtempSync(path.join(tmpdir(), "actions-result-proof-"));
+    const proofWork = work;
+    releases.push(async () => {
+      // Cleanup must finish even when the run's signal has already aborted.
+      // The shared removal handles Go's read-only module cache without following links.
+      const removal = Bun.spawn(
+        [
+          process.execPath,
+          path.resolve(import.meta.dir, "../../test-fixtures/src/remove-trees.ts"),
+          proofWork,
+        ],
+        {
+          cwd: options.driverCheckout,
+          env: { ...bunCacheOff, PATH: SHELL_PATH },
+          stdout: "ignore",
+          stderr: "ignore",
+        }
+      );
+      if ((await removal.exited) !== 0) throw new Error("scratch removal failed");
+    });
     const dispatchWork = path.join(work, "dispatch");
     mkdirSync(dispatchWork);
     const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
@@ -673,6 +680,8 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
           }
         : {}),
     });
+    const adapter = github;
+    releases.push(() => adapter.stop());
     stack = await startDispatchStack({
       work: dispatchWork,
       checkout: options.candidateCheckout,
@@ -698,6 +707,7 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       },
     });
     const candidate = stack;
+    releases.push(() => candidate.stop());
     // The build must not change either source tree. A cached binary from another checkout is never selected.
     await Promise.all([
       confirmCheckout(options.candidateCheckout, options.candidateCommit, stopped.signal),
@@ -852,33 +862,10 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
     receipt.outcome = "failed";
   } finally {
     receipt.metadata_reads = github?.reads ?? [];
-    const cleanupComplete = await cleanupProof([
-      async () => {
-        await stack?.stop();
-      },
-      async () => {
-        await github?.stop();
-      },
-      async () => {
-        if (work === undefined) return;
-        // Cleanup must finish even when the run's signal has already aborted.
-        // The shared removal handles Go's read-only module cache without following links.
-        const removal = Bun.spawn(
-          [
-            process.execPath,
-            path.resolve(import.meta.dir, "../../test-fixtures/src/remove-trees.ts"),
-            work,
-          ],
-          {
-            cwd: options.driverCheckout,
-            env: { ...bunCacheOff, PATH: SHELL_PATH },
-            stdout: "ignore",
-            stderr: "ignore",
-          }
-        );
-        if ((await removal.exited) !== 0) throw new Error("scratch removal failed");
-      },
-    ]);
+    const cleanupComplete = await releaseAll(releases, "the proof's cleanups").then(
+      () => true,
+      () => false
+    );
     // A rejected start owns its own teardown. With no returned handle, do not certify it here.
     receipt.cleanup_complete = cleanupComplete && (work === undefined || stack !== undefined);
     if (!cleanupComplete) {

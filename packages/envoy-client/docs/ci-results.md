@@ -273,7 +273,8 @@ The candidate may remain unmerged.
   It never changes the candidate's GitHub issuer or verifier.
   Outbound HTTPS to GitHub's API and Actions issuer must work.
   The helper also requires the default public Go module proxy and checksum database, `proxy.golang.org` and `sum.golang.org`.
-  It passes no `GOPROXY`, `GOSUMDB` or Go configuration into the isolated build.
+  The build environment holds none of the runner's Go settings: not `GOPROXY`, `GOSUMDB` or `GOFLAGS`, and, with `GOENV=off`, no `go env -w` file.
+  It sets `GOTOOLCHAIN=local`, so the runner's `go` must be the version the candidate needs.
   GitHub and runner credentials stay out of the build environment.
   Each run builds with a fresh empty module cache, so its first build downloads the modules.
 

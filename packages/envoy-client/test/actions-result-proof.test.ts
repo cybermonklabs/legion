@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   claimChecks,
-  cleanupProof,
   forgeActionsToken,
   PROBE_OUTCOMES,
   type ProbeContext,
@@ -170,62 +169,12 @@ describe("Actions result proof contract", () => {
     ).toBe(false);
   });
 
-  test("a stopped pending operation rejects and runs every registered cleanup in order", async () => {
+  test("a pending operation rejects with stopped once its signal aborts", async () => {
     const stopped = new AbortController();
     const never = Promise.withResolvers<void>();
-    const events: string[] = [];
-    const operation = (async () => {
-      try {
-        await untilStopped(stopped.signal, () => {
-          events.push("started");
-          return never.promise;
-        });
-      } finally {
-        await cleanupProof([
-          async () => {
-            events.push("candidate stopped");
-            events.push("database dropped");
-          },
-          async () => {
-            events.push("adapter stopped");
-          },
-          async () => {
-            events.push("scratch removed");
-          },
-        ]);
-      }
-    })();
-    expect(events).toEqual(["started"]);
+    const operation = untilStopped(stopped.signal, () => never.promise);
     stopped.abort();
-    await expect(settled("the cancelled proof and its cleanup", operation)).rejects.toThrow(
-      "stopped"
-    );
-    expect(events).toEqual([
-      "started",
-      "candidate stopped",
-      "database dropped",
-      "adapter stopped",
-      "scratch removed",
-    ]);
-  });
-
-  test("cleanup attempts every remaining callback after a failed release", async () => {
-    const events: string[] = [];
-    expect(
-      await cleanupProof([
-        async () => {
-          events.push("candidate");
-          throw new Error("fixture cleanup failed");
-        },
-        async () => {
-          events.push("adapter");
-        },
-        async () => {
-          events.push("scratch");
-        },
-      ])
-    ).toBe(false);
-    expect(events).toEqual(["candidate", "adapter", "scratch"]);
+    await expect(settled("the stopped operation", operation)).rejects.toThrow("stopped");
   });
 
   test("the forged token keeps the genuine run claims and key id with a 256-byte signature", () => {
