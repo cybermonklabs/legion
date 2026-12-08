@@ -27,7 +27,8 @@ The tables `step_starts` and `step_starts_rollback` and the function `step_run_w
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
 Where the rollback also crosses the following releases, run their ways back before this block, each where the rollback requires it.
 Newest means the newest to reach main, not the largest migration stamp.
-Run them in this order, the release that reached main last first, whatever its migration stamps:
+First run the way back in the header of `20261206053940_sign_off_wake.up.sql` ([`docs/rollbacks/20261206053940_sign_off_wake.md`](20261206053940_sign_off_wake.md)), the last paragraph of that header, where the rollback requires it, since its release reached main after each release below.
+Then run the ways back below in this order, the release that reached main last first, whatever its migration stamps:
 
 1. [The release that marks a release's claims by their tokens](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
 
