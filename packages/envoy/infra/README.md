@@ -5815,11 +5815,23 @@ go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
 go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
+scripts/quoted-path-control.sh                  # the quoted gcp fixtures' paired proof
 ```
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
+
+`scripts/quoted-path-control.sh` checks shell-word quoting in `gcp/data_disk_test.go` and `gcp/tailnet_service_test.go`.
+It uses three temporary paths: one with a space, one with a single quote, and one with a question mark.
+Each path has three head samples and three base samples.
+The base overlays only those two fixture files from the commit pinned in `scripts/quoted-path-control.tsv`.
+Every head case must pass.
+Each base case must match its frozen outcome and failure pattern.
+The script needs `go`, `git`, `jq` and `sha256sum`.
+It fetches a missing base commit from `origin`.
+Its record includes native events, statuses, the frozen inputs and measured wall seconds.
+Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most, so the six parallel base samples give up 30 s before that timeout, about 60 s in.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
@@ -5829,8 +5841,9 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
-CI runs the unit and `natslive` tests in `.github/workflows/ci-job-envoy-infra-go.yaml` at the
-repository root, and the `pulumilive` tests in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
+CI runs the unit and `natslive` tests and that proof in
+`.github/workflows/ci-job-envoy-infra-go.yaml` at the repository root, and the `pulumilive` tests
+in the `envoy-smoke` job (`ci-job-envoy-smoke.yaml`).
 
 A plugin release is cut by a commit that changes a file in a package directory that
 `go list -deps ./cmd/...` reaches, Envoy's own packages included, or another input of the build

@@ -1,0 +1,72 @@
+# The frozen expectations of scripts/quoted-path-control.sh, which reads this file before it runs
+# any sample and never writes it. Lines are tab-separated; a line starting with # is a comment.
+# These are source-derived expectations, not measurements. A CI sample that disagrees fails;
+# the script never learns or changes an expected result from its output.
+#
+#   base	<commit>
+#     the commit the base samples take the two test files from: the commit the quoting change
+#     was made on, so the base stays the fixtures before the change after it merges.
+#   file	<path in the module>	<blob>
+#     each file the base overlay replaces, and its blob at that commit. There are exactly two.
+#   expect	<forcing>	<test>	<base outcome>	<caller and operand>	<pattern>
+#     what one named test does at the base under one forcing: pass, or fail. A failure names the
+#     caller and the operand that fail, and the pattern (a jq regular expression) that a line of
+#     the test's own output matches when that failure is the one reached; a pass has - in both.
+#     Every named test passes at the head under every forcing: the script holds the head to
+#     that itself.
+#
+# The forcings are the TMPDIR holding a space (`tmp with space`), a single quote (`tmp-sq'x`) or a
+# question mark (`tmp-q?x`). At the base the fixtures write each path into shell text bare:
+#
+# - under the space, the data disk's entry reads `d=<dir>/tmp`, runs `with` and never sets d, so
+#   every stubbed command records no device; the stand-in sleep of the tailnet rig does the same
+#   with FAKE at its line 2, so the stand-ins log nothing and the advertiser, or the preStop hook,
+#   stops on the stand-in sleep's TERM; the SIGTERM row's own sleep writes its PID outside FAKE;
+# - under the quote, the entry's one quote is never closed; the stand-in sleep's two quotes, from
+#   FAKE and READY, take its lines between them into the value of d, and it runs `]`; the SIGTERM
+#   row's sleep holds three quotes and ends on a syntax error at once;
+# - under the question mark, every bare path matches only itself, so every test passes.
+#
+# The SIGTERM row waits for its sleep's PID file, which at the base under the space and the quote
+# never appears, so it fails at testwait's give-up, 30 s before go test's -timeout=90s.
+# TestTailnetServiceProbes runs no stand-in: it runs production's readiness probe, which quotes
+# its path, and passes at both trees under every forcing.
+base	23cf35a613307762fc9084fc6b1370c1832891f9
+file	gcp/data_disk_test.go	3b9becdc0f9a636f1f81a34291902035f022403a
+file	gcp/tailnet_service_test.go	dab6e9ffeb0cf709ee86ac2a2432b6633133ad5c
+expect	space	TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd	fail	runEntry's device, written bare after d= in the entry: each call records no device	actual +: \[\]string(\(nil\)|\{"(blkid -p|blockdev --getsize64) ")
+expect	space	TestARefusedDataDiskIsNeverFormattedOnALaterBoot	fail	runEntry's device, written bare after d= in the entry: each call records no device	actual +: \[\]string(\(nil\)|\{"(blkid -p|blockdev --getsize64) ")
+expect	space	TestTailnetServiceAdvertiserExitsOnSIGTERM	fail	the SIGTERM row's sleep, FAKE written bare: FAKE/sleep-pid is never written	testwait: TestTailnetServiceAdvertiserExitsOnSIGTERM: gave up waiting for the advertiser's first wait \(with no logged-in node
+expect	space	TestTailnetServiceIsReadyOnlyOnceApproved	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceRecoversAStuckAdvertisement	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceStaysQuietWhileDraining	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceFollowsANewNode	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceWithACertificateBoundsItsOrders	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServicePreStopDrainsThenLogsOut	fail	newTailnetRig's fill, FAKE written bare after d= in the stand-in sleep	/bin/sleep: (line )?2: with: (command )?not found
+expect	space	TestTailnetServiceProbes	pass	-	-
+expect	quote	TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd	fail	runEntry's device, written bare after d= in the entry: its quote is never closed	Syntax error: Unterminated quoted string|unexpected EOF while looking for matching
+expect	quote	TestARefusedDataDiskIsNeverFormattedOnALaterBoot	fail	runEntry's device, written bare after d= in the entry: its quote is never closed	Syntax error: Unterminated quoted string|unexpected EOF while looking for matching
+expect	quote	TestTailnetServiceAdvertiserExitsOnSIGTERM	fail	the SIGTERM row's sleep, FAKE written bare: FAKE/sleep-pid is never written	testwait: TestTailnetServiceAdvertiserExitsOnSIGTERM: gave up waiting for the advertiser's first wait \(with no logged-in node
+expect	quote	TestTailnetServiceIsReadyOnlyOnceApproved	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceRecoversAStuckAdvertisement	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceStaysQuietWhileDraining	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceFollowsANewNode	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceWithACertificateBoundsItsOrders	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServicePreStopDrainsThenLogsOut	fail	newTailnetRig's fill, FAKE and READY written bare in the stand-in sleep	/bin/sleep: (line )?[0-9]+: \]: (command )?not found
+expect	quote	TestTailnetServiceProbes	pass	-	-
+expect	question	TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd	pass	-	-
+expect	question	TestARefusedDataDiskIsNeverFormattedOnALaterBoot	pass	-	-
+expect	question	TestTailnetServiceAdvertiserExitsOnSIGTERM	pass	-	-
+expect	question	TestTailnetServiceIsReadyOnlyOnceApproved	pass	-	-
+expect	question	TestTailnetServiceRecoversAStuckAdvertisement	pass	-	-
+expect	question	TestTailnetServiceStaysQuietWhileDraining	pass	-	-
+expect	question	TestTailnetServiceFollowsANewNode	pass	-	-
+expect	question	TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode	pass	-	-
+expect	question	TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt	pass	-	-
+expect	question	TestTailnetServiceWithACertificateBoundsItsOrders	pass	-	-
+expect	question	TestTailnetServicePreStopDrainsThenLogsOut	pass	-	-
+expect	question	TestTailnetServiceProbes	pass	-	-
