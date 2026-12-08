@@ -148,3 +148,5 @@ export LEGION_E2E_TOOL_ROOT="$tool_root"
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'register gate basis' register-gate-basis TestRegisterGateBasisToolLive \
   "${REGISTER_GATE_BASIS_EVIDENCE_DIR:-}"
+
+echo $planted[1]

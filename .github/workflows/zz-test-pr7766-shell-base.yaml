@@ -1,0 +1,89 @@
+name: PR7766 shell plant base observation
+
+# Not for merge: the scratch workflow of a test pull request for #7766. It records what this
+# pull_request event names as the base and head and what the merge commit the checkout holds has
+# as parents, so a reader can set them beside the comparison base the lint job's mise step prints.
+# It records whether the event's base is the merge commit's first parent and asserts neither way.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  shell-base-observation:
+    name: shell-base-observation
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The raw commit object of HEAD keeps every parent line as Git wrote it; the reduced event
+      # keeps the pull request's numbers, refs and commits and nothing else of the event file.
+      - name: Record the event's base and head and the merge commit's parents
+        shell: bash
+        env:
+          OUT: ${{ runner.temp }}/shell-base-observation
+        run: |
+          mkdir -p "$OUT"
+          git cat-file commit HEAD > "$OUT/merge-commit-object.txt"
+          sed '/^$/q' "$OUT/merge-commit-object.txt" > "$OUT/merge-commit-header.txt"
+          jq '{action, number, before, after,
+               pull_request: (.pull_request | {number, draft, merge_commit_sha,
+                 base: {ref: .base.ref, sha: .base.sha, repo: .base.repo.full_name},
+                 head: {ref: .head.ref, sha: .head.sha, repo: .head.repo.full_name}})}' \
+            "$GITHUB_EVENT_PATH" > "$OUT/event-reduced.json"
+          head_commit=$(git rev-parse HEAD)
+          parents=()
+          while IFS= read -r line && [[ -n $line ]]; do
+            if [[ $line == 'parent '* ]]; then parents+=("${line#parent }"); fi
+          done < "$OUT/merge-commit-object.txt"
+          jq -n \
+            --arg event_name "$GITHUB_EVENT_NAME" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg github_ref "$GITHUB_REF" \
+            --arg github_base_ref "$GITHUB_BASE_REF" \
+            --arg github_sha "$GITHUB_SHA" \
+            --arg head_commit "$head_commit" \
+            --slurpfile event "$OUT/event-reduced.json" \
+            '$event[0].pull_request as $pr | $ARGS.positional as $parents | {
+              event_name: $event_name, run_id: $run_id, run_attempt: $run_attempt,
+              github_ref: $github_ref, github_base_ref: $github_base_ref,
+              event_base_sha: $pr.base.sha, event_head_sha: $pr.head.sha,
+              github_sha: $github_sha, head_commit: $head_commit,
+              merge_parents: $parents, merge_parent_count: ($parents | length),
+              event_base_equals_first_parent: ($pr.base.sha == $parents[0]),
+              event_head_equals_second_parent: ($pr.head.sha == $parents[1]),
+              github_sha_equals_head_commit: ($github_sha == $head_commit)
+            }' --args "${parents[@]}" > "$OUT/observation.json"
+          cat "$OUT/merge-commit-header.txt"
+          jq . "$OUT/observation.json"
+          missing=0
+          for name in event_base_sha event_head_sha github_sha head_commit; do
+            value=$(jq -r --arg name "$name" '.[$name] // ""' "$OUT/observation.json")
+            if [[ -z $value ]]; then
+              echo "::error::$name is empty"
+              missing=1
+            else
+              echo "$name=$value"
+            fi
+          done
+          if ((${#parents[@]} == 0)); then
+            echo "::error::HEAD's commit object names no parent"
+            missing=1
+          fi
+          for i in "${!parents[@]}"; do echo "merge_parent_$((i + 1))=${parents[i]}"; done
+          echo "event_base_equals_first_parent=$(jq -r .event_base_equals_first_parent "$OUT/observation.json")"
+          exit "$missing"
+
+      - name: Keep the observation
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shell-base-observation
+          path: ${{ runner.temp }}/shell-base-observation/
+          if-no-files-found: error
