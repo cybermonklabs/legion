@@ -303,6 +303,9 @@ const BoardLaneRow = memo(function BoardLaneRow({
   userState: UserState | undefined;
 }): ReactNode {
   const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
+  const drawsCard = boardLane.columns.some(
+    (column) => column.issues.length > 0 && !isCollapsed(column.status)
+  );
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
@@ -311,23 +314,20 @@ const BoardLaneRow = memo(function BoardLaneRow({
         {laneLabel(boardLane.lane)}
         <Pill>{count}</Pill>
       </h2>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div
+        aria-label={drawsCard ? undefined : `${laneLabel(boardLane.lane)} lane columns`}
         className={`overflow-x-auto pb-3 ${dragging ? "" : "snap-x snap-mandatory"}`}
         data-layout-scroll="board"
         data-testid="board-lane-scroll-container"
+        role={drawsCard ? undefined : "group"}
         // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
         // Chromium and WebKit do not: -1 takes that stop away while the lane draws a card, whose
         // link still takes the focus by Tab and is scrolled into view. A collapsed rail draws no
         // card. A lane that draws none keeps the browser's default, so a reader can still reach it
         // and scroll it by keys: the board's `j`/`k`/`h`/`l` keys rove within one lane and never
-        // into another.
-        tabIndex={
-          boardLane.columns.some(
-            (column) => column.issues.length > 0 && !isCollapsed(column.status)
-          )
-            ? -1
-            : undefined
-        }
+        // into another. That stop is a named group, never a stop that reads as nothing.
+        tabIndex={drawsCard ? -1 : undefined}
       >
         <div className="flex w-max items-stretch gap-4">
           {boardLane.columns.map((column) =>

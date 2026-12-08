@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1529,6 +1530,97 @@ test("on a phone, a thread reply Dispatch refused keeps its typed text through C
 
     await form.getByRole("button", { name: "Cancel reply" }).click();
     await expect.poll(() => fieldsHolding(page, typed).then((found) => found.length)).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone a comment's thread opens full-screen, its card in a list
+// under the dialog's Back that scrolls once the thread runs past the screen.
+// SLOW(>=2s): a thread of thirteen comments seeded, the Conversation loaded at 390 px, the thread
+// opened and every Tab stop of the page walked.
+test("the phone Conversation Thread list makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Phone thread taller than its list" });
+  const root = await createComment(issue.key, { body: "Thread root" });
+  await Promise.all(
+    Array.from({ length: 12 }, (_unused, index) =>
+      createComment(issue.key, {
+        body: `Reply ${index + 1} to the thread root, long enough to take a line or two of a phone.`,
+        reply_to: root.id,
+      })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(phone);
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const thread = await openThread(page, root.id);
+    // The list under the dialog's head that holds the thread's card: the dialog's one `ol`
+    // child, read by its place, since it carries no mark.
+    const list = thread.locator(":scope > ol");
+    await expect(list, "the phone Thread list is not drawn").toBeVisible();
+    await expect(
+      list.locator(`[data-turn="comment:${root.id}"]`),
+      "the phone Thread list does not hold the thread's card"
+    ).toHaveCount(1);
+    await expect(
+      list.getByRole("button").first(),
+      "the phone Thread list holds no control"
+    ).toBeVisible();
+    await expectRunsPast(list, "the phone Thread list at 390 px", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone Conversation Thread at 390": stops });
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. A phone thread's reply composer stands in a frame fixed at the foot of
+// the screen, bounded at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Its field
+// scrolls a long draft inside itself, but on the narrowest phone held sideways the composer's
+// reply line, field and controls run past that bound, so the frame scrolls.
+// SLOW(>=2s): the Conversation loaded at 568 by 320, a thread's Reply opened and typed in, and
+// every Tab stop of the page walked.
+test("a phone reply composer taller than its frame makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Phone reply taller than its frame" });
+  const root = await createComment(issue.key, { body: "Thread root" });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 320, width: 568 });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await commentTurn(page, root.id).getByRole("button", { exact: true, name: "Reply" }).click();
+    const form = threadView(page)
+      .getByRole("form", { name: "Comment composer" })
+      .filter({ has: page.getByRole("textbox", { name: "Comment" }) });
+    await form.getByLabel("Comment").fill("A draft\nover\nfour lines\nof text");
+    await expect(
+      form.getByRole("button", { exact: true, name: "Send" }),
+      "the phone reply composer holds no Send"
+    ).toBeVisible();
+    // The frame `MentionComposer` draws around its form: the form's parent, read by its place,
+    // since it carries no mark, and asserted to be the box that scrolls.
+    const frame = form.locator("xpath=..");
+    await expectRunsPast(frame, "the phone reply composer's frame at 568 by 320", { axis: "y" });
+    await expect(frame, "the phone reply composer's frame does not scroll its content").toHaveCSS(
+      "overflow-y",
+      "auto"
+    );
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone reply composer at 568 by 320": stops });
   } finally {
     await alice.close();
   }

@@ -17,6 +17,7 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -2494,11 +2495,58 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
     await act(async () => rowOf(view, D("first")).focus());
     await waitFor(() =>
       expect(code(D("first")), "the focused row's wide code block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );
     expect(code(D("second"))).toEqual({ label: null, tabIndex: "-1" });
+    view.unmount();
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
+
+// The same for the words of a person's answer, which the row draws through `RowText` too
+// (`AskAnswer`): the row tells that text whether it holds the focus, so a wide code block of the
+// answer is a tab stop named by what it scrolls while its row holds the focus, and out of the tab
+// order while another row does. The answer's words are no `[data-node-words]` of the row, so the
+// rule that makes the block scroll is written here for them.
+test("a focused row's answer keeps its wide code block as a tab stop, and another row's does not", async () => {
+  await warmMarkdownRenderer();
+  const text = `Run it as one line.\n\n\`\`\`\n${"x".repeat(400)}\n\`\`\``;
+  const sheet = document.createElement("style");
+  sheet.textContent = "[data-answer-text] pre { overflow-x: auto; }";
+  document.head.append(sheet);
+  const restore = overflowing("[data-answer-text] pre");
+  try {
+    const view = renderBody({
+      children: [
+        statement("s1"),
+        answeredAsk("a-first", { at: "2026-11-14T09:00:00Z", text }),
+        answeredAsk("a-second", { at: "2026-11-14T09:00:00Z", text }),
+      ],
+    });
+    /** The code block of one row's answer: its name, and its place in the tab order. */
+    const code = (id: string) => {
+      const block = rowOf(view, id).querySelector("[data-answer-text] pre");
+      if (block === null) throw new Error(`the row of ${id} draws no code block in its answer`);
+      return { label: block.getAttribute("aria-label"), tabIndex: block.getAttribute("tabindex") };
+    };
+    await waitFor(() =>
+      expect(
+        code("a-first"),
+        "the unfocused row's answer block is not out of the tab order"
+      ).toEqual({ label: null, tabIndex: "-1" })
+    );
+    await act(async () => rowOf(view, "a-first").focus());
+    await waitFor(() =>
+      expect(code("a-first"), "the focused row's wide answer block keeps no tab stop").toEqual({
+        label: SCROLLER_LABELS.code,
+        tabIndex: "0",
+      })
+    );
+    expect(code("a-second")).toEqual({ label: null, tabIndex: "-1" });
     view.unmount();
   } finally {
     restore();

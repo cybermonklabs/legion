@@ -32,6 +32,7 @@ import {
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
+import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { rumTracking } from "../../lib/rum";
@@ -99,6 +100,13 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
+/** What a tool call's two boxes of text are called while each runs past its 16 rem and scrolls:
+ *  the arguments the session called the tool with, and what the tool answered. */
+export const TOOL_TEXT_NAMES = {
+  arguments: "Tool call arguments",
+  result: "Tool call result",
+} as const;
+
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
@@ -149,11 +157,17 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       </button>
       {expanded ? (
         <div className="pb-2">
-          <pre className={preClasses}>{argsText === "" ? "(no arguments)" : argsText}</pre>
+          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
+            {argsText === "" ? "(no arguments)" : argsText}
+          </ScrollingText>
           {output === "" ? null : (
-            <pre className={preClasses} data-testid="agent-tool-result">
+            <ScrollingText
+              className={preClasses}
+              name={TOOL_TEXT_NAMES.result}
+              testId="agent-tool-result"
+            >
               {output}
-            </pre>
+            </ScrollingText>
           )}
         </div>
       ) : null}
@@ -992,8 +1006,14 @@ export function AgentThread({
               rebuild a frame after the hook already had, hiding that compensation and arriving
               as a scroll event nothing can tell from the reader's own. While following, the
               invisible `::after` keeps a minimum scroll range until the hook reconciles the
-              real end, without becoming part of the transcript layout or taking any input. */}
+              real end, without becoming part of the transcript layout or taking any input.
+
+              A region named for what it holds, since a box that scrolls is a Tab stop of its own -
+              Firefox's for any such box, and every engine's where the turns hold no control - and
+              that stop is how a keyboard reader scrolls turns of prose with no control among
+              them. */}
           <ThreadPrimitive.Viewport
+            aria-label="Transcript"
             autoScroll={false}
             className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
             // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
@@ -1003,6 +1023,7 @@ export function AgentThread({
             // the keyboard up until the tap blurs it.
             onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
             ref={setViewport}
+            role="region"
             scrollToBottomOnInitialize={false}
             scrollToBottomOnRunStart={false}
             scrollToBottomOnThreadSwitch={false}
