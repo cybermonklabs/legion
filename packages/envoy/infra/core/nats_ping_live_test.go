@@ -124,7 +124,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 		admitted++
 		conn.Close()
 	}
-	require.GreaterOrEqual(t, rig.awaitAnswers(before+admitted), before+admitted, "replica B answered each client the server admitted")
+	rig.awaitAnswers(t, before+admitted, "replica B answered each client the server admitted")
 	return outcome
 }
 

@@ -115,20 +115,17 @@ func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Durat
 	return uri
 }
 
-// connectWhenUp connects to server as the nkey user whose seed is seed, with options, retrying for
-// 30 s while the server comes up behind its published port or a proxy, and closes the connection
-// when the test ends. testnats.ConnectSeed sets NoReconnect, so a connection the server closes
-// stays closed.
+// connectWhenUp waits for server to accept the nkey user whose seed is seed, with options, and
+// closes the connection when the test ends. testnats.ConnectSeed sets NoReconnect, so a connection
+// the server closes stays closed.
 func connectWhenUp(t *testing.T, server, seed string, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	var conn *natsgo.Conn
-	var err error
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if conn, err = testnats.ConnectSeed(t, server, seed, options...); err == nil {
-			break
-		}
-		require.True(t, time.Now().Before(deadline), "could not connect to %s within 30 s: %v", server, err)
-	}
+	testwait.Until(t, fmt.Sprintf("the NATS server at %s to accept the seed's user", server), func() (error, bool) {
+		var err error
+		conn, err = testnats.ConnectSeed(t, server, seed, options...)
+		return err, err == nil
+	})
 	t.Cleanup(conn.Close)
 	return conn
 }
@@ -199,22 +196,23 @@ func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...an
 	r.requests.Add(1)
 }
 
-// awaitAnswers waits up to 10 s for the auth service to have answered want requests in all, and
-// returns the count it read last. answer counts a request only after its answer is sent, and the
-// server can finish the client's connection before that, so one read could come too early; a
-// count already at want returns at once.
-func (r *calloutRig) awaitAnswers(want int64) int64 {
-	for deadline := time.Now().Add(10 * time.Second); r.requests.Load() < want && time.Now().Before(deadline); {
-		time.Sleep(10 * time.Millisecond)
-	}
-	return r.requests.Load()
+// awaitAnswers waits for the auth service to have answered at least want requests, failing with
+// why when it never does, and returns that count. answer counts a request only after its answer
+// is sent, and the server can finish the client's connection before that, so one read could come
+// too early.
+func (r *calloutRig) awaitAnswers(t testing.TB, want int64, why string) int64 {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the auth service to answer at least %d requests (%s)", want, why), func() (int64, bool) {
+		count := r.requests.Load()
+		return count, count >= want
+	})
 }
 
 // requireRequests requires that the auth service has answered want requests in all
 // (awaitAnswers).
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
-	require.Equal(t, want, r.awaitAnswers(want), why)
+	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
 }
 
 // TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer, the handler of the rig's auth
