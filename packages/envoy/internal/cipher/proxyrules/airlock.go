@@ -807,3 +807,5 @@ func basicPayload(v string) (string, bool) {
 	}
 	return payload, true
 }
+
+// A scratch change of INFRA-6551 c-ci-filter: airlock.go, under the control base.
