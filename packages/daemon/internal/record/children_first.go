@@ -221,9 +221,13 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 
 // ChildOpen says whether one Dispatch child of a parent still holds that parent's phase starts:
 // its own first phase (childWaits) and, once its phases started, every later one
-// (LineFacts.StartedParentWaits). It is read over two sources and no others: the status Dispatch
-// shows the child in, from the daemon's mirror of Dispatch's issues, and the daemon's own record
-// of the child, nil when it has never recorded one, as for every child of another project.
+// (LineFacts.StartedParentWaits). childWaits first leaves out each child that closedByRecord
+// closes. The close wait (workflow.Engine.openChildren) is its other reader: it reads ChildOpen
+// without closedByRecord, for the parent's close (CloseFacts.OpenChildren). It is read over two
+// sources and no others: the status Dispatch shows the child in, and the daemon's own record of
+// the child, nil when it has never recorded one, as for every child of another project.
+// childWaits reads that status from the daemon's mirror of Dispatch's issues, and the close wait
+// reads it from its newest stored read of Dispatch (CloseFacts.Read).
 //
 //	| Dispatch status of the child       | daemon record of the child                                   | open? |
 //	| ---------------------------------- | ------------------------------------------------------------ | ----- |
@@ -290,12 +294,10 @@ func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 }
 
 // childWaits is the children-first judgement of one admission pass: for each parent of children,
-// the open Dispatch children under it (ChildOpen), by parent key. A parent with none has no
-// entry, so the map is exactly the set of issues whose own first phase waits. children is what
-// the mirror says hangs under each parent (Store.DispatchChildren) and pass the records the pass
-// already holds (passChain.own) with the chain it walks. Before ChildOpen reads a child's row,
-// childWaits skips each child that its own record closes (closedByRecord), since the mirror can
-// lag the daemon's own close of a child.
+// the open Dispatch children under it (closedByRecord, then ChildOpen), by parent key. A parent
+// with none has no entry, so the map is exactly the set of issues whose own first phase waits.
+// children is what the mirror says hangs under each parent (Store.DispatchChildren) and pass the
+// records the pass already holds (passChain.own) with the chain it walks.
 //
 // Nothing here is stored. The wait ends when every open child is released and leaves the
 // workflow, is closed, is moved to icebox, is moved to another parent, or is moved out from

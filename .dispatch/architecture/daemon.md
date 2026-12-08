@@ -49,10 +49,14 @@ The daemon's Dispatch client keeps each attribute of each block of a version rea
 
 Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`): the owner of the issue writes each task of the top level, and the sub-owner of a task writes the parts of that task. The sub-owner is the agent in the role that the `owner` of the task's block names. `plan.OwnershipRefusals` refuses a version of the plan for each task the version adds, changes or removes whose writer, in the plan held or in the version, is not the one that gives the version (`plan.Giver`: the owner, or the id of the task whose sub-owner gives it). A change of a part's text alone is a change of the part (`ChangedTasks`). Where the held plan is empty, each task of the version is a change, so `OwnershipRefusals` refuses each part of a version that the owner gives. A part removed together with the task it is a part of, directly or through the tasks above it, goes with it and is refused nothing. Each refusal names the task and who writes it. A sub-owner's prompt (`prompts.Composer.ComposeSubOwner`) is the shared parts that `Compose` gives the role its task names, the sub-architect's for `architect`, then the owners' part `go/architect-common.md`, then `go/sub-owner.md`; it holds neither the role's own daemon part nor `go/worker-common.md`. The role is architect, planner, implementer, tester or reviewer, and any other role is refused. `Compose` reads each role's parts from one list, whose roles `prompts.ComposedRoles` answers. The claim role of a sub-owner is `sub-owner` (`claim.RoleSubOwner`, `daemon-identity`). No launch calls `ComposeSubOwner` or makes a claim on `claim.RoleSubOwner`, and no `register_plan` calls `OwnershipRefusals` or `WriterOf` yet, so the daemon starts no sub-owner.
 
-The admission pass's child waits (`record.childWaits`, `packages/daemon/internal/record/children_first.go`) read each child's status from the daemon's mirror of Dispatch, which can lag the daemon's own close of a child.
-They treat a recorded child outside `record.InWorkflow` as closed, unless the mirror is ahead of the record (`record.Issue.Behind`) with another status.
-Such a mirror row can be a reopen that intake has not applied yet, so `record.ChildOpen` judges that child by the row.
-The close wait (`workflow.Engine.openChildren`) reads each child's status from Dispatch live, so it skips no child this way before `record.ChildOpen` judges it.
+Two readers read the daemon's mirror of Dispatch through `record.judgeChildren` and `record.childWaits` (`packages/daemon/internal/record/children_first.go`) to judge a parent's children.
+One is the admission pass (`record.readChildWaits`).
+The other is `workflow.Engine.childrenOpen` (`record.OpenChildWaits`): the guard on every phase start, the sign-off's hold and the refusal of a parent in awaiting_children.
+The mirror can lag the daemon's own close of a child.
+So both readers treat a recorded child outside `record.InWorkflow` as closed, unless the mirror row is ahead of the record (`record.Issue.Behind`) with a status other than the one the record last took from Dispatch (`record.Issue.DispatchStatus`).
+Such a mirror row can be a reopen that intake has not applied yet.
+`record.ChildOpen` then judges each child that the record does not close, as it does in the close wait.
+The close wait (`workflow.Engine.openChildren`) does not read the mirror: it reads the children of its newest stored Dispatch read (`record.CloseFacts.Read`).
 
 Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own.
 `record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order.
