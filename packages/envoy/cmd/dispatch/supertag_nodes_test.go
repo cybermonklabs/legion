@@ -123,8 +123,8 @@ func openAtTheBackfill(t *testing.T) *store.Store {
 // disk as typeMigrations are; pgmigratetest.CheckEmbedsEveryFile holds the two to one set.
 const storeMigrationsDir = "../../internal/dispatch/store"
 
-// storeMigrations validates the unchanged migration files on disk once per test binary.
-// These helpers share the result and treat the migrations and their nested slices as read-only.
+// storeMigrations reads and validates the disk migration set once per test binary.
+// Callers must treat each Migration and its Replaces slice as read-only.
 var storeMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
 })
