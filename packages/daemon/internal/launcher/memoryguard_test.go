@@ -52,18 +52,6 @@ func holdPodTrimmer(t *testing.T) {
 	withLauncher(t, func(cfg *Config) { cfg.podTrimmer = func(ctx context.Context, _ *trimmer) { <-ctx.Done() } })
 }
 
-// inMicroVMStage runs the case t in a stage of its own PID namespace and answers whether this
-// process is that stage, where the case's body runs; in the test process it answers false once the
-// stage's run of t has passed, and fails or skips t as that run did. A microVM pod's role-init and
-// its deleter share their starter's PID namespace, so every case that starts one runs it in a
-// stage, as roleinit_microvm_test.go's cases do, where what it signals or reads is the stage's
-// alone. Under Linux it is runInMicroVMStage (memoryguard_linux_test.go), which that file's init
-// sets; a role's namespaces need Linux, so elsewhere it skips t.
-var inMicroVMStage = func(t *testing.T) bool {
-	t.Skip("a microVM role's namespaces need Linux")
-	return false
-}
-
 const (
 	guardMiB = uint64(1) << 20
 	guardGiB = uint64(1) << 30

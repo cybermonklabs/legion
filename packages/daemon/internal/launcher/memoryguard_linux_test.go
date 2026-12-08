@@ -43,14 +43,24 @@ const microVMCaseEnv = "LEGION_LAUNCHER_TEST_MICROVM_CASE"
 // The helpers of this file are the test binary re-executed with its own LEGION_ marker, so
 // TestMain runs no Guard in them (helperChildVariables, main_test.go). The file builds only under
 // Linux, where a role's namespaces exist, so it registers its markers itself, as roleinit_test.go
-// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go).
-// TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
+// does. TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
 // processes they stand for, with which no test can be re-entered, so TestMain runs them itself
 // (mainHelpers).
 func init() {
 	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv, microVMCaseEnv)
 	mainHelpers[controllerGuardEnv] = controllerGuardHelper
-	inMicroVMStage = runInMicroVMStage
+}
+
+// inMicroVMStage runs the case t in a stage of its own PID namespace and answers whether this
+// process is that stage, where the case's body runs; in the test process it answers false once the
+// stage's run of t has passed, and fails or skips t as that run did. A microVM pod's role-init and
+// its deleter share their starter's PID namespace, so every case that starts one runs it in a
+// stage, as roleinit_microvm_test.go's cases do, where what it signals or reads is the stage's
+// alone. Under Linux it is runInMicroVMStage; a role's namespaces need Linux, so elsewhere it
+// skips t (memoryguard_other_test.go).
+func inMicroVMStage(t *testing.T) bool {
+	t.Helper()
+	return runInMicroVMStage(t)
 }
 
 // runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
