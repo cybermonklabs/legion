@@ -17,6 +17,10 @@
  * a comment or an ask's question as an agent, the ask's answer as alice - and reaches the surface
  * the way its row of `DISPATCH_READING_SURFACES` says. The card row writes bodies of references
  * alone, since only a body of one reference has a card, and says so where it does.
+ *
+ * @stack real each row writes a record through the API and reads it on another record's surface: a
+ * card and the hover card read their target as the server stores it, and the palette's hits are the
+ * server's ranking and its ts_headline snippet
  */
 import { answerAsk, createAsk, createComment, createMessage } from "./api";
 import { openIssueDetails } from "./issue-details";

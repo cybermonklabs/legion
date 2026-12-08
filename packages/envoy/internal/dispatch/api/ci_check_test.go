@@ -427,7 +427,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	requireCheckMember(t, checks, "c1", "ci_repo", "")
 }
 
-// This build creates ci_repo, read from version 14 and created from version 15, so under its own
+// This build creates ci_repo, read from version 14 and created from version 16, so under its own
 // manifest a replacement that puts one into a document that holds none is taken. The document that
 // then holds it stays editable: an edit elsewhere is written and the check keeps its ci_repo. This
 // build holds the rules of ci_repo in such a document: a retype that takes the check's ci_check

@@ -1,3 +1,5 @@
+/** @stack real opens the document's live room; where a result's commit stands is the server's
+ *  comparison with the PR head */
 import {
   createIssue,
   createIssueArtifact,

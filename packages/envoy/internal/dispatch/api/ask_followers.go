@@ -46,6 +46,18 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 	return ownerOf(issueKey, artifactID), nil
 }
 
+// loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
+// event names, read in the same statement.
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	var issueKey, artifactID, scope *string
+	if err := q.QueryRow(ctx, `
+		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
+	`, askID).Scan(&issueKey, &artifactID, &scope); err != nil {
+		return owner{}, "", err
+	}
+	return ownerOf(issueKey, artifactID), deref(scope), nil
+}
+
 // askFollowersRead is the body GET /api/v1/asks/{id}/followers answers.
 type askFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
@@ -162,7 +174,7 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, err := s.loadAskOwner(r.Context(), tx, askID)
+	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -202,7 +214,7 @@ func (s *server) writeAskFollower(
 	// The change's node facts wait for the event that records it: the two are one batch, the
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor,
+		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
 	}), held)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

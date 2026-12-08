@@ -1,4 +1,4 @@
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";
@@ -13,7 +13,7 @@ import {
   confineKey,
   drawsBlock,
   EDITOR_BOX_ATTRIBUTE,
-  type HoldParts,
+  type EditsHold,
   holdEditorAtBlock,
   holdEditsToBlock,
   loadEditsHold,
@@ -26,9 +26,8 @@ import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
- *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`), and
- *  whose own selection it reads a key against (`confineKey`). `doc/editor.ts`'s `EditorHandle` is
- *  one. */
+ *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`).
+ *  `doc/editor.ts`'s `EditorHandle` is one. */
 export interface RowEditor {
   readonly view: EditorView;
 }
@@ -230,7 +229,7 @@ export function useNodeEditing({
   heldBlock.current = editingBlock;
   // What that hold is built of, as the row being edited asked for it, and whether it failed to
   // load.
-  const load = useRef<{ failed: boolean; readonly parts: Promise<HoldParts> } | undefined>(
+  const load = useRef<{ failed: boolean; readonly hold: Promise<EditsHold> } | undefined>(
     undefined
   );
   // Where the hold stands: `awaited` while the page has handed the row no editor, `loading`
@@ -255,13 +254,13 @@ export function useNodeEditing({
       letGo.current = undefined;
       hold.current = "awaited";
       editorView.current = editor?.view;
-      const parts = load.current?.parts;
-      if (editor === undefined || parts === undefined) return;
+      const editsHold = load.current?.hold;
+      if (editor === undefined || editsHold === undefined) return;
       hold.current = "loading";
       letGo.current = holdEditsToBlock(
         editor.view,
         () => heldBlock.current,
-        parts,
+        editsHold,
         () => {
           hold.current = "on";
           holdChanged.current?.();
@@ -301,9 +300,9 @@ export function useNodeEditing({
       // the task the page hands that editor over in, before a key or a press can reach the
       // editor. A load that fails leaves the hold off whichever editor comes, so the row is
       // looked at again, which ends the editing and says so (below); the next edit loads again.
-      const asked = { failed: false, parts: loadEditsHold() };
+      const asked = { failed: false, hold: loadEditsHold() };
       load.current = asked;
-      asked.parts.catch(() => {
+      asked.hold.catch(() => {
         asked.failed = true;
         holdChanged.current?.();
       });
@@ -673,12 +672,7 @@ export function useNodeEditing({
       (event) => {
         const row = box.querySelector<HTMLElement>(rowSelector);
         if (row === null) return;
-        confineKey(
-          row,
-          hold.current === "on" ? editingBlock : undefined,
-          event,
-          editorView.current
-        );
+        confineKey(row, hold.current === "on" ? editingBlock : undefined, event);
       },
       { capture: true, signal: listening.signal }
     );

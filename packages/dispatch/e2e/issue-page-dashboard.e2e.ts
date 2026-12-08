@@ -1,4 +1,5 @@
-/** Dashboard on the new issue page, with the reader's setting on: what the server decides for
+/** @stack real
+ *  Dashboard on the new issue page, with the reader's setting on: what the server decides for
  *  each of its parts and for the header's count is what these rows read - which open asks wait on
  *  the person and whose turn each is, which decisions wait for a review, which approval a later
  *  version made stale, which threads hold a write the person has not read, the issue's Legion

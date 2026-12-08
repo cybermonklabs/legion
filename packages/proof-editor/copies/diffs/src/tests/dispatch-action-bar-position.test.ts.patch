@@ -1,0 +1,190 @@
+# copy: src/tests/dispatch-action-bar-position.test.ts
+# source: sjawhar/proof-sdk:src/tests/dispatch-action-bar-position.test.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/tests/dispatch-action-bar-position.test.ts
++++ b/src/tests/dispatch-action-bar-position.test.ts
+@@ -1,21 +1,7 @@
+-import { dispatchActionBarPlugin, positionBar } from "../dispatch-action-bar.js";
+-import type { MarkRange } from "../editor/plugins/marks.js";
+ import type { EditorView } from "@milkdown/kit/prose/view";
+-
+-let passed = 0;
+-let failed = 0;
+-
+-async function test(name: string, fn: () => void | Promise<void>) {
+-  try {
+-    await fn();
+-    passed += 1;
+-    console.log(`  ✓ ${name}`);
+-  } catch (error) {
+-    failed += 1;
+-    console.error(`  ✗ ${name}`);
+-    console.error(`    ${(error as Error).message}`);
+-  }
+-}
++import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
++import { dispatchActionBarPlugin, positionBar, setAccess } from "../dispatch-action-bar.js";
++import { test } from "./harness.js";
+ 
+ function assert(condition: boolean, message: string): void {
+   if (!condition) throw new Error(message);
+@@ -45,6 +31,7 @@ class FakeElement {
+   className = "";
+   type = "";
+   textContent = "";
++  hidden = false;
+   innerHTML = "";
+   parentElement: FakeElement | null = null;
+   readonly children: FakeElement[] = [];
+@@ -133,6 +120,7 @@ function createActionBarView(document: FakeDocument) {
+   const view = {
+     dom,
+     state,
++    editable: true,
+     coordsAtPos: () => selection,
+     hasFocus: () => true,
+   } as unknown as EditorView;
+@@ -167,9 +155,9 @@ function installActionBarDom(coarse: boolean) {
+   (globalThis as { document: unknown }).document = document;
+   globalThis.setTimeout = ((callback: TimerHandler) => {
+     if (typeof callback !== "function") throw new Error("Expected a function timer callback");
+-    lastTimer = callback;
++    lastTimer = callback as () => void;
+     const timer = nextTimer++;
+-    timers.set(timer, callback);
++    timers.set(timer, callback as () => void);
+     return timer;
+   }) as unknown as typeof setTimeout;
+   globalThis.clearTimeout = ((timer: number) => {
+@@ -348,7 +336,7 @@ await test("coarse-pointer selections dock after the selection settles", async (
+   try {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+     assert(
+       bar.style.display === "none",
+@@ -389,7 +377,7 @@ await test("fine-pointer selections still appear immediately above their selecti
+   try {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+     assert(bar.style.display === "flex", "Expected fine-pointer selection bar to show immediately");
+     assert(
+@@ -453,12 +441,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+     fixture.runTimers();
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+     assert(bar.style.display === "flex", "Expected the settled touch selection bar to be visible");
+ 
+     const editorDom = fixture.view.dom as unknown as FakeElement;
+-    editorDom.dispatch("focusout", { relatedTarget: fixture.document.body } as FocusEvent);
++    editorDom.dispatch("focusout", {
++      relatedTarget: fixture.document.body,
++    } as unknown as FocusEvent);
+     assert(
+       bar.style.display === "none",
+       "Expected selection bar to hide when the editor loses focus"
+@@ -473,11 +463,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+   try {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+ 
+     const editorDom = fixture.view.dom as unknown as FakeElement;
+-    editorDom.dispatch("focusout", { relatedTarget: fixture.document.body } as FocusEvent);
++    editorDom.dispatch("focusout", {
++      relatedTarget: fixture.document.body,
++    } as unknown as FocusEvent);
+     assert(
+       bar.style.display === "flex",
+       "Expected fine-pointer focus loss to leave the action bar unchanged"
+@@ -487,13 +479,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+     fixture.restore();
+   }
+ });
++// An editable view that loses focus keeps a touch selection's bar hidden until it takes focus
++// again. A view that turns read-only with comment access - its issue closed while it was focused -
++// is blurred by the change and never takes focus again, so its bar follows its selection alone.
++await test("a touch view that turns read-only with comment access offers Comment despite the focus it lost", async () => {
++  const fixture = installActionBarDom(true);
++  try {
++    const controller = await createActionBarController(fixture.view);
++    controller.update(fixture.view);
++    fixture.runTimers();
++    const bar = fixture.actionBar()!;
++    assert(bar !== undefined, "Expected action bar element to be attached");
++    assert(bar.style.display === "flex", "Expected the settled touch selection bar to be visible");
++
++    const editorDom = fixture.view.dom as unknown as FakeElement;
++    editorDom.dispatch("focusout", {
++      relatedTarget: fixture.document.body,
++    } as unknown as FocusEvent);
++    fixture.document.dispatch("selectionchange");
++    fixture.runTimers();
++    assert(
++      bar.style.display === "none",
++      "Expected an editable view that lost focus to keep its touch bar hidden"
++    );
++
++    const view = fixture.view as unknown as {
++      editable: boolean;
++      state: { doc: { textBetween?: () => string } };
++    };
++    view.editable = false;
++    view.state.doc.textBetween = () => "lazy";
++    setAccess(fixture.view, "comment");
++    controller.update(fixture.view);
++    editorDom.dispatch("focusout", { relatedTarget: null } as unknown as FocusEvent);
++    fixture.document.dispatch("selectionchange");
++    fixture.runTimers();
++
++    assert(
++      bar.style.display === "flex",
++      "Expected the read-only view to offer its touch selection a bar"
++    );
++    const shown = bar.children.filter((button) => !button.hidden);
++    assert(
++      shown.map((button) => button.textContent).join() === "Comment",
++      `Expected Comment alone, got ${shown.map((button) => button.textContent).join()}`
++    );
++    controller.destroy();
++  } finally {
++    fixture.restore();
++  }
++});
+ 
+ await test("a mouse selection overrides a coarse-pointer media query", async () => {
+   const fixture = installActionBarDom(true);
+   try {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+ 
+     const editorDom = fixture.view.dom as unknown as FakeElement;
+@@ -521,7 +563,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+   try {
+     const controller = await createActionBarController(fixture.view);
+     controller.update(fixture.view);
+-    const bar = fixture.actionBar();
++    const bar = fixture.actionBar()!;
+     assert(bar !== undefined, "Expected action bar element to be attached");
+ 
+     controller.destroy();
+@@ -531,6 +573,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+     fixture.restore();
+   }
+ });
+-
+-console.log(`\n${passed} passed, ${failed} failed`);
+-if (failed > 0) process.exit(1);

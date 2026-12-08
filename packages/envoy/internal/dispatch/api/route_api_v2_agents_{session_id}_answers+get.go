@@ -30,8 +30,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"boundary: a person may read any session's list.",
 		Handler:  s.listSessionAnswersV2,
 		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
-		Query:    sessionAnswersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: sessionAnswersV2{}},
+		Query: sessionAnswersV2Query{},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: sessionAnswersV2{},
+			NoETag: "This read has no conditional read, since the server would run the same query for a 304, " +
+				"and its window's from defaults to 72 hours before the clock " +
+				"(sessionAnswersWindow, listSessionAnswersV2).",
+		},
 		Refusals: listRefusals(sessionIDMalformedRefusal),
 	}
 })

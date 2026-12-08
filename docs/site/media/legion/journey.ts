@@ -147,7 +147,6 @@ I recommend Carrier: its estimate already counts the warehouse's cut-off time an
     "Signed off. Both acceptance criteria are met: the tester's handoff and both E2E lines prove them at 2f8e6c1, which the reviewer approved with no open threads. Retro and the merge follow; the tester's production check follows the merge, on the pull request.",
 };
 
-/** An example issue in Dispatch: its key and its spec document. */
 export interface Tracked {
   readonly key: string;
   readonly spec: string;
@@ -185,12 +184,13 @@ export async function file(example: Example): Promise<Tracked> {
 }
 
 /** The human who filed the issue marks its requirements, above the acceptance criteria that
- *  check them, and waits for the Spec tab's list to hold every one: it is read out of the block
- *  index that the accepted write fills. The Spec tab lists a spec's requirements under the
- *  document (`web/src/features/issue/SpecRequirements.tsx`), and a spec that marks none shows an
- *  empty panel there, which a screenshot and a walkthrough both refuse. Each requirement is
- *  flagged `has no check`: the example issues carry no Verification document, and the issue
- *  page's documentation describes that flag. */
+ *  check them, and waits for the coverage read to hold every one. That read marks each
+ *  requirement's block on the Spec tab, and it is read out of the block index that the accepted
+ *  write fills. The Spec tab marks each requirement on its own block of the document
+ *  (`web/src/features/doc/requirement-marks.tsx`), and a spec that marks none shows no mark at
+ *  all, which a screenshot and a walkthrough both refuse. Each requirement's block carries a
+ *  `has no check` mark: the example issues carry no Verification document, and the issue page's
+ *  documentation describes that mark. */
 export async function markRequirements(issue: Tracked, example: Example): Promise<void> {
   const api = await dispatchApi();
   await api.editArtifact(issue.spec, {
@@ -209,7 +209,6 @@ export async function handOver(issue: Tracked): Promise<void> {
   await api.patchIssue(issue.key, { labels: ["legion"], priority: 1, status: "todo" });
 }
 
-/** The daemon admits the issue, and its architect claims it. */
 export async function admit(issue: Tracked): Promise<void> {
   const api = await dispatchApi();
   await api.patchIssue(issue.key, { status: "in_progress" }, DAEMON);

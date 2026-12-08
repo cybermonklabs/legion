@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -106,7 +107,7 @@ func TestASignInApproveDecisionBindsPersonCodeAndKey(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			in, req := openBoxApprove(t, svc, row.expired)
 			if row.revoked {
-				if err := revokeBox(t.Context(), svc, in, boxSignInID(t, svc, in)); err != nil {
+				if _, err := revokeBox(t.Context(), svc, in, boxSignInID(t, svc, in)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -168,12 +169,7 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 			if err != nil || !state.Approve {
 				return err
 			}
-			signature := uuid.NewString()
-			_, err = tx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
-				values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
-				jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
-				now() + interval '15 minutes')`, signature, in.Thumbprint, in.Person)
-			return err
+			return insertApproveToken(ctx, tx, in)
 		})
 	}
 	start := make(chan struct{})
@@ -191,7 +187,8 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		revoked <- revokeBox(ctx, svc, in, id)
+		_, err := revokeBox(ctx, svc, in, id)
+		revoked <- err
 	}()
 	close(start)
 	if err := testwait.Receive(t, "decision to finish", decided); err != nil && !errors.Is(err, ErrSignInEnded) {
@@ -206,6 +203,102 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	var active int
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where active`).Scan(&active); err != nil || active != 0 {
 		t.Fatalf("live tokens after race = %d, %v; want zero", active, err)
+	}
+}
+
+// TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits: a trade's transaction holds the sign-in's
+// row (store.RecordPersonSignIn) and has written the approve token it mints; the revoke waits on a
+// lock that transaction holds, which the test reads from the lock queue
+// (storetest.LockWaitersBehind); then the trade commits. Whether the revoke is the store's own
+// (store.RevokePersonSignInTx, as revokeBox calls it) or the Settings route's
+// (enroll.Service.RevokePersonSignIn), no live access token of the person and the box key is left,
+// the revoke counts the trade's token among those it ended, and the next trade of that key is
+// refused (store.ErrSignInRevoked).
+func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
+	type revokeResult struct {
+		ended int
+		err   error
+	}
+	for _, tc := range []struct {
+		name   string
+		revoke func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error)
+	}{
+		{
+			name:   "store.RevokePersonSignInTx",
+			revoke: revokeBox,
+		},
+		{
+			name: "enroll.Service.RevokePersonSignIn",
+			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
+				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, record.HumanActor(in.Person))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFixture(t)
+			ctx := t.Context()
+			in, req := openBoxApprove(t, svc, false)
+			if state, err := svc.DecideSignInApprove(ctx, req.ID, true, in.Person, req.Code, &[]string{"approve"}); err != nil || state != oauthwire.ApproveRequestApproved {
+				t.Fatalf("DecideSignInApprove = %q, %v; want %q", state, err, oauthwire.ApproveRequestApproved)
+			}
+			id := boxSignInID(t, svc, in)
+			in.AskApprove = false
+
+			tradeTx, err := svc.Store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tradeTx.Rollback(ctx)
+			state, err := store.RecordPersonSignIn(ctx, tradeTx, in)
+			if err != nil || !state.Approve {
+				t.Fatalf("RecordPersonSignIn in trade = approve=%t, %v; want true, nil", state.Approve, err)
+			}
+			if err := insertApproveToken(ctx, tradeTx, in); err != nil {
+				t.Fatalf("insert trade access token: %v", err)
+			}
+
+			revoked := make(chan revokeResult, 1)
+			go func() {
+				ended, err := tc.revoke(ctx, svc, in, id)
+				revoked <- revokeResult{ended: ended, err: err}
+			}()
+
+			tradePID := tradeTx.Conn().PgConn().PID()
+			testwait.Until(t, "revoke to wait on a lock held by the trade transaction", func() ([]int32, bool) {
+				select {
+				case res := <-revoked:
+					t.Fatalf("revoke returned (%d, %v) before waiting on a lock held by the trade transaction", res.ended, res.err)
+				default:
+				}
+				waiting := storetest.LockWaitersBehind(t, svc.Store.Pool, tradePID)
+				return waiting, len(waiting) > 0
+			})
+
+			if err := tradeTx.Commit(ctx); err != nil {
+				t.Fatalf("commit trade: %v", err)
+			}
+			res := testwait.Receive(t, "revoke to finish after trade commit", revoked)
+			if res.err != nil {
+				t.Fatalf("revoke: %v", res.err)
+			}
+
+			var active int
+			if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens
+				where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`,
+				in.Person, in.Thumbprint).Scan(&active); err != nil || active != 0 {
+				t.Fatalf("live access tokens left after revoke = %d, %v; want zero", active, err)
+			}
+			if res.ended != 1 {
+				t.Fatalf("revoke tokens ended = %d; want 1", res.ended)
+			}
+			err = pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
+				_, err := store.RecordPersonSignIn(ctx, tx, in)
+				return err
+			})
+			if !errors.Is(err, store.ErrSignInRevoked) {
+				t.Fatalf("RecordPersonSignIn after revoke = %v; want %v", err, store.ErrSignInRevoked)
+			}
+		})
 	}
 }
 
@@ -225,10 +318,23 @@ func boxSignInID(t *testing.T, svc *Service, in store.SignInTrade) string {
 	return ""
 }
 
-// revokeBox ends the sign-in and its tokens in a single transaction, as the Settings route does.
-func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) error {
-	return pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
-		_, _, err := store.RevokePersonSignInTx(ctx, tx, id, in.Person)
+// revokeBox ends the sign-in and its tokens in a single transaction, as the Settings route does,
+// and returns how many tokens it ended.
+func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
+	var ended int
+	err := pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
+		var err error
+		_, ended, err = store.RevokePersonSignInTx(ctx, tx, id, in.Person)
 		return err
 	})
+	return ended, err
+}
+
+// insertApproveToken writes, in tx, the person-and-approve access token a trade of in mints.
+func insertApproveToken(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {
+	_, err := tx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+		values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
+		jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
+		now() + interval '15 minutes')`, uuid.NewString(), in.Thumbprint, in.Person)
+	return err
 }

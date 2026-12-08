@@ -639,7 +639,7 @@ func (e *Engine) answerVerdictOpening(ctx context.Context, tx pgx.Tx, gate recor
 // is of, since the gate opens at the latest version. While the registered step owes its digest
 // (record.DigestOwed), a newer version Dispatch shows answers no wait for a person, and the wait
 // does not move to it: the answer comes when the digest settles that version (applyArtifact). A
-// version with the request still on the person's turn moves the wait as it does today.
+// version with the request still on the person's turn moves the wait to that version.
 //
 // A registration of another document is the architect choosing a new spec for the root: a gate
 // wait on the old document moves to the new one at the version Dispatch shows, and that document's
@@ -1145,9 +1145,14 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // session's or Dispatch's own review, a person's approval of an issue that is not parked or carries
 // no label — queues nothing, since the daemon reads the issue only when a person's own act could
 // queue it. A carried approval (CarriedApproval) queues nothing either: it is the review Dispatch
-// writes in the person's name when their answer to a decision block was the whole change since the
-// version they approved, or when a later version's text is that version's, Dispatch's bookkeeping
-// of an earlier approval and not a new act of theirs.
+// writes in the person's name at a later version that holds nothing they have not agreed to, such
+// as one whose text is the approved version's, Dispatch's bookkeeping of an earlier approval and
+// not a new act of theirs. A person's answer, resolve or decline of an ask writes one version.
+// When the answer, resolve or decline is that version's whole change (changesAskAttributesAlone
+// in packages/envoy/internal/dispatch/docs: text a person was editing in the browser can settle
+// into the same version), the version changes only the server-owned attributes of the ask's
+// block, and Dispatch's carry of the approval across it is a carried approval like any other, so
+// it queues nothing either.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
 // "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
@@ -1638,7 +1643,7 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // which settles every told row of the tree, linger or not, since an opening owed before a close is
 // never told. Each moves the row's opening number, so a task that carried an earlier opening never
 // clears a later one at its confirmation, and an opened message never leaves a holder owed an
-// opening it was told: a later version that changes decision blocks alone then sends that holder
+// opening it was told: a later version that changes ask blocks alone then sends that holder
 // nothing (the daemon's settlementOf).
 //
 // A holder whose message token cannot be built is logged and skipped, and the rest are told. The
@@ -1666,12 +1671,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	}
 	// The members first, then the root's architect, since the gate is the root's. The workers told
 	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
-	// record of the news its opening settles, so a held step names nobody, and neither does a
-	// member's step of the architect, since accepting is an architect's own.
+	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
+	// nobody, and neither does a member's step of the architect, since accepting is an architect's
+	// own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent})
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.RunsAsAgent})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
@@ -1871,13 +1877,13 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	return settled, nil
 }
 
-// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting,
-// RunningStep.Agent): the record the architect that holds member in the holder form is told on,
-// "" for a step of the key owner, whose agent has no name on the issue, and for a member at no
-// accepting step.
+// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting),
+// by record.RunningStep.RunsAsAgent: the record the architect that holds member in the holder form
+// is told on, "" for a step of the key owner, whose agent has no name on the issue, and for a
+// member at no accepting step.
 func acceptingStepAgent(member record.Issue) claim.Agent {
 	if at := member.RunningAt(phase.Accepting); len(at) > 0 {
-		return at[0].Agent
+		return at[0].RunsAsAgent
 	}
 	return ""
 }
@@ -1936,8 +1942,8 @@ func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue strin
 // nothingChangedSince is the sentence that tells a phase holder that nothing its issue holds
 // changed since version took, the version of the step's document its phase took. It is written
 // once, here, for its two senders: the opened role message to a holder owed nothing
-// (openingDelivery), and the news of a version that changes nothing of the work, its decision
-// blocks alone or nothing at all (RenderNews).
+// (openingDelivery), and the news of a version that changes nothing of the work, its ask blocks
+// alone or nothing at all (RenderNews).
 func nothingChangedSince(took int) string {
 	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", took)
 }

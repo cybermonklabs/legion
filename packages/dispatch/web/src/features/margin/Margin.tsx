@@ -380,7 +380,7 @@ function DetailsDrawer({
       <aside
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_rgba(28,25,23,0.14)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"

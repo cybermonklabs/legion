@@ -22,13 +22,7 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Agent,
-  MessageDeliveryMode,
-  MessageRead,
-  MessageWithTrees,
-  UserAgentStates,
-} from "../../api/types";
+import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
@@ -52,7 +46,6 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -96,7 +89,14 @@ import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
-import { AGENT_GROUP_LABELS, AGENT_GROUPS, type AgentGroup, agentGroup } from "./agent-groups";
+import {
+  AGENT_GROUP_LABELS,
+  AGENT_GROUPS,
+  type AgentGroup,
+  everyGroupOpen,
+  GROUP_FILTER_LABELS,
+  groupAgents,
+} from "./agent-groups";
 import {
   type AgentFilters,
   filterOptions,
@@ -105,7 +105,7 @@ import {
   sessionIssueKeys,
   useAgentFilters,
 } from "./agent-search";
-import { type NeedsYouBySession, tallyBySession } from "./ask-tally";
+import { tallyBySession } from "./ask-tally";
 import { deliveryAttempts } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
@@ -114,45 +114,11 @@ import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
-import { orderAgents } from "./logic/agent-order";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
-import { groupCountLabel, matchingSelection, selectionSummary, toggleMatching } from "./selection";
+import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
+import { BroadcastFoot } from "./ui/BroadcastFoot";
+import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
-
-/**
- * Every listed session in its group (`agent-groups.ts`), each group in `orderAgents` order. The
- * pin orders a group's rows and no longer moves a row between groups (INFRA-812's D3): a pinned
- * session Dispatch has not heard from for ten minutes is first among the Quiet rows, not lifted
- * out of them.
- */
-function groupAgents(
-  agents: readonly Agent[],
-  pinned: readonly string[],
-  needsYou: NeedsYouBySession,
-  states: UserAgentStates,
-  now: number
-): Record<AgentGroup, Agent[]> {
-  const grouped: Record<AgentGroup, Agent[]> = {
-    active: [],
-    idle: [],
-    "needs-you": [],
-    quiet: [],
-  };
-  for (const agent of agents) {
-    const unread = states[agent.session_id]?.unread_replies ?? 0;
-    grouped[agentGroup(agent, needsYou.get(agent.session_id) ?? 0, unread, now)].push(agent);
-  }
-  for (const group of AGENT_GROUPS) {
-    grouped[group] = orderAgents(grouped[group], pinned, needsYou);
-  }
-  return grouped;
-}
-
-/** Every group open, which is how each load finds them and what a search goes back to. A fresh
- *  object each time, because it becomes state the toggles then change. */
-function everyGroupOpen(): Record<AgentGroup, boolean> {
-  return { active: true, idle: true, "needs-you": true, quiet: true };
-}
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
  *  `AgentName`, which names it by its current registry title. */
@@ -919,56 +885,6 @@ function AgentRowDetails({
   );
 }
 
-/**
- * A group's heading: an item in the one list, between the rows above it and its own, saying
- * what the group is and how many rows it holds, and collapsing them. Every group has one,
- * empty or not, so the four states are always on the page and the browser check can read each
- * one's count. A block item rather than a bare button, so the heading keeps its own width, and
- * `keyboard.ts` has a handle on it (`data-agent-fold`): the pin's focus hand-off lands on it,
- * and `j`/`k` step on from it. The count is drawn only once the reads that place a row in its
- * group have answered (`counted`); until then the heading names its group alone.
- */
-function GroupHeading({
-  agents,
-  counted,
-  expanded,
-  group,
-  onToggle,
-  selected,
-}: {
-  /** The group's rows the filters match: what the count counts, and what the heading hides. */
-  agents: readonly Agent[];
-  /** Whether the grouping is the answered one: the inbox, the sign-in and the reader's agent
-   *  state have each answered, so Needs you holds every session it should. */
-  counted: boolean;
-  expanded: boolean;
-  group: AgentGroup;
-  onToggle: () => void;
-  selected: ReadonlySet<string>;
-}): ReactNode {
-  return (
-    <div data-agent-fold={group} data-testid={`agents-group-${group}`}>
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textSecondaryOnCanvas}`}
-        data-testid={`agents-group-toggle-${group}`}
-        onClick={onToggle}
-        type="button"
-      >
-        <span data-testid={`agents-group-name-${group}`}>{AGENT_GROUP_LABELS[group]}</span>
-        {counted ? (
-          <span className="tabular-nums" data-testid={`agents-group-count-${group}`}>
-            {groupCountLabel(agents, selected)}
-          </span>
-        ) : null}
-        <span className={disclosureButtonText}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-    </div>
-  );
-}
-
 /** Which of the three narrowings has its popover open, so the panel keeps one at a time rather
  *  than a row of them; each is portalled over the page, and two would cover each other. */
 type OpenFilter = "group" | "machine" | "role";
@@ -976,12 +892,6 @@ type OpenFilter = "group" | "machine" | "role";
 /** The two lists whose picks can take the address past what it keeps: a machine's name and a
  *  role are any length, while the four groups are short words of the page's own. */
 type BoundedFilter = Exclude<OpenFilter, "group">;
-
-/** The group filter's option labels: the control hands its values over as strings, and a string
- *  that names no group has no label. */
-const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(
-  Object.entries(AGENT_GROUP_LABELS)
-);
 
 /**
  * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
@@ -1201,22 +1111,6 @@ function SelectionHeader({
           Clear selection
         </button>
       )}
-    </div>
-  );
-}
-
-/**
- * The page's sends and its broadcast composer, under the list and stuck to the foot of the
- * page's scroll, in the foot's page layer (`hooks/useFootInset.ts` lists the foot's layers and the
- * elements in each). On a narrow or short screen it has no box (`contents`), adds nothing, and the
- * composer sticks by itself.
- */
-function BroadcastFoot({ children }: { children: ReactNode }): ReactNode {
-  const footRef = useRef<HTMLDivElement>(null);
-  useFootInset(footRef, true, "page");
-  return (
-    <div className="sticky bottom-0 z-10 mt-3 space-y-2 narrow-or-short:contents" ref={footRef}>
-      {children}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+/** @stack real the trap is asserted while a send is out; asserts the project document's live editor
+ *  content */
 import { setLiveSessions } from "./agents";
 
 import {

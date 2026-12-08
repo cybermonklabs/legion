@@ -8,7 +8,7 @@ The rows hold only what the prompt does not give.
 | Wake | What to do |
 | --- | --- |
 | `owner-step` | Yours alone: your acceptance (`acceptance:owner`); accept as section 6 says. "An owner-step" in wake-routing-steps.md says when it comes again. |
-| `design-approved` | Once every gated step is `approved`, release the children (section 2). On a version a person's answer to a decision block wrote, start nothing. |
+| `design-approved` | Once every gated step is `approved`, release the children (section 2). On a version a person's answer to an ask block wrote, start nothing. |
 | `design-changes-requested` | Revise the document of the step whose `status` is `changes_requested` as the reason asks, then request approval again ("The armed gate" in `skill://legion-architect/references/design-gate.md`) and end your turn. A late one for an older version: answer its reason if the latest does not. |
 | `phase-finished` | Read the results recorded against the issue's checks (`dispatch results --issue <issue>`), the pull request and its review; tell the working role of any gap. A departure in `plan.md` under `## Departures from the spec`: keep the plan while the Summary, requirements, checks, scope and settled decisions hold, else change the spec ("After approval" in design-gate.md). |
 | `task-stopped`, `retro-held`, `plan-not-taken` | "The notices" in `skill://legion-architect/references/plan-changes.md`. |

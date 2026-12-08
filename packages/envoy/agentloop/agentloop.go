@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -54,8 +55,9 @@ type Endpoint struct {
 	// azure-anthropic it is called for each attempt, the one retry included, so a caller
 	// may read a key that has been rotated or mint a token scoped to the call. On
 	// azure-anthropic it is called once per model call: the Azure provider's credential
-	// middleware sets the header above this package's HTTP client, and the retry below it
-	// resends the first attempt's token.
+	// middleware sets the header above this package's HTTP client, and a retry after an
+	// outage below it resends the first attempt's token. The resend after a 401 calls it
+	// again on every kind.
 	Token func(context.Context) (string, error)
 }
 
@@ -329,6 +331,10 @@ type Request struct {
 	// run's end on Clock, since a context a clock other than the wall clock made need not
 	// report its deadline (a clocktest.Fake's does not). A nil Clock is the wall clock.
 	Clock Clock
+
+	// base is the transport the run's model calls go out through: http.DefaultTransport where
+	// nil, as every caller outside this package leaves it.
+	base http.RoundTripper
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.

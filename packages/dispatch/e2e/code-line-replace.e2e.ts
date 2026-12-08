@@ -1,3 +1,4 @@
+/** @stack real typing in the live document editor */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, selectEditorText } from "./editor";
 import { expect, test } from "./test";

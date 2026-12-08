@@ -14,7 +14,6 @@ import {
 } from "@legion/contracts/legion-api";
 import type { Actor, HandoffSummary } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
-import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   answerAsk,
   baseUrl,
@@ -96,34 +95,21 @@ const EARLIER_PULL_NUMBER = 8;
 // Which main this is (R27)
 // ---------------------------------------------------------------------------------------------
 
-/** What the server this run addresses holds of the two parts that change Dashboard's reads. */
+/** What the server this run addresses holds of the parts that change Dashboard's reads. */
 export interface MainHolds {
-  /** The part that makes decisions nodes is on `main`: a new `decisions.md` is refused `409
-   *  DECISIONS_ARE_NODES`, and a decision is a `decision` block of the spec. */
+  /** Decisions are `decision` blocks of the issue's documents. */
   readonly decisionsAreNodes: boolean;
   /** The part that adds the tree read is on `main`: `GET /api/v1/issues/{key}/tree` answers,
    *  and an issue is born converted. */
   readonly treeRead: boolean;
 }
 
-/** Asks the server which `main` it is: it writes a probe `decisions.md` on a scratch issue of a
- *  project of its own, and reads the scratch issue's tree. Each answer is read from the route
- *  itself, never from a version string. The scratch project is the reset's to remove. */
+/** Asks the server which `main` it is: reads a scratch issue's tree. Each answer is read from the
+ *  route itself, never from a version string. The scratch project is the reset's to remove. */
 export async function mainHolds(): Promise<MainHolds> {
   const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
   await createProject({ key: project, name: "Which main this is" });
-  const probe = await createIssue({ project, title: "A probe of the decisions route" });
-  let decisionsAreNodes = false;
-  try {
-    await createIssueArtifact(probe.key, {
-      content: "## A probe decision\n\nNothing rests on it.\n",
-      name: "decisions.md",
-    });
-  } catch (refusal) {
-    const said = refusal instanceof Error ? refusal.message : String(refusal);
-    if (!(said.includes("failed: 409 ") && said.includes("DECISIONS_ARE_NODES"))) throw refusal;
-    decisionsAreNodes = true;
-  }
+  const probe = await createIssue({ project, title: "A probe of the tree route" });
   const tree = await fetch(new URL(`/api/v1/issues/${probe.key}/tree`, baseUrl), {
     headers: await userHeaders(READER),
   });
@@ -131,7 +117,7 @@ export async function mainHolds(): Promise<MainHolds> {
   if (tree.status !== 200 && tree.status !== 404) {
     throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
   }
-  return { decisionsAreNodes, treeRead: tree.status === 200 };
+  return { decisionsAreNodes: true, treeRead: tree.status === 200 };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -304,8 +290,7 @@ export interface TileCount {
 export interface DashboardSeed {
   readonly holds: MainHolds;
   readonly key: string;
-  /** The document the Changes of the issue's decisions are anchored in: `decisions.md` on a bare
-   *  main, the spec where decisions are nodes. */
+  /** The document the Changes of the issue's decisions are anchored in: the spec. */
   readonly decisionsDocumentId: string;
   readonly specArtifactId: string;
   readonly verificationArtifactId: string;
@@ -534,42 +519,22 @@ interface DecisionRead {
   readonly waiting: boolean;
 }
 
-/** The issue's decisions: the bare member's `decisions`, or the `entries` of a main where
- *  decisions are nodes, read for the fields the seed waits on. */
-async function readDecisions(key: string, holds: MainHolds): Promise<readonly DecisionRead[]> {
+/** The issue's decisions from the `entries` member, read for the fields the seed waits on. */
+async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
   const read = await getIssueDecisions(key);
-  if (!holds.decisionsAreNodes) {
-    return (read.decisions ?? []).map((decision) => ({
-      heading: decision.heading,
-      id: decision.block_id,
-      kept: decision.kept !== null,
-      textSha256: decision.text_sha256,
-      waiting: decision.waiting_review && (decision.links ?? []).length > 0,
-    }));
-  }
-  return (
-    "entries" in read && Array.isArray(read.entries) ? read.entries.map(entryRead) : []
-  ).filter((entry) => entry !== undefined);
-}
-
-/** One entry of the decisions read where decisions are nodes, which this main's types do not
- *  hold, read for the fields the seed waits on: undefined for an entry that is no block of a
- *  document, such as an ask's. */
-function entryRead(entry: unknown): DecisionRead | undefined {
-  if (typeof entry !== "object" || entry === null || !("document" in entry)) return undefined;
-  const document = entry.document;
-  if (typeof document !== "object" || document === null || !("block_id" in document)) {
-    return undefined;
-  }
-  if (typeof document.block_id !== "string") return undefined;
-  return {
-    heading: "",
-    id: document.block_id,
-    kept: "kept" in entry && entry.kept !== null && entry.kept !== undefined,
-    textSha256:
-      "text_sha256" in entry && typeof entry.text_sha256 === "string" ? entry.text_sha256 : "",
-    waiting: "waiting_review" in entry && entry.waiting_review === true,
-  };
+  return (read.entries ?? []).flatMap((entry) => {
+    const blockId = entry.document?.block_id;
+    if (blockId === undefined) return [];
+    return [
+      {
+        heading: "",
+        id: blockId,
+        kept: entry.kept !== null,
+        textSha256: entry.text_sha256,
+        waiting: entry.waiting_review,
+      },
+    ];
+  });
 }
 
 /** Waits until `ready` holds of the issue's decisions, as the document service indexes their
@@ -577,13 +542,13 @@ function entryRead(entry: unknown): DecisionRead | undefined {
  *  (`writeDecision`) waits for it here. */
 export async function awaitDecisions(
   key: string,
-  holds: MainHolds,
+  _holds: MainHolds,
   what: string,
   ready: (decisions: readonly DecisionRead[]) => boolean
 ): Promise<readonly DecisionRead[]> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const decisions = await readDecisions(key, holds);
+    const decisions = await readDecisions(key);
     if (ready(decisions)) return decisions;
     if (Date.now() > deadline) {
       throw new Error(`${key}'s decisions never read ${what}: ${JSON.stringify(decisions)}`);
@@ -936,9 +901,8 @@ export async function seedDashboard(
   };
 }
 
-/** A `decision` block of the spec, as every write of a decision where decisions are nodes formats
- *  it: the statements it shapes, its heading and its words, and `replaced` where a later
- *  decision took its place. */
+/** A `decision` block of the spec: the statements it shapes, its heading and its words, and
+ *  `replaced` where a later decision took its place. */
 function decisionBlock(
   id: string,
   shaped: string,
@@ -948,15 +912,8 @@ function decisionBlock(
   return `:::decision{#${id} shaped="${shaped}"${replaced ? ' replaced="true"' : ""}}\n### ${decision.heading}\n\n${decision.words}\n:::`;
 }
 
-/** A decision as a section of `decisions.md` on a bare main: its heading and its words, whose own
- *  `Shapes <address>` is the tie. */
-function decisionSection(decision: SeededDecision): string {
-  return `## ${decision.heading}\n\n${decision.words}`;
-}
-
-/** The decisions as first written: on a bare main a `decisions.md`, and where decisions are
- *  nodes `decision` blocks of the spec's `## Decisions` part, with the person's decision an
- *  answered ask block that carries a `shaped` tie. */
+/** The decisions as first written: `decision` blocks of the spec's `## Decisions` part, with the
+ *  person's decision an answered ask block that carries a `shaped` tie. */
 async function writeDecisions(
   key: string,
   specArtifactId: string,
@@ -972,150 +929,84 @@ async function writeDecisions(
   };
   readonly read: readonly DecisionRead[];
 }> {
-  if (holds.decisionsAreNodes) {
-    const part = [
-      "## Decisions",
-      decisionBlock("d-kept", statement(key, "r1"), words.kept),
-      decisionBlock("d-first", `${statement(key, "r1")} ${statement(key, "r3")}`, words.first),
-      decisionBlock("d-replaced", statement(key, "r3"), words.replaced, { replaced: true }),
-      `:::ask{#a-person urgency="med" shaped="${statement(key, "r2")}"}\n${words.person.heading}?\n:::`,
-    ].join("\n\n");
-    await editArtifact(
-      specArtifactId,
-      { ops: [{ after: "end", markdown: part, op: "insert" }] },
-      asPlanner
-    );
-    const person = await awaitBlockAsk(key, "a-person");
-    await answerAsk(person, { expected_edited_at: null, selected: [], text: words.person.words });
-    const read = await awaitDecisions(key, holds, "each decision block", (decisions) =>
-      ["d-kept", "d-first", "d-replaced"].every((id) => decisions.some((one) => one.id === id))
-    );
-    return {
-      documentId: specArtifactId,
-      ids: { first: "d-first", kept: "d-kept", person, replaced: "d-replaced" },
-      read,
-    };
-  }
-  const decisions = await createIssueArtifact(
-    key,
-    {
-      content: `${[
-        decisionSection(words.kept),
-        decisionSection(words.person),
-        decisionSection(words.first),
-        `## Replaced\n\n### ${words.replaced.heading}\n\n${words.replaced.words}`,
-      ].join("\n\n")}\n`,
-      name: "decisions.md",
-    },
+  const part = [
+    "## Decisions",
+    decisionBlock("d-kept", statement(key, "r1"), words.kept),
+    decisionBlock("d-first", `${statement(key, "r1")} ${statement(key, "r3")}`, words.first),
+    decisionBlock("d-replaced", statement(key, "r3"), words.replaced, { replaced: true }),
+    `:::ask{#a-person urgency="med" shaped="${statement(key, "r2")}"}\n${words.person.heading}?\n:::`,
+  ].join("\n\n");
+  await editArtifact(
+    specArtifactId,
+    { ops: [{ after: "end", markdown: part, op: "insert" }] },
     asPlanner
   );
-  const idOf = (decisions: readonly DecisionRead[], heading: string) =>
-    decisions.find((one) => one.heading === heading)?.id ?? "";
-  const read = await awaitDecisions(key, holds, "the kept and the first waiting", (decisions) =>
-    [words.kept.heading, words.first.heading].every((heading) =>
-      decisions.some((one) => one.heading === heading && one.waiting)
-    )
+  const person = await awaitBlockAsk(key, "a-person");
+  await answerAsk(person, { expected_edited_at: null, selected: [], text: words.person.words });
+  const read = await awaitDecisions(key, holds, "each decision block", (decisions) =>
+    ["d-kept", "d-first", "d-replaced"].every((id) => decisions.some((one) => one.id === id))
   );
   return {
-    documentId: decisions.artifact.id,
-    ids: {
-      first: idOf(read, words.first.heading),
-      kept: idOf(read, words.kept.heading),
-      person: idOf(read, words.person.heading),
-      replaced: idOf(read, words.replaced.heading),
-    },
+    documentId: specArtifactId,
+    ids: { first: "d-first", kept: "d-kept", person, replaced: "d-replaced" },
     read,
   };
 }
 
 /** One decision to write with `writeDecision`. */
 interface DecisionWrite extends SeededDecision {
-  /** The block id of its `decision` block of the spec, where decisions are nodes. A section of
-   *  `decisions.md` on a bare main is named by the read, so this is unused there. */
+  /** The block id of its `decision` block of the spec. */
   readonly id: string;
-  /** The statements it shapes, by address, as a block's `shaped` writes them. On a bare main the
-   *  tie is the `Shapes <address>` the caller wrote into `words`, and nothing is added to it. */
+  /** The statements it shapes, by address, as a block's `shaped` writes them. */
   readonly shaped: string;
 }
 
-/** The documents a decision is written into. */
+/** The document a decision is written into. */
 interface DecisionDocuments {
-  /** The issue's `decisions.md` on a bare main, where it has one: the decision is added at its
-   *  end. Undefined where there is none, and the write makes the document. Unused where
-   *  decisions are nodes. */
-  readonly decisions?: string;
-  /** The spec, where decisions are nodes: the decision is a `decision` block at its end. */
+  /** The spec: the decision is a `decision` block at its end. */
   readonly spec: string;
 }
 
 /**
  * One decision, written as `writer` on its own and apart from the first ones that `writeDecisions`
- * writes, and only the write: the caller waits for the read to hold it (`awaitDecisions`). Where
- * decisions are nodes it is a `decision` block at the end of the spec (`decisionBlock`). On a bare
- * main it is a section of `decisions.md` (`decisionSection`): the whole document, made with it,
- * where the issue has none, else a section added at the end of the document (in
- * `writeSecondDecision`, its `##` heading closes `## Replaced`). `writeDecisions` writes the first
- * ones in one edit or one create, so that no row reads them half written, and does not come
- * through here.
+ * writes, and only the write: the caller waits for the read to hold it (`awaitDecisions`). It is
+ * written as a `decision` block at the end of the spec (`decisionBlock`).
  */
 export async function writeDecision(
-  key: string,
+  _key: string,
   documents: DecisionDocuments,
-  holds: MainHolds,
+  _holds: MainHolds,
   decision: DecisionWrite,
   writer: { readonly actor: Actor; readonly as: "agent" }
 ): Promise<void> {
-  if (holds.decisionsAreNodes) {
-    const block = decisionBlock(decision.id, decision.shaped, decision);
-    await editArtifact(
-      documents.spec,
-      { ops: [{ after: "end", markdown: block, op: "insert" }] },
-      writer
-    );
-    return;
-  }
-  if (documents.decisions === undefined) {
-    await createIssueArtifact(
-      key,
-      { content: `${decisionSection(decision)}\n`, name: "decisions.md" },
-      writer
-    );
-    return;
-  }
+  const block = decisionBlock(decision.id, decision.shaped, decision);
   await editArtifact(
-    documents.decisions,
-    { ops: [{ after: "end", markdown: decisionSection(decision), op: "insert" }] },
+    documents.spec,
+    { ops: [{ after: "end", markdown: block, op: "insert" }] },
     writer
   );
 }
 
-/** The second decision that waits for review, written after the first (`writeDecision`): a new
- *  section at the end of `decisions.md`, or a `decision` block at the end of the spec where
- *  decisions are nodes. Answers its block id. */
+/** The second decision that waits for review, written after the first (`writeDecision`): a
+ *  `decision` block at the end of the spec. Answers its block id. */
 async function writeSecondDecision(
   key: string,
   specArtifactId: string,
-  documentId: string,
+  _documentId: string,
   holds: MainHolds,
   words: SeededDecisions
 ): Promise<string> {
   await writeDecision(
     key,
-    { decisions: documentId, spec: specArtifactId },
+    { spec: specArtifactId },
     holds,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );
-  if (holds.decisionsAreNodes) {
-    await awaitDecisions(key, holds, "the second decision block", (decisions) =>
-      decisions.some((one) => one.id === "d-second")
-    );
-    return "d-second";
-  }
-  const read = await awaitDecisions(key, holds, "the second waiting", (decisions) =>
-    decisions.some((one) => one.heading === words.second.heading && one.waiting)
+  await awaitDecisions(key, holds, "the second decision block", (decisions) =>
+    decisions.some((one) => one.id === "d-second")
   );
-  return read.find((one) => one.heading === words.second.heading)?.id ?? "";
+  return "d-second";
 }
 
 /** Waits until `me/replies` lists each of `threads` as unread for the reader. */
@@ -1148,7 +1039,10 @@ export const ASK_TODAY = {
   picture: "Rollout map",
   questionShaped: "What should the next batch contain?",
   reply: "Both orders work for the next batch.",
-  unsure: "Unsure: we have not measured how frequently the list changes.",
+  /** The reason the second decision's maker is unsure, its node's `uncertainty_reason`. */
+  unsure: "We have not measured how frequently the list changes.",
+  /** The paragraph the second decision gains after its tie, so its words changed since. */
+  unsureChange: "The count is read again on each load.",
 } as const;
 
 export interface AskTodayDecision {
@@ -1268,7 +1162,9 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   const questionShaped = await createAsk(key, { question: ASK_TODAY.questionShaped }, asPlanner);
 
   // The second decision already shapes r4, which seedDashboard edited after the tie.
-  // Change the decision after that edit, but keep its first paragraph for the Change quote.
+  // Change the decision after that edit, but keep its first paragraph for the Change quote, and
+  // mark it unsure as an agent does: the level and the reason are its node's attributes, which a
+  // retype sets beside the `shaped` tie it keeps as written.
   const words = seededDecisions(key, seed.asks.answered);
   await editArtifact(
     seed.decisionsDocumentId,
@@ -1277,35 +1173,44 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
         {
           find: words.second.words,
           op: "replace",
-          with: `${words.second.words}\n\n${ASK_TODAY.unsure}`,
+          with: `${words.second.words}\n\n${ASK_TODAY.unsureChange}`,
+        },
+        {
+          attributes: {
+            shaped: [statement(key, "r4")],
+            uncertainty: "high",
+            uncertainty_reason: ASK_TODAY.unsure,
+          },
+          block: seed.decisions.second.id,
+          op: "retype",
+          type: "decision",
         },
       ],
     },
     asPlanner
   );
-  if (!holds.decisionsAreNodes) {
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      const changed = (await getIssueDecisions(key)).decisions?.find(
-        (decision) => decision.heading === words.second.heading
-      );
-      const tie = changed?.links?.find(({ to }) => to.block_id === "r4");
-      if (
-        changed?.waiting_review &&
-        changed.unsure &&
-        tie?.stale &&
-        tie.to.changed_at != null &&
-        compareTimestamps(tie.to.changed_at, tie.created_at) > 0
-      ) {
-        break;
-      }
-      if (Date.now() > deadline) {
-        throw new Error(
-          `The second decision does not show both link changes: ${JSON.stringify(changed)}`
-        );
-      }
-      await pause(100);
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const changed = (await getIssueDecisions(key)).entries?.find(
+      (entry) => entry.document?.block_id === seed.decisions.second.id
+    );
+    const tie = changed?.shaped?.find(({ to }) => to.block_id === "r4");
+    if (
+      changed?.waiting_review &&
+      changed.uncertainty === "high" &&
+      changed.uncertainty_reason === ASK_TODAY.unsure &&
+      changed.text.includes(ASK_TODAY.unsureChange) &&
+      tie?.stale &&
+      tie.changed_since_tie
+    ) {
+      break;
     }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `The second decision does not show both link changes: ${JSON.stringify(changed)}`
+      );
+    }
+    await pause(100);
   }
   // The inserted ask opens a new spec version. Renew the request for that version.
   const approval = withOpenedAsk(await requestApproval(seed.specArtifactId, {}, asPlanner));
@@ -1350,7 +1255,9 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
       },
       {
         case: "person",
-        heading: words.person.heading,
+        // A person's decision is named by the question of the ask they answered, which
+        // `writeDecisions` writes as the heading's words and a question mark.
+        heading: `${words.person.heading}?`,
         section: "Your decisions",
         ties: [REQUIREMENTS.r2],
         text: "Decided in",

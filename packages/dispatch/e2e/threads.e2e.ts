@@ -1,3 +1,5 @@
+/** @stack real replies, resolve and reopen, edits, retractions and suggestion accepts, all server
+ *  writes */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import {
   acceptSuggestion,

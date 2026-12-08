@@ -8,7 +8,6 @@ import {
   pageMarkBg,
   pageRowHoverBg,
   selectedCardBg,
-  selectedCardBorder,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
@@ -33,11 +32,11 @@ const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-2 t
 const TONES = {
   main: {
     choice: `${borderDefault} cursor-pointer ${cardHoverBorder}`,
-    chosen: `${borderDefault} cursor-pointer ${selectedCardBorder} ${selectedCardBg}`,
+    chosen: `${borderDefault} cursor-pointer ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
     record: borderDefault,
-    recorded: `${borderDefault} ${selectedCardBorder} ${selectedCardBg}`,
+    recorded: `${borderDefault} ${selectedCardBg}`,
     tick: linkText,
   },
   page: {

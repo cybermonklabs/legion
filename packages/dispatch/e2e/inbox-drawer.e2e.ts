@@ -1,3 +1,4 @@
+/** @stack real answers an ask in the drawer */
 import { getAsk, getIssue, patchIssue, setAgentStreamResponder } from "./api";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { attachShot, drawer, seedAsk } from "./inbox-drawer";

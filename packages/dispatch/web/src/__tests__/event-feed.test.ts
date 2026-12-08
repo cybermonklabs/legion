@@ -600,6 +600,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["inbox", "projects"],
     spares: ["replies"],
   },
+  // Moving CORE-1 can change its approval gate, and the Inbox caches its open ask.
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
     event: event(
       "issue.updated",
@@ -619,8 +620,9 @@ const rules: Record<string, Rule> = {
       "prioritySummary",
       "advancesWork",
       "parkedWork",
+      "inbox",
     ],
-    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "inbox", "pinned"],
+    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
@@ -856,7 +858,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log"],
     spares: ["steps", "collaborators"],
   },
-  "a change of the role holders refreshes the issue's log and no step or collaborator": {
+  "a change of the role holders refreshes the issue's log and its collaborators, and no step": {
     event: event("issue.role_holders_changed", {
       holders: [{ recorded_at: "2026-11-25T18:06:17Z", role: "architect", session: "session-b" }],
       key: "CORE-1",
@@ -864,8 +866,8 @@ const rules: Record<string, Rule> = {
         { recorded_at: "2026-11-25T00:34:14Z", role: "architect", session: "session-a" },
       ],
     }),
-    refreshes: ["detail", "log", "projectList"],
-    spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
+    refreshes: ["collaborators", "detail", "log", "projectList"],
+    spares: ["steps", "summary", "pinned", "inbox", "projects"],
   },
   "a person's edit notice refreshes the issue's log only, since each edit's version refreshed the rest":
     {
@@ -1221,23 +1223,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary", "detail"],
     spares: ["projects", "inbox", "docSummary", "parentSummary"],
   },
-  "the first upload of an issue's decisions document refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", role: "decisions", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  // A server built before document roles sends the decisions document with no role, and names it
-  // by its slug alone.
-  "the first upload of a decisions document with no role refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  "the upload of another document of the issue leaves the issue's decisions alone": {
+  "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
@@ -1678,6 +1664,7 @@ const rules: Record<string, Rule> = {
   },
   // An update can move the project's default repository, which every issue of the project that
   // names no repository resolves to: every loaded issue list and issue detail reads again.
+  // The project's gated steps can also change, and the Inbox caches rows of CORE.
   "a project's update refreshes the project list and every issue list and detail, and leaves the defaults read alone":
     {
       event: event(
@@ -1698,8 +1685,9 @@ const rules: Record<string, Rule> = {
         "pinned",
         "detail",
         "unrelatedDetail",
+        "inbox",
       ],
-      spares: ["projectDefaultAssignees", "inbox"],
+      spares: ["projectDefaultAssignees"],
     },
   // A message's correction names the logins with a row on its thread, as its create does: a
   // viewer it does not name, and who did not write it, reads no thread row again.
@@ -2039,9 +2027,10 @@ test("a document version refreshes the issue's coverage and its recorded results
 // The Collaborators tab's read, and the "Not running" options the composer draws from it, hang
 // under the issue's key, and every issue target is `exact`, so the key needs a rule of its own
 // (`changesCollaborators`). The rule is the server's own list of what makes a collaborator
-// (`collaboratorEventReasons`), plus an assignee move, which makes one with no write of its own.
-// Several branches return before the end of the target list - the claim's among them, and a claim
-// is how a Legion agent arrives on an issue - so the rule sits ahead of them.
+// (`collaboratorEventReasons`), plus a change of the role holders, which the server's view reads
+// its Legion agents from (`issueCollaboratorsOf`), and an assignee move, which makes one with no
+// write of its own. Several branches return before the end of the target list - the claim's among
+// them, and a claim is how a Legion agent arrives on an issue - so the rule sits ahead of them.
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
     eventRefreshTargets(incoming, "alice").some(
@@ -2057,6 +2046,8 @@ test("an event that makes a collaborator refreshes the issue's collaborators", (
   const reassigned = event("issue.updated", issue({ changed: ["assignee"] }));
   expect(refreshesCollaborators(reassigned)).toBe(true);
   expect(refreshesCollaborators(event("issue.claimed", { key: "CORE-1" }))).toBe(true);
+  // The server's view lists every session a set of the issue's role holders named.
+  expect(refreshesCollaborators(eventsByType["issue.role_holders_changed"])).toBe(true);
   // A write that makes nobody a collaborator: the priority moved, and the issue's people did not.
   const reprioritised = event("issue.updated", issue({ changed: ["priority"] }));
   expect(refreshesCollaborators(reprioritised)).toBe(false);
@@ -2214,6 +2205,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     artifact_id: "artifact-3",
     block_id: "b-1",
     changed_version: 2,
+  }),
+  "document.retired": event("document.retired", {
+    artifact_id: "artifact-3",
+    name: "decisions.md",
+    reason: "Converted to decision blocks.",
+    ref_key: "CORE-1/decisions-md",
+    role: "decisions",
+    superseded_approval: null,
+    versions_through: 2,
   }),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",

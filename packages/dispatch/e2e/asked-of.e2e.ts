@@ -1,3 +1,6 @@
+/** @stack real hands an ask on and re-reads the write on every surface that draws it; whose Inbox
+ *  the row sits in is the server's own expression, and each move arrives over the live socket with
+ *  no reload */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

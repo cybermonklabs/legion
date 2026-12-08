@@ -31,10 +31,11 @@ import (
 // table above the limit is also admitted, table by table, where every statement of the migration
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
-// whatever the table holds and fires no event trigger, on a table whose every enabled trigger is
-// one a person has reviewed (reviewedTriggers); an earlier pending migration that can create or
-// alter an event trigger unseen voids it too, since such a statement can also change the table
-// the census read. Sizes and lock holders are still reported, holders still refuse, and
+// whatever the table holds and fires no event trigger, where each of the table's enabled triggers
+// is on reviewedTriggers or, on graph_tuples, the census proves that none of its three question
+// triggers runs for the writes (questionTupleTriggers). An earlier pending migration that can
+// create or alter an event trigger unseen voids it too, since such a statement can also change
+// the table the census read. Sizes and lock holders are still reported, holders still refuse, and
 // no table above the limit is counted: an exact count that large during a deploy is load for
 // nothing.
 const CensusTableLimit int64 = 1 << 30
@@ -141,8 +142,9 @@ type TableCensus struct {
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
 	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers, which run for each row those writes write, each of them on reviewedTriggers since
-	// the census does not read their bodies, and the report names them.
+	// triggers that run for those writes, each on reviewedTriggers, without the question triggers
+	// of graph_tuples the census proves run for none of them (questionTupleTriggers). The report
+	// names them.
 	BoundedWrites int
 	Triggers      []string
 }
@@ -313,7 +315,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		return nil, fmt.Errorf("census: the connection's search_path names no schema that exists, so current_schema() is null: the census would find neither %s nor any table, and the runner can create neither; name an existing schema in the search_path", versionTable)
 	}
 	report := &Report{VersionTable: versionTable, TableLimit: options.TableLimit, LongTransaction: options.LongTransaction}
-	recorded, err := recordedVersions(ctx, tx, versionTable)
+	recorded, err := RecordedVersions(ctx, tx, versionTable)
 	if err != nil {
 		return nil, err
 	}
@@ -744,8 +746,10 @@ func (l Locking) migrationLockTimeouts(sql string) []string {
 	return settings
 }
 
-// recordedVersions reads every version versionTable records; none when the table does not exist.
-func recordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
+// RecordedVersions reads every version versionTable records; none when the table does not exist.
+// The census reads it so, and so does a reader that holds a database to the migrations its binary
+// embeds (dispatch's store.UnappliedMigrations).
+func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool
 	if err := tx.QueryRow(ctx, "select to_regclass($1) is not null", versionTable).Scan(&exists); err != nil {

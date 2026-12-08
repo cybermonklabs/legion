@@ -1,5 +1,5 @@
 // results_ci_repo_created_test.go holds that this build creates check's ci_repo, which block
-// schema version 14 reads and version 15 creates: under this build's own manifest, with no other
+// schema version 14 reads and version 16 creates: under this build's own manifest, with no other
 // manifest swapped in, a new version of an issue's Verification document puts ci_repo into a check
 // CI proves that held none, and the write is taken. The results read then reads that check at the
 // heads of the repository its ci_repo names alone, so the open pull request of a linked repository

@@ -10,10 +10,10 @@ body: |-
   where the issue has no open or merged pull request there. The help of `dispatch read` names every
   attribute the block schema gives a `check` and a `plan_task`. A write that adds `ci_repo` to a
   document that holds none needs a Dispatch that runs a legion-envoy release holding block schema
-  15 (the INFRA-7087 merge). A Dispatch at block schema 14 refuses that write with `this Dispatch
-  build reads attribute "ci_repo" of typed block "check" but cannot write it yet`, and takes a
-  write into a document that already holds `ci_repo`; one below 14 refuses any write of it as an
-  attribute it does not know.
+  16 (the INFRA-7087 merge). A Dispatch at block schema 14 or 15 refuses that write with `this
+  Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`, and
+  takes a write into a document that already holds `ci_repo`; one below 14 refuses any write of it
+  as an attribute it does not know.
 time: 2026-12-05T05:41:36Z
 custom:
     Issue: INFRA-7087

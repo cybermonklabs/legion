@@ -1920,6 +1920,8 @@ describe("DispatchClient", () => {
         changed_at: null,
         parent: null,
         parent_version: null,
+        state: "live",
+        visibility: "project",
       },
       revision: 1,
       indexed: true,
@@ -2392,11 +2394,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const callerKey = "askgate-doc.3f7a91";
 
     await expect(
-      client.projectArtifact(
-        "DSP",
-        { name: "decisions.md", content: "# Decisions", actor },
-        callerKey
-      )
+      client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
     ).resolves.toMatchObject(uploaded);
 
     expect(keysOf(requests)).toEqual([callerKey, callerKey]);

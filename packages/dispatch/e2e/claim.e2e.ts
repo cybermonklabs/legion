@@ -1,3 +1,5 @@
+/** @stack real a claim is taken, refused and released by the server, and the page reads back what
+ *  it decided */
 import { setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
 import { expect, test } from "./test";

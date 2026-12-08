@@ -298,14 +298,15 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 }
 
 // liveProcess writes the registry row of a live server process of build commit, as
-// processes.Register does (this build's owner lock protocol and document schema, so it changes
-// nothing else a write reads), and answers the function that deletes it.
+// processes.Register does (this build's owner lock protocol, document schema and owed row of a
+// document's excerpts, so it changes nothing else a write reads), and answers the function that
+// deletes it.
 func liveProcess(t *testing.T, service *Service, commit string) func() {
 	t.Helper()
 	var instance string
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, excerpts_owed_by_document)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, true)
 		returning instance::text`,
 		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("add a live server process of build %q: %v", commit, err)
@@ -341,7 +342,7 @@ func holdsMark(tree *pmdoc.Node, kind MarkKind, id string) bool {
 	found := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, mark := range node.Marks {
-			if mark.Type == string(kind) && mark.Attrs["id"] == id {
+			if markID, held := mark.Attrs.ID().Get(); mark.Type == string(kind) && held && markID == id {
 				found = true
 			}
 		}
