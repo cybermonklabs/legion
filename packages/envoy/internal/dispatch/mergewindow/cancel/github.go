@@ -294,10 +294,11 @@ func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.He
 
 // retryRead sends each attempt, including any token lookup or mint, while the pass
 // holds its claim and before the event's deadline, ending by the earlier of the two.
-// A failed attempt is retried unless it meets a rate limit, an oversized answer,
-// a grant without read access, or no App key. A 408 or 5xx is also retried,
-// readAttempts in all. The pass's end is errStopped, errDeadline or errShutdown.
-// Every other status is the caller's.
+// A failed attempt is retried unless it is a rate limit or retried refuses it.
+// A 408 or 5xx is also retried, readAttempts in all.
+// A rate limit, held by the limits every process shares or answered by GitHub,
+// is a *githubapp.RateLimitError. The pass's end is errStopped, errDeadline or
+// errShutdown. Every other status is the caller's.
 func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel, err := p.request(ctx, kind)
@@ -325,8 +326,8 @@ func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Cont
 	}
 }
 
-// retried reports whether a read that failed with err is sent again: an answer past the response
-// limit and an installation whose grant cannot read are the same on every attempt.
+// retried reports whether a read that failed with err is sent again.
+// It refuses an answer past the response limit, a grant without read access, and no App key.
 func retried(err error) bool {
 	var tooLarge *githubapp.ResponseTooLargeError
 	return !errors.As(err, &tooLarge) && !errors.Is(err, githubapp.ErrNoActionsRead) &&
