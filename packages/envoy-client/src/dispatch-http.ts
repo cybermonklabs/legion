@@ -75,6 +75,7 @@ import type {
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
+  MessageDelivery,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
@@ -3011,13 +3012,15 @@ export class DispatchClient {
    * a conversation Dispatch keeps without one - and the server settles the delivery attempt
    * with the reply it inserts. `followUp` asks to post more once the attempt is answered
    * (`?follow_up=true`); without it an answered attempt hands back its stored reply and posts
-   * nothing. The result's `duplicate` says the route posted nothing.
+   * nothing. The result's `duplicate` says the route posted nothing. An attempt a Stop withdrew
+   * before the reply takes none: Dispatch stores nothing and answers the attempt as it stands, a
+   * `MessageDelivery` and no message.
    */
   async messageReply(
     id: string,
     input: MessageReplyInput,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<MessageReplyResult> {
+  ): Promise<MessageReplyResult | MessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "reply"],

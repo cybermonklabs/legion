@@ -226,7 +226,7 @@ const acceptedDelivery = z.looseObject({
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
   answered: z.boolean().optional(),
-  reply_id: z.string().nullish(),
+  reply_id: messageDeliveryFields.reply_id.optional(),
 });
 
 export const WRITE_ROWS = {
@@ -396,12 +396,22 @@ export const WRITE_ROWS = {
       )
       .nullish(),
   }),
-  messageReply: z.looseObject({
-    id: messageFields.id,
-    body: messageFields.body,
-    in_reply_to: messageFields.in_reply_to.optional(),
-    duplicate: z.boolean().optional(),
-  }),
+  /** A body reply's answer: the message Dispatch posted or keeps, or the delivery attempt as it
+   *  stands, which the route answers where it stored nothing because a Stop withdrew the attempt
+   *  before the reply (`answerMessageDelivery`). `messageCommand` tells the attempt apart by its
+   *  `message_id`, and reads `withdrawn_at` behind a guard of its own. */
+  messageReply: z.union([
+    z.looseObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
+      duplicate: z.boolean().optional(),
+    }),
+    z.looseObject({
+      message_id: messageDeliveryFields.message_id,
+      withdrawn_at: messageDeliveryFields.withdrawn_at,
+    }),
+  ]),
   /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
   deliveryReply: z.looseObject({}),
   acceptMessageDelivery: acceptedDelivery,

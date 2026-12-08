@@ -1781,6 +1781,68 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  // A Stop whose withdrawal of the attempt commits before the session's reply leaves Dispatch
+  // nothing to answer: the route stores no reply and answers 200 with the attempt as the Stop
+  // left it, which is no message. The result says nothing was posted, names no message of its
+  // own, and carries the withdrawal Dispatch recorded; it never reports a reply, nor a write that
+  // landed with its answer lost. The route declares that answer without withdrawn_at too; it
+  // posts nothing either, and names no withdrawal.
+  test("says nothing was posted when Dispatch answers with the delivery attempt a Stop withdrew", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const replyTo = async (attempt: Record<string, unknown>) => {
+      const calls: Array<{ path: string; body: unknown }> = [];
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const target = new URL(String(url));
+        calls.push({
+          path: `${target.pathname}${target.search}`,
+          body: JSON.parse(init?.body as string),
+        });
+        if (target.pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error(`unexpected request: ${target.pathname}`);
+        }
+        return response(
+          routeAnswer(
+            "POST /api/v1/messages/{id}/reply",
+            { message_id: parent, attempt: 1, session_id: "ses_reader", state: "sent", ...attempt },
+            200
+          )
+        );
+      };
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: "On it.", in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return { calls, result };
+    };
+
+    const withdrawn = await replyTo({ withdrawn_at: withdrawnAt });
+    expect(withdrawn.calls).toMatchObject([
+      {
+        path: `/api/v1/messages/${parent}/reply?follow_up=true`,
+        body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
+      },
+    ]);
+    expect(withdrawn.result.details).toEqual({
+      in_reply_to: parent,
+      posted: false,
+      withdrawn_at: withdrawnAt,
+    });
+    expect(withdrawn.result.text).not.toContain("Replied");
+
+    const standing = await replyTo({});
+    expect(standing.calls).toHaveLength(1);
+    expect(standing.result.details).toEqual({ in_reply_to: parent, posted: false });
+    expect(standing.result.text).not.toContain("Replied");
+  });
+
   test("rejects a message in_reply_to referencing a non-message dispatch reference", async () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");

@@ -532,6 +532,27 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
+    // An attempt a Stop withdrew before this reply takes none: Dispatch stores nothing and
+    // answers the attempt as it stands, which is no message. So the session is told nothing was
+    // posted, and that a Stop withdrew the message where the attempt says so.
+    if ("message_id" in reply) {
+      const withdrawnAt = reply.withdrawn_at;
+      if (withdrawnAt == null) {
+        return {
+          text:
+            `Dispatch posted nothing in reply to message ${inReplyTo}: it answered with the ` +
+            "message's delivery attempt as it stands, not a reply. " +
+            conversationReadBack(inReplyTo),
+          details: { in_reply_to: inReplyTo, posted: false },
+        };
+      }
+      return {
+        text:
+          `A Stop withdrew message ${inReplyTo} before Dispatch took this reply, so Dispatch ` +
+          "posted nothing. Wait for their next message rather than answering this one.",
+        details: { in_reply_to: inReplyTo, posted: false, withdrawn_at: withdrawnAt },
+      };
+    }
     // Text this session already posted in the conversation (its first reply or an earlier
     // follow-up) posts nothing, and Dispatch says so, so the session is not told it sent
     // something new.

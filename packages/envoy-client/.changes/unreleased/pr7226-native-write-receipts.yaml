@@ -1,5 +1,5 @@
 kind: Added
-body: Lets a session request native-write receipts through acceptance options and confirm the transcript write through confirmMessageDeliveryWritten. Recovery uses recoverMessageDelivery on a separate endpoint, so an old server cannot spend a fresh acceptance. Receipt state and timestamps stay independent of replies, host failures and withdrawals. messageDelivery builds the delivery of a Dispatch message attempt, whose reply posts the attempt as a number.
+body: Lets a session request native-write receipts through acceptance options and confirm the transcript write through confirmMessageDeliveryWritten. Recovery uses recoverMessageDelivery on a separate endpoint, so an old server cannot spend a fresh acceptance. Receipt state and timestamps stay independent of replies, host failures and withdrawals. messageDelivery builds the delivery of a Dispatch message attempt, whose reply posts the attempt as a number. messageReply reads the delivery attempt Dispatch answers, storing nothing, for a body reply to an attempt a Stop withdrew first, and `dispatch message` then says that the Stop withdrew the message and nothing was posted, rather than that its write landed with the answer lost.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
