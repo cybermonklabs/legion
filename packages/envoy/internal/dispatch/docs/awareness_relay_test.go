@@ -255,11 +255,7 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 	if err := pair.taskA.srv.CloseRoom(pair.artifactID, true); err != nil {
 		t.Fatalf("close task A's room: %v", err)
 	}
-	select {
-	case <-alice.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatal("alice's socket outlived the close of her room")
-	}
+	requireEnds(t, alice, "task A closing alice's room")
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "task A closing alice's room removing her from bob's reader on task B")
 }
 

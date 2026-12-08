@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/awareness"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reader leaving is relayed at the clock its awareness client stood at, whatever else the room
@@ -232,9 +234,6 @@ func TestAReaderBackBeforeItsRemovalIsRecordedKeepsItsState(t *testing.T) {
 // dropped.
 func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *testing.T) {
 	t.Parallel()
-	// The bound every wait below runs on, taken here: roomWait reads the binary's deadline
-	// through t, and the hooks run on the goroutines of the room's own changes.
-	wait := roomWait(t)
 	var answering, holding, settling atomic.Bool
 	read := make(chan struct{})     // the answer has read alice at the clock she stood at
 	record := make(chan struct{})   // the answer may record what it read
@@ -259,11 +258,7 @@ func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *te
 				// she stood at before it. Her removal's own record follows both.
 				back(aw)
 				close(record)
-				select {
-				case <-recorded:
-				case <-time.After(wait):
-					t.Error("the answer to another process's query never recorded what it read")
-				}
+				awaitInHook(t, "beforeAwarenessRecord", "the answer to another process's query to record what it read", recorded)
 			}
 		},
 		ready: func(t *testing.T, pair processPair) {
@@ -274,11 +269,7 @@ func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *te
 				// (query, received), answered from here while alice is still live at c.
 				pair.taskA.awarenessRelay.answer(pair.artifactID)
 			}()
-			select {
-			case <-read:
-			case <-time.After(wait):
-				t.Fatal("the answer to another process's query never read alice's state")
-			}
+			testwait.Receive(t, "the answer to another process's query to read alice's state", read)
 		},
 	})
 }
@@ -307,9 +298,6 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 	t.Helper()
 	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
 	cursor := cursorOf("alice", 1)
-	// The bound the hook's wait runs on, taken here: roomWait reads the binary's deadline
-	// through t, and the hook runs on the goroutine that answers.
-	wait := roomWait(t)
 	var answering, holding atomic.Bool
 	read := make(chan struct{})     // the answer has read alice at the clock she stands at
 	record := make(chan struct{})   // her removal is recorded, so the answer may record its read
@@ -321,11 +309,7 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 			return
 		}
 		close(read)
-		select {
-		case <-record:
-		case <-time.After(wait):
-			t.Error("alice's removal was never recorded while the answer's read was held")
-		}
+		awaitInHook(t, "beforeAwarenessAnswerRecord", "alice's removal to be recorded while the answer's read was held", record)
 	}
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
@@ -346,11 +330,7 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 		defer close(recorded)
 		pair.taskA.awarenessRelay.answer(pair.artifactID)
 	}()
-	select {
-	case <-read:
-	case <-time.After(wait):
-		t.Fatal("the answer to another process's query never read alice's state")
-	}
+	testwait.Receive(t, "the answer to another process's query to read alice's state", read)
 
 	// Alice leaves, at the clock she stands at: the room's own removal, which is recorded while
 	// the answer's read waits.
@@ -432,9 +412,6 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
-	// The bound the hooks' waits run on, taken here: roomWait reads the binary's deadline
-	// through t, and the hooks run on the goroutines of the room's own changes.
-	wait := roomWait(t)
 	var purged, removals atomic.Int64
 	var beating atomic.Bool
 	var heartbeatClock atomic.Uint64
@@ -460,25 +437,17 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 				return
 			}
 			close(decided)
-			select {
-			case <-recorded:
-			case <-time.After(wait):
-				t.Error("alice's heartbeat was never recorded, so her removal was never recorded late")
-			}
+			awaitInHook(t, "beforeAwarenessRecord", "alice's heartbeat to be recorded, so her removal is recorded late", recorded)
 		case beat != 0 && announcesAlice(entries, beat) && beating.CompareAndSwap(false, true):
 			close(held)
 			// What the removal's own goroutine must reach before this record runs: the removal
 			// recorded where the heartbeat is the one recorded last, and the removal decided -
 			// at the clock before the heartbeat - where it is not.
-			waking, missing := gone, "alice's removal was never recorded while her heartbeat's record waited"
+			waking, what := gone, "alice's removal to be recorded while her heartbeat's record waited"
 			if removalLast {
-				waking, missing = decided, "alice's removal was never decided while her heartbeat's record waited"
+				waking, what = decided, "alice's removal to be decided while her heartbeat's record waited"
 			}
-			select {
-			case <-waking:
-			case <-time.After(wait):
-				t.Error(missing)
-			}
+			awaitInHook(t, "beforeAwarenessRecord", what, waking)
 		}
 	}
 	runAwareness(t, pair.taskA)
@@ -503,11 +472,7 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+1, err)
 		}
 	}()
-	select {
-	case <-held:
-	case <-time.After(wait):
-		t.Fatal("alice's heartbeat never reached the relay's record")
-	}
+	testwait.Receive(t, "alice's heartbeat to reach the relay's record", held)
 
 	// Alice leaves, at the clock her heartbeat stands at: the room's own removal, applied on
 	// this goroutine, so its record - and, where her heartbeat's record is the one held, the
@@ -541,7 +506,7 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	if removalLast {
 		order = "her removal recorded after her heartbeat"
 	}
-	prompt := min(wait, awarenessExpiry/3)
+	prompt := min(roomWait(t), awarenessExpiry/3)
 	if err := bob.WaitForAwareness(prompt, lacksAwareness(aliceClient)); err != nil {
 		t.Fatalf("alice leaving task A over her own heartbeat, %s, did not remove her from bob's reader on task B within %v: %v",
 			order, prompt, err)
@@ -592,9 +557,6 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	if err != nil {
 		t.Fatalf("encode alice's state: %v", err)
 	}
-	// The bound the hooks' waits run on, taken here: roomWait reads the binary's deadline
-	// through t, and the hooks run on the goroutines of the room's own changes.
-	wait := roomWait(t)
 	var purged atomic.Int64
 	var arming, beating atomic.Bool
 	var firstBeat, secondBeat atomic.Uint64
@@ -620,18 +582,10 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 		switch second, first := secondBeat.Load(), firstBeat.Load(); {
 		case second != 0 && announcesAlice(entries, second) && beating.CompareAndSwap(false, true):
 			close(beaten)
-			select {
-			case <-gone:
-			case <-time.After(wait):
-				t.Error("alice's removal was never recorded while her second heartbeat's record waited")
-			}
+			awaitInHook(t, "beforeAwarenessRecord", "alice's removal to be recorded while her second heartbeat's record waited", gone)
 		case first != 0 && announcesAlice(entries, first) && arming.CompareAndSwap(false, true):
 			close(armed)
-			select {
-			case <-sending:
-			case <-time.After(wait):
-				t.Error("alice's second heartbeat was never decided while her first's record waited")
-			}
+			awaitInHook(t, "beforeAwarenessRecord", "alice's second heartbeat to be decided while her first's record waited", sending)
 		}
 	}
 	runAwareness(t, pair.taskA)
@@ -655,11 +609,7 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+1, err)
 		}
 	}()
-	select {
-	case <-armed:
-	case <-time.After(wait):
-		t.Fatal("alice's first heartbeat never reached the relay's record")
-	}
+	testwait.Receive(t, "alice's first heartbeat to reach the relay's record", armed)
 
 	// Her second, decided while the first's record waits: the clock the flush below reads her
 	// at, and the one the relay's list would be left behind by.
@@ -670,11 +620,7 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 			t.Errorf("announce alice's heartbeat at clock %d: %v", clock+2, err)
 		}
 	}()
-	select {
-	case <-beaten:
-	case <-time.After(wait):
-		t.Fatal("alice's second heartbeat never reached the relay's record")
-	}
+	testwait.Receive(t, "alice's second heartbeat to reach the relay's record", beaten)
 
 	// The first beat's record, which arms the batch's send; the send a coalesce window later
 	// reads her at the clock of her second beat and task B takes her at it.
@@ -707,7 +653,7 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	// one below it he drops, and his room holds her cursor until it expires (awarenessExpiry,
 	// 30 s), which is the failure this test is about - so the wait ends well short of that
 	// expiry, whatever roomWait allows.
-	prompt := min(wait, awarenessExpiry/3)
+	prompt := min(roomWait(t), awarenessExpiry/3)
 	if err := bob.WaitForAwareness(prompt, lacksAwareness(aliceClient)); err != nil {
 		t.Fatalf("alice leaving task A at the clock a flush had just sent her state at did not remove her from bob's reader on task B within %v: %v",
 			prompt, err)
@@ -729,9 +675,10 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 // the read side of its lock alone (sync.RWMutex, awareness/awareness.go:135) returns from them
 // only while no writer is queued - Go's RWMutex holds a further read lock behind a waiting
 // writer - and never from the wait, since that queued writer is what a room's record would
-// deadlock against. Either hang leaves the write itself unfinished, which is the one deadline
-// here: the observer waits without one of its own, since a deadline of the observer's would
-// fire on the write's goroutine after the subtest it belongs to had already failed and ended.
+// deadlock against. Either hang leaves the write itself unfinished, which is the one wait here,
+// for the write's return through the shared wait (testwait.Receive): the observer waits without
+// one of its own, since a wait of the observer's would end on the write's goroutine after the
+// subtest it belongs to had already failed and ended.
 func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 	t.Parallel()
 	const cursor = `{"user":{"name":"alice"}}`
@@ -774,10 +721,6 @@ func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 			if write.seed != nil {
 				write.seed(aw)
 			}
-			// The bound the subtest's one deadline runs on, taken here: roomWait reads the
-			// binary's deadline through t, and the observer below runs on the write's
-			// goroutine.
-			wait := roomWait(t)
 			var fired atomic.Int64
 			// The one write the observer below queues, which its own firing - on the goroutine
 			// that write runs on - must not queue again.
@@ -809,14 +752,8 @@ func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 			})
 			done := make(chan error, 1)
 			go func() { done <- write.write(aw) }()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("apply %s: %v", write.what, err)
-				}
-			case <-time.After(wait):
-				t.Fatalf("a room's awareness was still locked while its observer ran: reading it from inside the observer %s fires, or the write of another goroutine's queued there, did not finish within %v",
-					write.what, wait)
+			if err := testwait.Receive(t, write.what+" to finish, with the room's awareness released while its observer ran: reading it from inside the observer it fires, and the write of another goroutine's queued there", done); err != nil {
+				t.Fatalf("apply %s: %v", write.what, err)
 			}
 			if fired.Load() == 0 {
 				t.Fatalf("%s fired no update observer, so nothing here is tested", write.what)
@@ -825,6 +762,16 @@ func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 				t.Fatalf("no write of another goroutine's was queued from inside the observer %s fires, so the lock it would wait on is untested", write.what)
 			}
 		})
+	}
+}
+
+// awaitInHook waits inside the service's hook named hook for ch to yield. A hook runs on the
+// goroutine of the room's own change, not the test's, so a wait that gives up reports it with
+// t.Error and lets the hook return, rather than ending the test from there.
+func awaitInHook(t *testing.T, hook, what string, ch <-chan struct{}) {
+	t.Helper()
+	if _, err := testwait.ReceiveInHelper(hook, what, ch); err != nil {
+		t.Error(err)
 	}
 }
 
