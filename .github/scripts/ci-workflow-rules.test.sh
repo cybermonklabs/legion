@@ -1254,11 +1254,11 @@ root=$(fixture cache-action-shared-repo-key-drift)
 action_cache_fixture "$root"
 replace "$root/.github/workflows/ci-caches.yaml" \
   'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
-  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}'
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the fill job, the action and both keys" \
-  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key .*\[.*matrix\.job.*\].*, but action .github/actions/setup-bazel/action.yml restores it under')"
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key .*\[app\].*, but action .github/actions/setup-bazel/action.yml restores it under')"
 
 echo "case: a fill saving a composite action's cache from another path drifts from the action"
 root=$(fixture cache-action-shared-repo-path-drift)
@@ -1378,8 +1378,8 @@ dynamic_action_fill() {
     ln -s "$script_dir/../../bazel/$file" "$1/bazel/$file"
   done
   for job in app image; do
-    replace "$1/.github/workflows/ci.yaml" "  $job:" \
-      "  $job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test'
+    replace "$1/.github/workflows/ci.yaml" $'\n  '"$job:"$'\n' \
+      $'\n  '"$job:"$'\n    env:\n      BAZEL_UNIT: '"$job/test"$'\n      BAZEL_TARGETS: //mod:app_test\n'
   done
   replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
     $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
@@ -1424,7 +1424,7 @@ replace "$root/.github/workflows/ci.yaml" $'  image:\n    env:\n      BAZEL_UNIT
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the existing producer and its failed read" \
-  "$(contains "$out" 'cannot read repository input: matrix: .*the units cannot be read')"
+  "$(contains "$out" 'file=bazel/bazel-select\.sh::cannot read repository input: units: .*the units cannot be read')"
 
 echo "case: native matrix axes, excludes and includes keep each input's own key"
 root=$(fixture cache-action-native-matrix)
