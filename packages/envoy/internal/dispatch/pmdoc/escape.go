@@ -316,21 +316,16 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape, paragra
 			return lineStartEscaped
 		}
 		return lineStartHeld
+	case paragraph && char != '\n' && jsWhitespace(char):
+		return lineStartUndecided
+	case paragraph && char == ':' && !escape:
+		return lineStartHeld
 	case char != ' ' && char != '\t' && blockStart(value, lineStart, offset):
 		if !escape && lineStartMarker(value, offset, char) {
 			return lineStartHeld
 		}
-		if paragraph && char != '\n' && jsWhitespace(char) {
-			return lineStartUndecided
-		}
 		return lineStartAsIs
 	case !blockStart(value, lineStart, offset):
-		switch {
-		case paragraph && char == ':' && !escape:
-			return lineStartHeld
-		case paragraph && char != '\n' && jsWhitespace(char):
-			return lineStartUndecided
-		}
 		return lineStartAsIs
 	}
 	return lineStartUndecided

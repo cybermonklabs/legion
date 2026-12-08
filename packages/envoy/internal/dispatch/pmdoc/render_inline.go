@@ -541,12 +541,16 @@ func (r *renderer) endLine(continues bool) {
 // refusedByTheBrowserReading reports whether Go's reading of a paragraph line as the browser
 // editor's parser reads it refuses the line just written, whose text the held colon at
 // candidate.at opens past the whitespace before it (paragraphDirectiveReason, browserLineReason).
-// That reading reads a paragraph's first line from where the paragraph's text starts, a task
-// item's checkbox included, where the line opens no directive, and a later line from its start, a
-// quote's marker included.
+// That reading reads a paragraph's first line from where the paragraph's text starts, and a later
+// line from its start, a quote's marker included. To that reading a task item's paragraph's text
+// starts with the item's checkbox, which opens no directive, so a candidate on the first line, the
+// one the checkbox stands on, is never refused.
 func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
 	readFrom := lineFrom
-	if !candidate.afterLine && r.checkboxEnd <= lineFrom {
+	if !candidate.afterLine {
+		if r.checkboxEnd > lineFrom {
+			return false
+		}
 		readFrom = r.textFrom
 	}
 	opening := bytes.TrimLeftFunc(written[readFrom:], jsWhitespace)
