@@ -763,9 +763,9 @@ DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 BOUNDARY_SCRIPT = r'''
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-go_version=$(cd "$RUNNER_TEMP" && GOWORK=off GOFLAGS= go env GOVERSION)
+go_version=$(cd "$RUNNER_TEMP" && GOWORK=off GOFLAGS='' go env GOVERSION)
 golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version-$go_version"
-(cd "$RUNNER_TEMP" && GOBIN="$golangci_dir" GOWORK=off GOFLAGS= go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
+(cd "$RUNNER_TEMP" && GOBIN="$golangci_dir" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
 golangci="$golangci_dir/golangci-lint"
 mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 status=0
