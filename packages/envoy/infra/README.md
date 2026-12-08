@@ -3457,7 +3457,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
-| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. EFS checks those three actions only on a mount that uses IAM authorization, which these volumes turn off, so what reaches the file systems is the NFS rules and the access points; a file system policy that requires IAM would refuse the task's mounts. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The task role's grant takes effect only on a mount that uses IAM authorization, which these volumes turn off, so EFS judges each mount as an anonymous client against the file system policy alone. The component makes no file system policy, and EFS's default policy gives an anonymous client full access, so what reaches the file systems is the NFS rules and the access points. A policy you add must still allow an anonymous client `ClientMount` and `ClientWrite` on both file systems, and `ClientRootAccess` on the tailnet-state one, whose access point runs as uid 0; a policy that requires IAM refuses the task's mounts. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -3758,11 +3758,12 @@ a role of the same account: a statement that allows `kms:Decrypt` to the executi
 `aws:WebhookListener` add a random suffix to it; or, for those two, name an `executionRoleArn` that
 can decrypt. The same holds for an `existingDatabase`'s or `existingDatabaseServer`'s master secret.
 With `permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
-what a key policy grants the role. A secret in another account needs an execution role whose own
-policy allows the key, which a role a component makes does not carry: `aws:NatsService` and
-`aws:WebhookListener` take a named `executionRoleArn` for it, and for `aws:Dispatch` and
-`aws:SecretsBroker`, whose execution roles have fixed names (their `executionRoleArn` output),
-attach a policy of your own that allows the key to the role they make.
+what a key policy grants the role. A secret in another account needs the secret's resource policy
+to grant the role as well, and the key's account must grant it the key: a grant on the key works
+for the role a component makes, whose ARN is the `executionRoleArn` output; an identity policy on
+the key needs a role you name (`aws:NatsService`, `aws:WebhookListener`) or a policy of your own on
+the role the component makes (`aws:Dispatch`, `aws:SecretsBroker`, whose execution roles have fixed
+names).
 
 ### Names
 
