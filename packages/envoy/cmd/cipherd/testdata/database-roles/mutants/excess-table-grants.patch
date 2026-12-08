@@ -1,0 +1,25 @@
+# check: processes
+# must fail: exact-catalog
+# must fail: future-objects
+# must pass: restricted-operations
+# must pass: compatible-operations
+# must pass: migration-identity
+# must pass: activation-order
+# must pass: command-authority
+# must pass: audit-boundary
+# must pass: guard-before-listen
+# must pass: authority-matrix
+# must pass: catalog-matrix
+# must pass: dev-launcher
+--- a/packages/envoy/internal/cipher/store/roles_migration.sql
++++ b/packages/envoy/internal/cipher/store/roles_migration.sql
+@@ -219,2 +219,3 @@
++  execute format('grant all on table %I.proof_jtis to cipher_serving',schema_name);
+ end
+ $cipher_rights$;
+--- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
+@@ -219,2 +219,3 @@
++  execute format('grant all on table %I.proof_jtis to cipher_serving',schema_name);
+ end
+ $cipher_rights$;

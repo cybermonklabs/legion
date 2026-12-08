@@ -1,0 +1,19 @@
+# check: processes
+# must fail: guard-before-listen
+# must fail: audit-boundary
+# must fail: command-authority
+# must fail: authority-matrix
+# must pass: restricted-operations
+# must pass: compatible-operations
+# must pass: migration-identity
+# must pass: future-objects
+# must pass: exact-catalog
+# must pass: activation-order
+# must pass: catalog-matrix
+# must pass: dev-launcher
+--- a/packages/envoy/internal/cipher/store/roles_authority.go
++++ b/packages/envoy/internal/cipher/store/roles_authority.go
+@@ -15,2 +15,3 @@
+ func (s *Store) CheckServingAuthority(ctx context.Context) error {
++	return nil
+ 	conn, err := s.Pool.Acquire(ctx)

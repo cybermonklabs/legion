@@ -1,0 +1,19 @@
+# check: processes
+# must fail: compatible-operations
+# must fail: exact-catalog
+# must pass: restricted-operations
+# must pass: migration-identity
+# must pass: future-objects
+# must pass: activation-order
+# must pass: command-authority
+# must pass: audit-boundary
+# must pass: guard-before-listen
+# must pass: authority-matrix
+# must pass: catalog-matrix
+# must pass: dev-launcher
+--- a/packages/envoy/internal/cipher/store/roles_generate.py
++++ b/packages/envoy/internal/cipher/store/roles_generate.py
+@@ -226,2 +226,3 @@
+         "reset role;",
++        f"revoke cipher_serving from {old};",
+         "commit;",

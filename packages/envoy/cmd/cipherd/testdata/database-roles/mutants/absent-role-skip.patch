@@ -1,0 +1,27 @@
+# check: bootstrap
+# must fail: bootstrap-refusals
+# must pass: prepared-migrate
+# must pass: fixed-role-validation
+# must pass: storetest-bootstrap
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -33,6 +33,6 @@
+ 	err = checkMigrationBootstrap(ctx, probe, policy)
+ 	probe.Close()
+-	if err != nil {
++	if err != nil && !strings.Contains(err.Error(), "missing NOLOGIN role cipher_serving") {
+ 		return nil, err
+ 	}
+ 	preparedOpts[len(opts)] = migrationStartupRole(policy.MigrationRole)
+--- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
+@@ -21,4 +21,7 @@
+   if current_user <> policy->>'migration_role' then
+     raise exception 'cipher migration bootstrap required: current role must be cipher_migrate';
+   end if;
++  if not exists(select from pg_catalog.pg_roles where rolname='cipher_serving') then
++    return;
++  end if;
+   for entry in select value from jsonb_array_elements(policy->'roles') loop

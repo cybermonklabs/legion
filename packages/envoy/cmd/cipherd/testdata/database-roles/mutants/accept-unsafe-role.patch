@@ -1,0 +1,28 @@
+# check: bootstrap
+# must fail: fixed-role-validation
+# must fail: storetest-bootstrap
+# must pass: prepared-migrate
+# must pass: bootstrap-refusals
+# must pass: fresh-bootstrap-smoke
+# must pass: dev-launcher
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -89,3 +89,3 @@
+-		if !safe {
++		if !safe && false {
+ 			return migrationBootstrapError("NOLOGIN role %s has unsafe attributes or memberships", name)
+ 		}
+--- a/packages/envoy/internal/cipher/store/storetest/storetest.go
++++ b/packages/envoy/internal/cipher/store/storetest/storetest.go
+@@ -708,2 +708,2 @@
+-		} else if defect != "" {
++		} else if defect != "" && false {
+ 			return fmt.Errorf("fixed role %s is unsafe: %s", name, defect)
+--- a/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261208034000_database_rights.up.sql
+@@ -25,3 +25,2 @@
+-    if not exists (select from pg_catalog.pg_roles where rolname=entry.value->>'name'
+-      and not rolcanlogin and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)
+-      or exists (select from pg_catalog.pg_auth_members m join pg_catalog.pg_roles r on r.oid=m.member where r.rolname=entry.value->>'name') then
++    if not exists (select from pg_catalog.pg_roles where rolname=entry.value->>'name')
++      then

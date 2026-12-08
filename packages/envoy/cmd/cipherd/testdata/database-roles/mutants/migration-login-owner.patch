@@ -1,0 +1,23 @@
+# check: processes
+# must fail: migration-identity
+# must fail: future-objects
+# must fail: exact-catalog
+# must fail: dev-launcher
+# must pass: command-authority
+# must pass: compatible-operations
+# must pass: activation-order
+# must pass: restricted-operations
+# must pass: audit-boundary
+# must pass: guard-before-listen
+# must pass: authority-matrix
+# must pass: catalog-matrix
+--- a/packages/envoy/internal/cipher/store/roles_bootstrap.go
++++ b/packages/envoy/internal/cipher/store/roles_bootstrap.go
+@@ -37,1 +37,1 @@
+-	preparedOpts[len(opts)] = migrationStartupRole(policy.MigrationRole)
++	preparedOpts[len(opts)] = migrationStartupRole("none")
+@@ -125,3 +125,3 @@
+-	if problem != "" {
++	if problem != "" && !strings.Contains(problem, "unexpected CREATE for "+login) {
+ 		return migrationBootstrapError("%s", problem)
+ 	}
