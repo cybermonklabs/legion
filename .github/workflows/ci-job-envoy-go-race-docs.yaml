@@ -126,6 +126,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race-docs
+          export-go-env: 'true'
       # Under .github/scripts/race_memory.py via --run_under, with RACE_MEM_LIMIT_KB=8388608
       # (8 GiB, half of a 16 GiB runner). GODEBUG=checkfinalizers=1 is in
       # the docs targets' own env.
