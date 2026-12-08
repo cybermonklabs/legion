@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Concurrent migrations drop the four float HNSW graphs of embeddings (embeddings_cosine, embeddings_cosine_issue, embeddings_cosine_ask_part and embeddings_cosine_message_block), so each embedding write maintains its kind's compact binary graph alone (#8166). This release needs search at a past time moved off the float graphs first: until then each of its meaning arms walks them, and without them sorts every vector of its kind. That move needs owner checks and a fallback bounded by the walk, absolute read bounds for each arm and a historical recall check (https://github.com/cybermonklabs/legion/pull/8166#issuecomment-7527885736, findings 1 to 3), and TestNoSearchAtACutPlanNamesAFloatIndex fails until it lands. Every Dispatch pod must run the release that carries that move before this one deploys.
+time: 2026-12-08T18:21:13Z
+custom:
+    Issue: INFRA-8556

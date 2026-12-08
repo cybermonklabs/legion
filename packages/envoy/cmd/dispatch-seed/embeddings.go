@@ -116,18 +116,11 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 }
 
 // hnswIndexes is every HNSW index of embeddings, each as its migration builds it, without
-// CONCURRENTLY, which the seed's own transaction cannot run: embeddings_cosine (0072), which
-// holds every kind's vectors, and the float index of the issues', asks' and messages' vectors
-// alone (migrations 20261206023335 to 20261206023337), which a search at a past time walks, as
-// every meaning search of the release before does; and the binary index of each kind's vectors
-// that the five arms of a search of the present walk (migrations 20261208053139 to
-// 20261208053143). A vector written while
-// an index stands is one per-row insertion into it, so each is dropped before the writes.
+// CONCURRENTLY, which the seed's own transaction cannot run: the binary index of each kind's
+// vectors that a search of the present walks (migrations 20261208053139 to 20261208053143). A
+// vector written while an index stands is one per-row insertion into it, so each is dropped before
+// the writes.
 var hnswIndexes = []struct{ name, create string }{
-	{"embeddings_cosine", `create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)`},
-	{"embeddings_cosine_issue", `create index embeddings_cosine_issue on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'issue' and embedding is not null`},
-	{"embeddings_cosine_ask_part", `create index embeddings_cosine_ask_part on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'ask_part' and embedding is not null`},
-	{"embeddings_cosine_message_block", `create index embeddings_cosine_message_block on embeddings using hnsw (embedding vector_cosine_ops) where kind = 'message_block' and embedding is not null`},
 	{"embeddings_hamming_issue", `create index embeddings_hamming_issue on embeddings using hnsw ((binary_quantize(embedding)::bit(1536)) bit_hamming_ops) where kind = 'issue' and embedding is not null`},
 	{"embeddings_hamming_document_block", `create index embeddings_hamming_document_block on embeddings using hnsw ((binary_quantize(embedding)::bit(1536)) bit_hamming_ops) where kind = 'document_block' and embedding is not null`},
 	{"embeddings_hamming_comment_block", `create index embeddings_hamming_comment_block on embeddings using hnsw ((binary_quantize(embedding)::bit(1536)) bit_hamming_ops) where kind = 'comment_block' and embedding is not null`},

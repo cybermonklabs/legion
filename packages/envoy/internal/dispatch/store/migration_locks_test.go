@@ -262,9 +262,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
-				if heldRelations[rel] && mode == "AccessExclusiveLock" {
-					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
-						name, rel)
+				if err := heldRelationLockError(name, rel, mode, heldRelations); err != nil {
+					t.Error(err)
 				}
 				aboveRead[rel] = append(aboveRead[rel], mode)
 			}
@@ -292,6 +291,40 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 		}
 	}
+
+	t.Run("plain index drop control", func(t *testing.T) {
+		const name = "plain-drop-control"
+		if _, err := runnerConn.Exec(ctx, "create index held_policy_control on embeddings(id)"); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := runnerConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "drop index held_policy_control"); err != nil {
+			t.Fatal(err)
+		}
+		locks, err := readRelationLocks(runnerPID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refusal error
+		for _, mode := range locks["embeddings"] {
+			if err := heldRelationLockError(name, "embeddings", mode, heldRelations); err != nil {
+				refusal = err
+			}
+		}
+		if refusal == nil || !strings.Contains(refusal.Error(), name) || !strings.Contains(refusal.Error(), "embeddings") {
+			t.Fatalf("plain DROP control was not refused by name: locks=%v refusal=%v", locks, refusal)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runnerConn.Exec(ctx, "drop index held_policy_control"); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
@@ -427,4 +460,11 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 		older[name] = sum
 	}
 	return older
+}
+
+func heldRelationLockError(name, relation, mode string, held map[string]bool) error {
+	if held[relation] && mode == "AccessExclusiveLock" {
+		return fmt.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list", name, relation)
+	}
+	return nil
 }

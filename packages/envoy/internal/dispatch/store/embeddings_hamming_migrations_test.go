@@ -9,7 +9,7 @@ import (
 func TestCensusAdmitsTheBinaryMeaningIndexesAtAnyTableSize(t *testing.T) {
 	t.Parallel()
 	versions := []int{20261208053139, 20261208053140, 20261208053141, 20261208053142, 20261208053143}
-	_, entries := indexCensus(t, "embeddings", 20261206023337, 20261208053143, versions...)
+	_, entries := indexCensus(t, "embeddings", 20261206023337, 20261208053147, versions...)
 	for _, version := range versions {
 		entry := entries[version]
 		if len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
@@ -18,12 +18,9 @@ func TestCensusAdmitsTheBinaryMeaningIndexesAtAnyTableSize(t *testing.T) {
 	}
 }
 
-// The five binary graphs stand valid beside the four float graphs, which a search at a past time
-// walks, as does every meaning search of a binary of the release before, during a rollout or after
-// a rollback.
-func TestBinaryMeaningMigrationsBuildAGraphPerKindBesideTheFloatGraphs(t *testing.T) {
+func TestBinaryMeaningMigrationsReplaceAllFloatGraphs(t *testing.T) {
 	t.Parallel()
-	db := openMigratedTestStore(t, 20261208053143)
+	db := openMigratedTestStore(t, 20261208053147)
 	ctx := context.Background()
 	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part", "message_block"} {
 		var valid bool
@@ -35,13 +32,11 @@ func TestBinaryMeaningMigrationsBuildAGraphPerKindBesideTheFloatGraphs(t *testin
 			t.Errorf("invalid binary graph: valid=%v, %s", valid, definition)
 		}
 	}
-	var floatGraphs int
-	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_index i where i.indisvalid and i.indexrelid = any(array[
-		to_regclass('embeddings_cosine'), to_regclass('embeddings_cosine_issue'),
-		to_regclass('embeddings_cosine_ask_part'), to_regclass('embeddings_cosine_message_block')])`).Scan(&floatGraphs); err != nil {
+	var remaining int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_indexes where schemaname=current_schema() and indexname=any($1::text[])`, []string{"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block"}).Scan(&remaining); err != nil {
 		t.Fatal(err)
 	}
-	if floatGraphs != 4 {
-		t.Errorf("%d of the four float graphs stand valid, want all four for a binary of the release before this one", floatGraphs)
+	if remaining != 0 {
+		t.Errorf("%d unread float graphs still require embedding-write maintenance", remaining)
 	}
 }

@@ -6691,12 +6691,16 @@ A search at a past time runs the statements of the release before: each arm orde
 Migrations `20261208053139` through `20261208053143` build the binary indexes concurrently, one per migration.
 Each build allows ordinary reads and writes while it scans the heap twice; a failed build's invalid index is dropped and rebuilt on the next attempt by the migration runner.
 
-This release keeps the four float HNSW indexes, `embeddings_cosine`, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`.
-A search at a past time walks them, and so does every meaning arm of a binary of the release before, during the rollout or after an image rollback.
-Each embedding write maintains its float graphs beside its kind's compact graph.
+The release that builds them keeps the four float HNSW indexes, `embeddings_cosine`, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`, which every search at a past time walks.
+Migrations `20261208053144` through `20261208053147` drop them, one per migration, so each embedding write maintains its kind's compact graph alone.
+Each drop runs concurrently, changes no row, and waits for older users without taking `ACCESS EXCLUSIVE` on `embeddings`; its lock waits use the marked runner's five-minute bound.
+These drops are not ready to deploy.
+Without the float indexes each arm of a search at a past time sorts every vector of its kind, so that search must first move to the compact graphs with bounded reads: an owner check bounded by its walk, a fallback bounded by its walk, absolute read bounds for each arm, and a check of the historical walk's recall against the exact nearest windows.
+`TestNoSearchAtACutPlanNamesAFloatIndex` fails until no plan of a search at a past time names an `embeddings_cosine*` index.
+Every Dispatch pod must then run the release that carries that move before these drops deploy; a binary older than that, or an image rolled back past it, sorts every vector of a kind in each meaning arm.
 
-After deployment, `/healthz` reports a schema version of at least `20261208053143`.
-Check `pg_index.indisvalid` for all five `embeddings_hamming_*` names above; the four `embeddings_cosine*` indexes stay valid beside them.
+After deployment, `/healthz` reports a schema version of at least `20261208053147`.
+Check `pg_index.indisvalid` for all five `embeddings_hamming_*` names above, and confirm that the four `embeddings_cosine*` indexes are absent.
 Five valid indexes confirm the migration, not the query cutover.
 A representative every-project meaning plan of a search of the present must order its candidate walks by `binary_quantize(...)::bit(1536) <~> ...` and rescore the limited candidates by exact cosine, and name no `embeddings_cosine*` index.
 
