@@ -47,11 +47,11 @@ func supervise(cmd *exec.Cmd) bool {
 	if _, err := os.Stat(selfExe); err != nil {
 		return false
 	}
-	env := cmd.Env
-	if env == nil {
-		env = os.Environ()
+	if cmd.Env == nil {
+		environ := os.Environ()
+		cmd.Env = environ
 	}
-	cmd.Env = append(slices.Clip(env), supervisorEnv+"="+cmd.Path)
+	cmd.Env = append(slices.Clip(cmd.Env), supervisorEnv+"="+cmd.Path)
 	cmd.Path = selfExe
 	return true
 }
