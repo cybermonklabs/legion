@@ -1921,14 +1921,27 @@ type Machine struct {
 	// heldSend is the delivery id of the send that was in flight when a compaction took the claim
 	// (compactStart): the pinned Oh My Pi parks a prompt that reaches it while a handoff runs, and
 	// admits and acknowledges it only once the handoff ends, so that send's wait can run out with
-	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
-	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
+	// the prompt still on its way to its turn. Its outcome reads the mark and clears it (refused):
+	// a prompt held past its wait is held whatever held it (keepHeldPrompt), and the mark says only
+	// that a turn which confirmed the task while the send was out ran under the handoff, so the
+	// confirmation stays, and that the held line names the compaction. A new send and a let-go
+	// clear it too (startSend, forgetSend). It is memory only.
 	heldSend string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
 	// memory alone (letGo): settle writes it, with the claim, before the next decision.
 	unsaved bool
+	// tentativeStored is the mark of a tentative confirmation the claim's delivery row holds as far
+	// as this machine knows (Delivery.ConfirmedTentatively): the row's own mark at the build
+	// (build), and then the mark of each delivery write that landed, which derives it from memory
+	// at that write (tentative; putDelivery, putClaimAndDelivery, putStop). The store keeps one
+	// delivery row for each claim, so the last write that landed is what the row holds, whichever
+	// delivery it wrote. Where memory's mark of the pending delivery differs from it — the proof
+	// of a tentative confirmation came (the held prompt's late acknowledgement, its result) with no
+	// write — settle marks the delivery unsaved and writes it again. It is memory only: memory's
+	// pending delivery never carries the mark, which only the copy a write hands the store carries.
+	tentativeStored bool
 	// owedWrite is the claim write a decision made and the store did not take, nil for none: the
 	// mark that the stored row is behind what memory holds, and that the write is to be made
 	// again at the head of the claim's next decision (claimWriteFailed, repair). It is a mark of
@@ -2083,16 +2096,20 @@ type Machine struct {
 	//
 	// Each entry is in one of two states, and the two prove different things (awaitedPrompt):
 	// acknowledged, which acked and ackedInTurn add (takeAck), and held, which keepHeldPrompt adds
-	// for a send the compaction held whose prompt frame was written and whose answer did not come
-	// (runtime.ErrPromptUnanswered). An entry is added with the news of the approved design its
-	// prompt carried, which a confirmation of that prompt's turn credits (turnAnswers, turnNews). A
-	// result or a refusal naming one removes it, and the result of a prompt that ran a turn ends the
-	// wait for them all (promptResulted). noTurn decides which prompts stay after a timeout.
-	// askTurnOver clears the entries when the agent is not in a prompt. Compaction does not
-	// clear them, since Oh My Pi's handoff aborts no turn (compactStart). letGo, retirePending
-	// — and with it queue, when a newer task takes the
-	// pending one's place — and interrupted empty it too, since what it waits on goes with the
-	// process or the task. Each of those empties it through forgetOutstanding.
+	// for any send whose prompt frame was written and whose answer did not come within its wait
+	// (runtime.ErrPromptUnanswered), whether a run of the agent's own or a compaction held it. A
+	// held entry keeps the task's place while it is outstanding (queue, sendPending,
+	// RetireLookTask). An entry is added with the news of the approved design its prompt carried,
+	// which a confirmation of that prompt's turn credits (turnAnswers, turnNews). A result or a
+	// refusal naming one removes it, and the result of a prompt that ran a turn ends the wait for
+	// them all (promptResulted). noTurn decides which prompts stay after a timeout. The agent's word
+	// that it is in no prompt removes the held entries alone where one is outstanding (releaseHold,
+	// endHold), and every entry otherwise (askTurnOver). Compaction does not clear them, since Oh
+	// My Pi's handoff aborts no turn (compactStart). letGo, retirePending and interrupted empty it
+	// too, since what it waits on goes with the process or the task, and so does a death, which ends
+	// the held entries of a task its take-back leaves (died, endHold). Each of those removes the
+	// held entries through answered, endHold or forgetOutstanding, which write the hold-end line
+	// (holdEndedLine) once for each held entry, naming how the hold ended.
 	//
 	// It is memory only: a daemon restarted inside a late turn's wait restores the claim with no
 	// prompt outstanding and asks the agent where it is instead (askFirst), so that window keeps
@@ -2103,6 +2120,18 @@ type Machine struct {
 	// waits for the task's own result with no entry here (Machine.restoredDoubt), and a turn's end
 	// retires neither before that result or the bound.
 	outstanding awaitedPrompts
+	// released is the request ids of the pending delivery's held prompts that a release with the
+	// agent in no prompt ended (releaseHold, releasedPrompts): Oh My Pi may still refuse such a
+	// prompt, and a late refusal that names one of them refuses no later send of the task under
+	// the same delivery id, so it is logged and dropped (fence, releasedRefusalLine). It is memory
+	// only, as outstanding is.
+	released releasedPrompts
+	// heldReleased is whether the decision in flight released a held prompt with the agent in no
+	// prompt and counted that release as one failed send (releaseHold): sendPending sends nothing
+	// for the rest of that decision, so the task goes again at the next sweep, hello or turn end,
+	// as a lost send does. unlock clears it as the decision ends, so it never outlives the
+	// decision that set it.
+	heldReleased bool
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
 	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
@@ -2110,8 +2139,9 @@ type Machine struct {
 	// what Oh My Pi answered an earlier send of this same task). The wait's running out reads it
 	// (noTurn): the agent said it was in a turn, so the wait ended on that turn rather than on an
 	// agent that took the prompt and never turned. A delivery taken back clears it
-	// (takeBackPending), and so does the wait's end that sends a held prompt again under its id
-	// (noTurn), so it names no task after its wait. It is memory only, as the wait is.
+	// (takeBackPending), and so does the end of the wait for a held prompt's turn, which asks the
+	// agent rather than charge the prompt (noTurn), so it names no task after its wait. It is
+	// memory only, as the wait is.
 	answeredBusy string
 	// resulted is the delivery id of the last prompt whose result promptResulted took, a turn
 	// that ran or one that ended in a provider error. A result of a prompt whose task still holds
@@ -2536,26 +2566,35 @@ type sending struct {
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
 // My Pi has not yet reported (Machine.outstanding): its delivery id, the news of the approved
 // design it carried as the entry's first writer recorded it (awaitResult, keepHeldPrompt), and
-// which of the two states it is in.
+// which of the two states it is in. A held entry also keeps what its send's end said of it
+// (keepHeldPrompt): the request id its prompt went under (request, runtime.PromptRequestID, ""
+// where the send's error named none), which a release remembers so that a late refusal of that
+// prompt is told from a refusal of a later send (releaseHold, releasedPrompts), and whether a
+// compaction held the send (compaction), since the release of a hold that a compaction alone made
+// counts no failed send and sends the task at once (releaseHold).
 //
 // An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
 // (turnAnswers), its confirmation stands until the prompt's result, and a let-go leaves it
 // confirmed (sendUnproven).
 //
-// A held entry (held true) is a prompt whose frame the daemon wrote while a compaction held the
-// send, and whose reply did not come within the send's deadline (keepHeldPrompt,
-// runtime.ErrPromptUnanswered). It proves the frame was written, not that Oh My Pi received it.
-// Where Oh My Pi did receive it, the pinned build parks a prompt that reaches it while a handoff
-// runs, and admits and acknowledges it only once the handoff ends. A turn that starts confirms the
-// task as it would for an acknowledged entry, but only tentatively, since it is no proof that Oh
-// My Pi admitted the prompt: a confirmation that rests on held entries alone is unproven, because
-// nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
-// noTurn decides whether the held prompt stays when its turn does not arrive.
+// A held entry (held true) is a prompt whose frame the daemon wrote and whose reply did not come
+// within the send's deadline (keepHeldPrompt, runtime.ErrPromptUnanswered), whatever held it. It
+// proves the frame was written, not that Oh My Pi received it. Where Oh My Pi did receive it, the
+// pinned build parks a client's prompt that reaches it while a run the agent started itself goes
+// on, or while a handoff runs, and admits and acknowledges it only once that run or the handoff
+// ends. A turn that starts confirms the task as it would for an acknowledged entry, but only
+// tentatively, since it is no proof that Oh My Pi admitted the prompt: a confirmation that rests
+// on held entries alone is unproven, because nothing yet says the turn was not another input's,
+// so a let-go takes it back (sendUnproven), and so does the agent's word that it is in no prompt
+// (releaseHold). The wait for its turn runs only while the agent is in no run (armHeldWait), and
+// its end asks the agent whether it is in a prompt (noTurn, askOverHeld).
 type awaitedPrompt struct {
-	id   string
-	news []byte
-	held bool
+	id         string
+	news       []byte
+	held       bool
+	request    string
+	compaction bool
 }
 
 // awaitedPrompts is every prompt the pending task waits on a result for, oldest first
@@ -2638,27 +2677,38 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
 //
+// A pending delivery whose row marks its confirmation tentative (Delivery.ConfirmedTentatively)
+// holds a confirmation that rested on held prompts alone, which the machine built here does not
+// hold: no proof that the task ran. It is taken back before askFirst is read and before the doubt
+// below is read (takeBackStoredTentative), so a ready or idle claim's restore asks the agent before
+// it sends the task again, and the machine keeps the row's mark as the one the store holds
+// (Machine.tentativeStored), never on memory's delivery. A confirmation that rested on a send with
+// no answer is not marked, and is in the doubt below.
+//
 // A delivery the row holds confirmed with no successful result recorded (Delivery.Ran), in a claim
-// ready, idle or working, is in doubt (Machine.restoredDoubt): the send, the prompts outstanding
-// and the result taken (ranTask) that said whether the confirmation rests on the task's prompt were
-// memory, and the build zeroes them. So the confirmation waits for the task's own result, and the
-// task goes out again if none comes within the bound (TimerRestoredResult); the build logs that
-// once at Info (AwaitsResultLine), naming the delivery and event, the build's caller: "daemon
-// restart" for NewMachine, "refused claim write" for the read after a refused write (rebuild). A
-// delivery that holds Ran is backed by its result, and the turn's end retires it. In any other
-// state the build records no doubt and logs no line: a let-go leaves a confirmation standing only
-// where an acknowledged prompt backs it (otherwise sendUnproven takes it back, and a dead turn's
-// take-back clears the confirmation before the relaunch in interrupted), so any confirmed delivery
-// a row holds there is not in doubt (its turn is that prompt's, and the let-go's recordEnd already
-// gave back what it told), and outside ready, idle and working nothing waits for a result
+// ready, idle or working, and whose confirmation the build did not take back as tentative, is in
+// doubt (Machine.restoredDoubt): the send, the prompts outstanding and the result taken (ranTask)
+// that said whether the confirmation rests on the task's prompt were memory, and the build zeroes
+// them. So the confirmation waits for the task's own result, and the task goes out again if none
+// comes within the bound (TimerRestoredResult); the build logs that once at Info
+// (AwaitsResultLine), naming the delivery and event, the build's caller: "daemon restart" for
+// NewMachine, "refused claim write" for the read after a refused write (rebuild). A delivery that
+// holds Ran is backed by its result, and the turn's end retires it. In any other state the build
+// records no doubt and logs no line: a let-go leaves a confirmation standing only where an
+// acknowledged prompt backs it (otherwise sendUnproven takes it back, and a dead turn's take-back
+// clears the confirmation before the relaunch in interrupted), so any confirmed delivery a row
+// holds there is not in doubt (its turn is that prompt's, and the let-go's recordEnd already gave
+// back what it told), and outside ready, idle and working nothing waits for a result
 // (resultPending is false), so settle retires it.
 func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.tentativeStored = false
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.released, m.heldReleased = releasedPrompts{}, false
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -2669,7 +2719,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.restoredDoubt = restoredDoubt{}
-	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
+	m.takeBackStoredTentative()
+	if p := m.claim.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
 		switch c.State {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
@@ -2693,7 +2744,7 @@ func (m *Machine) build(c Claim, event string) {
 		// delivery in flight), its run marked served, and the turn's end would retire it: a task
 		// destroyed without ever reaching the worker. It stays pending and unconfirmed instead,
 		// and goes when the hold lifts, as it would have had this daemon never restarted.
-		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
+		m.askFirst = m.claim.Pending != nil && m.claim.Pending.ConfirmedAt.IsZero() && !m.claim.openRoundHoldsTask()
 	case StateWorking:
 		m.askFirst = true
 	}
@@ -3810,10 +3861,11 @@ func (m *Machine) stoppingProcess() func() {
 // booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
 // of a launch whose join was logged and which the decision took off the machine without running it
 // (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
-// decision (tellWakeQueue), publishes the claim, says the machine decides nothing and that no
-// section holds mu, then releases mu. While a read of the claim's row is owed after a refused
-// claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
-// the view stays the one published before it.
+// decision (tellWakeQueue), clears the mark of a release that sends nothing in its own decision
+// (heldReleased), publishes the claim, says the machine decides nothing and that no section holds
+// mu, then releases mu. While a read of the claim's row is owed after a refused claim write
+// (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and the view
+// stays the one published before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
@@ -3838,6 +3890,7 @@ func (m *Machine) unlock() {
 	m.endPodLoad()
 	m.endLoggedWake()
 	m.tellWakeQueue()
+	m.heldReleased = false
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -4036,14 +4089,25 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
+		// Before every rule below: a refusal whose request id names a held prompt of the pending
+		// delivery that a release with the agent in no prompt ended (releaseHold, releasedPrompts)
+		// refuses that prompt, and no later send of the task under the same id. It charges
+		// nothing, moves no delivery id and sends nothing: it is logged and dropped.
+		if pending != nil && m.released.names(pending.ID, ev.RequestID) {
+			m.log.Info(releasedRefusalLine, "delivery", ev.DeliveryID, "request", ev.RequestID,
+				"outcome", string(ev.Outcome), "error", ev.Error)
+			return false, nil
+		}
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
 		// pending id, or a prompt of the pending task still outstanding, does when its connection
 		// sent that prompt, or when it takes back a task a turn not its own confirmed
 		// (takesBackConfirmed): a replayed refusal answers an earlier send, and the pending id may be
-		// the one its connection re-sent.
+		// the one its connection re-sent. A replayed refusal of the pending prompt that Oh My Pi may
+		// still run, held or with its send in flight, on a connection no send of the task went
+		// through, reaches it too (replayedOnNewer): it answers that very prompt.
 		named := pending != nil && pending.MarkedBy == ev.DeliveryID
 		pendingNamed := pending != nil && (pending.ID == ev.DeliveryID || m.outstandingPrompt(ev.DeliveryID)) && !ev.Replayed
-		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
+		if pending == nil || !(named || pendingNamed || m.takesBackConfirmed(ev) || m.replayedOnNewer(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
@@ -4523,7 +4587,7 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	// update round reads of a claim that records no process (Claim.AwaitsPod): a sweep that reads
 	// the claim while the try runs finds the pod, and the try's outcome settles it below.
 	waiting, awaits := m.podRoundWaiting, m.awaitsPod
-	m.awaitRecord(m.letGo(ctx, cause))
+	m.awaitRecord(m.letGo(ctx, cause, holdEndLetGo))
 	m.awaitsPod = awaits
 	// The roll edge's mark names the process an earlier release started, which this launch has
 	// let go; the process the launch starts is this release's own (refusedEarlierRelease).
@@ -5532,6 +5596,12 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // still stops its session. A held suspension the death ends is told the stop went (endHeld,
 // stopSent), so the one death is one stop. The other places a stop is sent are listed on
 // sessionGone.
+//
+// A held prompt of the task (keepHeldPrompt) ends with the death, in this decision, with the end
+// holdEndDeath: the take-back ends it for a task a turn confirmed (interrupted), and for one no
+// turn confirmed, whose entries the take-back leaves, it ends right after (endHold), before the
+// held suspension, the charge, a failure or the relaunch, which can be parked or refused and so
+// let nothing go in this decision. A gone process runs no parked prompt.
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
@@ -5557,9 +5627,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.carried.ended = false
 	}
 	m.sessionGone(ctx)
-	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
+	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory, holdEndDeath); err != nil {
 		return err
 	}
+	m.endHold(holdEndDeath)
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
 	}
@@ -6047,7 +6118,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
-	after := m.letGo(ctx, endFailed(why))
+	after := m.letGo(ctx, endFailed(why), holdEndClaimEnd)
 	if loc != nil {
 		after.stops = []processStop{{loc: loc}}
 	}
@@ -6123,7 +6194,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
-	m.awaitRecord(m.letGo(ctx, cause))
+	m.awaitRecord(m.letGo(ctx, cause, holdEndLetGo))
 	return nil
 }
 
@@ -6169,7 +6240,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // (endPodPark, podRetirement).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
 	loc := cloneLocator(m.claim.Locator)
-	after := m.letGo(ctx, cause)
+	after := m.letGo(ctx, cause, holdEndClaimEnd)
 	if !released {
 		after.stops = []processStop{{loc: loc, release: true}}
 	}
@@ -6275,6 +6346,10 @@ const (
 // in one transaction (carriesPending): written apart, a stop between the two writes would restore
 // a stopped claim whose unsent task reads as served.
 //
+// A held prompt of the task (keepHeldPrompt) ends with the prompts outstanding, with the hold-end
+// line naming end, its caller's (forgetOutstanding): holdEndLetGo for a launch, a replacement's
+// stop and a suspension, holdEndClaimEnd for the claim's failure and its retirement.
+//
 // What it ends outside the machine it does not do itself: it answers it, as the afterRecord its
 // caller acts on. That is the revocation at the broker of the enrollment it takes off the claim,
 // and the stop of the pod-session registration the machine keeps for the process, with the marks of
@@ -6285,7 +6360,7 @@ const (
 // the row the machine is built again over still records; a launch's let-go acts on it once the
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
-func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+func (m *Machine) letGo(ctx context.Context, cause string, end holdEnd) afterRecord {
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
@@ -6296,7 +6371,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.carryTakeBack(cleared)
 	}
 	m.forgetSend()
-	m.forgetOutstanding()
+	m.forgetOutstanding(end)
 	m.clearRestoredDoubt()
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
@@ -6977,9 +7052,16 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 // writes the claim row under it. Every write of a whole delivery alone that a decision makes goes
 // through it, and it marks nothing and puts nothing to the rule: a delivery write that fails has a
 // mark of its own (saved, settle), and its caller puts the failure to the rule (writeFailed). The
-// mark of a prompt's clean result is written apart (markDeliveryRan).
+// mark of a prompt's clean result is written apart (markDeliveryRan). It writes d with the mark of
+// a tentative confirmation memory derives now (tentative), which memory's delivery never carries,
+// and a write that lands is the mark the store holds (Machine.tentativeStored).
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	d.ConfirmedTentatively = m.tentative(d)
+	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }); err != nil {
+		return err
+	}
+	m.tentativeStored = d.ConfirmedTentatively
+	return nil
 }
 
 // markDeliveryRan writes the pending delivery's mark that its turn ran (Delivery.Ran), which
@@ -7029,12 +7111,15 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 // memory's own, each changed first; and putClaimAndPending, which passes memory's own claim with
 // memory's own pending delivery and is the call that settles both. Each caller puts the failure
 // to the rule itself (claimWriteFailed, writeFailed). A write that lands moves the row to c's
-// state (Machine.rowState), whatever else of c is ahead of memory.
+// state (Machine.rowState), whatever else of c is ahead of memory. d goes with the mark of a
+// tentative confirmation memory derives now (tentative), as putDelivery writes it, and a write
+// that lands is the mark the store holds (Machine.tentativeStored).
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	d.ConfirmedTentatively = m.tentative(d)
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
-	m.rowState = c.State
+	m.rowState, m.tentativeStored = c.State, d.ConfirmedTentatively
 	return nil
 }
 
@@ -7056,7 +7141,10 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // write to carry the delivery (carriesPending), and acked, ackedInTurn and promptResulted where one
 // takes the session's agent (recordSessionAgent). Each has a pending delivery by the time it calls,
 // which is what this reads. While a pause's stop is owed, the two rows go through that stop's
-// transaction instead (putStops, Deps.PauseStopped), the delivery carried on the claim it is handed.
+// transaction instead (putStops, Deps.PauseStopped), the delivery carried on the claim it is handed,
+// which putStop writes with the mark of a tentative confirmation memory derives now (tentative), as
+// putClaimAndDelivery writes it, and keeps as the mark the store holds once the stop lands
+// (Machine.tentativeStored).
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees

@@ -368,7 +368,7 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.claim.State == StateWorking {
 		m.log.Warn("supervise: the agent's turn has not ended; suspending it mid-turn", "by", m.held.By, "deadline", m.held.Deadline)
-		if err := m.interrupted(ctx, "the held suspension's deadline ended the task's turn", ordinaryEnd); err != nil {
+		if err := m.interrupted(ctx, "the held suspension's deadline ended the task's turn", ordinaryEnd, holdEndLetGo); err != nil {
 			m.arm(TimerSuspend, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("take back the task of %s before its forced stop: %w", m.claim.Token, err)
 		}
@@ -520,7 +520,7 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // (endPodPark, podSuspension).
 func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseStop, stops suspensionStops) error {
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
-	after := m.letGo(ctx, endSuspended(by))
+	after := m.letGo(ctx, endSuspended(by), holdEndLetGo)
 	if loc != nil {
 		s := processStop{loc: loc, made: stops == stopMade}
 		if stops != stopSent {
@@ -673,7 +673,7 @@ const (
 func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSuspend) error {
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
-	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
+	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory, holdEndLetGo); err != nil {
 		if SortClaimWriteFailure(err) == WriteOwed {
 			m.oweWrite(method, err)
 		} else {

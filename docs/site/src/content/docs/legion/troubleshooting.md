@@ -1549,7 +1549,9 @@ Read the log of the daemon's pod under Kubernetes, or the output of `legion star
 kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
+  -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
+  -e 'held as the task' -e 'held prompt is no longer held' \
+  -e 'held prompt the daemon released' -e 'stored confirmation rested'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1573,17 +1575,38 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
 - `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
-  Before retrying a held prompt, the daemon asks whether the agent is in that prompt's turn.
-  If not, the task stays unconfirmed and retries under its original ID.
+  Before it sends the task of a held prompt again, the daemon asks whether the agent is in a prompt.
+  If not, the hold ends, and the task goes again under its original ID.
 
 - `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
   The task stays queued, and the refusal counts against the prompt budget of the claim.
 
-- `supervise: the prompt was lost to the transport; the delivery waits` is a send that got no answer.
+- `supervise: the prompt was lost to the transport; the delivery waits` is a send that got no answer where nothing shows that its prompt went out: no prompt frame was written, or the connection closed before an answer came.
   When its `error` starts `adopt <claim>'s working copy for <identity>`, the daemon asked over the claim's connection, and the call did not succeed.
   That does not show that the adoption reached the shim: the frame can fail its own check, the write can fail, or the connection can close before the frame goes out, and the shim can also answer with a frame of another type.
   When the frame went out and its answer did not come back, because the connection closed or the daemon stopped its wait, the shim runs jj on a time limit of its own, so jj can have run all the same, and the author can have moved.
   The task stays queued.
+
+- `supervise: the prompt got no answer within its wait; it is held as the task's prompt` is a send whose prompt frame was written and whose answer did not come within `worker_rpc_timeout_seconds`.
+  Oh My Pi can still run that prompt: a build that carries upstream's `95575be8240a` parks a prompt that meets a run the agent started, and answers it only when that run ends.
+  The daemon keeps the prompt as the task's held prompt: it charges nothing, records no failed send and keeps the task's delivery ID, and no newer task takes the task's place while the hold lasts.
+  `compaction` is `true` where a compaction of the session held the send.
+
+- `supervise: the task's held prompt is no longer held` ends that hold, and `end` says how: `result`, `refusal`, `the agent in no prompt`, `death`, `let-go`, `the end of the claim`, `the task's retirement by the workflow` or `the claim's rebuild`.
+  One wait after the agent's own run ends, or at the next sweep, the daemon asks the agent whether it is in a prompt, and ends the hold with `the agent in no prompt` when the agent says that it is not.
+  That release counts one failed send on the pending task, with `lastSendError` `the held prompt started no turn, and the agent says that it is in no prompt`, and the task goes again at the next sweep, hello or turn end, not at once.
+  The one exception is a hold that a compaction alone made: its task goes again at once and counts no failed send, as before.
+  The task goes under its delivery ID, so the shim answers it from the prompt it still holds, unless new text or news of the task takes a new ID.
+  A held line with no hold-end line after it, for the same claim and delivery, is a prompt the agent still holds: its own run has not ended.
+
+- `supervise: a refusal of a held prompt the daemon released names no later send of the task; it is dropped` is Oh My Pi's refusal of a prompt whose hold ended with `the agent in no prompt`, which reached the daemon after that release.
+  It names the refused prompt by its `request` ID, which is not the ID of the send that went after the release, so it charges nothing, moves no delivery ID and sends nothing.
+  This holds for a refusal that reaches the daemon after the send again is written.
+  Where the shim still holds the released prompt when the send again comes under the same delivery ID, the shim answers that send with the prompt's refusal, and the daemon charges it once, as that send's own answer.
+
+- `supervise: the task's stored confirmation rested on no prompt the daemon still holds; it is taken back` is a daemon start, or a claim's rebuild after the store refused a write of it, that read a confirmation marked as resting on held prompts alone.
+  The new machine holds none of those prompts, so the task is unconfirmed again, and the claim asks the agent before it sends the task again under its delivery ID.
+  A confirmation that rested on a send with no answer is not marked: the build logs `supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes` for it instead.
 
 Compare the time of the commit with these lines.
 An adoption line for another role of the issue just before the commit shows that the adoption moved the author.

@@ -391,12 +391,14 @@ func (m *Machine) retryLaunchAtProbe(ctx context.Context, kind WakeKind, relaunc
 // interval is an uncertain answer's retry rather than a watch of the claim's — the sweep asks
 // again at its own pass. The turn bound goes with them for a prompt of the task outstanding with
 // no turn started on it (Machine.outstanding), in either of its states: one Oh My Pi acknowledged
-// (acked), or one held, whose frame the daemon wrote and whose reply did not come
-// (keepHeldPrompt). It is armed for the same RPC wait that prompt was given, so one the agent never
-// turned on still ends rather than waiting for ever: an acknowledged one is charged, and a held one
-// is sent again under its id, charged nothing (noTurn). A process the daemon already found gone
-// cannot start a turn (Machine.processGone), so the bound is not armed again over it: doing so
-// would charge a prompt failure for a process that no longer exists.
+// (acked), with no turn confirming the task, armed for the same RPC wait that prompt was given, so
+// one the agent never turned on still ends rather than waiting for ever and is charged (noTurn);
+// or one held, whose frame the daemon wrote and whose reply did not come (keepHeldPrompt), confirmed
+// tentatively or not, armed by the held wait's own rule (armHeldWait): only in a ready or idle
+// claim, since during a run of the agent's the wait waits for that run's end (turnEnded), and its
+// end asks the agent whether it is in a prompt (askOverHeld). A process the daemon already found
+// gone cannot start a turn (Machine.processGone), so the bound is not armed again over it: doing
+// so would charge a prompt failure for a process that no longer exists.
 //
 // A timer already armed keeps the moment it already holds: the park takes only the four timers
 // above, so whatever the claim still holds is a watch nothing of this launch disturbed, and
@@ -423,8 +425,13 @@ func (m *Machine) watchAgain() {
 			m.armRegistration()
 		}
 	}
-	if p := m.claim.Pending; p != nil && !m.processGone && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+	if p := m.claim.Pending; p != nil && !m.processGone && !armed(TimerTurn) {
+		switch {
+		case m.holdsPrompt():
+			m.armHeldWait()
+		case m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero():
+			m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+		}
 	}
 }
 
