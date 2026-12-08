@@ -721,6 +721,11 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     the same commit is applied once the pull request is open at it. When the record holds the
 //     pull request closed without merging, the refusal names it: the close told the architect,
 //     which decides the phase.
+//     For a next change with a recorded merge, the refusal gives two remedies.
+//     Repository work needs a new pull request and completion there.
+//     A record change outside the repository needs independent results for the carried failed checks.
+//     The worker sends the exact changed record, its version and evidence to the architect.
+//     The worker then stops without an empty pull request or a completion claim.
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
@@ -794,7 +799,18 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
 			return true, false
 		}
-		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		var message string
+		if record.OnNextChange(*issue) && issue.Merge.Merged() {
+			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+
+				"For repository work, open a new pull request. Complete on that new pull request. "+
+				"For a record change outside the repository, use independent results only if this change opened no pull request. "+
+				"Send your architect the exact changed record and its version. Include the evidence. "+
+				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
+				issue.GitHubRepo, branch)
+		} else {
+			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
+		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}

@@ -177,9 +177,12 @@ next change is open. So a root with work still running beneath it waits there un
 its tree is done, and no child's finished work is cut off. The issue's document `close-wait.md`
 says what its close waits for: Legion writes it again at each change of the wait, and its last
 version says when the issue closed. A check that fails after the merge, or a failed production
-check, starts the next change of the same issue by itself: a new pull request on the same branch,
-for which nobody asks you to approve the design again. Only a new version of the Verification
-document that you approve removes or rewords a check. Where the issue's task has the architect's
+check, starts the next change of the same issue by itself, without another design approval.
+Repository work needs a new pull request on the same branch.
+A change with no own pull request and only an external record corrected can use
+[independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+Only a new version of the Verification document that you approve removes or rewords a check.
+Where the issue's task has the architect's
 acceptance step, the architect accepted the change before the merge (on the default steps, once
 the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
 and each requirement of its spec among it; the daemon refuses that acceptance while an issue
