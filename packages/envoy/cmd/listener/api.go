@@ -678,8 +678,8 @@ func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsRep
 // cache hit makes no read, a sender with no row is answered nats.ErrKeyNotFound, and an interest
 // read's answer about the record (interestReadAnswered) is no failed read either, so the line is
 // never one a healthy bus writes per message; a record that does not decode is left to the
-// registry's own line.
-func senderStamp(ctx context.Context, clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
+// registry's own line. The window runs on clk; each caller says which clock it gives.
+func senderStamp(ctx context.Context, clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, sourceSession string) *contracts.EnvelopeSender {
 	if sourceSession == "" {
 		return nil
 	}
@@ -1555,7 +1555,8 @@ var publisherLanes = []struct{ prefix, publisher string }{
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// The topic publish's budget, and the role publish's first resolution and its delivery
-		// window (publishDeliveryWindow), count from arrival on the route's clock.
+		// window (publishDeliveryWindow), count from arrival on the route's clock (listenerDeps.clk):
+		// the real clock in production.
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
 		if r.Method != http.MethodPost {
@@ -1801,7 +1802,7 @@ const sessionInterestReadTimeout = 1 * time.Second
 // session's info, its topics the empty list, so the caller can still show the session and name
 // what the read answered. Every other error is a read that did not answer and is returned alone:
 // a caller answers it as the bus-unavailable 503 and never as a row.
-func sessionInfoFor(ctx context.Context, clk clock.Clock, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
+func sessionInfoFor(ctx context.Context, clk clock.Timeouts, registry *store.Registry, entry session.ListEntry) (listenerwire.SessionInfo, error) {
 	held, err := registry.RolesHeldBy(entry.SessionID)
 	if err != nil {
 		return listenerwire.SessionInfo{}, err
@@ -2267,8 +2268,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // narrowed by the token: reading another session's record is what those are for. The edge listener
 // is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
 // the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
-// repository reader, nil on every other listener).
-func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
+// repository reader, nil on every other listener). Its GET and DELETE budgets run on clk, which
+// registerV1Routes gives as the routes' clock (listenerDeps.clk): the real clock in production.
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2362,9 +2364,10 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 // roleSetHandler answers POST /v1/roles/set. Its store work - the claimant's registration, a soft
 // claim's read of the role's holder and of that holder's session, and the claim itself
 // (store.Registry.SetRoleWithPrevious) - runs within sendRequestBudget of the request's own
-// context, so a bus that does not answer is the bus-unavailable 503 with Retry-After: 1 inside the
-// caller's attempt (writeStoreError). The store's own answers keep the answers they had: a held
-// role is a 409, a refused key a 413 or 400, and an unreadable claim the 503 or 500 it was.
+// context, timed on the route's clock (d.clk()), so a bus that does not answer is the
+// bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError). The
+// store's own answers keep the answers they had: a held role is a 409, a refused key a 413 or 400,
+// and an unreadable claim the 503 or 500 it was.
 //
 // A claim that carries if_claim_revision is conditional: it lands only while the role's claim
 // record is still at that revision, the one GET /v1/roles/<role> reported as claim_revision, and
@@ -2882,7 +2885,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
 				message := err.Error()
 				if errors.Is(err, errTakeoverUnrecorded) {
-					warnTakeoverUnrecorded(logger, body.Role, body.SessionID, err)
+					warnTakeoverUnrecorded(logger, d.clk().Now(), body.Role, body.SessionID, err)
 					if takeoverRecordUnanswered(err) {
 						message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
 					}
@@ -3803,7 +3806,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// registrationBudget).
 		clk := d.clk()
 		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
-		ctx, cancel := clk.WithDeadline(r.Context(), budgetEnds)
+		budget, cancelBudget := clk.WithDeadline(r.Context(), budgetEnds)
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
@@ -4227,14 +4232,14 @@ func knownRecordWriteBound() time.Duration {
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteBound())
+	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
-		warnKnownBucketNotOpen(logger, record.SessionID)
+		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
 	case errors.Is(err, session.ErrRecordStands) && storeAnswer(err):
 		logger.Warn("listener known-session record not written; the record that stands names this registration's principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
@@ -4343,7 +4348,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	// unsubscribe route's are. Both run on the context adminInterestsHandler bounds by
 	// sendRequestBudget, and a refollow that failed because NATS is reconnecting is that route's
 	// 503.
-	v1.Handle("/v1/interests/", adminInterestsHandler(d.clk(), d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
+	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, logger)
 		return d.consumers.refollow(ctx, d, sessionID)
 	}, logger))

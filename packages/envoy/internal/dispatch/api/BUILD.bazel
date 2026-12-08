@@ -15,6 +15,7 @@ go_library(
         "anchors.go",
         "answers.go",
         "api_version.go",
+        "approval_gate.go",
         "approve_policy.go",
         "architecture_source.go",
         "architecture_tree.go",
@@ -149,6 +150,7 @@ go_library(
         "openapi.go",
         "openapi_document.go",
         "openapi_tables.go",
+        "own_dismiss.go",
         "owner.go",
         "p0_scope.go",
         "parent_status_fix.go",
@@ -821,6 +823,7 @@ go_test(
         "agent_activity_test.go",
         "agent_artifacts_list_test.go",
         "agent_artifacts_test.go",
+        "agent_dismissed_root_race_test.go",
         "agent_interrupts_test.go",
         "agent_message_repeat_test.go",
         "agent_state_test.go",
@@ -868,6 +871,7 @@ go_test(
         "artifact_removal_test.go",
         "artifact_rename_project_document_test.go",
         "artifact_rename_test.go",
+        "artifact_script_type_test.go",
         "artifact_version_blocks_test.go",
         "artifact_version_body_bounds_test.go",
         "artifact_version_bounds_test.go",
@@ -1122,8 +1126,10 @@ go_test(
         "heavy_document_write_test.go",
         "iap_socket_test.go",
         "id_prefix_test.go",
+        "inbox_approval_gate_test.go",
         "inbox_dismiss_race_test.go",
         "inbox_dismiss_test.go",
+        "inbox_dismissed_narrowing_test.go",
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
@@ -1278,6 +1284,9 @@ go_test(
         "openapi_layer_codes_test.go",
         "openapi_project_scope_codes_test.go",
         "openapi_test.go",
+        "own_agent_reply_dismissed_page_test.go",
+        "own_dismiss_rule_test.go",
+        "own_dismiss_test.go",
         "owner_lock_fleet_test.go",
         "parallel_rule_test.go",
         "parent_status_fix_test.go",
@@ -1511,10 +1520,12 @@ go_test(
         "schema_test.go",
         "search_as_of_ask_answer_test.go",
         "search_as_of_ask_link_test.go",
+        "search_as_of_oracle_test.go",
         "search_as_of_phrase_test.go",
         "search_as_of_posts_test.go",
         "search_as_of_reads_test.go",
         "search_as_of_test.go",
+        "search_as_of_walk_rules_test.go",
         "search_ask_block_href_test.go",
         "search_ask_test.go",
         "search_bar_test.go",
@@ -1699,8 +1710,9 @@ go_test(
         # The Go source the tests read: readBrokerReference runs cipher-refgen, whose parseDir
         # follows imports and reads every non-test Go file; module_source_test.go parses every one
         # of the module; api_codes_test.go reads ../routes, ask_event_scope_test.go
-        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery, and
-        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts.
+        # ../textversions/rules.go, delivery_live_issue_facts_test.go ../delivery,
+        # legion_board_read_path_test.go ../legion (with legiontest and metrics) and ../legionfacts,
+        # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
@@ -1709,6 +1721,9 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
+        "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
+        "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
