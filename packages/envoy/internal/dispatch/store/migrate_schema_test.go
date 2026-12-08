@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Migrate refuses a search_path whose first existing schema is not public, including a path
-// with no existing schema, before creating schema_migrations or any migration's objects.
 // Each case reads current_schema() directly under the runner's pin: the connection option
 // survives RESET, so the witness is the schema Migrate would use (or SQL NULL).
-// Neither public nor the named schema may contain relations after the refusal.
 func TestMigrateRefusesAConnectionWhoseSchemaIsNotPublicAndAppliesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

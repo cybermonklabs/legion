@@ -629,9 +629,6 @@ func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 // transaction that inMigrationLockTx opens on the connection that holds the runner's advisory key,
 // and judges every version it records against the set.
 //
-// After pinning, it refuses a schema other than public before creating or changing the table
-// (refuseAnotherSchema).
-//
 // It creates the table, as the broker's runner creates its own, with the columns that hold what a
 // runner records of each applied migration (pgmigrate.IdentityColumns). Created outside the lock,
 // two processes booting at once against an empty database race `create table if not exists` on
