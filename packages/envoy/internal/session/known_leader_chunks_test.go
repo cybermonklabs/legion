@@ -2,10 +2,13 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +167,130 @@ func TestAKnownSessionRewrittenBetweenItsManifestAndChunkReadsIsHeldWholeFromThe
 	}
 }
 
+// Each dependency attempt loses one chunk to a rewrite while that chunk's real leader read is
+// held. The writer stops at the retry bound, leaving a valid, stable generation: one extra attempt
+// would complete the read. Exhaustion must instead keep the old cached record, apply none of the
+// new chunks, and report the failed read once the controlled clock passes the stale bound.
+func TestAKnownSessionRewrittenUnderEveryDependencyAttemptFailsTheReadAndReportsReadErr(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_known_leader_retry_bound"
+	known, other, kv := knownLeaderStores(t)
+	relay, leaderConn := knownLeaderRelay(t, kv)
+	holdNext := func() func() {
+		release := make(chan struct{})
+		var once sync.Once
+		let := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(let)
+		relay.HoldNext(release)
+		return let
+	}
+	letChunk := holdNext()
+	// Only the manifest is listed: a second initial key could steal the chunk's hold.
+	relay.PassThenDrop(1, 0)
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Now()
+		rereads atomic.Int32
+	)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	old, err := json.Marshal(KnownSession{SessionID: sessionID, Title: "previous cached record", LastSeen: now.UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A record retained from an earlier read, absent from this read's empty scan.
+	knownCache{known}.Apply(kvwatch.Entry{Key: sessionID, Value: old, Revision: 1, Created: now, Op: kvwatch.OpPut}, kvwatch.Read{})
+	logs := &logtest.Recorder{}
+	window := kvwatchtest.NewBarrierWindowWatch(kv.WatchHandle())
+	known.watchOptions = append(known.watchOptions,
+		kvwatch.WithLogger(slog.New(logs)), kvwatch.WithKeys(sessionID),
+		kvwatch.WithNow(clock), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithAfterFunc(func(d time.Duration, _ func()) kvwatch.Timer {
+			if d == 5*time.Second {
+				rereads.Add(1)
+			}
+			return heldTimer{}
+		}))
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, knownLeaderReadsOn{JetStream: kv.Streams(), conn: leaderConn}))
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	testwait.Receive(t, "the read's stored barrier before its delivery", window.Barrier())
+
+	topics := kvchunktest.Topics("retry_bound", 300)
+	write := func(title string) kvchunk.Layout {
+		t.Helper()
+		if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Title: title, Topics: topics}); err != nil {
+			t.Fatalf("write %q through the other listener: %v", title, err)
+		}
+		layout := kvchunktest.HeadLayout(t, kv.Legacy(), sessionID)
+		if layout.Chunks < 2 || layout.Chunks >= 16 {
+			t.Fatalf("the record has %d chunks, want a small dependency batch of 2 to 15", layout.Chunks)
+		}
+		return layout
+	}
+	layout := write("first generation")
+	window.PassBarrier()
+	sends := 1 + layout.Chunks // The initial manifest, then its whole dependency batch.
+	for attempt := 1; attempt <= kvwatch.RewrittenReadAttempts; attempt++ {
+		testwait.Until(t, "the held chunk's whole dependency batch to be sent before rearming the relay", func() (int, bool) {
+			kvwatchtest.RequireNoSettleFailure(t, logs, "the held dependency batch")
+			sent := relay.Sent()
+			return sent, sent >= sends
+		})
+		replacement := write(fmt.Sprintf("rewrite %d", attempt))
+		if replacement.Generation == layout.Generation || slices.Contains(kvchunktest.Generations(kvchunktest.LiveChunkKeys(t, kv.Legacy())), layout.Generation) {
+			t.Fatalf("rewrite %d did not replace generation %s and delete its chunks while a chunk read was held", attempt, layout.Generation)
+		}
+		// No late chunk request can steal this hold: the entire batch was sent above.
+		letManifest := holdNext()
+		letChunk()
+		testwait.Until(t, "the replacement manifest's leader read to reach the relay", func() (int, bool) {
+			kvwatchtest.RequireNoSettleFailure(t, logs, "the held replacement manifest")
+			sent := relay.Sent()
+			return sent, sent == 1
+		})
+		if attempt < kvwatch.RewrittenReadAttempts {
+			letChunk = holdNext()
+		}
+		letManifest()
+		layout = replacement
+		sends = layout.Chunks
+	}
+	// Every timer is held, including the re-read this failure arms. No later read can repair it.
+	testwait.Until(t, "dependency verification to fail and arm its re-read, or incorrectly complete", func() (int32, bool) {
+		armed := rereads.Load()
+		return armed, armed > 0 || known.watch().Following()
+	})
+	if known.watch().Following() || known.Opened() {
+		t.Fatalf("the read completed after %d manifest rewrites, want dependency verification to fail at its rewrite bound", kvwatch.RewrittenReadAttempts)
+	}
+	if record, held := known.cached(sessionID); !held || record.Title != "previous cached record" || len(record.Topics) != 0 {
+		t.Fatalf("the failed read holds %s = (held %t, title %q, %d topics), want the previous cached record unchanged", sessionID, held, record.Title, len(record.Topics))
+	}
+	known.mu.RLock()
+	chunks := known.chunks.Fenced()
+	known.mu.RUnlock()
+	if chunks != 0 {
+		t.Fatalf("the failed read applied %d chunk answers, want none of its partial dependency answers applied", chunks)
+	}
+	if err := known.ReadErr(); err != nil {
+		t.Fatalf("ReadErr after dependency exhaustion = %v, want nil within the stale bound", err)
+	}
+	clockMu.Lock()
+	now = now.Add(2*time.Minute + time.Second)
+	clockMu.Unlock()
+	err = known.ReadErr()
+	want := fmt.Sprintf("resolve key %s of KV bucket %s before the read completes: it was rewritten under each of %d reads from the stream's leader",
+		sessionID, kv.Bucket(), kvwatch.RewrittenReadAttempts)
+	if !errors.Is(err, kvwatch.ErrUnverified) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "over 1 reads") {
+		t.Fatalf("ReadErr past the 2m stale bound = %v, want %v reporting one failed read and %q", err, kvwatch.ErrUnverified, want)
+	}
+}
+
 // A manifest that passes layout validation can still claim far more chunks than the bucket holds,
 // here 2^50, with its first chunk missing. The read pulls one batch of needed chunks, at most
 // unmarkedReads, finds them missing, and asks for the manifest again; the leader answers the same
@@ -199,7 +326,7 @@ func TestADamagedManifestClaimingHugeChunkCountCostsBoundedLeaderReadsAndTheRead
 	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: validID, Title: "valid leader answer"}); err != nil {
 		t.Fatalf("record an unrelated valid answer: %v", err)
 	}
-	observer := kv.Streams().Conn()
+	observer := leaderConn
 	requests, err := observer.SubscribeSync(relay.Subject())
 	if err != nil {
 		t.Fatalf("observe the leader reads: %v", err)
@@ -217,31 +344,12 @@ func TestADamagedManifestClaimingHugeChunkCountCostsBoundedLeaderReadsAndTheRead
 	if record, held := known.cached(validID); !held || record.Title != "valid leader answer" {
 		t.Fatalf("the completed read holds %s = (held %t, title %q), want the unrelated record the leader answered beside the damaged manifest", validID, held, record.Title)
 	}
-	// Every request the read sent reached the server before its answer, and the read completed
-	// after its answers, so a flush of the observer's connection puts every one in its queue.
-	if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the leader-read observer: %v", err)
-	}
-	queued, _, err := requests.Pending()
-	if err != nil {
-		t.Fatalf("count the observed leader reads: %v", err)
-	}
 	manifestReads, chunkReads := 0, 0
-	for range queued {
-		msg, err := requests.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("read an observed leader request: %v", err)
-		}
-		var request struct {
-			Subject string `json:"last_by_subj"`
-		}
-		if err := json.Unmarshal(msg.Data, &request); err != nil {
-			t.Fatalf("decode an observed leader request: %v", err)
-		}
+	for _, key := range testnats.LeaderReadsBefore(t, observer, requests, kv.Bucket()) {
 		switch {
-		case strings.HasSuffix(request.Subject, "."+sessionID):
+		case key == sessionID:
 			manifestReads++
-		case strings.Contains(request.Subject, "."+kvchunk.Prefix+generation+"."):
+		case strings.HasPrefix(key, kvchunk.Prefix+generation+"."):
 			chunkReads++
 		}
 	}

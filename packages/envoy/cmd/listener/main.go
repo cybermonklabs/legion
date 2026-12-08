@@ -719,7 +719,7 @@ type healthAnswer struct {
 // answers; 503 "unhealthy" when NATS is unavailable, the durable subscription is inactive, a
 // cache's watcher has stopped, a cache's reads have failed, or are still waiting, to settle past
 // their barrier for longer than its stale bound with none completing (the error "<cache> KV read
-// unavailable: …", kvwatch.Watcher.ReadErr, below;
+// unavailable: …", kvwatch.Watcher.ReadErr;
 // TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound), the durable consumer
 // is gone, a bus check did not answer within healthzBudget, or the durable consumer is "not bound
 // to this listener's subscription" because it was recreated server-side and now delivers

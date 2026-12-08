@@ -400,16 +400,18 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	return kv.latestFromLeader(ctx, key)
 }
 
-// HeldFromLeader is GetFromLeader for a key a copy of the bucket already holds, which this package
-// may never have written: one stored by a listener built before the KV key check, up to the
-// server's 4 KiB control line (testnats.LegacyKeys), which RefusesRead refuses because a direct
-// get would put it in the request's subject. The stream message get puts it in the request's body
+// HeldFromLeader is GetFromLeader for a key a copy of the bucket holds, the stream lists, or a
+// manifest needs, including a chunk key neither the copy nor the key list holds yet. This package
+// may never have written the key: one stored by a listener built before the KV key check, up to the
+// server's 4 KiB control line (testnats.LegacyKeys), which RefusesRead refuses because a direct get
+// would put it in the request's subject. The stream message get puts it in the request's body
 // instead (`{"last_by_subj":"$KV.<bucket>.<key>"}`, nats.go@v1.55.0 jsm.go:1294-1346), so the
 // leader reads every key the stream holds. It refuses only what no record of the bucket can be
 // stored under: the read barrier's key (ErrReservedKey) and a key that is no valid subject token
 // (ErrInvalidSubject). kvwatch reads with it each key a read did not deliver, a row of its copy or
-// a key the stream lists (StoredKeys), before it removes any (Watcher.verifyUnmarked): a refusal
-// there would keep the row and fail every read.
+// a key the stream lists (StoredKeys), before it removes any (Watcher.verifyUnmarked), and each
+// chunk a manifest needs before it applies any answer (Watcher.resolveNeeds): a refusal there
+// would keep the row and fail every read.
 func (kv KeyValue) HeldFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := kv.NewestHeldFromLeader(ctx, key)
 	if err != nil {

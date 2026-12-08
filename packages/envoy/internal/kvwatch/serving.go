@@ -55,7 +55,7 @@ var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a ba
 // ReadErr reports reads that have failed to settle past their barrier and be verified, or are
 // still waiting to, for the stale bound with none completing: 2 minutes, or half the stream's
 // MaxAge when that is shorter. Each path below names the test that pins it (read_err_paths_test.go,
-// settle_test.go and without_writes_read_err_test.go).
+// settle_test.go, without_writes_read_err_test.go and session/known_leader_chunks_test.go).
 //
 // It measures from when the first of them began waiting past its barrier (beginSettle), or, for a
 // watcher whose holder writes no key of its bucket (WithoutWrites), whose read writes no barrier,
@@ -75,6 +75,9 @@ var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a ba
 //     (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier);
 //   - a leader read after the barrier fails
 //     (TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier);
+//   - dependency resolution exhausts RewrittenReadAttempts because a rewrite replaces a manifest
+//     under every attempt to read its needed chunks (resolveNeeds;
+//     session.TestAKnownSessionRewrittenUnderEveryDependencyAttemptFailsTheReadAndReportsReadErr);
 //   - for a watcher whose holder writes no key of its bucket (WithoutWrites), whose read writes
 //     no barrier, the key list or a leader read after its scan fails (verifyStored), counted from
 //     that scan's end and reported under the same ErrUnverified.
