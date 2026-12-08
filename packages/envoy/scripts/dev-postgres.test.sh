@@ -25,8 +25,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2"
-readonly pinned_id="sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:efcb2745a87c0e71850ad2f671414288e3c69599f55f38624863acdfd5ee3f3f"
+readonly pinned_id="sha256:efcb2745a87c0e71850ad2f671414288e3c69599f55f38624863acdfd5ee3f3f"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
