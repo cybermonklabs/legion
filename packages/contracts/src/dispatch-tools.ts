@@ -1391,8 +1391,8 @@ export const dispatchToolSpecs = [
     }),
     validation: {
       check: (value) => {
-        const args = value as Record<string, unknown>;
-        return args.request === undefined || args.key === undefined;
+        const { request, key } = value as { readonly request?: unknown; readonly key?: unknown };
+        return request === undefined || key === undefined;
       },
       message: "Use --request for a recovery read or --key for a keyed retry, not both.",
     },

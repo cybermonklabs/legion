@@ -1742,8 +1742,9 @@ function once<T>(compute: () => T): () => T {
 // is the rows of `packages/contracts/fixtures/daemon-api/answers.json`, which are the numbered
 // entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
 // per response schema. This census reads the client's source and fails when either side names an
-// answer the other does not. The two sides are joined by route and by nothing else: no mapping of
-// schema to row id is written here, so neither side can be taught to agree with the other.
+// answer the other does not, except the answers UNPARSED_ANSWERS names with why no client call
+// parses them. The two sides are joined by route and by nothing else: no mapping of schema to row
+// id is written here, so neither side can be taught to agree with the other.
 //
 // What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
 // (the state's row its typed settings keys too, which the settings census below reads), and no
@@ -1942,18 +1943,36 @@ const clientSource = once(() => {
 /** The parse sites of the client's source, read once. */
 const clientParseSites = once(() => parseSites(clientSource()));
 
+/** Answers the daemon shapes but this client never parses, with why. The census refuses a stale
+ * entry whose answer no longer exists or whose routes the client starts parsing. */
+const UNPARSED_ANSWERS: Record<string, string> = {
+  "force-start":
+    "`legion issue force-start` runs `dispatch force-start`, which calls Dispatch, not the daemon's Force start route.",
+};
+
 /** What the table census finds wrong between the client and the table of the build whose daemon
- * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
+ * API fixtures are `fixtureDir`: each answer the client parses that no row holds, each row no
+ * parse site parses without a stated reason, and each stale or unexplained exclusion. */
 function tableMismatches(fixtureDir: string): string[] {
   const rows = daemonApiRecords(fixtureDir).answers;
+  const wrong: string[] = [];
+  const unparsed = new Set(Object.keys(UNPARSED_ANSWERS));
   const unmatched = new Map<string, AnswerRow[]>();
   for (const row of rows) {
+    if (unparsed.has(row.id)) {
+      if (!UNPARSED_ANSWERS[row.id]?.trim()) {
+        wrong.push(`${row.id} has no reason for not being parsed`);
+      }
+      unparsed.delete(row.id);
+      continue;
+    }
     const key = answerKey(row.noBody, row.routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }
 
-  const wrong: string[] = [];
+  for (const id of unparsed) {
+    wrong.push(`${id} is declared unparsed but answers.json has no row for it`);
+  }
   for (const answer of clientAnswers(clientParseSites().sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
@@ -1975,7 +1994,7 @@ function tableMismatches(fixtureDir: string): string[] {
   return wrong;
 }
 
-test("every answer the client parses is a row of the daemon's table, and every row is parsed", () => {
+test("every answer the client parses is a row of the daemon's table, and every unparsed row has a reason", () => {
   const { sites, problems } = clientParseSites();
   // Fails closed: a call this pass could not read is named here, never passed over.
   expect(problems).toEqual([]);
