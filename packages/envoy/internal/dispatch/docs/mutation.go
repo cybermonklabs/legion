@@ -2049,11 +2049,24 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 // document whose rendering is markdown, written in the math grammar where markdownMath says so:
 // this build reads stored and renders it again (renderAgain, which counts the render), and the two
 // are one rendering (pmdoc.SameRendering) in one grammar, since equal bytes in two grammars are two
-// trees (`$y$` is a formula in one and text in the other). It is the one rule a whole document is
-// compared by; a fragment cut from one is compared by pmdoc.FragmentReadsAs.
+// trees (`$y$` is a formula in one and text in the other). Where this build renders stored in the
+// other grammar than markdownMath names, it reads markdown in its own grammar and renders it again
+// too, and compares the two renderings: markdown can be a stored version's text (the reopen's
+// follow of a closed issue's version, an unchanged upload), which a build that creates math wrote
+// in the math grammar, where this build writes the same `$`-free tree in the base grammar. A
+// rendering this build just made reads back as itself in its own grammar, so the second read
+// changes no answer for it, and only a change of grammar pays for that read. It is the one rule a
+// whole document is compared by; a fragment cut from one is compared by pmdoc.FragmentReadsAs.
 func readsAs(stored string, storedMath bool, markdown string, markdownMath bool) bool {
 	again, againMath, rendered := renderAgain(stored, storedMath)
-	return rendered && againMath == markdownMath && pmdoc.SameRendering(again, markdown)
+	if !rendered {
+		return false
+	}
+	if againMath == markdownMath {
+		return pmdoc.SameRendering(again, markdown)
+	}
+	markdownAgain, markdownAgainMath, rendered := renderAgain(markdown, markdownMath)
+	return rendered && againMath == markdownAgainMath && pmdoc.SameRendering(again, markdownAgain)
 }
 
 // renderAgain is what this build renders stored, a version's markdown that any build may have
@@ -2070,13 +2083,14 @@ func renderAgain(stored string, readMath bool) (string, bool, bool) {
 }
 
 // holdsRendering reports whether stored, a version's markdown stamped stamp (renderer_version),
-// holds rendering, the document as this build renders it in the math grammar where renderingMath
-// says so (pmdoc.WritesMath of its tree, or the stamp its version is written with): byte for byte
-// where stored is read in that grammar too (pmdoc.StampReadsMath), or, for a version another
-// renderer version wrote or none stamped (pmdoc.OtherRenderer) and for one of the other grammar, as
-// markdown this build reads as that rendering (readsAs). The read is made only for such a version
-// and only once the bytes or the grammars differ, so a version this renderer version wrote in the
-// rendering's grammar pays nothing for it.
+// holds rendering, a document's markdown in the math grammar where renderingMath says so: this
+// build's rendering of a tree (pmdoc.WritesMath of it), or a stored version's text read by the
+// stamp it is written with (pmdoc.StampReadsMath), which another build may have rendered. It holds
+// it byte for byte where stored is read in that grammar too, or, for a version another renderer
+// version wrote or none stamped (pmdoc.OtherRenderer) and for one of the other grammar, where
+// stored reads as rendering (readsAs, which at a change of grammar reads rendering again too). The
+// read is made only for such a version and only once the bytes or the grammars differ, so a
+// version this renderer version wrote in the rendering's grammar pays nothing for it.
 func holdsRendering(stored string, stamp *int, rendering string, renderingMath bool) bool {
 	storedMath := pmdoc.StampReadsMath(stamp)
 	if storedMath == renderingMath && stored == rendering {

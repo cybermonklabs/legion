@@ -298,6 +298,35 @@ func seedRebuildableMath(t *testing.T, markdown string) (service *Service, artif
 	return service, artifactID, database, persist, tree
 }
 
+// approvedAtVersion reports whether version number of artifactID stands approved.
+func approvedAtVersion(t *testing.T, service *Service, artifactID string, number int) bool {
+	t.Helper()
+	var approved bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved')
+	`, artifactID, number).Scan(&approved); err != nil {
+		t.Fatal(err)
+	}
+	return approved
+}
+
+// saveOnMathBuild versions artifactID's live text in actor's name (snapshotAndCommitVersion), on
+// the build that creates math where creating is set and on the build the row runs on otherwise,
+// and answers the version it wrote.
+func saveOnMathBuild(t *testing.T, creating bool, service *Service, artifactID string, actor model.Actor) int {
+	t.Helper()
+	if creating {
+		defer pmdoc.CreateStagedForTest()()
+	}
+	before := latestVersionNumber(t, service, artifactID)
+	snapshotAndCommitVersion(t, service, artifactID, actor)
+	saved := latestVersionNumber(t, service, artifactID)
+	if saved != before+1 {
+		t.Fatalf("the save wrote no new version after version %d", before)
+	}
+	return saved
+}
+
 // An approval carries to a version that restores the approved text, each version read in the
 // grammar its own stamp names. Formula y replaced with the same bytes as text carries nothing on
 // any pair of builds, though the read-only writer stores byte-identical markdown. Literal dollars
@@ -312,44 +341,21 @@ func TestMathApprovalCarryReadsEachVersionInItsGrammar(t *testing.T) {
 			return tree
 		}
 	}
-	approvedAt := func(t *testing.T, service *Service, artifactID string, number int) bool {
-		t.Helper()
-		var approved bool
-		if err := service.store.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved')
-		`, artifactID, number).Scan(&approved); err != nil {
-			t.Fatal(err)
-		}
-		return approved
-	}
-	saveOn := func(t *testing.T, creating bool, service *Service, artifactID string) int {
-		t.Helper()
-		if creating {
-			defer pmdoc.CreateStagedForTest()()
-		}
-		before := latestVersionNumber(t, service, artifactID)
-		snapshotAndCommitVersion(t, service, artifactID, alice)
-		saved := latestVersionNumber(t, service, artifactID)
-		if saved != before+1 {
-			t.Fatalf("the save wrote no new version after version %d", before)
-		}
-		return saved
-	}
 	for _, writer := range mathBuilds {
 		for _, reader := range mathBuilds {
 			t.Run("approved on the "+writer.name+", saved on the "+reader.name, func(t *testing.T) {
 				t.Run("formula y replaced with the same bytes as text", func(t *testing.T) {
 					service, artifactID := seedHoldingMath(t, "Pay $y$ now.\n")
-					approved := saveOn(t, writer.creating, service, artifactID)
+					approved := saveOnMathBuild(t, writer.creating, service, artifactID, alice)
 					approveStoredVersion(t, service.store, artifactID, approved, "alice")
 					leaveTheWritersBuild(t, service, artifactID)
 					onMathBuild(t, reader.creating)
 					editLiveTree(t, service, artifactID, setText("Pay $y$ now."))
-					replaced := saveOn(t, false, service, artifactID)
+					replaced := saveOnMathBuild(t, false, service, artifactID, alice)
 					if !reader.creating && versionMarkdown(t, service.store, artifactID, replaced) != versionMarkdown(t, service.store, artifactID, approved) {
 						t.Fatalf("the read-only build stored %q for the text, want the approved formula's bytes %q", versionMarkdown(t, service.store, artifactID, replaced), versionMarkdown(t, service.store, artifactID, approved))
 					}
-					if approvedAt(t, service, artifactID, replaced) {
+					if approvedAtVersion(t, service, artifactID, replaced) {
 						t.Fatalf("the approval of formula y in version %d carried to version %d, which holds the text $y$", approved, replaced)
 					}
 				})
@@ -358,23 +364,101 @@ func TestMathApprovalCarryReadsEachVersionInItsGrammar(t *testing.T) {
 					service.settle = time.Hour
 					seedServiceText(t, service, artifactID, "Placeholder.\n")
 					editLiveTree(t, service, artifactID, setText("Literal $x$."))
-					approved := saveOn(t, writer.creating, service, artifactID)
+					approved := saveOnMathBuild(t, writer.creating, service, artifactID, alice)
 					approveStoredVersion(t, service.store, artifactID, approved, "alice")
 					leaveTheWritersBuild(t, service, artifactID)
 					onMathBuild(t, reader.creating)
 					editLiveTree(t, service, artifactID, setText("Literal $x$, edited."))
-					edited := saveOn(t, false, service, artifactID)
+					edited := saveOnMathBuild(t, false, service, artifactID, alice)
 					editLiveTree(t, service, artifactID, setText("Literal $x$."))
-					restored := saveOn(t, false, service, artifactID)
+					restored := saveOnMathBuild(t, false, service, artifactID, alice)
 					if writer.creating != reader.creating && versionMarkdown(t, service.store, artifactID, restored) == versionMarkdown(t, service.store, artifactID, approved) {
 						t.Fatalf("both builds stored %q: the row needs the two grammars' spellings", versionMarkdown(t, service.store, artifactID, approved))
 					}
-					if approvedAt(t, service, artifactID, edited) || !approvedAt(t, service, artifactID, restored) {
+					if approvedAtVersion(t, service, artifactID, edited) || !approvedAtVersion(t, service, artifactID, restored) {
 						t.Fatalf("approval at the edit %d: %t, at the restore %d: %t; want it carried to the restore alone",
-							edited, approvedAt(t, service, artifactID, edited), restored, approvedAt(t, service, artifactID, restored))
+							edited, approvedAtVersion(t, service, artifactID, edited), restored, approvedAtVersion(t, service, artifactID, restored))
 					}
 				})
 			})
+		}
+	}
+}
+
+// A reopen carries an approval to the version a closed issue's settlement wrote, which carried
+// nothing itself, where that version holds the approved text, each version read in the grammar its
+// own stamp names (FollowClosedIssueVersions, restoresApprovedText). The closed issue's version is
+// written on the build that creates math, so its stamp names the math grammar whatever it holds.
+// The $-free text Context, approved on either build, is carried to it on every pair of builds,
+// though where the read-only build approved it the two versions hold the same bytes under two
+// stamps, and the read-only build renders the approved one in the base grammar. The text $y$
+// approved and formula y written while closed are two texts, and carry nothing on any pair, though
+// where the read-only build approved the text the two versions hold the same bytes.
+func TestMathReopenCarryReadsEachVersionInItsGrammar(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	text := func(value string) func() []*pmdoc.Node {
+		return func() []*pmdoc.Node { return []*pmdoc.Node{{Type: "text", Text: value}} }
+	}
+	holding := func(content func() []*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[0].Children = content()
+			return tree
+		}
+	}
+	for _, row := range []struct {
+		name             string
+		approved, closed func() []*pmdoc.Node
+		carried          bool
+	}{
+		{"the $-free text Context in both versions", text("Context"), text("Context"), true},
+		{"control: the text $y$ approved, formula y written while closed", text("Pay $y$ now."), inlineFormula, false},
+	} {
+		for _, writer := range mathBuilds {
+			for _, reader := range mathBuilds {
+				t.Run(row.name+"/approved on the "+writer.name+", reopened on the "+reader.name, func(t *testing.T) {
+					service, artifactID := newTestService(t)
+					service.settle = time.Hour
+					seedServiceText(t, service, artifactID, "Placeholder.\n")
+					editLiveTree(t, service, artifactID, holding(row.approved))
+					approved := saveOnMathBuild(t, writer.creating, service, artifactID, alice)
+					approveStoredVersion(t, service.store, artifactID, approved, "alice")
+					leaveTheWritersBuild(t, service, artifactID)
+					closed := func() int {
+						defer pmdoc.CreateStagedForTest()()
+						// A settlement versions only a text its latest version does not hold, and this
+						// build holds Context approved on either build, so an edit stands between them.
+						editLiveTree(t, service, artifactID, holding(text("Edited.")))
+						edited := saveOnMathBuild(t, false, service, artifactID, alice)
+						editLiveTree(t, service, artifactID, holding(row.closed))
+						closeDOC1Ahead(t, service.store)
+						settleCurrentGeneration(t, service, artifactID)
+						if latest := latestVersionNumber(t, service, artifactID); latest != edited+1 {
+							t.Fatalf("the closed issue's settlement left version %d the latest, want version %d", latest, edited+1)
+						}
+						return edited + 1
+					}()
+					approvedText, closedText := versionMarkdown(t, service.store, artifactID, approved), versionMarkdown(t, service.store, artifactID, closed)
+					var stamp int
+					if err := service.store.Pool.QueryRow(context.Background(), `
+						select coalesce(renderer_version, 0) from artifact_versions where artifact_id = $1 and number = $2
+					`, artifactID, closed).Scan(&stamp); err != nil || stamp != pmdoc.MathRendererVersion {
+						t.Fatalf("the closed issue's version %d is stamped %d (%v), want %d", closed, stamp, err, pmdoc.MathRendererVersion)
+					}
+					if !writer.creating && closedText != approvedText {
+						t.Fatalf("the closed issue's version stored %q, want the read-only approver's bytes %q: the row needs one text under two stamps", closedText, approvedText)
+					}
+					if approvedAtVersion(t, service, artifactID, closed) {
+						t.Fatalf("the closed issue's settlement carried the approval to version %d, want it to carry nothing", closed)
+					}
+					onMathBuild(t, reader.creating)
+					reopenTestIssue(t, service)
+					if carried := approvedAtVersion(t, service, artifactID, closed); carried != row.carried {
+						t.Fatalf("the reopen carried the approval of version %d (%q) to version %d (%q): %t, want %t",
+							approved, approvedText, closed, closedText, carried, row.carried)
+					}
+				})
+			}
 		}
 	}
 }
