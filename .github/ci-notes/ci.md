@@ -118,6 +118,12 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
+`ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
+A different output can still suppress a native call when a full lane replaces it.
+Graph checks retain the native callers' prepared step-input declarations, while the coverage tool inventories their actual native commands.
+Native status does not apply to modelled siblings in the same reusable workflow.
+The native ask-card inventory retains its pull-request-only eligibility; it is not merge-group execution.
+
 ## Scope before checkout
 
 The `changes` job reads its ref and scope before restoring the cached Git objects and checking out the run's commit.

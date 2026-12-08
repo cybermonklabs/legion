@@ -1698,6 +1698,7 @@ Not on `references` either: that lane runs the spec files its arm of .github/scr
 The router admits this native job's pull-request caller even when Bazel reaches no browser target.
 It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
 No prepared target declaration is used to select or execute ask-card.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 
