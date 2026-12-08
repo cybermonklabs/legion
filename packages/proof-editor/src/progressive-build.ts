@@ -240,6 +240,16 @@ interface DOMObserver {
   /** Takes the page's selection now as the one the view drew, so the observer reads no change
    *  of the selection from it. */
   setCurSelection(): void;
+  /** The page's selection as the observer last took it, as the view drew it or as it read it:
+   *  `flush` reads the page's selection only where it is not this one (`eq`). */
+  readonly currentSelection: {
+    eq(selection: {
+      readonly anchorNode: Node | null;
+      readonly anchorOffset: number;
+      readonly focusNode: Node | null;
+      readonly focusOffset: number;
+    }): boolean;
+  };
 }
 
 /** `view`'s DOM observer: ProseMirror's own reader of the page, which reads each DOM change and
@@ -390,6 +400,11 @@ const POINTER_CARET_MS = 300;
  * The refusals of `flush`. Undefined where `flush` would leave the page's selection unread, or
  * write the editor's own selection back over it:
  *
+ * - Where the page's selection is the one the DOM observer last took (`currentSelection`): the
+ *   one the view drew or already read, which `flush` does not read again. A view draws a
+ *   selection whose ends are not its positions, as the folds draw a whole-document selection
+ *   between the first and the last words (`./outliner-folds`), so the positions alone do not
+ *   say that it has read it.
  * - While the DOM observer suppresses its reads of the page's selection
  *   (`suppressingSelectionUpdates`): `flush` then takes no selection off the page, and
  *   `onSelectionChange` answers a reported move by writing the editor's selection back to the
@@ -427,6 +442,7 @@ export function pageSelectionProseMirrorWouldTake(
   const { doc, selection } = view.state;
   if (anchor === selection.anchor && head === selection.head) return undefined;
 
+  if (domObserverOf(view).currentSelection.eq(page)) return undefined;
   if (domObserverOf(view).suppressingSelectionUpdates) return undefined;
 
   const docView = docViewOf(view);

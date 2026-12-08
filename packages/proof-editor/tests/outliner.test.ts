@@ -43,6 +43,7 @@ import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import { everyBlockText, paragraphs } from "./progressive-build-fixture";
+import { withTwoEditors } from "./two-editors";
 
 function paragraph(doc: Node, text: string): { node: Node; pos: number } {
   let result: { node: Node; pos: number } | undefined;
@@ -1271,6 +1272,31 @@ test("a whole-document selection over a closed fold stays one, drawn on the page
       (view as unknown as { domObserver: { flush(): void } }).domObserver.flush();
       expect(view.state.selection).toBeInstanceOf(AllSelection);
       expect(hiddenTexts(view)).toEqual(["First hidden", "Second hidden"]);
+    }
+  );
+});
+
+test("another reader's typing leaves a whole-document selection over a closed fold one, in the editor and on the page", async () => {
+  await withTwoEditors(
+    "Intro\n\n# Heading\n\nFirst hidden\n\nSecond hidden\n\n# Next\n\nLast words\n",
+    ({ alice, bob, sync }) => {
+      expect(toggleFold(alice, paragraph(alice.state.doc, "Heading").pos)).toBe(true);
+      alice.focus();
+      alice.dispatch(alice.state.tr.setSelection(new AllSelection(alice.state.doc)));
+      const page = alice.dom.ownerDocument.getSelection();
+      if (!page) throw new Error("the page has no selection");
+      expect(page.anchorNode?.textContent).toBe("Intro");
+      // Bob types at the end of the last block, which Alice's selection holds and no fold hides.
+      const last = paragraph(bob.state.doc, "Last words");
+      const at = last.pos + 1 + "Last words".length;
+      bob.dispatch(bob.state.tr.insertText("!", at, at));
+      sync();
+      expect(blockTexts(alice.state.doc).at(-1)).toBe("Last words!");
+      expect(alice.state.selection).toBeInstanceOf(AllSelection);
+      expect(hiddenTexts(alice)).toEqual(["First hidden", "Second hidden"]);
+      // Delete over it leaves the one empty paragraph a whole-document selection leaves.
+      expect(press(alice, "Backspace", {})).toBe(true);
+      expect(blockTexts(alice.state.doc)).toEqual([""]);
     }
   );
 });

@@ -545,10 +545,11 @@ export function foldAtSelection(state: EditorState): number | undefined {
  * first cursor position to its last while a fold is closed, where prosemirror-view draws both of
  * its ends at the editor's own boundaries (`docView.setSelection` of 0 and the document's size).
  * With those ends and a fold's blocks hidden, Chromium works at every frame for as long as the
- * selection stands, and the work grows with the hidden blocks: an empty frame took about 140 ms
- * with 1800 blocks hidden, and 17 ms with the same words selected from the first text to the last.
- * The selection in the state stays the `AllSelection`, and the page's selection holds the same
- * words; the DOM observer takes the new range as the one the view drew, so it reads no change.
+ * selection stands, and that work grows with the blocks the fold hides; with the ends inside the
+ * first and the last textblocks it does not. The selection in the state stays the `AllSelection`,
+ * and the page's selection holds the same words. The DOM observer takes the new range as the one
+ * the view drew, so neither it nor a plugin that reads the page through
+ * `pageSelectionProseMirrorWouldTake` (`./progressive-build`) reads a change from it.
  */
 function drawWholeSelectionAtText(view: EditorView): void {
   const { doc, selection } = view.state;
