@@ -51,6 +51,44 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 	})
 }
 
+// InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
+// whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
+// item Tab, Backspace over a task's words or a paste leaves in the browser editor, written as a
+// document already stored holds it. Each block it writes carries an id, so a browser that opens
+// the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
+// route.
+func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
+	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
+	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
+		Type:  "list_item",
+		Attrs: item,
+		Children: []*pmdoc.Node{
+			{Type: "paragraph"},
+			{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
+				Type:     "list_item",
+				Attrs:    item,
+				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
+			}}},
+		},
+	}}}
+	pmdoc.EnsureBlockIDs(list)
+	var writeErr error
+	err := s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		transact(func(transaction *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+			if err != nil {
+				writeErr = err
+				return
+			}
+			tree.Children = append(tree.Children, list)
+			writeErr = pmdoc.Update(transaction, fragment, tree)
+		})
+	})
+	return errors.Join(err, writeErr)
+}
+
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
 // lock - its issue's, for an issue's document - and before it reads the room. Tests in package
 // api hold a settlement there to race an issue's close against it. It is set before the service
@@ -191,22 +229,16 @@ func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 }
 
 // AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
-// validator reads and the renderer refuses: a checked task whose empty first paragraph precedes a
-// heading has no markdown the browser reads back as a task. Tests here and in package api build
-// that history with it, while no room holds the document.
+// validator reads and the renderer refuses: a callout with no block id, whose directive line has
+// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
+// here and in package api build that history with it, while no room holds the document.
 func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
-		Type: "bullet_list",
-		Children: []*pmdoc.Node{{
-			Type:  "list_item",
-			Attrs: pmdoc.Attrs{"checked": true},
-			Children: []*pmdoc.Node{
-				{Type: "paragraph"},
-				{Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2)}, Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable task"}}},
-			},
-		}},
+		Type:     "callout",
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
 		return pmdoc.Update(transaction, fragment, tree)
@@ -224,7 +256,8 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 // document, as a crafted client or an older server could have left it. Refusal is the schema's
 // refusal of the tree, the part of every read's error that names what is wrong. RenderOnly marks
 // a tree the reader takes and only the renderer refuses, so a read of the tree alone (a block's
-// path) answers it.
+// path) answers it, and an edit, which gives each block of the tree it writes the id it lacks,
+// repairs the one such tree (AppendRenderOnlySchemaViolationForTest).
 type OutsideSchemaCorruptionForTest struct {
 	Name       string
 	Corrupt    func(ctx context.Context, database *store.Store, artifactID string) error
@@ -244,7 +277,7 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 	{Name: "a tree the reader refuses", Corrupt: appendSchemaInvalidUpdate,
 		Refusal: `typed block "callout" content "block+" requires one or more blocks`},
 	{Name: "a tree only the renderer refuses", Corrupt: AppendRenderOnlySchemaViolationForTest,
-		Refusal: "a task item whose first paragraph is empty cannot hold another block after it; the browser editor reads no such item as a task", RenderOnly: true},
+		Refusal: `typed block "callout" is missing blockId`, RenderOnly: true},
 	{Name: "a paragraph whose text holds an embed", Corrupt: appendTextEmbed,
 		Refusal: "unsupported yjs text embed map[string]interface {}"},
 	{Name: "a mark nested past the bound", Corrupt: AppendNestedLinkForTest,
@@ -277,6 +310,21 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a
+// room loads, which every update a settlement wrote into the live document is part of once it
+// commits. Tests in package api read a settlement's repairs of the live tree through it.
+func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
+	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("load the stored document: %w", err)
+	}
+	doc := crdt.New()
+	if err := decodeStoredState(doc, loaded.Update); err != nil {
+		return nil, fmt.Errorf("decode the stored document: %w", err)
+	}
+	return pmdoc.Read(doc.GetXmlFragment(fragmentName))
 }
 
 // appendTextMark persists attrs, one mark, over the whole of the document's first text, so that
@@ -400,6 +448,17 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	return read.weight, nil
 }
 
+// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
+// including builds that reuse a rendering or refuse the tree.
+func (s *Service) ResidentReadBuildsForTest() int64 {
+	return int64(s.renderPaths.residentReadBuilds.Load())
+}
+
+// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
+func (s *Service) ResidentReadJoinsForTest() int64 {
+	return int64(s.renderPaths.residentReadJoins.Load())
+}
+
 // documentRenders is the record a test installs over every rendering of a document tree this
 // package makes, in place of a hook field on Service: the renders are made by the package's
 // render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
@@ -437,8 +496,8 @@ func (r *renderRecord) rendered() []string {
 // the render answered - the empty string for a render that failed, which is a rendering made all
 // the same. Every rendering of a whole document goes through one of its callers, so what a read
 // or a write costs in renderings is what it records. A rendering of a tree derived from a
-// document - the copy without ask blocks an approval carry compares (renderWithoutAskBlocks), a
-// single block (renderBlock) - is not one of them.
+// document - the versions an approval carry compares with their ask attributes taken off
+// (carryVerdict), a single block (renderBlock) - is not one of them.
 func countDocumentRender(markdown string) {
 	if record := documentRenders.Load(); record != nil {
 		record.record(markdown)

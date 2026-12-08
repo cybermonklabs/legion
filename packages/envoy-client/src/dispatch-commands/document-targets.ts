@@ -3,6 +3,7 @@ import { commandLine } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { orLeftOut } from "./as-of";
 import { ownerConflictProblems, resolveOwnerArguments } from "./check";
 import {
   type DispatchCallCheckInput,
@@ -227,13 +228,18 @@ function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(
 }
 
 /** An owner's documents as a read lists them, one line each in the order Dispatch gives: slug,
- *  then filename and kind, the address `artifact` takes and the name a person sees. */
+ *  then filename and kind, the address `artifact` takes and the name a person sees. A read at
+ *  `asOf` can find a document's kind left out (`Dispatch-As-Of-Absent`), which prints in words. */
 export function documentListLines(
-  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[]
+  documents: readonly Pick<Artifact, "slug" | "name" | "kind">[],
+  asOf?: string
 ): string[] {
   return documents.length === 0
     ? ["- none"]
-    : documents.map((document) => `- ${document.slug} (${document.name}, ${document.kind})`);
+    : documents.map((document) => {
+        const kind: Artifact["kind"] | undefined = document.kind;
+        return `- ${document.slug} (${document.name}, ${orLeftOut(kind, asOf)})`;
+      });
 }
 
 /** A reference compared with a document's slug and filename, ASCII letter case ignored: the smaller
@@ -357,7 +363,7 @@ export function approvalLine(
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
-      return `${changed} - the human's own answer to a decision block carries the approval when that answer is the whole change since v${approval.version}; for any other change, request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;

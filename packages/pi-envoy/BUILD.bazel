@@ -1,0 +1,188 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+_PACKAGE = glob(
+    ["**"],
+    exclude = [
+        "**/*.test.ts",
+        "dist/**",
+    ],
+)
+
+# What the plugin's pack reads beside the package: the prepack script, which bundles envoy.ts and
+# the Dispatch CLI, writes the notices and stages the skills, and the sources it bundles.
+_PACK_DATA = _PACKAGE + [
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//packages/pi-shared:srcs",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//skills:tree",
+]
+
+# What the tests read outside the package: the pack's inputs, the
+# test helpers of pi-shared and envoy-client, contracts' fixtures, the script the prepack test
+# packs with, and the daemon's prompts.
+_TEST_DATA = _PACK_DATA + [
+    "//packages/contracts:reads_pi_envoy",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/pi-shared:test_support",
+    "//scripts/e2e/lib:pack-plugin.sh",
+]
+
+# Job pi-envoy: the package's test script (`bun run test`), with
+# LEGION_E2E on, which runs the reply-grant row of extensions/envoy.test.ts under the runner's
+# Docker. The eight *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
+# passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
+# four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
+# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
+# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
+# does.
+bun_test(
+    name = "bun_test",
+    timeout = "long",
+    srcs = glob(["**/*.test.ts"]),
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job pi-envoy: the typecheck (`bun run typecheck`: contracts'
+# gen-api.ts, then tsc).
+bun_script_test(
+    name = "typecheck",
+    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+    ],
+)
+
+# The session-stall job's suites of this package: each starts the Envoy stack of
+# packages/envoy-client/test/envoy-stack.ts, whose natsd and listener the host go builds in
+# packages/envoy, so each holds their go_srcs (//packages/envoy:envoy_stack_go_srcs) and
+# //:go_work and runs outside the sandbox, reading the job's Go caches and fetching what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY). A caller that links natsd and the listener
+# first passes their directory with --test_env=LEGION_ENVOY_STACK_BIN; they, and the role takeover
+# smoke below, then start those two and build neither.
+
+# Job envoy-session-stall: the stall test of
+# pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
+# the script's own is the suite's guard: bun takes the last `--timeout` of its command line (the
+# comment on .github/workflows/ci-job-envoy-session-stall.yaml's step "Stall test of pi-envoy"
+# says how it was sized).
+bun_test(
+    name = "bun_test_stall",
+    srcs = ["extensions/envoy.test.ts"],
+    bun_args = [
+        "extensions/envoy.test.ts",
+        "-t",
+        "\"NATS path freezes\"",
+        "--timeout",
+        "310000",
+    ],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    env = {
+        "LEGION_E2E_DISPATCH_STACK": "1",
+        "LEGION_E2E_ENVOY_STACK": "1",
+    },
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-session-stall: role topics across a
+# relaunch (the test script on extensions/role-topics.test.ts).
+bun_test(
+    name = "bun_test_role_topics",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = ["extensions/role-topics.test.ts"],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    env = {
+        "LEGION_E2E_DISPATCH_STACK": "1",
+        "LEGION_E2E_ENVOY_STACK": "1",
+    },
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-session-stall: the role takeover smoke
+# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd and the
+# listener with the host go as test/envoy-stack.ts does,
+# and drives each row with real clients: Oh My Pi Envoy extension instances
+# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
+# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
+# PATH and the install's nats package. It runs outside the sandbox for its Go build, as the suites
+# above do.
+bun_script_test(
+    name = "smoke_role_takeover",
+    command = [
+        "bash",
+        "packages/pi-envoy/scripts/smoke-role-takeover.sh",
+    ],
+    data = _TEST_DATA + [
+        "//:go_work",
+        "//packages/claude-envoy:channel_server",
+        "//packages/envoy:envoy_stack_go_srcs",
+    ],
+    directory = "",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The modules the e2e drivers' typecheck compiles (scripts/e2e/dispatch-broker-clients.ts and
+# scripts/e2e/lib/dispatch-live-stop.ts import them), for //scripts/e2e/lib:typecheck.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "src/dispatch-session.ts",
+        "src/stop-withdrawn.ts",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

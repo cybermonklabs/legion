@@ -302,7 +302,7 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
   },
   {
     field: "heading",
-    what: "A decision's heading: the words its writer put above the passage. The server sends no tree beside it; its tree is the first heading of the decision's `text_tree` (`decisionHeadingTree`).",
+    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`).",
     tree: {
       file: "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       written: "headingTree",
@@ -2163,6 +2163,10 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
+// Includes the page's class strings for a question's later paragraphs and Define's prose
+// (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
+// citation names, and the two pieces Quote reply's Markdown of a selection is joined from
+// (`selectionMarkdown`), which a box takes as its value.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
   {
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
@@ -2266,6 +2270,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
+    holds:
+      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
+    file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
   },
@@ -2276,14 +2286,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
+    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
     holds: "the assignee badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
-  },
-  {
-    file: `${FEATURES}/issue/DecisionsPanel.tsx`,
-    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
-    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/PriorityControl.tsx`,
@@ -2294,6 +2304,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/issue/RelatedItems.tsx`,
     holds: "the server's own words for why no related-item check was made",
     written: "notMadeText(check.reason, title, check.searchQuery)",
+  },
+  {
+    file: `${FEATURES}/issue/decision-text.ts`,
+    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
+    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/event-description.ts`,
@@ -2334,10 +2349,50 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
+    file: `${FEATURES}/refs/post-citation.ts`,
+    holds:
+      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
+    written: "kind",
+  },
+  {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds: "the new page's class string for a question's later paragraphs, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds: "the new page's class string for Define's meaning and answer, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds:
+      "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
+    written: "citationLabel(text.markdown, text.blocks ?? [], blockId)",
+  },
+  {
+    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
+    holds:
+      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+    written: "reason",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "Quote reply's Markdown of the words a reader selected, as it is being written (`selectionMarkdown`): the quote a reply or answer box takes as its value (`quoteInto`), which the page never draws as characters",
+    written: "this.text",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
+    written: "core",
   },
 ];
 

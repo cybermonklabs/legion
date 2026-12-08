@@ -145,7 +145,7 @@ on:
       - 'packages/envoy/go.sum'
       - 'packages/envoy/go.work'
       - 'packages/envoy/go.work.sum'
-      - 'packages/envoy/agentloop/**'
+      - 'packages/envoy/agentloop/*'
       - 'packages/envoy/awsbody/**'
       - 'packages/envoy/cipheraddr/**'
       - 'packages/envoy/cipherclient/**'
@@ -156,6 +156,7 @@ on:
       - 'packages/envoy/cmd/dispatch/*'
       - 'packages/envoy/dispatchblocks/**'
       - 'packages/envoy/dispatchbody/**'
+      - 'packages/envoy/dispatchwire/**'
       - 'packages/envoy/fileerr/**'
       - 'packages/envoy/githubrate/**'
       - 'packages/envoy/going/*'
@@ -204,12 +205,22 @@ on:
       - 'packages/envoy/internal/cipher/secrets/*'
       - 'packages/envoy/internal/cipher/secretstore/*'
       - 'packages/envoy/internal/cipher/secretstore/aws/*'
-      - 'packages/envoy/internal/cipher/secretstore/aws/awstest/**'
+      - 'packages/envoy/internal/cipher/secretstore/aws/awstest/builders.go'
+      - 'packages/envoy/internal/cipher/secretstore/aws/awstest/endpoint_retryer.go'
+      - 'packages/envoy/internal/cipher/secretstore/aws/awstest/local.go'
+      - 'packages/envoy/internal/cipher/secretstore/aws/awstest/use.go'
       - 'packages/envoy/internal/cipher/secretstore/backends/**'
       - 'packages/envoy/internal/cipher/secretstore/gcp/*'
-      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/**'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/child_linux.go'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/fake.go'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/google.go'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/run.go'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/server.go'
+      - 'packages/envoy/internal/cipher/secretstore/gcp/gcptest/use.go'
       - 'packages/envoy/internal/cipher/secretstore/memory/**'
-      - 'packages/envoy/internal/cipher/secretstore/secretstoretest/**'
+      - 'packages/envoy/internal/cipher/secretstore/secretstoretest/store_contract.go'
+      - 'packages/envoy/internal/cipher/secretstore/secretstoretest/wrappers.go'
+      - 'packages/envoy/internal/cipher/secretstore/secretstoretest/writer_contract.go'
       - 'packages/envoy/internal/cipher/settingsfields/**'
       - 'packages/envoy/internal/cipher/store/*'
       - 'packages/envoy/internal/cipher/store/migrations/**'
@@ -236,7 +247,9 @@ on:
       - 'packages/envoy/internal/dispatch/cireconcile/**'
       - 'packages/envoy/internal/dispatch/config/**'
       - 'packages/envoy/internal/dispatch/dashboard/**'
+      - 'packages/envoy/internal/dispatch/decisionread/**'
       - 'packages/envoy/internal/dispatch/deliveryaudit/*'
+      - 'packages/envoy/internal/dispatch/deliveryrank/**'
       - 'packages/envoy/internal/dispatch/docs/*'
       - 'packages/envoy/internal/dispatch/duty/**'
       - 'packages/envoy/internal/dispatch/embed/*'
@@ -256,16 +269,20 @@ on:
       - 'packages/envoy/internal/dispatch/legion/metrics/*'
       - 'packages/envoy/internal/dispatch/legionfacts/*'
       - 'packages/envoy/internal/dispatch/mergewindow/*'
+      - 'packages/envoy/internal/dispatch/mergewindow/cancel/*'
       - 'packages/envoy/internal/dispatch/mergewindow/conflicts/*'
       - 'packages/envoy/internal/dispatch/model/**'
+      - 'packages/envoy/internal/dispatch/modelpace/**'
       - 'packages/envoy/internal/dispatch/outbox/**'
       - 'packages/envoy/internal/dispatch/prclose/**'
       - 'packages/envoy/internal/dispatch/prioritystore/**'
-      - 'packages/envoy/internal/dispatch/processes/**'
+      - 'packages/envoy/internal/dispatch/processes/*'
+      - 'packages/envoy/internal/dispatch/prompttags/**'
       - 'packages/envoy/internal/dispatch/rank/**'
       - 'packages/envoy/internal/dispatch/redeliver/**'
       - 'packages/envoy/internal/dispatch/refs/*'
       - 'packages/envoy/internal/dispatch/retry/**'
+      - 'packages/envoy/internal/dispatch/reviewer/**'
       - 'packages/envoy/internal/dispatch/routes/**'
       - 'packages/envoy/internal/dispatch/searchorigin/**'
       - 'packages/envoy/internal/dispatch/sessionanswers/**'
@@ -283,6 +300,9 @@ on:
       - 'packages/envoy/internal/dispatch/texttrees/**'
       - 'packages/envoy/internal/dispatch/textversions/*'
       - 'packages/envoy/internal/dispatch/workflowstore/**'
+      - 'packages/envoy/internal/dispatch/writingcheck/plainwords/*'
+      - 'packages/envoy/internal/dispatch/writingcheck/plainwords/skill/SKILL.md'
+      - 'packages/envoy/internal/dispatch/writingcheck/plainwords/skill/references/**'
       - 'packages/envoy/internal/dpopproof/*'
       - 'packages/envoy/internal/envconf/**'
       - 'packages/envoy/internal/fileowner/**'
@@ -317,6 +337,7 @@ on:
       - 'packages/envoy/legiontasks/**'
       - 'packages/envoy/listenerwire/**'
       - 'packages/envoy/listenfd/**'
+      - 'packages/envoy/mergegroupcancel/*'
       - 'packages/envoy/migrationid/**'
       - 'packages/envoy/natsconn/**'
       - 'packages/envoy/natscred/**'
@@ -364,8 +385,10 @@ permissions:
   contents: read
 
 jobs:
-  # The shared build, plus the two steps only main needs: the Pages artifact the deploy job
-  # below publishes, and the save of the go-docs cache entry.
+  # The shared build, plus the three steps only main needs. `upload-pages-artifact` adds two: the
+  # docs-site-dist artifact, which the site_names job below downloads and scans with the
+  # deployment's term list, and the Pages artifact the deploy job below publishes. `save-cache`
+  # adds the save of the go-docs cache entry.
   #
   # No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
   # docs-site.yaml's own job carries the limit.
@@ -401,10 +424,11 @@ jobs:
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
   # The built site, checked for the deployment's own term list before it deploys. docs-site.yaml's
-  # private-names job runs for pull requests too, whose own workflow files can change it, so it
-  # holds no secret and checks the rules the script spells alone. This job runs on main alone, from
-  # main's workflow file, reads the list from the private-names Environment, which admits main
-  # alone, and runs main's script over the site the build job uploaded, with no dependency code.
+  # build job checks the site public-only for pull requests too, whose own workflow files can
+  # change it, so it holds no secret and checks the rules the script spells alone. This job runs on
+  # main alone, from main's workflow file, reads the list from the private-names Environment, which
+  # admits main alone, and runs main's script over the site the build job uploaded, with no
+  # dependency code.
   site_names:
     needs: [build, ref]
     if: needs.ref.outputs.main == 'true'

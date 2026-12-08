@@ -11,12 +11,16 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,7 +46,12 @@ func (c *socketClient) agentFrame(t *testing.T, sub, event string) string {
 // endedAs reads the next frame but a heartbeat, which must end sub, and answers its reason.
 func (c *socketClient) endedAs(t *testing.T, sub string) string {
 	t.Helper()
-	frame := c.next(t, "the end of "+sub)
+	return endedReasonOf(t, c.next(t, "the end of "+sub), sub)
+}
+
+// endedReasonOf answers the reason of frame, which must end sub.
+func endedReasonOf(t *testing.T, frame any, sub string) string {
+	t.Helper()
 	ended, ok := frame.(LiveEnded)
 	if !ok || ended.Sub != sub {
 		t.Fatalf("frame = %+v, want the end of %s", frame, sub)
@@ -65,18 +74,57 @@ const refusedViewWhy = "a view the kind refused yet started would send from a go
 
 func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	t.Parallel()
-	source := agentstream.NewMemory()
-	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"replay-body"}`))
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
+	source := &heldReplaySource{
+		Memory:  agentstream.NewMemory(),
+		held:    plannerSessionID,
+		asked:   make(chan *heldReplay, 1),
+		release: make(chan struct{}),
+	}
+	release := sync.OnceFunc(func() { close(source.release) })
+	defer release()
+	const legacy = `{"v":1,"kind":"message","seq":7}`
+	const replay = `{"v":1,"session_id":"` + plannerSessionID + `","frames":[{"v":1,"kind":"message","seq":6,"publishedAt":1,"relayedAt":2}]}`
+	source.SetReplay(plannerSessionID, agentstream.Frame(replay))
+	fake := clocktest.New(time.Now())
+	registry := metrics.New()
+	rig := newLiveSocketRig(t, testServerOptions{
+		agentStream: source, clock: fake, metrics: registry,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	writer := newIdleWriterHold(t)
+	rig.served.liveWriterBeforePick = writer.beforePick
+	writer.holdNext()
 	client := rig.dial(t, asUser("alice"))
+	writer.waitHeld(t)
+	socket := rig.sockets(t, 1)[0]
 	client.subscribeAgent(t, "agent", plannerSessionID)
+	testwait.Receive(t, "the session's replay request", source.asked)
+
+	// Hold the writer while the replay and live output enter its queue, then move the relay clock.
+	source.Publish(plannerSessionID, agentstream.Frame(legacy))
+	publishedAt := fake.Now()
+	const body = `{"v":1,"kind":"message","seq":8,"message":{"at":50,"id":"reply","parts":[],"role":"assistant","streaming":true},"extra":{"number":9007199254740993}`
+	frame := fmt.Sprintf(`%s,"publishedAt":%d,"relayedAt":1}`, body, publishedAt.UnixMilli())
+	source.Publish(plannerSessionID, agentstream.Frame(frame))
+	const tool = `{"v":1,"kind":"tool-result","seq":9,"publishedAt":%d}`
+	future := publishedAt.Add(time.Second).UnixMilli()
+	source.Publish(plannerSessionID, agentstream.Frame(fmt.Sprintf(tool, future)))
+	// This unstamped frame is a barrier after the timed writes and their observations.
+	const barrier = `{"v":1,"kind":"message","seq":10}`
+	source.Publish(plannerSessionID, agentstream.Frame(barrier))
+	release()
+	waitUntil(t, "the responder, replay and four live frames queued behind the writer", func() bool {
+		return len(socket.stream) == 6
+	})
+	fake.Set(publishedAt.Add(25 * time.Millisecond))
+	writer.release()
 
 	// Every view opens by saying whether the session is answering at all: an empty transcript
 	// means one thing for a session that answers and another for one nobody is listening for.
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the first frame's data is %s, want the responder verdict", data)
 	}
-	if data := client.agentFrame(t, "agent", "replay"); data != `{"v":1,"kind":"replay-body"}` {
+	if data := client.agentFrame(t, "agent", "replay"); data != replay {
 		t.Fatalf("the second frame's data is %s, want the session's replay", data)
 	}
 	// The session publishes only while a viewer is attached, so the relay must have told it so
@@ -85,9 +133,96 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 		t.Fatalf("the relay armed the session %d times, want at least 1", got)
 	}
 
-	source.Publish(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":7}`))
-	if data := client.agentFrame(t, "agent", "frame"); data != `{"v":1,"kind":"message","seq":7}` {
-		t.Fatalf("the live frame's data is %s, want the published frame", data)
+	if data := client.agentFrame(t, "agent", "frame"); data != legacy {
+		t.Fatalf("the legacy live frame's data is %s, want the published frame", data)
+	}
+
+	want := fmt.Sprintf(`%s,"publishedAt":%d,"relayedAt":%d}`, body, publishedAt.UnixMilli(), fake.Now().UnixMilli())
+	if data := client.agentFrame(t, "agent", "frame"); data != want {
+		t.Fatalf("the timed live frame's data is %s, want %s", data, want)
+	}
+	want = fmt.Sprintf(`{"v":1,"kind":"tool-result","seq":9,"publishedAt":%d,"relayedAt":%d}`, future, fake.Now().UnixMilli())
+	if data := client.agentFrame(t, "agent", "frame"); data != want {
+		t.Fatalf("the future-stamped frame's data is %s, want the actual relay stamp %s", data, want)
+	}
+	if data := client.agentFrame(t, "agent", "frame"); data != barrier {
+		t.Fatalf("the last unstamped frame's data is %s, want %s", data, barrier)
+	}
+	samples := scrape(t, registry)
+	if !strings.Contains(samples, "\nenvoy_dispatch_agent_frame_relay_seconds_count 1\n") ||
+		!strings.Contains(samples, "\nenvoy_dispatch_agent_frame_relay_seconds_sum 0.025\n") {
+		t.Fatalf("the registry must count only the timed live write and its 25ms queue wait:\n%s", samples)
+	}
+}
+
+func TestAgentStreamRelayOnlyMeasuresValidLiveTiming(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.UnixMilli(1000))
+	var wire agentFrameWire
+	for _, row := range []struct {
+		name, input, want string
+		millis            int64
+		measured          bool
+	}{
+		{
+			name:     "tool result",
+			input:    `{"v":1,"kind":"tool-result","publishedAt":980}`,
+			want:     `{"v":1,"kind":"tool-result","publishedAt":980,"relayedAt":1000}`,
+			millis:   20,
+			measured: true,
+		},
+		{
+			name:     "same millisecond",
+			input:    `{"v":1,"kind":"message","publishedAt":1000}`,
+			want:     `{"v":1,"kind":"message","publishedAt":1000,"relayedAt":1000}`,
+			measured: true,
+		},
+		{
+			name:  "missing publish stamp",
+			input: `{"v":1,"kind":"message","relayedAt":900}`,
+			want:  `{"v":1,"kind":"message"}`,
+		},
+		{
+			name:  "malformed publish stamp",
+			input: `{"v":1,"kind":"message","publishedAt":{"relayedAt":950},"relayedAt":900}`,
+			want:  `{"v":1,"kind":"message","publishedAt":{"relayedAt":950}}`,
+		},
+		{
+			name:  "duplicate publish stamp cannot be measured",
+			input: `{"v":1,"kind":"message","publishedAt":900,"published\u0041t":950}`,
+			want:  `{"v":1,"kind":"message","publishedAt":900,"published\u0041t":950}`,
+		},
+		{
+			name:   "publisher clock ahead",
+			input:  `{"v":1,"kind":"message","publishedAt":1001}`,
+			want:   `{"v":1,"kind":"message","publishedAt":1001,"relayedAt":1000}`,
+			millis: -1,
+		},
+		{
+			name:     "only the relay can set its stamp",
+			input:    `{"relayed\u0041t":1,"relayedAt":2,"v":1,"kind":"messag\u0065","relayedAt":3,"publishedAt":950}`,
+			want:     `{"v":1,"kind":"messag\u0065","publishedAt":950,"relayedAt":1000}`,
+			millis:   50,
+			measured: true,
+		},
+		{
+			name:  "control frame",
+			input: `{"v":1,"kind":"context","publishedAt":950}`,
+			want:  `{"v":1,"kind":"context","publishedAt":950}`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, timing := wire.prepare([]byte(row.input))
+			var millis int64
+			var measured bool
+			if timing.closing != 0 {
+				got, millis, measured = timing.relay(got, fake.Now())
+			}
+			if string(got) != row.want || millis != row.millis || measured != row.measured {
+				t.Fatalf("got %s, %d ms, measured=%t; want %s, %d ms, measured=%t",
+					got, millis, measured, row.want, row.millis, row.measured)
+			}
+		})
 	}
 }
 
@@ -157,13 +292,11 @@ func TestAgentStreamRearmsTheSessionAndDeliversItsReplayOnItsFirstAnswer(t *test
 	if data := client.agentFrame(t, "agent", "replay"); data != `{"v":1,"kind":"late-replay"}` {
 		t.Fatalf("the frame after the responder has data %s, want the session's replay", data)
 	}
-	// A re-arm after the session answered asks for no second replay. The view re-arms and relays
-	// the session's frames on its one goroutine, a re-arm's replay sent before the goroutine takes
-	// anything else, and the socket writes its frames in the order the view queued them. Once the
-	// view has watched the session twice more, a frame the session publishes reaches the page only
-	// behind whatever those two re-arms sent, so the page reads it next only if they sent nothing.
+	// Once the session has answered, a re-arm should only watch. Wait for both ticks to finish
+	// before publishing so any replay either tick sent would come before the live frame.
 	rearm()
 	rearm()
+	fake.AwaitArmedAt(t, "the re-arm after both watches", fake.Now().Add(agentStreamWatchInterval))
 	source.Publish(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
 	if data := client.agentFrame(t, "agent", "frame"); data != `{"v":1,"kind":"message","seq":1}` {
 		t.Fatalf("the frame after two re-arms has data %s, want the frame the session published: a re-arm after the session answered sent the page more", data)
@@ -418,6 +551,71 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	waitUntil(t, "the view that fell behind leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }
 
+// agentViewLossBound is how long an agent view that is open when Dispatch's agent-stream NATS
+// connection drops may stay open after the NATS client reports the drop.
+const agentViewLossBound = 2 * time.Second
+
+// endedAsBy answers the reason of the frame arrived sends (a socket's arrival), which must end sub,
+// or false where arrived has sent nothing by deadline, on the wall clock (testwait.Within).
+func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline time.Time) (string, bool) {
+	t.Helper()
+	arrival, came := testwait.Within(arrived, time.Until(deadline))
+	if !came {
+		return "", false
+	}
+	if arrival.ended {
+		t.Fatalf("the socket ended (%v) waiting for the end of %s", arrival.err, sub)
+	}
+	return endedReasonOf(t, decodeSocketFrame(t, arrival.data), sub), true
+}
+
+// Core NATS keeps nothing: a frame a session publishes while Dispatch's agent-stream connection is
+// down reaches no view, and nats.go's reconnect resumes each subscription with no word of what it
+// missed. A page can prove two frames adjacent only within one subscription, so the loss ends
+// every view that was open, as behind, as a view that fell past its budget ends, within
+// agentViewLossBound of the moment the NATS client reports the disconnect, and the page's
+// subscribe rebuilds it from the session's replay once the connection is back.
+//
+// The connection is Dispatch's own, dialled with cmd/dispatch's options to a real NATS server
+// through a proxy the test cuts, and each view, one on each of two sockets, has read its responder
+// before the cut. The bound runs from just before the cut: the client cannot report the disconnect
+// before it, so a view that has ended by then has ended within the bound of the report too. Each
+// socket's next frame is taken as the socket reads it (arrival), so neither view's end waits on the
+// test's read of the other's. The server's clock is a fake no one moves, so no re-arm of a view
+// runs here.
+func TestEveryOpenAgentViewEndsAsBehindWhenDispatchsNATSConnectionDrops(t *testing.T) {
+	// Not parallel: it holds each view's end to agentViewLossBound's 2 s after the cut of the NATS
+	// connection, a wall-clock bound the load of the tests beside it could make it miss.
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	conn := dialShutdownAgentStream(t, proxy.URL())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn), clock: clocktest.New(time.Now())}, nil)
+	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	arrivals := make([]<-chan socketArrival, len(clients))
+	for index, client := range clients {
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", agentEventResponder)
+		arrivals[index] = client.arrival()
+	}
+
+	reports := conn.StatusChanged(natsgo.RECONNECTING, natsgo.DISCONNECTED)
+	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
+	deadline := time.Now().Add(agentViewLossBound)
+	proxy.Cut()
+	for index, arrived := range arrivals {
+		reason, ended := endedAsBy(t, arrived, "agent", deadline)
+		if !ended {
+			status := testwait.Receive(t, "Dispatch's NATS client to report the disconnect", reports)
+			t.Fatalf("the view on socket %d was still open %s after the cut of Dispatch's NATS connection, which its client reported (%s), want it ended behind by then",
+				index+1, agentViewLossBound, status)
+		}
+		if reason != liveEndedBehind {
+			t.Fatalf("the view on socket %d ended %q once Dispatch's NATS connection dropped, want behind", index+1, reason)
+		}
+	}
+	testwait.Receive(t, "Dispatch's NATS client to report the disconnect", reports)
+}
+
 // The relay ending a viewer, as a connection lost on the way to the page does, ends the
 // subscription as dropped, and the socket stays open: the page subscribes again at once, and that
 // subscription rebuilds from the session's replay.
@@ -598,6 +796,99 @@ func (r *heldReplay) endedWith() error {
 	return r.ended
 }
 
+// armedCountAt counts the timers due at at that are pending on fake now, so a row that waits for
+// one more there counts past any timer of the server's own already due at the same moment.
+func armedCountAt(fake *clocktest.Fake, at time.Time) int {
+	count := 0
+	for _, armed := range fake.Armed() {
+		if armed.Equal(at) {
+			count++
+		}
+	}
+	return count
+}
+
+// A view whose first replay request timed out holds the session's frames and asks again at each
+// re-arm, on a goroutine of its own, until the session answers. While a retry waits, the view sends
+// the page no frame of the session, and its loop still serves it: a drop of the viewer ends the view
+// at once, the retry cancelled by that end rather than waited out. A retry that times out leaves the
+// view held, and the next re-arm is armed only once the loop has that reply, so no second request
+// is in flight beside it. Once the session answers, the page gets the replay with no second
+// responder verdict, since the verdict has not changed, and then the frame the view held.
+//
+// The relay's hold sends no frame of the session before its replay: the page would mark a gap
+// before such a frame, but could load that gap only from the cursor a replay gives
+// (relayAgentConversation). So here the frame waits behind the replay, and the drop, which the loop
+// takes while the retry waits, is what shows the retry leaves the loop free.
+//
+// The server's clock is a fake only the test moves, so each request ends by its deadline when the
+// test moves the clock there, by its view's end, or by the release.
+func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *testing.T) {
+	t.Parallel()
+	const replayFrame = `{"v":1,"kind":"late-replay"}`
+	const liveFrame = `{"v":1,"kind":"message","seq":7}`
+	memory := agentstream.NewMemory()
+	memory.SetReplay(plannerSessionID, agentstream.Frame(replayFrame))
+	source := &heldReplaySource{Memory: memory, held: plannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
+	fake := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: fake}, nil)
+	client := rig.dial(t, asUser("alice"))
+
+	// retrying subscribes sub, lets its first replay request time out, reads the responder verdict
+	// of a session that answers, moves the clock to the view's first re-arm, and publishes the live
+	// frame once that re-arm's replay request is out. It returns that request and the re-arm's
+	// moment.
+	retrying := func(sub string) (*heldReplay, time.Time) {
+		t.Helper()
+		client.subscribeAgent(t, sub, plannerSessionID)
+		initial := testwait.Receive(t, "the first replay request of "+sub, source.asked)
+		fake.Set(fake.Now().Add(agentStreamReplayTimeout))
+		if data := client.agentFrame(t, sub, "responder"); data != `{"v":1,"responding":true}` {
+			t.Fatalf("the timed-out replay of %s sent responder data %s, want responding:true", sub, data)
+		}
+		if err := initial.endedWith(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the first replay of %s ended with %v, want its deadline", sub, err)
+		}
+		retryAt := fake.Now().Add(agentStreamWatchInterval)
+		fake.AwaitArmedAt(t, "the first re-arm of "+sub+" after the timeout", retryAt)
+		fake.Set(retryAt)
+		retry := testwait.Receive(t, "the replay retry on that re-arm of "+sub, source.asked)
+		memory.Publish(plannerSessionID, agentstream.Frame(liveFrame))
+		return retry, retryAt
+	}
+
+	// The clock stays at the re-arm, so the retry can end only by the view's end. The page reads
+	// the end next: no frame of the session went before it.
+	cut, _ := retrying("cut")
+	memory.Drop(plannerSessionID)
+	if reason := client.endedAs(t, "cut"); reason != liveEndedDropped {
+		t.Fatalf("the view dropped while its retry waited ended %q, want dropped", reason)
+	}
+	waitUntil(t, "the retry of the dropped view to end", func() bool { return cut.endedWith() != nil })
+	if err := cut.endedWith(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the retry of the dropped view ended with %v, want it cancelled by the view's end", err)
+	}
+	waitUntil(t, "the dropped view leaves the session's frames", func() bool { return memory.Viewers(plannerSessionID) == 0 })
+
+	retry, retryAt := retrying("agent")
+	nextWatch := retryAt.Add(agentStreamWatchInterval)
+	early := armedCountAt(fake, nextWatch)
+	fake.Set(retryAt.Add(agentStreamReplayTimeout))
+	fake.AwaitArmedCountAt(t, "the next re-arm, once the loop has the timed-out retry's reply", nextWatch, early+1)
+	if err := retry.endedWith(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the retry ended with %v, want its deadline", err)
+	}
+	fake.Set(nextWatch)
+	testwait.Receive(t, "another replay retry on the next re-arm", source.asked)
+	close(source.release)
+	if data := client.agentFrame(t, "agent", "replay"); data != replayFrame {
+		t.Fatalf("the held view's frame after its responder has data %s, want the session's replay %s before any frame it held", data, replayFrame)
+	}
+	if data := client.agentFrame(t, "agent", "frame"); data != liveFrame {
+		t.Fatalf("the frame after the replay has data %s, want the frame the view held while its retries waited", data)
+	}
+}
+
 // A session's replay can take up to two seconds to answer, and it is asked on the subscription's
 // own goroutine: the socket's read loop goes on taking the page's frames, so another view on the
 // same socket opens while the replay waits, and an unsubscribe ends the waiting view at once,
@@ -690,12 +981,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 			retry := fake.Now().Add(agentStreamRetry)
 			// A timer of the server's own due at the same moment would answer a wait for one armed
 			// there, so the wait counts the view's retry past those armed before the view started.
-			before := 0
-			for _, at := range fake.Armed() {
-				if at.Equal(retry) {
-					before++
-				}
-			}
+			before := armedCountAt(fake, retry)
 			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
 			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
