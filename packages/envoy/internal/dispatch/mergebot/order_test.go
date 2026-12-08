@@ -4,17 +4,16 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// Check c-order. The bot takes ready pull
-// requests in the window's admission order (R2), which is the delivery order: a lower priority
-// number first, then the issue's board rank. The window's own list is in that order only while
-// queue places are short (mergewindow.Evaluation), so the bot sorts it; the order a pull request
-// became ready in is no part of it.
+// Check c-order. The bot takes ready pull requests in the window's admission order (R2):
+// delivery rank, then earliest readiness, then number. Readiness does not move a lower rank
+// ahead of a higher one.
 func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
 	t.Parallel()
 	// #11 is P3, #12 P1 and #13 P2, and the window lists them in number order, which is the
@@ -31,9 +30,8 @@ func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
 	}
 }
 
-// Two pull requests of one project at one priority are ordered by their issues' board ranks, and
-// two the window's rank order leaves equal by their numbers, so one pass's group is the same
-// group however the window listed them.
+// Board rank orders two pull requests of one project at one priority before readiness does.
+// Equal ranks and readiness times leave the lower pull-request number first.
 func TestMergeBotOrderBreaksTiesByBoardRankThenNumber(t *testing.T) {
 	t.Parallel()
 	high, low := readyPull(21, 1), readyPull(22, 1)
@@ -49,6 +47,40 @@ func TestMergeBotOrderBreaksTiesByBoardRankThenNumber(t *testing.T) {
 	}
 	if want := []int{23, 24}; !slices.Equal(members[2:], want) {
 		t.Fatalf("the group applies %v, want the equal ranks in number order %v", members, want)
+	}
+}
+
+func TestMergeBotOrderBreaksEqualRanksByEarliestReadiness(t *testing.T) {
+	t.Parallel()
+	early := botPassAt.Add(-time.Hour)
+	late := botPassAt.Add(-time.Minute)
+	for _, tc := range []struct {
+		name          string
+		first, second time.Time
+		want          []int
+	}{
+		{"older higher number", late, early, []int{2, 1}},
+		{"older lower number", early, late, []int{1, 2}},
+		{"same time", early, early, []int{1, 2}},
+		{"unrecorded lower number", time.Time{}, early, []int{2, 1}},
+		{"unrecorded higher number", early, time.Time{}, []int{1, 2}},
+		{"neither recorded", time.Time{}, time.Time{}, []int{1, 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			one, two := readyPull(1, 1), readyPull(2, 1)
+			one.Rank.BoardRank, two.Rank.BoardRank = "a", "a"
+			in := botInput([]mergewindow.PullRequest{two, one}, landedOutcomes(100))
+			for i := range in.Evaluation.Admissions {
+				if in.Evaluation.Admissions[i].Number == 1 {
+					in.Evaluation.Admissions[i].Since = tc.first
+				} else {
+					in.Evaluation.Admissions[i].Since = tc.second
+				}
+			}
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, tc.want) {
+				t.Fatalf("equal-rank group order = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

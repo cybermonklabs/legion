@@ -13,12 +13,9 @@ import (
 //
 // The window's list is in the order the queue cap gives places only while places are short, and
 // in the order of the heads otherwise (mergewindow.Evaluation), so the bot sorts it itself. The
-// delivery order is the window's own (mergewindow.CompareRank): a pull request with an issue
-// before one with none, a lower priority number first, then the issue's board rank. A rank that
-// was not read has no order, so it goes after every rank that was read. Two pull requests the
-// rank order leaves equal, two issues of different projects at one priority among them, go in
-// number order, the oldest pull request first, so one pass's group is the same group however the
-// window listed it. The order a pull request became ready in orders nothing.
+// delivery rank is the window's own (mergewindow.CompareRank). Within an equal rank it uses
+// the window's earliest readiness, then pull-request number (mergewindow.CompareAdmissionReadiness).
+// A rank that was not read has no order, so it goes after every rank that was read.
 //
 // prs are the snapshot's pull requests, which carry each rank; an admission of a pull request
 // the snapshot does not hold ranks lowest and goes into no group (Build).
@@ -42,7 +39,7 @@ func Order(admissions []mergewindow.Admission, prs []mergewindow.PullRequest) []
 				order = 1
 			}
 		}
-		return cmp.Or(order, cmp.Compare(a.Number, b.Number))
+		return cmp.Or(order, mergewindow.CompareAdmissionReadiness(a, b))
 	})
 	return ordered
 }
