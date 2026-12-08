@@ -116,7 +116,8 @@ type harness struct {
 	// ciClock is the time the listener's CI store runs its summary loop on (cistore.WithClock):
 	// the loop's grid, its debounce, and the backoff of a claim that lost a compare-and-swap; the
 	// RecordWait of each KV call of the loop's own pass (its verify and read requests' writes and
-	// deletes, a claim's read of the bucket's stream, a held line's read of its record: cistore's
+	// deletes, a verify request's read from the stream's leader, a claim's read of the bucket's
+	// stream, a held line's read of its record: cistore's
 	// Store.clock); a webhook record's RecordWait and backoff; and the moments the store stamps on
 	// what the listener's webhook writes, its mark among them. The reconciler's CI writer stamps
 	// its records on it too (openWriter), and each Reconciler of the harness reads its time from it
