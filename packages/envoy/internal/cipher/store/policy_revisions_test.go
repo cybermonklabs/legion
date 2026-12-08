@@ -42,7 +42,7 @@ func TestPolicyChangedReadsThroughTheGrantLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, err := store.ReadGrantLog(t.Context(), st.Pool, store.GrantLogQuery{Since: time.Unix(0, 0), Until: time.Now().Add(time.Hour), Limit: 100})
+	events, err := store.ReadGrantLog(t.Context(), st, store.GrantLogQuery{Since: time.Unix(0, 0), Until: time.Now().Add(time.Hour), Limit: 100})
 	if err != nil {
 		t.Fatal(err)
 	}

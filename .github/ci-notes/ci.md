@@ -4447,6 +4447,49 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
+The lock/schema compatibility rows use one `BASELINE_SHA`, selected by
+`.github/scripts/edited-migrations-base.sh`, with `migration-base` passed from `ci.yaml`.
+A dispatch on main must name that input; otherwise selection fails with exit 2.
+`releases_multiprocess_test.go` reads the selected commit through `internal/testbaseline.Commit`,
+exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
+Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
+Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
+The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login.
+The maintenance rows run two actual `migrate` commands and keep a real concurrent build
+active for more than 300 seconds while the previous serving broker boots and serves authenticated
+requests within its unchanged startup bound. That broker is the one production runs during the
+roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
+It starts once the builder's progress row shows the scan phase, and a monitor samples the
+build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
+version record or by an error, a deadlock or the end of the builder's backend.
+The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
+boots and builds, not the long race.
+These are CI-only runtime proofs, not results of the short local database tests.
+The merge-base identity proves lock/schema compatibility; it does not replace the audit
+harness's separately pinned previous-serving image.
+
+Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
+once for the head broker, client, driver and each literal maintenance and advisory-registry control.
+The normal tagged discovery still chooses the tests.
+`maintenance`, `locks` and `schema` use the same event/property/control runner and retain
+each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+The result-writer target observes uncertain-unlock backend disposal before the command's
+deferred `Store.Close`; the relay suppresses rows without closing its transport.
+The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
+A's builder backend still alive without the runner class before its connection closes.
+An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
+a missing or skipped runtime entry point.
+The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
+the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
+once for the old-boot control, and runs the scenario again for each of its controls.
+The head broker, client, control brokers, copied maintenance brokers, archived baseline broker,
+storetest bootstraps and copied-source test targets use `-trimpath`.
+With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
+The audit driver keeps ordinary `go test -c -tags multiprocess` flags, without `-trimpath`, to match gotestsum's compile flags.
+The build step sets `CGO_ENABLED=0`; the tagged test step keeps the runner's default.
+Those environments can differ, so cache reuse between the two steps is not guaranteed.
+
 ## What formal-models runs
 
 The select job builds the Go command, validates the manifest, runs the fixed-seed fixture
