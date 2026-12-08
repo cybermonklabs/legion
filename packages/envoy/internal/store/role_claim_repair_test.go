@@ -294,6 +294,7 @@ func TestARoleCopySurplusClaimIsOutWithinTheRepairBound(t *testing.T) {
 // that the read's sweep takes out. Neither change has another source here, so the relay hears a
 // claim change the copy missed once the repair has made it.
 func TestTheRoleClaimRepairTellsTheRoleHolderChangeHook(t *testing.T) {
+	t.Parallel()
 	const (
 		lost    = "planner"
 		holder  = "ses_hook_lost"

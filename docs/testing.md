@@ -149,6 +149,9 @@ verdict reads the wall clock:
 
 - A watcher a test builds fires its idle wait and its re-read through kvwatch's own seams
   (`kvwatch.WithAfterFunc`, `kvwatch.WithNow`), not a shortened `kvwatch.WithScanIdleTimeout`.
+  The watcher's `WaitCaughtUp` barrier uses the same `WithAfterFunc` seam:
+  a stalled interest chunk collection keeps the production `kvchunk.WriteBound` in
+  `kvwatchtest.Waits` and fires it once the barrier has armed it, with the manifest still held.
 
 - Each stamp a verdict or a staged window reads (an interest's `UpdatedAt`, a role claim's
   `ClaimedAt`) comes from the clock the registry reads (`WithClock`, `Registry.now`), a fake.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -204,10 +205,11 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 // answers it 10164, which nats.ErrKeyExists does not match. The pass keeps the claim, logs it as
 // rewritten since its scan, and counts it neither reaped nor skipped.
 func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
+	t.Parallel()
 	logs, logger := ownLogs()
-	cluster, reg := openReplicatedRegistry(t, WithLogger(logger))
+	cluster, reg := openReplicatedRegistry(t, WithLogger(logger), WithClock(clocktest.New(registryClockStart).Now))
 	_, role := testnats.LegacyKeys(bus.RoleClaimBucket, "u")
-	claim, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: time.Now().Add(-time.Hour).UnixMilli()})
+	claim, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClaimedAt: reg.now().Add(-time.Hour).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the claim an earlier listener stored: %v", err)
 	}

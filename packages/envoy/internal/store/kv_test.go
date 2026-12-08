@@ -855,6 +855,7 @@ func (kv *countingGets) Get(key string) (natsgo.KeyValueEntry, error) {
 // connection already closed, so a read that made it would turn the not-found into a failure,
 // which GET /v1/interests/{id} answers 503 rather than 404.
 func TestAReadOfADeletedInterestAnswersNotFoundFromOneBucketRead(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg, kv := coldRegistry(t, conn)

@@ -263,15 +263,15 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 // which the bucket refuses while the key's newest message is the marker, and takes once the marker
 // is purged, storing again the row the delete removed. Here every live key is written after the
 // marker, so the floor alone would purge it at the first pass. Once the oldest live key's write is
-// the purge age older than the newest, a pass purges the marker after all, shown on an age the row
-// can wait out.
+// the purge age older than the newest, a pass purges the marker after all, shown on the gap the
+// server stamped between those writes, with no sleep.
 func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanThePurgeAge(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	js, kv := rawInterestBucket(t, conn)
 	registry := openRegistry(t, conn)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	const key = "ses_late_write"
 	// The plan: the key holds no entry at all, so the write it plans is at revision 0.
 	if _, revision, err := registry.getLatest(ctx, key, readBucket); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
@@ -304,15 +304,30 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 		t.Fatalf("%s reads %v after the late write, want its row still deleted", key, err)
 	}
 
-	// An age the row can wait out: once the oldest live key's write is that much older than the
-	// newest, the pass purges the marker below it.
-	collector.purgeAge = 200 * time.Millisecond
-	time.Sleep(2 * collector.purgeAge)
+	// The gap the server stamped between the oldest live key's write and the newest is an age
+	// the row reaches with no wait. The pass purges the marker there, not a nanosecond before.
 	if _, err := kv.Put("ses_newer", []byte(`{"session_id":"ses_newer","machine_id":"m1"}`)); err != nil {
 		t.Fatalf("put ses_newer: %v", err)
 	}
+	written := func(name string) time.Time {
+		t.Helper()
+		entry, err := kv.Get(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return entry.Created()
+	}
+	gap := written("ses_newer").Sub(written("ses_live_000"))
+	if gap <= 0 {
+		t.Fatalf("the server stamped ses_newer %s after ses_live_000; the row needs the newest write stamped after the oldest", gap)
+	}
+	collector.purgeAge = gap + time.Nanosecond
+	if purged, err := collector.pass(js, nil); err != nil || purged != 0 {
+		t.Fatalf("a pass whose oldest live key was written %s before the newest, under a purge age of %s, purged %d messages (%v), want none", gap, collector.purgeAge, purged, err)
+	}
+	collector.purgeAge = gap
 	if purged, err := collector.pass(js, nil); err != nil || purged != 1 {
-		t.Fatalf("a pass whose oldest live key was written %s before the newest purged %d messages (%v), want the one marker", 2*collector.purgeAge, purged, err)
+		t.Fatalf("a pass whose oldest live key was written %s before the newest purged %d messages (%v), want the one marker", gap, purged, err)
 	}
 	if op, ok := bucketOps(t, kv)[key]; ok {
 		t.Fatalf("%s still has a message (%v) after the pass, want its marker purged", key, op)
@@ -324,6 +339,7 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 // younger than that age, though every live key was written after the marker, so the floor alone
 // would purge it and a late write planned before the delete would land.
 func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.T) {
+	t.Parallel()
 	logs, logger := ownJSONLogs(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -338,29 +354,21 @@ func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.
 	seedLive(t, kv, 1)
 	registry := openRegistry(t, conn, WithLogger(logger))
 
+	// The first pass runs as the collector starts; openRegistry's timer clock stays still, so
+	// no second pass follows.
 	ctx, cancel := context.WithCancel(context.Background())
 	done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return js }, time.Hour)
-	var ended map[string]any
-	for deadline := time.Now().Add(30 * time.Second); ended == nil && time.Now().Before(deadline); {
+	ended := testwait.Until(t, "the running collector's first pass to log its end", func() (map[string]any, bool) {
 		for _, record := range logs() {
 			switch record["msg"] {
 			case "interest marker collection refused", "interest markers collected", "interest marker collection could not purge the bucket":
-				ended = record
+				return record, true
 			}
 		}
-		if ended == nil {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
+		return nil, false
+	})
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the collector never ended after its context")
-	}
-	if ended == nil {
-		t.Fatal("the running collector's first pass logged no end within 30s")
-	}
+	testwait.Receive(t, "the collector to end after its context", done)
 	if op, ok := bucketOps(t, kv)[key]; !ok || op != natsgo.KeyValueDelete {
 		t.Fatalf("%s holds %v (a message: %v) after the running collector's first pass, which logged %v: it purged a marker seconds old, younger than the purge age %s", key, op, ok, ended, interestMarkerPurgeAge)
 	}
