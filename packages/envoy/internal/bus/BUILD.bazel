@@ -78,6 +78,7 @@ go_test(
         "bounded_beside_ready_test.go",
         "bounded_handshake_inbox_test.go",
         "bounded_handshake_test.go",
+        "bounded_panic_test.go",
         "callback_lines_test.go",
         "cas_conflict_replicated_test.go",
         "clock_options_test.go",
