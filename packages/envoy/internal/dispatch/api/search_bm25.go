@@ -144,28 +144,34 @@ func searchBM25KindFilter(kinds searchKinds) string {
 
 // searchBM25ReadSQL is the bm25 read: the best matches of the words, after every narrowing the
 // search names and the reader's visibility, in two lists, the body list and the title list, each
-// in BM25 order across every kind. Each list holds the best contracts.SearchKindDepth matches of
-// each kind the search asks for, one subquery of one union a kind, each reading its kind's partial
-// index (searchBM25KindIndex), so a kind few of a common word's matches belong to keeps its own best
-// matches rather than losing every place to another kind's. Each kind's index scores on its own
-// kind's statistics, so the read orders each list on one index's: each candidate's score on the
-// index over every kind (searchBM25Index, searchBM25NameIndex), which pg_textsearch computes for a
-// row outside an index scan from that index's statistics. That costs the scoring of each
+// in BM25 order across every kind. Its scans read one partial index a kind (searchBM25KindIndex,
+// searchBM25KindNameIndex), each scan one subquery of one union, so a kind few of a common word's
+// matches belong to keeps its own best contracts.SearchKindDepth matches rather than losing every
+// place to another kind's: a body scan for each kind the search asks for, and a title scan for each
+// of those that has a name. Each kind's index scores on its own kind's statistics, so the read
+// scores every candidate the scans found on the indexes over every kind (searchBM25Index,
+// searchBM25NameIndex), which pg_textsearch computes for a row outside an index scan from an
+// index's statistics, and orders both lists on those scores. That scoring costs a reading of each
 // candidate's text, 140 ms for 500 candidates of 1,500 words each, beside 7 ms for the scans.
 //
-// The title list holds only a name that holds every word of the query: such a name says what the
-// query asks for, and an item whose name holds some of the words has them in its text too, where
-// the body list ranks them. Without that gate a long question's one word in a title took the title
-// list's first place, which fusion weighs as the body list's first. Each title list item also
-// meets the body list's own condition, its vector holding a word of the query, so both lists hold
-// only items the count counts (searchBM25Totals): an issue's name splits its key ("srch 1042")
-// where its vector does not, and a bare number then matched the name of an issue the count did not
-// count. A query whose words hold no lexeme, stop words or none, and that writes conditions
-// ("the -ferry") reads the newest items of each kind that meet its conditions as its body list
-// instead, since BM25 has no word of it to score by. A query of neither reads nothing.
+// The body list holds the candidates the body scans found, by their text's score. The title list
+// holds every candidate whose name holds every word of the query, whichever scan found it, by its
+// name's score and then its text's: such a name says what the query asks for, and an item whose
+// name holds only some of the words has them in its text too, where the body list ranks them.
+// Without that gate a long question's one word in a title took the title list's first place, which
+// fusion weighs as the body list's first. Where many names score alike (every spec document is
+// named spec), their texts order them, so the best match among them leads the title list rather
+// than whichever of them a title scan answered first; the title scans add the items whose names
+// match and whose texts did not reach a body scan's depth. Each candidate meets the body list's own
+// condition, its vector holding a word of the query, so both lists hold only items the count counts
+// (searchBM25Totals): an issue's name splits its key ("srch 1042") where its vector does not, and a
+// bare number then matched the name of an issue the count did not count. A query whose words hold
+// no lexeme, stop words or none, and that writes conditions ("the -ferry") reads the newest items
+// of each kind that meet its conditions as its body list instead, since BM25 has no word of it to
+// score by. A query of neither reads nothing.
 //
-// The body list holds only an item whose vector holds a lexeme of one of the words. The ordered
-// index scan meets that by construction, and readBM25 holds the read to that plan
+// Each scan holds only an item whose vector holds a lexeme of one of the words. The ordered index
+// scan meets that by construction, and readBM25 holds the read to that plan
 // (searchBM25ReadPlanSettings); the condition keeps the answer right on any other plan, where
 // pg_textsearch 1.5.1 answers the rows that hold no word at score 0. It cost the index scan 3 ms of
 // 7.5 ms on 74,500 items; filtering on the score instead cost 510 ms, since selecting the score
@@ -179,46 +185,60 @@ func searchBM25KindFilter(kinds searchKinds) string {
 // that ranks the page is a chain of CTEs, so it takes this read's answer as four arrays
 // (searchBM25Top). The query text is a constant in the read's text, since the read runs over pgx's
 // simple protocol (searchBM25ReadArguments): bound as a parameter, the same read took 515 ms on
-// each run. The outer order scores through bm25_text_bm25query_score, the function the <@>
-// operator calls, since pg_textsearch's planner hook rewrites an ORDER BY on the operator.
+// each run. The read scores through bm25_text_bm25query_score, the function the <@> operator
+// calls, since pg_textsearch's planner hook rewrites an ORDER BY on the operator.
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
 	const anyWord = `numnode(websearch_to_tsquery('english', $1)) > 0 and s.search @@ websearch_to_tsquery('english', regexp_replace($1, '\s+', ' or ', 'g'))`
-	keyword, title := store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle)
-	var lists []string
+	var scans, named []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		lists = append(lists, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, s.text as scored
+		scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.text, s.name, true as body
    from search_items s
-  where s.kind = %[2]s and %[3]s%[4]s
-  order by s.text <@> to_bm25query($1, %[5]s)
-  limit %[6]d)`, keyword, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth))
+  where s.kind = %[1]s and %[2]s%[3]s
+  order by s.text <@> to_bm25query($1, %[4]s)
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindIndex(kind)), contracts.SearchKindDepth))
 		if searchBM25Named(kind) {
-			lists = append(lists, fmt.Sprintf(`(select %[1]s, s.kind, s.id, s.written_at, s.name
+			named = append(named, store.QuoteLiteral(kind))
+			scans = append(scans, fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.text, s.name, false
    from search_items s
-  where s.kind = %[2]s and %[3]s and s.name <> ''
-    and to_tsvector('english', s.name) @@ websearch_to_tsquery('english', $1)%[4]s
-  order by s.name <@> to_bm25query($1, %[5]s)
-  limit %[6]d)`, title, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth))
+  where s.kind = %[1]s and %[2]s and s.name <> ''
+    and to_tsvector('english', s.name) @@ websearch_to_tsquery('english', $1)%[3]s
+  order by s.name <@> to_bm25query($1, %[4]s)
+  limit %[5]d)`, store.QuoteLiteral(kind), anyWord, filters, store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth))
 		}
 	}
-	lists = append(lists, fmt.Sprintf(`(select list, kind, id, written_at, null::text as scored
-   from (select %[1]s as list, s.kind, s.id, s.written_at,
-                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
-           from search_items s
-          where numnode(websearch_to_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
-  where at <= %[3]d)`, keyword, filters, contracts.SearchKindDepth))
+	if len(scans) == 0 {
+		scans = []string{`(select null::text as kind, null::text as id, null::timestamptz as written_at, null::text as text, null::text as name, false as body where false)`}
+	}
+	if len(named) == 0 {
+		named = []string{"null"}
+	}
 	return fmt.Sprintf(`select list, kind, id, written_at
-  from (%[1]s) candidates
- order by list,
-          case when scored is null then null
-               when list = %[2]s then bm25_text_bm25query_score(scored, to_bm25query($1, %[3]s))
-               else bm25_text_bm25query_score(scored, to_bm25query($1, %[4]s)) end,
-          written_at desc, kind, id`,
-		strings.Join(lists, "\nunion all\n"), title, store.QuoteLiteral(searchBM25NameIndex), store.QuoteLiteral(searchBM25Index))
+  from (select v.list, c.kind, c.id, c.written_at, v.first, v.second
+          from (select kind, id, any_value(written_at) as written_at, any_value(text) as text, any_value(name) as name, bool_or(body) as body
+                  from (%[1]s) found
+                 group by kind, id) c
+         cross join lateral (select bm25_text_bm25query_score(c.text, to_bm25query($1, %[2]s)) as score) b
+         cross join lateral (select %[4]s as list, b.score as first, null::float8 as second
+                              where c.body
+                             union all
+                             select %[5]s, bm25_text_bm25query_score(c.name, to_bm25query($1, %[3]s)), b.score
+                              where c.kind in (%[6]s) and c.name <> ''
+                                and to_tsvector('english', c.name) @@ websearch_to_tsquery('english', $1)) v
+        union all
+        (select list, kind, id, written_at, null::float8, null::float8
+           from (select %[4]s as list, s.kind, s.id, s.written_at,
+                        row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
+                   from search_items s
+                  where numnode(websearch_to_tsquery('english', $1)) = 0 and $3 <> ''%[7]s) newest
+          where at <= %[8]d)) lists
+ order by list, first, second, written_at desc, kind, id`,
+		strings.Join(scans, "\nunion all\n"), store.QuoteLiteral(searchBM25Index), store.QuoteLiteral(searchBM25NameIndex),
+		store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(searchListTitle), strings.Join(named, ", "), filters, contracts.SearchKindDepth)
 }
 
 // searchBM25Top is the keyword_top CTE of a statement of the present: the bm25 read's answer

@@ -18,6 +18,14 @@
 -- this one, so a match in a title weighs more than one in a body. The configuration is 'english',
 -- the one every search column is built with; k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 --
+-- Why the expression `text || ''` and not the column. A list's scan orders by `s.text <@>` and names
+-- its kind's partial index (to_bm25query's second argument), and pg_textsearch refuses a statement
+-- whose planner chose another bm25 index of the same column (SQLSTATE 42809, "query specifies index
+-- ... but planner chose index ..."), as a planner did on a small table with this index over the
+-- column. No scan orders by the expression, so no planner chooses this index, and scoring a text on
+-- it reads its statistics all the same: 300 items scored on it and on an index of the column
+-- answered the same scores.
+--
 -- Why it ships after 20261208053027_pg_textsearch. The access method is pg_textsearch's, and a
 -- pending create extension takes the census's size exemptions from every later pending migration
 -- (cmd/dispatch/README.md, "Pre-deploy census"), so the extension's migration reaches production in
@@ -29,5 +37,5 @@
 -- pgmigrate.IndexBuildMaintenanceWorkMem, and an INVALID index that the next boot drops and builds
 -- again. The serving pods keep serving while it runs.
 create index concurrently if not exists search_items_bm25
-    on search_items using bm25 (text)
+    on search_items using bm25 ((text || ''))
     with (text_config = 'english');

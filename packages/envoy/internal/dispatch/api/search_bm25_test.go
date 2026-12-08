@@ -21,6 +21,36 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// Where many names score alike, their texts order the title list (searchBM25ReadSQL): of twenty
+// issues titled Orrery and a number, each name two words and so each name's score the same, the
+// one whose text holds the word most leads the answer, though it is the oldest. A title list that
+// took tied names in a scan's order and broke the tie by recency placed it last there, and the
+// newer issues, each in both lists, stood above it.
+func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	best := createInteractionIssue(t, handler, "RTIED", "Orrery 0", "Orrery orrery orrery: the orrery's gears, the orrery's case.")
+	for i := 1; i < 20; i++ {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "RTIED", "title": fmt.Sprintf("Orrery %d", i), "force": true,
+			"spec": fmt.Sprintf("A note on the gears, %d, of the orrery and of the clock tower beside it.", i),
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %d: status=%d body=%s", i, response.Code, response.Body.String())
+		}
+	}
+	for _, mode := range []string{"true", "false"} {
+		body := searchResponse(t, handler, url.Values{"q": {"orrery"}, "kind": {"issue"}, "project": {"RTIED"}, "keywords_only": {mode}}.Encode())
+		if len(body.Results) == 0 || body.Results[0].ID != best.Key {
+			first := ""
+			if len(body.Results) > 0 {
+				first = body.Results[0].ID
+			}
+			t.Fatalf("keywords_only=%s: q=orrery leads with %q; want %s, whose text holds the word most among twenty issues of one title", mode, first, best.Key)
+		}
+	}
+}
+
 // Each kind a search asks for keeps its own best contracts.SearchKindDepth matches
 // (searchBM25ReadSQL), however many better matches another kind holds. More comments hold the
 // word, and hold it more often, than the read takes of the two asked kinds together, and one ask
@@ -236,8 +266,8 @@ func TestSearchReadsAQueryAsWebsearchToTsqueryReadsIt(t *testing.T) {
 		{`cat - dog`, []string{"cat"}, []string{"exclude"}},
 		// 'foo' & 'bar' <-> 'baz'
 		{`foo"bar baz"`, []string{"foo", "bar", "baz"}, []string{"phrase"}},
-		// 'cat' (or ends the query, so it is a word, and a stop word)
-		{`cat or`, []string{"cat", "or"}, []string{}},
+		// 'cat' (or ends the query, so it is a word, and a stop word, which ranks nothing)
+		{`cat or`, []string{"cat"}, []string{}},
 		// 'cat' & 'dog' & 'fish'
 		{`cat|dog (fish`, []string{"cat", "dog", "fish"}, []string{}},
 		// 'cat' | !'dog'

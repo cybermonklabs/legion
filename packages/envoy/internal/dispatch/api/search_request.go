@@ -190,7 +190,9 @@ type searchOperand struct {
 // one pass this package makes over a query's words - the snippet window's own first term reads the
 // words it leaves (firstTerm). A phrase's words are its text's runs between spaces and operator
 // characters, each without its leading dashes, so `"red -ferry"` ranks by red and ferry. A run
-// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word.
+// holding no letter or digit is no word of anyone's, so a stray dash never becomes a word, and the
+// word or, which websearch_to_tsquery reads as a word where no operand precedes or follows it
+// (`OR astrolabe`), is an English stop word, so it ranks nothing and opens no snippet.
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
 	operands, dashes := scanSearchQuery(q)
@@ -209,7 +211,7 @@ func readSearchQuery(q string) searchReading {
 			continue
 		}
 		for _, word := range strings.FieldsFunc(operand.text, func(r rune) bool { return r < utf8.RuneSelf && searchQueryDelimiter(byte(r)) }) {
-			if word = strings.TrimLeft(word, "-"); searchHasWordRune(word) {
+			if word = strings.TrimLeft(word, "-"); searchHasWordRune(word) && !strings.EqualFold(word, "or") {
 				reading.words = append(reading.words, word)
 			}
 		}
