@@ -11,8 +11,8 @@ name: CI job daemon-go
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
-# packages/daemon but the five concurrent ones and the text checks, less the two pure table
-# pins of internal/supervise, which the text-check job runs by name and this step skips by name,
+# packages/daemon but the five concurrent ones and the text checks, less the four pure pins of
+# internal/supervise, which the text-check job runs by name and this step skips by name,
 # internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
 # the shape gate of internal/api a second time, stamped with HEAD's merge order, the race steps
 # over those five packages, the forced-order steps over the daemon's TestForcedOrder

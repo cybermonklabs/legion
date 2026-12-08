@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "backends.go",
         "capabilities.go",
+        "claimbound.go",
         "config.go",
         "controller.go",
         "experiments.go",
@@ -63,6 +64,7 @@ go_test(
         "age_bound_test.go",
         "backends_test.go",
         "childenv_test.go",
+        "claimbound_test.go",
         "config_test.go",
         "controller_launch_test.go",
         "controller_p0_test.go",

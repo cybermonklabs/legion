@@ -98,14 +98,15 @@ A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
 rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
 `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
-The figures below were measured while these steps were the `test` job's.
+The figures below were measured while these steps were the `test` job's, but for those of 2026-11-20, which are `daemon-go`'s race step's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
-Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.
-On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`:
+Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; on a busy machine it took longer still (908 s under `-race` on a shared devbox).
+With the project release's tests the whole package took 1,731.355 s to more than 1,980.274 s on 2026-11-20, against main's 1,409.674 s to 1,475.337 s that day; the slower of those runs pass 30 minutes, the `-timeout 30m` each of the three legs gives its group, about a third of the package.
+So a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 40m`, the 1,980.274 s plus 21% rounded up:
 
 ```sh
 cd packages/daemon
-go test -race -timeout 30m ./internal/daemon/
+go test -race -timeout 40m ./internal/daemon/
 ```
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.

@@ -111,6 +111,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAConflictSecondReadRowReadsTheHeadAgain"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
+	{file: "internal/daemon/projectrelease.go", fn: "releasingStore.PullRequestMerged"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
+		test: "TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestTheStartReadReadsTheOpenPullRequestOfEachTask"},
 	{file: "internal/daemon/repositories.go", fn: "workflowRuntime.recordWithPullRequest"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",

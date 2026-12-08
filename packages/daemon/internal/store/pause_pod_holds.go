@@ -274,18 +274,25 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
-			where project = $1 and ended_at is null order by issue`, project)
-		if err != nil {
-			return err
-		}
-		holds, err = pgx.AppendRows(holds, rows, func(row pgx.CollectableRow) (PausePodHold, error) { return scanPausePodHold(row) })
+		var err error
+		holds, err = openPausePodHolds(ctx, tx, project)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the pod holds of %s: %w", project, err)
 	}
 	return holds, nil
+}
+
+// openPausePodHolds is OpenPausePodHolds read in tx, so a release's refusal reads the holds in
+// StartProjectRelease's own transaction (releasePauseRefusal). project is the Dispatch key.
+func openPausePodHolds(ctx context.Context, tx pgx.Tx, project string) ([]PausePodHold, error) {
+	rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
+		where project = $1 and ended_at is null order by issue`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.AppendRows([]PausePodHold(nil), rows, func(row pgx.CollectableRow) (PausePodHold, error) { return scanPausePodHold(row) })
 }
 
 // owedRolesOfHold is the roles the pauses of the hold h (holdsPauses) still owe a launch in its

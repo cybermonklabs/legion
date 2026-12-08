@@ -112,7 +112,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if s.stopped(w, r, "spawn") {
+	if s.stopped(w, r, "spawn") || s.releaseRefused(w, r, "spawn") {
 		return
 	}
 	c := supervise.Claim{
@@ -376,11 +376,16 @@ func wasClosed(ch <-chan struct{}) bool {
 
 // logStartEnded writes the end of a start whose route answered while it ran (startUnderWay): the
 // answer said the start was under way, so this line and the claim's state are where its end is
-// read. A start that ended in an error is logged as a failure (logFailure), at Info once the
-// daemon's stop has begun, since the stop is what ends a start at the drain.
+// read. A start that ended in an error is logged at Info once the daemon's stop has begun, since
+// the stop is what ends a start at the drain (logFailureAt), and otherwise at the level of a
+// decision's error that goes back to no caller (supervise.DecisionErrorLevel): Debug for an error
+// made of nothing but routine waits, such as the runtime's refusal of a start the project release
+// marked after the route's own check let it through (supervise's startWaitsForRelease), which
+// nobody has to act on, and Error for every other, a routine wait joined to a fault included.
 func (s *server) logStartEnded(token claim.Token, request string, err error) {
 	if err != nil {
-		s.logFailure("api: a start answered while it ran ended in an error", "request", request, "claim", token, "error", err)
+		s.logFailureAt(supervise.DecisionErrorLevel(err), "api: a start answered while it ran ended in an error",
+			"request", request, "claim", token, "error", err)
 		return
 	}
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
@@ -389,6 +394,9 @@ func (s *server) logStartEnded(token claim.Token, request string, err error) {
 // deliverEvent is the operator's task for a claim, which starts a turn the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
+	if s.releaseRefused(w, r, "deliver") {
+		return nil, false
+	}
 	var req DeliverRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r, field{"task", req.Task}) {
 		return nil, false
@@ -406,6 +414,9 @@ func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (su
 // resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
+	if s.releaseRefused(w, r, "resume") {
+		return nil, false
+	}
 	if s.refusedWhilePaused(w, r, "resume", c) {
 		return nil, false
 	}
@@ -503,7 +514,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req RetryRequest
-	if !s.readOptionalBody(w, r, &req) {
+	if !s.readOptionalBody(w, r, &req) || s.releaseRefused(w, r, "retry") {
 		return
 	}
 	var (

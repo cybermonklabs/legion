@@ -643,7 +643,7 @@ func (r *sessionsRun) boot() {
 	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
 		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
 		// before the runtime exists.
@@ -657,7 +657,7 @@ func (r *sessionsRun) boot() {
 				return nil, err
 			}
 		}
-		return wired(ctx, listener, address, apps, repository, st, cached)
+		return wired(ctx, listener, address, apps, repository, st, cached, held)
 	}
 	o.workflowTokens = r.workflowTokens
 	if o.workflowTokens == nil {

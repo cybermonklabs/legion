@@ -2281,6 +2281,28 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 	return claims, nil
 }
 
+func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
+	rows, err := tx.Query(ctx, `select token, issue, role from claims
+		where project = $1 and issue <> '' and state = $2 and suspended_by = $3 order by token`,
+		project, string(supervise.StateSuspended), string(source))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	defer rows.Close()
+	var claims []SuspendedClaim
+	for rows.Next() {
+		var held SuspendedClaim
+		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
+			return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+		}
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	return claims, nil
+}
+
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
@@ -4874,9 +4896,10 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // answers true for. They are derived from that one rule over every state and source the supervise
 // package declares, which are every value the claims table's checks allow, so no statement spells
 // the rule again and a state or a source added there is read here with nothing added. So a claim
-// the idle release or a pause's stop suspended (supervise.SuspendedByReleased) holds its role, and
-// so does one launched again over the session it kept; a failed or a retired claim holds none, and
-// neither does one any other source suspended.
+// the idle release or a pause's stop suspended (supervise.SuspendedByReleased) holds its role, as
+// does one the project release stopped (supervise.SuspendedByProjectRelease), and so does one
+// launched again over the session it kept; a failed or a retired claim holds none, and neither
+// does one any other source suspended.
 var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
 
 func roleHoldingPairs() (states, sources []string) {
@@ -4905,7 +4928,8 @@ type RoleHolder struct {
 // state and suspension source hold it (supervise.HoldsRole, roleHoldingStates) and that records a
 // session it holds. It is what a role-holder publication sends. A claim the idle release suspended
 // is in it, so the release of an idle pod and the wake that brings it back leave Dispatch's set as
-// it was.
+// it was, and so is one the project release stopped, through that release and the start the
+// daemon's next boot gives it on the same session.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -5266,6 +5290,24 @@ const phaseStartRow = `kind = 'supervise'
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
 // waits.
 //
+// A row taken out of another claim than row's (by role and named claim), whatever its generation,
+// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
+// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
+// spells it from the claim's own project), leaves that claim, in the same statement, the start of
+// a claim the project release stopped (ReleaseStoppedStart), due at once. That start names the
+// issue's tree, the taken row's role and named claim (omitted when absent), and the generation a
+// start of that role serves now (claim.StartGeneration, which the statement states again in SQL),
+// whatever generation the taken row served: a next change raises the issue's generation and
+// deletes no queued row, so the start of the generation before it may be the claim's one start.
+// The outbox's generation fence starts such a claim only where the issue is in the workflow and
+// its tree runs (the daemon's releaseStoppedInRun). The statement reads no tree, so it cannot ask
+// that, and it does not need to: its caller writes a phase start of this issue, and that start is
+// the evidence that the issue runs. A taken row that names no claim stands for its role's own token
+// alone (SuperviseRequest.ClaimOf), so it leaves no start to a keyed agent stopped on that role,
+// whose start would name no claim and reach the role's own token. A row of row's own claim leaves
+// none, since row starts that claim itself.
+//
 // Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
@@ -5299,7 +5341,25 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload)
+			returning attempts, next_at, last_error, created_at, payload),
+		stopped as (
+			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+			select 'supervise', $1,
+					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
+						'generation', case
+							when owed.payload->>'role' = $8 and issues.key = issues.tree and issues.tree_generation <> 0
+								then issues.tree_generation
+							else issues.generation end,
+						'ruleResume', true)
+						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
+					0, $3, '', '', null
+			from owed join issues on issues.key = $1
+			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
+					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+				and exists (select 1 from claims where claims.issue = $1
+					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
+					and claims.state = $6 and claims.suspended_by = $7))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
@@ -5309,7 +5369,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError,
+		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -5318,8 +5379,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // OwedStarts is every pending worker start of project's issues that waits for its issue's
 // admission slot and that no live lease holds, oldest first by the pair the waiting line orders
 // them on (OwedStart), with the write mark of the write that last set each row's payload, the
-// role, phase and generation each row serves and the lease token it still carries. A row a lane
-// holds now is left out: its slot came, so it is neither waiting in the line nor safe for
+// role, claim, phase and generation each row serves and the lease token it still carries. A row
+// a lane holds now is left out: its slot came, so it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the
 // outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
@@ -5330,7 +5391,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
+			coalesce(payload->>'claim', ''), coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
 		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
 			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 			and (lease_until is null or lease_until <= now())
@@ -5342,7 +5403,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Claim, &start.Phase,
 			&start.Generation, &start.LeaseToken); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
@@ -5957,17 +6018,20 @@ var (
 // `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
 // message are for the claim they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
-// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
-// token itself (record.RoleMessage.Role); and the review round cap's prompt names the claim it
-// carries, the worker on its agent's step, which can be another role's claim
+// (rowClaimOf, which SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf read), and "" for a named
+// claim of another project, which the outbox refuses; the merge-queue message goes to the issue's
+// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
+// the claim's token itself (record.RoleMessage.Role); and the review round cap's prompt names the
+// claim it carries, the worker on its agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
-		if named != "" {
-			return named
+		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
+		if err != nil {
+			return ""
 		}
+		return token
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
@@ -6356,6 +6420,17 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+// HoldOutbox is RetryOutbox without the attempt: it puts back a row its lane claimed and did not
+// run, which is a row the daemon's project release holds (the daemon's outbox.runRow), while
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.
+func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
+		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}
 	return nil
 }
