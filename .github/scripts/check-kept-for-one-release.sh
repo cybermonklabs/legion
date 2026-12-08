@@ -9,7 +9,7 @@
 # listed id no marker names, which is a thing the root's pull request would look for and not find.
 # It also refuses a list line of another shape, an id of another shape, and an id listed twice.
 #
-# It scans every file git tracks, a file under an ignored path included, plus every untracked file
+# It scans every file Git tracks, a file under an ignored path included, plus every untracked file
 # git does not ignore, so a new file is caught before it is added. Binary files are skipped, and so
 # is the list itself. Every finding is printed as a GitHub annotation naming the file and line; the
 # only non-zero exits are findings (1) and a list or a search that cannot be read (2).
