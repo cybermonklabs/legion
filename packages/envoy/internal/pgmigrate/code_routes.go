@@ -194,7 +194,8 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		*pg_query.CreateStmt, *pg_query.AlterTableStmt, *pg_query.DefineStmt, *pg_query.CreateCastStmt,
 		*pg_query.ViewStmt, *pg_query.RuleStmt, *pg_query.CreatePolicyStmt, *pg_query.AlterPolicyStmt,
 		*pg_query.CreateDomainStmt, *pg_query.AlterDomainStmt, *pg_query.CreateTableAsStmt,
-		*pg_query.CompositeTypeStmt, *pg_query.CreateEnumStmt, *pg_query.CreateRangeStmt, *pg_query.CreateExtensionStmt, *pg_query.AlterExtensionStmt:
+		*pg_query.CompositeTypeStmt, *pg_query.CreateEnumStmt, *pg_query.CreateRangeStmt, *pg_query.CreateExtensionStmt, *pg_query.AlterExtensionStmt,
+		*pg_query.AlterExtensionContentsStmt:
 		f.c.generation++
 	}
 	switch n := m.Interface().(type) {
@@ -397,6 +398,12 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 			f.fail(f.c.operator(n, f.path(s)))
 		case pg_query.ObjectType_OBJECT_TYPE:
 			f.fail(f.c.defineType(n, f.path(s)))
+		case pg_query.ObjectType_OBJECT_AGGREGATE:
+			fn, err := f.c.createAggregate(n, f.path(s))
+			if f.fail(err) {
+				return
+			}
+			f.initialStates(fn.aggregate, s.step("creates the aggregate "+fn.label()), false, s)
 		}
 		return
 	case *pg_query.CompositeTypeStmt:
@@ -414,6 +421,12 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		return
 	case *pg_query.AlterExtensionStmt:
 		f.c.updateExtension(n.GetExtname())
+		return
+	case *pg_query.AlterExtensionContentsStmt:
+		switch n.GetObjtype() {
+		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE, pg_query.ObjectType_OBJECT_AGGREGATE:
+			f.fail(f.c.changeMembership(n, f.path(s)))
+		}
 		return
 	case *pg_query.CreateCastStmt:
 		path := f.path(s)
@@ -507,7 +520,13 @@ func (f *codeFollower) call(call *pg_query.FuncCall, procedure bool, s codeScope
 	if f.err != nil {
 		return
 	}
-	found, err := f.c.candidates(call.GetFuncname(), len(call.GetArgs()), procedure, path)
+	// A call with within group passes an ordered-set aggregate its aggregated arguments in that
+	// order by, after its direct ones, and Postgres resolves it by both (ParseFuncOrColumn).
+	count := len(call.GetArgs())
+	if call.GetAggWithinGroup() {
+		count += len(call.GetAggOrder())
+	}
+	found, err := f.c.candidates(call.GetFuncname(), count, procedure, path)
 	if f.fail(err) {
 		return
 	}
@@ -573,18 +592,18 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 		f.refuse(route, "a call it cannot resolve to one body")
 		return
 	}
+	if fn.aggregate != nil {
+		f.aggregate(fn, route, s)
+		return
+	}
 	if fn.judgedNative() {
-		why, err := f.c.nativeReason(fn)
-		if f.fail(err) {
-			return
-		}
-		if why != "" {
+		if why := f.c.nativeReason(fn); why != "" {
 			f.refuse(route, why)
 		}
 		return
 	}
-	if fn.kind == "a" || fn.kind == "w" {
-		f.refuse(route, "an aggregate or window function whose code the census cannot read")
+	if fn.kind == "w" {
+		f.refuse(route, "a window function whose code the census cannot read")
 		return
 	}
 	if fn.language != "sql" && fn.language != "plpgsql" {
@@ -1332,7 +1351,7 @@ func (f *codeFollower) alterDomain(n *pg_query.AlterDomainStmt, s codeScope) {
 
 func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 	switch n.GetRemoveType() {
-	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
+	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE, pg_query.ObjectType_OBJECT_AGGREGATE:
 		for _, o := range n.GetObjects() {
 			found, err := f.c.objectFunctions(o.GetObjectWithArgs(), f.path(s))
 			if f.fail(err) {
@@ -1463,7 +1482,7 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 
 func (f *codeFollower) rename(n *pg_query.RenameStmt, s codeScope) {
 	switch n.GetRenameType() {
-	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
+	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE, pg_query.ObjectType_OBJECT_AGGREGATE:
 		f.fail(f.c.moveFunction(n.GetObject().GetObjectWithArgs(), "", n.GetNewname(), f.path(s)))
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), "", n.GetNewname(), s)
@@ -1536,7 +1555,7 @@ func (f *codeFollower) moveType(parts []*pg_query.Node, schema, name string, s c
 }
 func (f *codeFollower) setSchema(n *pg_query.AlterObjectSchemaStmt, s codeScope) {
 	switch n.GetObjectType() {
-	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
+	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE, pg_query.ObjectType_OBJECT_AGGREGATE:
 		f.fail(f.c.moveFunction(n.GetObject().GetObjectWithArgs(), n.GetNewschema(), "", f.path(s)))
 	case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW:
 		f.moveRelation(n.GetRelation(), n.GetNewschema(), "", s)

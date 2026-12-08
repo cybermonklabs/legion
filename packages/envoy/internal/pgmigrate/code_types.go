@@ -87,9 +87,10 @@ func (d *codeTypeDef) label() string { return RelationName(d.schema, d.name) }
 // says it sets its base type's modifier, whose length coercion cast a value of it runs. typmodin
 // (a catalog function's oid) or typmodFunction (a pending definition's) is the type modifier input
 // function Postgres runs where it reads the type's name with modifiers. composite says the type is
-// a composite type, whose attributes record_in reads, and extension names the extension a type of
-// the catalog is a member of. key identifies the type within one route (codeFollower.typeInput),
-// and castKey keys the type's casts.
+// a composite type, whose attributes record_in reads, pseudo that it is a pseudo-type of the
+// catalog (pg_type.typtype p), such as anyarray, which stands for a type a call resolves, and
+// extension names the extension a type of the catalog is a member of. key identifies the type
+// within one route (codeFollower.typeInput), and castKey keys the type's casts.
 type codeInputType struct {
 	key            any
 	display        string
@@ -101,6 +102,7 @@ type codeInputType struct {
 	domain         *codeDomain
 	baseTypmod     bool
 	composite      bool
+	pseudo         bool
 	extension      string
 	parts          []codeInputPart
 	calls          []codeInputCall
@@ -132,9 +134,9 @@ type codeInputPart struct {
 	t         *codeInputType
 }
 
-// codeInputCall is a function that reading a literal of a type calls beside its input function,
-// with the words that name it: a catalog function (oid) or a pending definition's (function);
-// neither where the census cannot resolve it.
+// codeInputCall is a function that reading a literal of a type, or running an aggregate, calls
+// beside the input function or the aggregate's own row, with the words that name it: a catalog
+// function (oid) or a pending definition's (function); neither where the census cannot resolve it.
 type codeInputCall struct {
 	words    string
 	oid      uint32
@@ -206,7 +208,7 @@ func (c *codeReader) catalogInput(oid uint32) (*codeInputType, error) {
 		if _, read := c.inputTypes[typeOID]; read {
 			continue
 		}
-		t := &codeInputType{key: typeOID, display: display, input: input, typmodin: typmodin, baseTypmod: baseTypmod, composite: kind == "c", extension: extension}
+		t := &codeInputType{key: typeOID, display: display, input: input, typmodin: typmodin, baseTypmod: baseTypmod, composite: kind == "c", pseudo: kind == "p", extension: extension}
 		if kind == "d" {
 			t.domainOID = typeOID
 			t.parts = append(t.parts, codeInputPart{words: "the base type", oid: base})
@@ -786,9 +788,10 @@ func (c *codeReader) createExtension(n *pg_query.CreateExtensionStmt) error {
 // updateExtension reads a pending alter extension … update, whose update script can change the
 // functions of the extension, the input functions of its types among them: from it on, the census
 // reads the types of the extension as a pending create extension of it makes them (extensions,
-// codeFollower.typeInput), and admits none of its functions as a member of vector 0.8.1
-// (nativeReason). A pending drop extension leaves the extension's types candidates of an untyped
-// literal, which reads more, never less.
+// codeFollower.typeInput), admits none of its functions by their library and symbol
+// (nativeReason), and refuses each of its aggregates (codeFollower.aggregate). A pending drop
+// extension leaves the extension's types candidates of an untyped literal, which reads more,
+// never less.
 func (c *codeReader) updateExtension(name string) {
 	c.updatedExtensions[name] = true
 	if !slices.Contains(c.extensions, name) {
@@ -1361,11 +1364,7 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 			f.function(fn, route+", such as "+in.types+", whose "+in.words+" "+fn.label(), s)
 			continue
 		}
-		why, err := f.c.nativeReason(fn)
-		if f.fail(err) {
-			return
-		}
-		if why != "" {
+		if why := f.c.nativeReason(fn); why != "" {
 			unknown = append(unknown, in.types+", whose "+in.words+" "+fn.label()+": "+why)
 		}
 	}

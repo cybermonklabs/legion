@@ -1998,7 +1998,10 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 // (openMigratedTestStore), and it walks as the one database did: before each census it applies the
 // migrations below that census's version that it has not applied, so each census is still taken on
 // a database carrying exactly the shipped migrations below its own. Every census is in exactly one
-// run, and a run applies each migration once.
+// run, and a run applies each migration once. Each run's database holds vector before its first
+// census, as every database on an issue pod's test server does, since that server's template1
+// holds it: so 0072's create extension if not exists vector creates nothing, and its census reads
+// no pending create of vector.
 //
 // Each census takes the shipped set as the test binary loaded it once (shippedMigrations), cut
 // after the census's own migration (censusOf). Load reads each file alone and orders the set by
@@ -2040,6 +2043,9 @@ func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
 				store := openMigratedTestStore(t, first.Version-1)
+				if _, err := store.Pool.Exec(ctx, "create extension if not exists vector"); err != nil {
+					t.Fatalf("create vector: %v", err)
+				}
 				url := store.Pool.Config().ConnString()
 				through := first.Version - 1
 				for _, i := range run {

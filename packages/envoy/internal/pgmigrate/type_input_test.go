@@ -285,9 +285,9 @@ var untypedLiterals = []struct {
 // so, naming ghstore and ghstore_in, and hstore and hstore_in; the built-in operator of the first
 // two leaves only the candidates to explain it. The comparison h = 'a=>1' is refused once too,
 // for hstore's operator = or for the literal's candidates, which this test does not tell apart.
-// In a database without hstore, where every type's input function is a built-in or one of vector
-// 0.8.1, each of these statements refuses nothing. Each migration runs on a copy of its fixture,
-// in a transaction rolled back.
+// In a database without hstore, where every type's input function is a built-in or one of
+// pgvector's reviewed symbols (vectorSymbols), each of these statements refuses nothing. Each
+// migration runs on a copy of its fixture, in a transaction rolled back.
 func TestCensusTakesEveryTypeAsACandidateOfAnUntypedLiteralElsewhere(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -358,12 +358,11 @@ func TestCensusReadsAnOperatorAndACastTheCatalogHolds(t *testing.T) {
 }
 
 // The census admits a coercion to vector, whose input function vector_in and whose cast
-// functions are each an immutable function of vector 0.8.1: an insert into vecs, a table whose
-// vector column is stored plain, so it holds no page, of ARRAY[1,2]::vector, which runs
-// array_to_vector, and of '[1,2]'::vector, which runs vector_in, refuses nothing. The fixture
-// creates vector where the database lacks it, and holds it to version 0.8.1, the one whose
-// immutable functions the census admits. Each migration runs on a copy of the fixture, in a
-// transaction rolled back.
+// functions each call a symbol of pgvector's library the census knows writes no table
+// (vectorSymbols): an insert into vecs, a table whose vector column is stored plain, so it holds no
+// page, of ARRAY[1,2]::vector, which runs array_to_vector, and of '[1,2]'::vector, which runs
+// vector_in, refuses nothing. The fixture creates vector where the database lacks it. Each
+// migration runs on a copy of the fixture, in a transaction rolled back.
 func TestCensusAdmitsACoercionToVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -371,14 +370,89 @@ func TestCensusAdmitsACoercionToVector(t *testing.T) {
 create extension if not exists vector;
 create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
 `)
-	var version string
-	if err := conn.QueryRow(ctx, "select extversion from pg_extension where extname = 'vector'").Scan(&version); err != nil || version != "0.8.1" {
-		t.Fatalf("fixture: vector is at version %q (%v); want 0.8.1, the version whose immutable functions the census admits", version, err)
-	}
 	runRoutes(t, ctx, conn, check, []routeRow{
 		{name: "control: an array cast to vector", migrations: []string{"insert into vecs (id, v) values (1, ARRAY[1,2]::vector);"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
 		{name: "control: a literal coerced to vector", migrations: []string{"insert into vecs (id, v) values (1, '[1,2]'::vector);"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
+	}, nil)
+}
+
+// The census judges a native function of vector's library by its implementation, its library
+// ($libdir/vector) and its symbol, not by its SQL name, its extension or its version. select
+// l2_norm(h) from hvecs takes l2_norm(halfvec), whose symbol is halfvec_l2_norm, and
+// l2_norm(sparsevec), whose symbol is sparsevec_l2_norm, as candidates: no reviewed symbol is
+// named l2_norm, but both symbols are reviewed, so it refuses nothing. hnswhandler(internal), a
+// function of the extension whose symbol has no review, is refused, though its library is
+// vector's. A pending statement that can change what the catalog's function runs takes the rule
+// away, so l2_norm is refused after each: an alter of it, in the same migration and an earlier
+// one; a create or replace of it that names the same library and symbol, since the census trusts
+// no implementation a pending definition names; an alter extension vector update, in the same
+// migration and an earlier one; and an alter extension vector drop of it. The fixture creates
+// vector where the database lacks it. The statement that refuses nothing runs on a copy of the
+// fixture, in a transaction rolled back; the others need the test's role to own vector or its
+// functions, which it need not, so they do not run.
+func TestCensusJudgesAFunctionOfVectorByItsLibraryAndSymbol(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, check := codeDatabases(t, ctx, `
+create extension if not exists vector;
+create table hvecs (id int, h halfvec(2) storage plain) with (autovacuum_enabled = off);
+`)
+	const (
+		norm   = "select l2_norm(h) from hvecs;"
+		alter  = "alter function l2_norm(halfvec) immutable;"
+		update = "alter extension vector update;"
+	)
+	refused := func(name string, migrations []string, statement int, function string) routeRow {
+		return routeRow{name: name, migrations: migrations, refusal: codeRefusal(statement), reason: unknownNative(function)}
+	}
+	runRoutes(t, ctx, conn, check, []routeRow{
+		{name: "control: a function whose name is no reviewed symbol and whose symbol is", migrations: []string{norm},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+		refused("a function of the extension whose symbol has no review", []string{"select hnswhandler(null);"}, 1, "hnswhandler"),
+		refused("a pending alter of the function", []string{alter + "\n" + norm}, 2, "l2_norm"),
+		refused("an alter an earlier pending migration makes", []string{alter, norm}, 1, "l2_norm"),
+		refused("a pending create or replace of the function of the same symbol", []string{
+			"create or replace function l2_norm(halfvec) returns double precision language c immutable strict parallel safe as '$libdir/vector', 'halfvec_l2_norm';\n" + norm},
+			2, "l2_norm"),
+		refused("a pending update of the extension", []string{update + "\n" + norm}, 2, "l2_norm"),
+		refused("an update of the extension an earlier pending migration makes", []string{update, norm}, 1, "l2_norm"),
+		refused("a pending drop of the function from the extension", []string{"alter extension vector drop function l2_norm(halfvec);\n" + norm}, 2, "l2_norm"),
+	}, nil)
+}
+
+// vectorAliasSQL creates, outside any extension, vector_size, a volatile function in c of the
+// reviewed symbol vector_dims in $libdir/vector, and vector_size_short, the same symbol in the
+// library vector, which Postgres finds through dynamic_library_path.
+const vectorAliasSQL = `
+create function public.vector_size(vector) returns integer language c volatile strict as '$libdir/vector', 'vector_dims';
+create function public.vector_size_short(vector) returns integer language c immutable strict as 'vector', 'vector_dims';
+`
+
+// A function in c of a reviewed symbol of $libdir/vector writes no table whatever its SQL name,
+// its volatility, and whether an extension holds it: a call of vector_size, a volatile function
+// outside vector of the symbol vector_dims, refuses nothing. The library must be vector's as
+// pg_proc.probin names it, exactly: a call of vector_size_short, the same symbol in the library
+// vector, is refused. Each migration runs on a copy of the fixture, in a transaction rolled back.
+// A function in c needs a superuser, so the test fails under any other login rather than skip,
+// since a skipped run reports ok.
+func TestCensusJudgesAFunctionInCByItsExactLibraryWhateverItsNameAndExtension(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, check := codeDatabases(t, ctx, `
+create extension if not exists vector;
+create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
+`)
+	for _, db := range []*pgx.Conn{conn, check} {
+		if _, err := db.Exec(ctx, vectorAliasSQL); err != nil {
+			t.Fatalf("create the functions in c, which needs a superuser: %v", err)
+		}
+	}
+	runRoutes(t, ctx, conn, check, []routeRow{
+		{name: "control: a function outside the extension of a reviewed symbol", migrations: []string{"select vector_size(v) from vecs;"},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+		{name: "the same symbol in a library of another name", migrations: []string{"select vector_size_short(v) from vecs;"},
+			refusal: codeRefusal(1), reason: unknownNative("vector_size_short"), runs: true},
 	}, nil)
 }

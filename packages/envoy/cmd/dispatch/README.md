@@ -5654,7 +5654,23 @@ Those tables are:
   - the native functions the census judges:
     Unchanged built-ins (OID below 16384) marked stable or immutable write no table; volatile natives need an entry in `volatileNativeEffects`.
     An entry describes the built-in of its name, so a pending `create or replace`, rename or move of that built-in loses it, while an `alter` of its volatility keeps it.
-    An entry admits only a built-in, so every other native (an extension's, or one a pending migration defines) is refused whatever its volatility, but for one rule: the immutable functions of `vector` 0.8.1.
+    An entry admits only a built-in, so every other native (an extension's, or one a pending migration defines) is refused whatever its volatility, but for one rule, which reads the function's implementation.
+    A function in `c` whose library (`pg_proc.probin`) is exactly `$libdir/vector` and whose symbol (`pg_proc.prosrc`) is one of `vectorSymbols` writes no table, whatever its SQL name, its volatility and the extension that holds it, if one does, and that extension's version.
+    `vectorSymbols` holds 97 symbols of pgvector, the C functions behind the immutable functions of its install script, the same at 0.8.1, 0.8.5 and 0.8.7, each reviewed with the helpers it calls, and none of them writes a table.
+    The access method handlers and their support functions (`hnswhandler`, `ivfflathandler` and the `*_support` functions) are not on it, and neither is a symbol that no install script declares.
+    Any other library or symbol is refused.
+    A pending `alter`, `create or replace`, rename or move of the function, a pending `alter extension … add` or `drop` of it, and a pending `alter extension … update` of the extension that holds it each take the rule away.
+    The census trusts no library or symbol that a pending definition names.
+
+  - the functions an aggregate runs:
+    A call of an aggregate (`pg_proc.prokind = 'a'`) runs each function `pg_aggregate` names for it, and the census judges or follows each as a call: the transition, final, combine, serialization and deserialization functions, the moving-aggregate transition, inverse transition and final functions, and the function of the sort operator.
+    The aggregate's own `pg_proc` row, whose symbol is `aggregate_dummy` in no library, decides nothing.
+    A set initial condition (`agginitval`) runs the input function of the state type, and a set moving-aggregate initial condition (`aggminitval`) runs the input function of the moving state type, which the census follows as the input functions a literal runs (below).
+    Where the state type is a pseudo-type, which a call resolves from its arguments, an initial condition is refused.
+    A pending `create aggregate` reads each initial condition as Postgres stores the aggregate, and binds each callback by the argument types Postgres looks it up by, so a callback it cannot bind, or a definition word Postgres does not read, is refused where the aggregate runs.
+    Pending `create [or replace] aggregate`, `alter aggregate … rename to`, `alter aggregate … set schema` and `drop aggregate` apply in statement order.
+    An aggregate of an extension that a pending `alter extension … update` changes is refused, since the update script can replace the aggregate's definition.
+    A call with `within group` resolves by its direct arguments and the arguments of its `order by`, as Postgres resolves an ordered-set aggregate.
 
   - the input functions a literal runs:
     A literal runs the input function of the type Postgres reads it as, which the census follows as a call too, with what that function reads and calls: a domain's base type, an array's element type, a composite type's attributes, a range's subtype, canonical function and subtype comparison function (support function 1 of the subtype's B-tree operator class), and a multirange's range type.
@@ -5669,7 +5685,8 @@ Those tables are:
     Postgres reads the literals and the type names with modifiers of a definition it stores (a view's query, a table's or a domain's defaults and checks, a policy, a rule, a trigger's `when`, a function's parameter defaults and the body of a function in `sql`) as it stores the definition, so the census follows their input functions there, and nothing else of the definition until it runs.
     After a pending `create extension` of an extension the catalog does not hold, whose types the census does not read, an untyped literal, or an explicit coercion to a type the census finds no definition of, is refused, naming the extension.
     A refusal of an unresolved type with modifiers uses the same quoted or schema-qualified name as its route.
-    A pending `alter extension X update [to …]` can change X's type-input functions too, so from that statement on an untyped literal or a coercion to one of X's types is refused, naming the extension, and vector's 0.8.1 native-function rule no longer admits its functions after a pending update.
+    A pending `alter extension X update [to …]` can change X's type-input functions too, so from that statement on an untyped literal or a coercion to one of X's types is refused, naming the extension.
+    From that statement on, the library-and-symbol rule admits none of X's functions.
     A pending `drop extension` keeps the extension's types among the candidates, which can refuse more statements, never fewer.
 
   - the code Postgres stores for the rows a write writes, rules and views:

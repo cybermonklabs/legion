@@ -88,6 +88,9 @@ func readingText(tables []TouchedTable, err error) string {
 // wrong. Each set applies in a database of its own, in version order, each migration as a runner
 // applies it: a transactional one with Exec in a transaction that also records its version, a
 // non-transactional one with ExecNonTransactional and then the record, and then ResetSession.
+// Each database holds vector before the first migration, as every database on an issue pod's
+// test server does, since that server's template1 holds it: so 0072's create extension if not
+// exists vector creates nothing, and the census reads no pending create of vector there.
 // Before each migration applies, the test reads it with CensusTables and with main's reader
 // (atMainCensusTables) against the catalog as the earlier migrations left it, which is the
 // catalog a census of that migration reads, and compares the two readings. A migration whose
@@ -111,8 +114,8 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 				t.Fatalf("load %s/migrations: %v", set.dir, err)
 			}
 			conn := connect(t, ctx, testdb.DatabaseOn(t, server, "", "pgmigrate_main_reading"))
-			if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key)"); err != nil {
-				t.Fatalf("create schema_migrations: %v", err)
+			if _, err := conn.Exec(ctx, "create extension if not exists vector; create table schema_migrations (version bigint primary key)"); err != nil {
+				t.Fatalf("create vector and schema_migrations: %v", err)
 			}
 			equal, onList := 0, 0
 			for _, migration := range migrations {
