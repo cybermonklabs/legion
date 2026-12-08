@@ -26,7 +26,9 @@ A table with no INSERT trigger that an INSERT trigger fills, and that no tier-0 
 A table that an INSERT trigger fills but that has an INSERT trigger of its own, or that a tier-0 table needs, can be reached before the trigger's table.
 An entry whose literal reads another table through a subquery, as `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left it.
 That table is written first where it, and each table it needs through those keys at any depth, is either a table the entry's table needs or in a lower tier than the entry's table, or in its tier and before it by name; elsewhere the entry can read it empty.
-`artifacts`, which has an INSERT trigger, is written before both tables whose entries read it so: `comments` needs it through `asks`, and `question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
+`artifacts`, which has an INSERT trigger, is written before each table whose entry reads it.
+`comments` needs it through `asks`, and `definitions` through its artifact foreign key.
+`question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
 The seed skips tables that already hold rows and logs their row counts.
 Such tables need no seed entry.
 It writes each remaining table in one transaction, with a savepoint for each row.

@@ -541,6 +541,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ask_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
+	"ask_rewrites": {
+		meets: "ask_rewrites_state_check and ask_rewrites_finished, a finished run and one still rewriting",
+		rows: []map[string]string{
+			{"state": "'failed'"},
+			{"state": "'rewriting'"},
+		},
+	},
 	"asks": {
 		meets: "the cycle of asks_handed_back_reply_id_fkey and comments_ask_id_fkey, closed by a null handed_back_reply_id, " +
 			"which asks_handed_back_reply_approval allows a question ask alone; asks_one_owner, by an issue's ask with no artifact, " +
@@ -574,6 +581,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "comments_one_owner, an issue's comment and an artifact's; comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
 			{"artifact_id": "null", "turn": "'human'"},
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+		},
+	},
+	"definitions": {
+		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
+		rows: []map[string]string{
+			{"ask_id": "null"},
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
@@ -752,6 +766,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
 	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"word_questions": {
+		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
+		rows: []map[string]string{
+			{"source": "'event'", "state": "'done'", "verdict": "'asks_word_meaning'"},
+			{"source": "'define'"},
+		},
+	},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
 		rows: []map[string]string{
@@ -761,6 +782,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"write_suggestions.role":        {meets: "write_suggestions_role_check", literal: "'related'"},
 	"write_suggestions.source_kind": {meets: "write_suggestions_source_kind_check", literal: "'issue'"},
+	"writing_check_events.outcome":  {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
 }
 
 // seedTable is one table seedEveryTable writes, as the catalog describes it.
