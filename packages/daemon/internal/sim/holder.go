@@ -16,8 +16,8 @@ import (
 
 // holderFacts is what a run knows at its own moment of one issue that holds a slot. A zero
 // moment is a fact that does not stand: the holder runs no work, nothing holds it, it waits on
-// nobody. A run finds at most one wait of a holder, the first its own walk meets (run.waitingOn),
-// so the precedence below decides between two waits only where a caller gives two.
+// nobody. Start eligibility supplies one wait (run.heldOf); an unfinished link can also supply
+// the issue fact even when it holds no start.
 type holderFacts struct {
 	// working is when the work under way began, which is a turn of one of the issue's roles.
 	working time.Time
@@ -65,9 +65,9 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 }
 
 // holderFacts is what the run knows of the holder iss at the run's moment: the work it runs, the
-// wait that stands over it, the slot it holds and the end of the work it last ran. The wait is
-// the run's kept reading of it (run.heldOf): an issue holds a slot only for work the run runs of
-// it, so every holder keeps its readings (run.readReaders).
+// wait that stands over it, the slot it holds and the end of the work it last ran. Start waits
+// use the run's kept reading (run.heldOf). A standing unfinished link also counts as an issue
+// wait when it keeps the slot without holding a later start, as blockers.KeptWaits reads it.
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
@@ -75,6 +75,7 @@ func (r *run) holderFacts(iss *issueRun) holderFacts {
 			facts.person = iss.since
 		} else {
 			facts.working = iss.since
+			return facts
 		}
 	}
 	kind, since := r.heldOf(iss)
@@ -85,6 +86,10 @@ func (r *run) holderFacts(iss *issueRun) holderFacts {
 		facts.person = since
 	case WaitLink, WaitChildren:
 		facts.issue = since
+	default:
+		if facts.person.IsZero() {
+			facts.issue, _ = r.unfinishedLink(iss)
+		}
 	}
 	return facts
 }

@@ -763,6 +763,65 @@ func TestASignalOverItsLimitHoldsAStartBelowP0(t *testing.T) {
 	})
 }
 
+// idleFixture's gap holders ended planning at 11:00 and next work at 13:00. Without a kept
+// link they are idle for more than DefaultIdleAfter at ACME-4's 12:30 arrival: 2/3 >= 0.5
+// holds its start until their next work. An unfinished link instead makes both holders issue,
+// so the idle share is zero and ACME-4 starts at 12:30 without moving their recorded due times.
+func TestAKeptLinkWaitDoesNotCountAsIdleForSignalAdmission(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		linkEnd      string
+		blockerState string
+		start        string
+		done         string
+	}{
+		{
+			name: "the link stands", start: "12:30", done: "13:30",
+		},
+		{
+			name: "the link ends", linkEnd: "12:15", start: "13:00", done: "14:00",
+		},
+		{
+			name: "the unworked blocker closes", blockerState: "done", start: "13:00", done: "14:00",
+		},
+		{
+			name: "the blocker finishes its simulated work", blockerState: "worked", start: "13:00", done: "14:00",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := idleFixture(t)
+			blocker := fixtureIssue(t, "ACME-9", "09:00")
+			blockerResult := ran(t, "", nil, "")
+			switch row.blockerState {
+			case "done":
+				blocker.Status = append(blocker.Status, window.StatusAt{At: at(t, "12:15"), Status: "done"})
+			case "worked":
+				blocker = fixtureIssue(t, "ACME-9", "09:00", work(t, phase.Planning, "09:00", "12:15"))
+				blockerResult = ran(t, "09:00", []string{"09:00-12:15"}, "12:15")
+			}
+			w.Issues[blocker.Key] = blocker
+			for _, key := range []string{"ACME-1", "ACME-2"} {
+				w.Issues[key].BlockedBy = []window.BlockLink{{
+					Blocker: blocker.Key, From: at(t, "10:30"), To: moment(t, row.linkEnd),
+				}}
+			}
+			got := runFixture(t, w, Options{
+				Admission: "legion-v19.57.3+cap=4+signals=ceiling+limit.idle=0.5",
+				Merge:     "recorded", Priority: "rank", Seed: 1,
+			})
+			requireIssues(t, got, map[string]IssueResult{
+				"ACME-1": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-2": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-3": ran(t, "10:00", []string{"10:00-16:00"}, "16:00"),
+				"ACME-4": ran(t, row.start, []string{row.start + "-" + row.done}, row.done),
+				"ACME-9": blockerResult,
+			})
+		})
+	}
+}
+
 // A signal the window records nowhere gives no reading, and a reading the window does not hold
 // holds no start, whatever limit the rule's name sets on it. The run names each such signal, so a
 // reader of a window collected where a deployment kept no record of one knows which limits

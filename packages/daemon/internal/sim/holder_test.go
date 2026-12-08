@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // The simulator names what a holder of one of the cap's slots is doing with it in the daemon's
@@ -93,6 +94,89 @@ func TestTheSimulatorsHolderStatesAreTheDaemonsWords(t *testing.T) {
 			}
 			if daemonSince == nil || !since.Equal(*daemonSince) {
 				t.Errorf("the simulator dates it from %s and the daemon from %s", clock(since), daemonTime(daemonSince))
+			}
+		})
+	}
+}
+
+// A kept link classifies a gap holder as issue without holding its next phase. Actual work,
+// the holder's own hold and an explicit person wait still take precedence over that link.
+func TestAKeptLinkPreservesHolderStatePrecedence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		readAt   string
+		person   bool
+		holdFrom string
+		state    record.HolderState
+		since    string
+	}{
+		{
+			name: "active work before the gap", readAt: "10:45",
+			state: record.HolderWorking, since: "10:00",
+		},
+		{
+			name: "a gap with an unfinished link", readAt: "11:30",
+			state: record.HolderIssue, since: "10:30",
+		},
+		{
+			name: "active work after the gap", readAt: "13:15",
+			state: record.HolderWorking, since: "13:00",
+		},
+		{
+			name: "an own hold before the link", readAt: "11:30", holdFrom: "11:15",
+			state: record.HolderStopped, since: "11:15",
+		},
+		{
+			name: "a person wait before the link", readAt: "11:30", person: true,
+			state: record.HolderPerson, since: "11:00",
+		},
+		{
+			name: "an own hold before a person wait", readAt: "11:30", person: true, holdFrom: "11:15",
+			state: record.HolderStopped, since: "11:15",
+		},
+		{
+			name: "active work before an own hold", readAt: "10:45", holdFrom: "10:30",
+			state: record.HolderWorking, since: "10:00",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pieces := []window.WorkSegment{work(t, phase.Planning, "10:00", "11:00")}
+			if row.person {
+				pieces = append(pieces, work(t, phase.AwaitingPerson, "11:00", "12:00"))
+			}
+			pieces = append(pieces, work(t, phase.Implementing, "13:00", "16:00"))
+			holder := fixtureIssue(t, "ACME-1", "10:00", pieces...)
+			holder.BlockedBy = []window.BlockLink{{Blocker: "ACME-9", From: at(t, "10:30")}}
+			if row.holdFrom != "" {
+				heldPhase := phase.Planning
+				if row.person {
+					heldPhase = phase.AwaitingPerson
+				}
+				holder.Holds = []window.HoldSpan{{
+					Start: at(t, row.holdFrom), End: at(t, "14:00"),
+					From: string(heldPhase), EndedBy: "released",
+				}}
+			}
+			w := fixtureWindow(t, 1, holder, fixtureIssue(t, "ACME-9", "09:00"))
+			w.To = at(t, row.readAt).Add(time.Minute)
+			w.TickInterval = window.Duration(15 * time.Minute)
+			r, err := prepare(w, Options{Admission: "legion-v19.57.3", Merge: "recorded", Priority: "rank", Seed: 1})
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			r.loop()
+			if !r.now.Equal(at(t, row.readAt)) {
+				t.Fatalf("run stopped at %s; want to read its holder at %s", clock(r.now), row.readAt)
+			}
+			iss := r.issues[holder.Key]
+			if !iss.slot {
+				t.Fatal("the issue gave back its slot through a kept link")
+			}
+			state, since := r.holderFacts(iss).state()
+			if state != row.state || !since.Equal(at(t, row.since)) {
+				t.Errorf("holder reads %s at %s; want %s at %s", state, clock(since), row.state, row.since)
 			}
 		})
 	}

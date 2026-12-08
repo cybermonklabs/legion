@@ -32,6 +32,8 @@ body: |-
     implementing. Links still hold an issue at admitted before its first worker phase, even
     after its architect has run. Opaque caller rules, recorded due offsets and measured link
     waits keep their existing behavior.
+    A holder with no active work still reads `issue`, not `idle`, while an unfinished link
+    stands, even when it holds no later start; work, hold and person-wait precedence are unchanged.
     Under built-in rules, an ancestor's own worker hold holds neither a descendant's first start
     nor a later phase start; the issue's own hold still holds it. An admitted descendant waits
     for an accepted ancestor in its recorded tree, including an ancestor held from retro or

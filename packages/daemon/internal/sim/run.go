@@ -1460,9 +1460,9 @@ func (r *run) due(iss *issueRun) bool {
 // line reads no gate of such an issue, only its holds and what it waits on
 // (record.LineWaitingOnIssue, blockers.LineWaitsOn). The rest of the walk reads it as any other.
 //
-// It answers the first wait it meets. Two of them standing at once is one issue that both a
-// rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by the wait the
-// walk met first.
+// It answers the first start wait it meets, which also decides the rule's slot release
+// (slotRule.givesBack). The holder state additionally reads unfinished links that keep the slot
+// without holding a later start (holderFacts).
 func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	if since, held := heldSince(iss.in, r.now); held {
 		return WaitHeld, since
@@ -1523,11 +1523,8 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 	// the first worker phase. Past admitted, only a rule whose link wait gives the slot back
 	// reads them (blockers' waitsOf). Opaque callers and past-review exemptions stay unchanged.
 	if !r.shaped || (admitted || r.rule.linkWaitGivesBack) && r.rule.linkWaitHolds(iss.standsAt()) {
-		facts := iss.factsAt(r.now)
-		for _, link := range iss.in.BlockedBy {
-			if standing(link.From, link.To, facts) && !r.finished(link.Blocker) {
-				return WaitLink, iss.factSince(link.From)
-			}
+		if since, unfinished := r.unfinishedLink(iss); unfinished {
+			return WaitLink, since
 		}
 	}
 	if admitted && gateOpen {
@@ -1541,6 +1538,19 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		}
 	}
 	return "", time.Time{}
+}
+
+// unfinishedLink is the first standing blocked_by link whose blocker has not finished, and
+// when it began on the run's clock. Start eligibility and holder classification share these
+// link-lifetime and completion readings without coupling their rule decisions.
+func (r *run) unfinishedLink(iss *issueRun) (time.Time, bool) {
+	facts := iss.factsAt(r.now)
+	for _, link := range iss.in.BlockedBy {
+		if standing(link.From, link.To, facts) && !r.finished(link.Blocker) {
+			return iss.factSince(link.From), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // acceptedAncestorHold follows record.Ancestors inside this issue's recorded tree, nearest
