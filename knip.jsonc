@@ -64,8 +64,8 @@
         // packages/daemon/internal/daemon/bootgate.go embeds and runs both.
         "packages/daemon/internal/daemon/probe.mjs",
         "packages/daemon/internal/daemon/agents-probe.mjs",
-        // tools/moves/cmd/specifier-corpus/main.go embeds it with //go:embed and runs it with bun.
-        "tools/moves/cmd/specifier-corpus/walk.ts",
+        // tools/moves/internal/tsbridge embeds it with //go:embed and runs it with bun.
+        "tools/moves/internal/tsbridge/bridge.ts",
         // packages/envoy/scripts/airlock-check.sh.
         "packages/envoy/scripts/airlock/slack.ts",
         // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
