@@ -3595,8 +3595,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             attempt: accepted.delivery.attempt,
           };
           const key = handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt);
-          // A Stop's withdrawal comes first, as Oh My Pi's own read, then the outcomes the shared
-          // rule reads (`savedSendOutcome`).
           const savedOutcome = (): "withdrawn" | SavedSendOutcome | undefined =>
             nativeWrites.withdrawn(address)
               ? "withdrawn"
@@ -3612,10 +3610,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (saved === "written") flushReceipts();
             await taken();
           };
-          // Read the same saved outcomes before the picture load and again at the handoff:
-          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold.
-          // The early read leaves cancelled inputs to the Stop, even when withdrawn.
-          // The handoff read below checks withdrawal before cancellation.
+          // Dispatch's answer may predate an outcome this process saved: a withdrawal, a native
+          // write, its confirmation or the host's hold of the Send.
           const saved = await actOnAttempt(key, () =>
             input?.cancellation.signal.aborted ? undefined : savedOutcome()
           );
@@ -3645,12 +3641,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const sendUserInput = pi.sendUserInput;
-          // The handoff reads every saved outcome again under the attempt's owner, since one may
-          // have been saved while the pictures loaded: a Stop's withdrawal, a native write whose
-          // receipt is pending or confirmed, and the Send an earlier frame of this attempt handed
-          // Oh My Pi that it still holds unwritten. A saved outcome settles this frame
-          // (`settleSaved`). The Stop settles or releases a cancelled input's claim. A closed relay
-          // returns the frame.
+          // One of those outcomes may have been saved while the pictures loaded, so the handoff
+          // reads them again under the attempt's owner.
           const handed = await actOnAttempt(key, () => {
             const saved = savedOutcome();
             if (saved === "withdrawn") return saved;
