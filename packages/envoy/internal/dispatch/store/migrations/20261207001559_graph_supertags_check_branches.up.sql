@@ -31,15 +31,15 @@
 -- in cmd/dispatch/supertag_nodes_test.go fails naming a type that does not, since the version
 -- served, the highest, would not show it.
 --
--- This migration requires 20261201193844_graph_supertags_version_15 applied first, for the order of
--- the versions: that migration moves the eight block types from 14 to 15 and the `creatable_since`
--- of `plan_role` and of `check/ci_repo` from 15 to 16, and this one moves the eight from 15 to 16,
--- writing on each node it changes the whole attributes 20261201193844 left on it. Run before that
--- migration, it would leave the store at version 16 only for 20261201193844 to write 15 over it, a
--- version below the file's, and to put `plan_role`'s `creatable_since` back at 16, which a build at
--- version 16 creates. It sorts above 20261201193844, so the runner, which applies the pending
--- migrations in ascending order, runs it after that one on every store. No migration that sorts
--- between the two writes a supertag or attribute node.
+-- This migration requires 20261201193844_graph_supertags_version_15 and
+-- 20261203111020_graph_supertags_ask_waits_on_person applied first, for the order of the versions
+-- and the waiting type. The first moves the eight block types from 14 to 15 and the
+-- `creatable_since` of `plan_role` and of `check/ci_repo` from 15 to 16; the second adds
+-- `waits_on_person: true` to `ask` at version 15. This migration moves the eight from 15 to 16,
+-- keeping the whole attributes those migrations left, including `ask`'s waiting flag. Run before
+-- either, it would leave version 16 only for that migration to write 15 over it. It sorts above
+-- both, so the runner, which applies pending migrations in ascending order, runs it after both
+-- on every store. No migration between the waiting-type migration and this one writes a type node.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
@@ -114,18 +114,19 @@ values ('attribute', 'check/branches', 'state', 'value', 'live', now(), '{"kind"
        ('attribute', 'check/branches', 'store_name', 'value', 'branches', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true);
 
 -- The version. A bounded write sets a column to a literal, so each node is set to its whole
--- attributes: what 20261201193844 left on it, with the version at 16 in place of 15, and on
--- `plan_role` its `creatable_since` at 17 in place of 16. `decision` and `reading` keep the
--- `creatable_since` 15 that 20261201193844 left on them. Nothing but a migration writes a type
--- node, so that is what each holds, and this rewrites nothing but those values (the census says
--- why). No two carry the same value, so each is a statement of its own. A supertag that declares no
--- block type carries no version and is left alone.
+-- attributes: what 20261201193844 left on it, with the version at 16 in place of 15, on `ask` the
+-- `waits_on_person` flag 20261203111020 added, and on `plan_role` its `creatable_since` at 17 in
+-- place of 16. `decision` and `reading` keep the `creatable_since` 15 that 20261201193844 left
+-- on them. Nothing but a migration writes a type node, so that is what each holds, and this
+-- rewrites nothing but those values (the census says why). No two carry the same value, so each
+-- is a statement of its own. A supertag that declares no block type carries no version and is
+-- left alone.
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 16, "position": 0}'::jsonb
 where kind = 'supertag' and id = 'callout';
 
 update graph_nodes
-set attributes = '{"block_type": true, "content": "paragraph+ bullet_list?", "render": "host", "version": 16, "position": 1}'::jsonb
+set attributes = '{"block_type": true, "content": "paragraph+ bullet_list?", "render": "host", "version": 16, "position": 1, "waits_on_person": true}'::jsonb
 where kind = 'supertag' and id = 'ask';
 
 update graph_nodes

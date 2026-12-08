@@ -6,7 +6,9 @@ body: |-
   stay creatable from version 15.
   Store migration `20261207001559_graph_supertags_check_branches` adds `check.branches`, moves
   every block type from 15 to 16 and moves the `creatable_since` of `plan_role` and
-  `check.ci_repo` from 16 to 17; it runs after `20261201193844_graph_supertags_version_15`.
+  `check.ci_repo` from 16 to 17; it runs after `20261201193844_graph_supertags_version_15` and
+  `20261203111020_graph_supertags_ask_waits_on_person`, preserving `ask.waits_on_person: true`
+  in the whole attributes literal and the waiting-type tuple that the earlier migration wrote.
   Apply the first release that holds migrations `20261203165024_question_revisions_graph_nodes_triggers`
   and `20261203165025_question_revisions_graph_tuples_triggers` before this release: while either of
   them, or `20261202010918_pull_request_link_reads` before them, is pending, the pre-deploy census

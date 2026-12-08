@@ -28,20 +28,19 @@ func (e *ErrInvalidCheckBranches) Error() string {
 func refuseCheckBranches(tree, prior *pmdoc.Node) error {
 	var held map[string]string
 	for _, node := range checkBlockNodes(tree) {
-		value, ok := node.Attrs["branches"].(string)
+		value, ok := pmdoc.CheckOf(node).Branches()
 		if !ok {
 			continue
 		}
 		if held == nil {
 			held = make(map[string]string)
 			for _, before := range checkBlockNodes(prior) {
-				if value, ok := before.Attrs["branches"].(string); ok {
-					id, _ := before.Attrs[pmdoc.BlockIDAttr].(string)
-					held[id] = value
+				if value, ok := pmdoc.CheckOf(before).Branches(); ok {
+					held[before.ID()] = value
 				}
 			}
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if before, ok := held[id]; ok && before == value {
 			continue
 		}
