@@ -229,10 +229,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 71. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes; `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, takes the same path, with `tests/define-selection.test.ts` holding both.
 
-72. The scalar `issue` attribute.
+72. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
+    After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
+
+73. The scalar `issue` attribute.
     `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` use `scalarReferenceProblem` from legion's own `./block-pointers` for both `ask` and `issue`.
     The helper selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
-    Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue, and refuse a path, pin, query, fragment or non-string value.
+    Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue.
+    They refuse a path, pin, query, fragment or non-string value.
     The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.
     `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 

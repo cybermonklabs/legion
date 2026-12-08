@@ -39,7 +39,7 @@
 #
 # A shared harness reads the DSN for every proof that makes its run, whether or not that proof read
 # it first, as lib/live-daemon-proof.sh's prerequisites (require_test_pg_dsn) and
-# lib/two-builds.sh's two_builds_setup do. An entry script that builds, extracts or installs
+# lib/two-builds.sh's two_builds_prerequisites do. An entry script that builds, extracts or installs
 # anything before that run reads the DSN with this guard itself before that work, as
 # approved-version-news.sh's arguments check and busy-relaunch-delivery.sh's negative control do,
 # so a DSN the harness would refuse is refused first, with the same guard, and nothing is built for
@@ -52,7 +52,7 @@
 # localhost as well. A WHATWG URL ends the user name at the last `@` and starts the query at the
 # first `?`, so it reads the hosts 10.1.2.3 and evil.example, and a run that connects with its
 # reading writes another machine. lib/loopback-dsn.py holds the answer, and its own section of
-# scripts/e2e/README.md says what it reads and what it refuses.
+# scripts/e2e/docs/lib/loopback-dsn.md says what it reads and what it refuses.
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. A proof that
@@ -71,14 +71,15 @@
 # pgx and refuses one that is not loopback (loopbackDatabase,
 # packages/envoy/cmd/dispatch/boot_config_features.go).
 #
-# The pin is the `github.com/jackc/pgx/v5` requirement in packages/envoy/go.mod and
-# packages/daemon/go.mod, with its checksum in each go.sum, and those files name its version. A
-# raise of pgx is an edit of those files, and this comment is the one text that says what such a
-# raise moves: scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go
-# point here rather than write it again. Whoever raises pgx moves the safety of each proof that
-# gives a server the caller's raw DSN, and of the rewrite check the next paragraph names, and must
-# drive this guard's own cases (lib/loopback-dsn.test.ts) and that check's own cases
-# (packages/daemon/internal/testpg/testdb/testdb_test.go) again.
+# The `github.com/jackc/pgx/v5` requirements in packages/envoy/go.mod and
+# packages/daemon/go.mod name the pin, with checksums in each go.sum.
+# This comment records the safety obligations for a pgx upgrade.
+# scripts/e2e/docs/lib/loopback-dsn.md and
+# packages/daemon/internal/testpg/testdb/testdb_test.go point here instead of repeating them.
+# An upgrade changes the parser used by proofs that give a server the caller's raw DSN.
+# It also changes the parser used by the binary's DSN rewrite check.
+# Rerun this guard's cases (lib/loopback-dsn.test.ts) after an upgrade.
+# Rerun the rewrite cases (packages/daemon/internal/testpg/testdb/testdb_test.go) too.
 #
 # The test binary a whole-daemon proof runs (lib/live-daemon-proof.sh) rewrites that DSN itself,
 # and this guard reaches no further than the shell. That rewrite, and the check that keeps it on
@@ -131,7 +132,7 @@ require_loopback_env() {
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
-# scripts/e2e/README.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
+# scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.py section say what it refuses and why it rebuilds.
 # A keyword the DSN sets in its query outranks the same keyword in its path for libpq and for
 # pgx, so `?dbname=other` names the database a text join of server, database and parameters
 # would leave in place. The rebuilt string carries one dbname, which is DATABASE.

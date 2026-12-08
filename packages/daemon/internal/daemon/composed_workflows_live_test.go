@@ -33,6 +33,9 @@ import (
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
 func TestComposedWorkflowsLive(t *testing.T) {
+	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
+	// and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names,
+	// which a proof beside it would share.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh supplies the real services")
 	}
