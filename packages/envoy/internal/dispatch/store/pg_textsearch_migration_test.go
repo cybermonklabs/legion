@@ -38,7 +38,7 @@ func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 
 // The migration's one statement is create extension if not exists pg_textsearch, comments and
 // white space aside. A version clause would name a version that a server may not ship (Cloud SQL
-// offered 1.3.1 on 2026-11-28, upstream is ahead of it). A schema clause would name a schema of its
+// offered 1.5.1 on 2026-12-08, upstream is ahead of it). A schema clause would name a schema of its
 // own, where the migrations create every other object in the first schema of the search_path the
 // runner pins. Any other statement can name a table, which the pre-deploy census refuses above its
 // limit.

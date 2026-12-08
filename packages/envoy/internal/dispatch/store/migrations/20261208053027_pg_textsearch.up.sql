@@ -19,7 +19,7 @@
 -- Who can create it depends on the server. On Cloud SQL, only a member of the role
 -- cloudsqlsuperuser can create an extension (https://cloud.google.com/sql/docs/postgres/extensions);
 -- the login dispatch is a member, as 20261125125703_btree_gin.up.sql says. On plain Postgres,
--- pg_textsearch 1.3.1 is not a trusted extension, so only a superuser can create it there, or it
+-- pg_textsearch is not a trusted extension, so only a superuser can create it there, or it
 -- comes from the template the database was made from.
 --
 -- The migration holds this one statement and ships in a release before the bm25 index: a pending
