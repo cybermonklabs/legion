@@ -337,7 +337,7 @@ func TestIntakeStageTimingEarlyOutcomes(t *testing.T) {
 			case PullRequestChecks:
 				consumer, source = 1, "github"
 			}
-			decoded := decodedMessage{Source: source, EventID: row.name, EnvelopeID: row.name, Fact: row.fact}
+			decoded := decodedMessage{Source: source, EventID: row.name, Fact: row.fact}
 			if source == "dispatch" {
 				decoded, err = decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", spec.Project,
 					spec.Repositories, capturedIssueUpdatedEnvelope(t), nil)

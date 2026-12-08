@@ -600,7 +600,7 @@ On the global log, a first event whose id is higher than the requested id confir
 No later write can fill that gap.
 In either case, the daemon acknowledges the message, applies nothing and writes no processed marker.
 It logs the warning `intake: a Dispatch event that Dispatch does not store was dropped`.
-The fields are `event_id` (the envelope's id), `issue` or `project` (the subject's owner),
+The fields are `event_id` (the envelope's id), `issue` and `project` (the subject's owner; the other is empty),
 `seq` (the sequence the delivered payload claims), `subject`, `stream_seq` and `delivery_seq`.
 The line's `dispatch_answer` is `[]` for an issue-feed miss, or says the global log's first id is higher.
 An `event_id` that is not `dispatch-<n>` names no event, so the daemon drops it without a read.

@@ -99,7 +99,7 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		event := r.issueUpdated("OTHER-1", "todo", 50)
 		r.handled(r.publishForeign(event))
 		requireRankCueAbsent(t, r, event.ID, read)
-		subject := "notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"
+		subject := foreignCueSubject(event)
 		r.assertOneNotStoredWarning(subject, event.ID)
 		if reads := r.board.idReadsOf(event.ID); len(reads) == 0 {
 			t.Fatal("the foreign cue was acknowledged without reading its issue feed")
@@ -119,10 +119,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		requireRealRankCue(t, r, event.ID, read, func() uint64 { return r.publishForeign(event) },
 			"A newer Dispatch observation changed OTHER-1.")
 	})
-}
-
-func projectCueSubject(r *busRig) string {
-	return "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
 }
 
 func rankCueMarker(r *busRig, id int64) string {

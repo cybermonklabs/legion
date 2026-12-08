@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -275,10 +273,10 @@ func (tx refusingClearTx) Exec(ctx context.Context, sql string, args ...any) (pg
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// readBack is one row's Dispatch durable of project ACME: a database of its own (raw), reached
-// through pool, which can refuse the delete of an open failure, the fake feed and preparers (feed),
-// a handler that keeps what it is handed (facts), the durable's lines (logs), and the run
-// consumeMessage reads beside each delivery, on a stream that keeps a message for 72 hours.
+// readBack is one row's Dispatch durable: a database of its own unless newReadBackOn shares one
+// (raw), reached through pool, which can refuse the delete of an open failure, the fake feed and
+// preparers (feed), a handler that keeps what it is handed (facts), the durable's lines (logs), and
+// the run consumeMessage reads beside each delivery, on a stream that keeps a message for 72 hours.
 type readBack struct {
 	t     *testing.T
 	raw   *pgxpool.Pool
@@ -291,7 +289,12 @@ type readBack struct {
 
 func newReadBack(t *testing.T) *readBack {
 	t.Helper()
-	raw := migratedPool(t)
+	return newReadBackOn(t, migratedPool(t))
+}
+
+// newReadBackOn is newReadBack on the database raw, which another rig may share.
+func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
+	t.Helper()
 	feed := newDispatchFeed()
 	logs := &lockedBuffer{}
 	spec, err := normalizedSpec(feed.spec(logs))
@@ -618,14 +621,8 @@ func (p capturedPair) asked() feedRead { return feedRead{p.key, p.id} }
 // and <variant>.ids.json, whose answer holds exactly the one event the envelope's event_id names.
 func readBackPair(t *testing.T, variant string) capturedPair {
 	t.Helper()
-	envelope, err := os.ReadFile(filepath.Join(readBackDir, variant+".envelope.json"))
-	if err != nil {
-		t.Fatalf("read the captured envelope of %s: %v", variant, err)
-	}
-	answer, err := os.ReadFile(filepath.Join(readBackDir, variant+".ids.json"))
-	if err != nil {
-		t.Fatalf("read the captured feed answer of %s: %v", variant, err)
-	}
+	envelope := readBackCapture(t, variant+".envelope.json")
+	answer := readBackCapture(t, variant+".ids.json")
 	var events []json.RawMessage
 	if err := json.Unmarshal(answer, &events); err != nil || len(events) != 1 {
 		t.Fatalf("the captured feed answer of %s is %s (%v), want one event", variant, answer, err)

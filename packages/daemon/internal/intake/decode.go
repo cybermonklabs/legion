@@ -184,7 +184,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, da
 		var dispatched dispatchDecoded
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
-		projectKey = strings.TrimSuffix(strings.TrimPrefix(subject, projectTopicPrefix), ".project.updated")
+		projectKey = strings.TrimSuffix(strings.TrimPrefix(subject, projectTopicPrefix), projectUpdatedSuffix)
 	case strings.HasPrefix(subject, "notifications.github."):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
@@ -254,8 +254,9 @@ func (e envoyEnvelope) valid() error {
 // commit's settlement generation, which Envoy's CI store starts again once the commit's record
 // expires, and processed_events is never pruned. A Dispatch event's event_id is its dedupe_key,
 // `dispatch-<id>` with the id of the event in Dispatch's feed, and that id is what the read-back
-// reads the event by (ConsumerSpec.ReadDispatchEvent, handleMessage): an event_id of any other
-// form names no event Dispatch stores (dispatchEventNumber).
+// reads the event by (ConsumerSpec.ReadDispatchEvent and ConsumerSpec.ReadDispatchProjectEvent,
+// handleMessage): an event_id of any other form names no event Dispatch stores
+// (dispatchEventNumber).
 func (e envoyEnvelope) factID() string {
 	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
 		return e.DedupeKey
@@ -379,10 +380,13 @@ func roleOfProject(role, project string) (string, bool) {
 	return name, (legacy || named == project) && strings.HasPrefix(name, "legion-"+token+"-")
 }
 
-const projectTopicPrefix = "notifications.dispatch.project."
+const (
+	projectTopicPrefix   = "notifications.dispatch.project."
+	projectUpdatedSuffix = ".project.updated"
+)
 
 func projectUpdatedSubject(project string) string {
-	return projectTopicPrefix + project + ".project.updated"
+	return projectTopicPrefix + project + projectUpdatedSuffix
 }
 
 // decodeProjectUpdate reads the event's id, project and sequence, checking the subject's owner.

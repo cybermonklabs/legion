@@ -86,8 +86,9 @@ type liveDispatch struct {
 	logReads   []liveDispatchLogRead
 	// rankInputs adds the visible inputs of a rank decision to fixtureRank's own read set.
 	rankInputs dispatch.RankReadSet
-	rankReads  []dispatch.RankReadSet
-	heldRank   chan struct{}
+	// rankRequests counts the delivery-rank requests the board has answered (rankReadCount).
+	rankRequests int
+	heldRank     chan struct{}
 	// held is each document whose reads (GET /api/v1/artifacts/{id}) wait until the test releases
 	// them (holdDocument), and heldWrites, while it is set, holds every status write the same way
 	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
@@ -811,11 +812,7 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	id := max(b.numbered+1, liveEventIDs)
-	for b.holdsEventID(id) {
-		id++
-	}
-	b.numbered = id
+	id := b.nextEventIDLocked()
 	numbered := maps.Clone(event)
 	numbered["id"] = id
 	stored, err := json.Marshal(numbered)
@@ -830,6 +827,12 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 func (b *liveDispatch) skipEventID() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.nextEventIDLocked()
+}
+
+// nextEventIDLocked numbers the next global id, the first from liveEventIDs up past the last
+// numbered that no stored event holds, and returns it. The caller holds b.mu.
+func (b *liveDispatch) nextEventIDLocked() int64 {
 	b.numbered = max(b.numbered+1, liveEventIDs)
 	for b.holdsEventID(b.numbered) {
 		b.numbered++
@@ -906,7 +909,7 @@ func (b *liveDispatch) logReadsAfter(after int64) []liveDispatchLogRead {
 
 // serveRank answers the real rank reader's request with fixtureRank, plus the test's read set.
 func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool {
-	if req.Method != http.MethodPost || req.URL.Path != "/api/v1/projects/"+b.project+"/delivery-rank" {
+	if req.Method != http.MethodPost || req.URL.Path != b.deliveryRankPath() {
 		return false
 	}
 	var ask struct{ Returned, Starting, Holding, Waiting []string }
@@ -923,7 +926,7 @@ func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool 
 	for project, seq := range b.rankInputs.Projects {
 		decision.ReadSet.Projects[project] = seq
 	}
-	b.rankReads = append(b.rankReads, decision.ReadSet)
+	b.rankRequests++
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(decision); err != nil && !clientGone(req, err) {
@@ -936,7 +939,12 @@ func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool 
 func (b *liveDispatch) rankReadCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.rankReads)
+	return b.rankRequests
+}
+
+// deliveryRankPath is the route of the board's project's delivery-rank decision.
+func (b *liveDispatch) deliveryRankPath() string {
+	return "/api/v1/projects/" + b.project + "/delivery-rank"
 }
 
 // holdsEventID says whether the board stores an event of id, of any issue, with b.mu held.
@@ -1086,35 +1094,27 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 // release runs, which the test's end runs too: a held write is recorded (writes) only once it is
 // released.
 func (b *liveDispatch) holdWrites() (release func()) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	hold := make(chan struct{})
-	b.heldWrites = hold
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			b.mu.Lock()
-			b.heldWrites = nil
-			b.mu.Unlock()
-			close(hold)
-		})
-	}
-	b.t.Cleanup(release)
-	return release
+	return b.holdSlot(&b.heldWrites)
 }
 
 // holdRankReads holds subsequent delivery-rank requests until release, so a test can observe
 // the persisted invalidation before the reader replaces the decision.
 func (b *liveDispatch) holdRankReads() (release func()) {
+	return b.holdSlot(&b.heldRank)
+}
+
+// holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
+// the test's end runs too.
+func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	hold := make(chan struct{})
-	b.heldRank = hold
+	*slot = hold
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
 			b.mu.Lock()
-			b.heldRank = nil
+			*slot = nil
 			b.mu.Unlock()
 			close(hold)
 		})
@@ -1134,7 +1134,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
 	}
-	if req.Method == http.MethodPost && req.URL.Path == "/api/v1/projects/"+b.project+"/delivery-rank" {
+	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
 	}
 	b.mu.Unlock()

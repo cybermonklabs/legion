@@ -368,16 +368,25 @@ func (r *busRig) projectUpdate(id, seq int64) json.RawMessage {
 // publishProjectUpdate publishes on Dispatch's project subject, with the envelope's own id.
 func (r *busRig) publishProjectUpdate(id int64, event json.RawMessage) uint64 {
 	r.t.Helper()
-	subject := "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
+	subject := projectCueSubject(r)
 	return r.publishEnvelope(subject, dispatchEnvelope(subject, id, event))
+}
+
+// projectCueSubject is the subject Dispatch publishes the rig's project's update on.
+func projectCueSubject(r *busRig) string {
+	return "notifications.dispatch.project." + r.cfg.Project + ".project.updated"
 }
 
 // publishForeign publishes on the foreign issue's canonical subject, including its project.
 func (r *busRig) publishForeign(event busEvent) uint64 {
 	r.t.Helper()
-	project := event.Key[:strings.LastIndex(event.Key, "-")]
-	subject := "notifications.dispatch.issue." + project + "." + event.Key + "." + event.Type
+	subject := foreignCueSubject(event)
 	return r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, event.raw()))
+}
+
+// foreignCueSubject is the canonical subject of a foreign issue's event, including its project.
+func foreignCueSubject(event busEvent) string {
+	return "notifications.dispatch.issue." + claim.ProjectOfKey(event.Key) + "." + event.Key + "." + event.Type
 }
 
 // publishEnvelope puts envelope on subject, with no message id, and answers its stream sequence.

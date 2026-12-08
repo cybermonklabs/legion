@@ -6,7 +6,7 @@ body: |-
     The daemon applies the event as Dispatch stores it.
     An event that Dispatch does not store applies nothing and is recorded nowhere: the daemon
     acknowledges its message and writes the warning `intake: a Dispatch event that Dispatch does
-    not store was dropped`, with `event_id`, `issue`, `seq`, and `dispatch_answer` after the read
+    not store was dropped`, with `event_id`, `issue`, `project`, `seq`, and `dispatch_answer` after the read
     or `reason` where the `event_id` is not `dispatch-<n>`. A read that fails is retried and given
     up at the intake's bound, as a failed preparation is. Before, a message that something other
     than Dispatch put on a Dispatch subject could approve a spec in a person's name, answer a

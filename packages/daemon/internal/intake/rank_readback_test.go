@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -290,7 +292,13 @@ type rankReadBack struct {
 
 func newRankReadBack(t *testing.T, daemon string) *rankReadBack {
 	t.Helper()
-	r := &rankReadBack{readBack: newReadBack(t), projectAnswer: readBackCapture(t, "log-beyond-horizon.json"),
+	return newRankReadBackOn(t, daemon, migratedPool(t))
+}
+
+// newRankReadBackOn is newRankReadBack on the database raw, which another daemon's rig may share.
+func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankReadBack {
+	t.Helper()
+	r := &rankReadBack{readBack: newReadBackOn(t, raw), projectAnswer: readBackCapture(t, "log-beyond-horizon.json"),
 		issueAnswer: readBackCapture(t, "not-stored-id.ids.json")}
 	r.run.spec.Project = daemon
 	r.run.spec.RankWatch = func(string, []string) bool { return true }

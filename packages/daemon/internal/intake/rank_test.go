@@ -84,8 +84,8 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 // event readers, then consume a duplicate with no further read.
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	t.Parallel()
-	alpha, beta := newRankReadBack(t, "ALPHA"), newRankReadBack(t, "BETA")
-	beta.raw, beta.pool, beta.run.pool = alpha.raw, alpha.pool, alpha.pool
+	alpha := newRankReadBack(t, "ALPHA")
+	beta := newRankReadBackOn(t, "BETA", alpha.raw)
 	subject, envelope := capturedProjectEnvelope(t)
 	pair := readBackPair(t, "issue-updated")
 	for i, r := range []*rankReadBack{alpha, beta} {

@@ -4,7 +4,7 @@ and Dispatch's answer to GET /api/v1/issues/<KEY>/events?ids=<id> for the same e
 (<variant>.ids.json), the read the daemon makes before it applies a Dispatch fact. Every event was
 written and published by a real scratch Dispatch: on 2026-12-01, but for the four of a check's
 result, its retraction, a pull request's attribution and a deploy, on 2026-12-06 (the d1066d6d run
-below), and for the four global-log captures, on 2026-12-08 (the rank-cue run at the end).
+below), and for the four rank-cue captures, on 2026-12-08 (the rank-cue run at the end).
 No file is written by hand but the synthetic pair named below. internal/dispatch's
 testdata/reviews holds the reviews lists and the artifact reads captured in the 2026-12-01 runs;
 its README names them.
