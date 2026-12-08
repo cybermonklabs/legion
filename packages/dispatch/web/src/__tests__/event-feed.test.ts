@@ -121,6 +121,9 @@ const READS = {
     data: [{ from: 0, id: "intro", to: 4, type: "paragraph" }],
     key: ["artifact", "artifact-1", "blocks"],
   },
+  // The same document's own read and its live text, as its page reads them (`ProofDocument`).
+  docDocument: { key: ["artifact", "artifact-1"] },
+  docText: { key: ["artifact", "artifact-1", "text"] },
   docSummary: { data: { id: "artifact-1" }, key: documentSummaryQuery("CORE", "plan-md").queryKey },
   documentPage: { data: { id: "artifact-1" }, key: ["artifact-ref", "CORE/plan-md"] },
   documentPanel: {
@@ -1323,6 +1326,19 @@ const rules: Record<string, Rule> = {
     refreshes: ["commentBlock", "commentBlockPinned"],
     spares: ["otherCommentBlock", "messageBlock"],
   },
+  // An edit writes the comment and its thread's margin record, and no row, version, review, ask
+  // or tree of the document (the server's editCommentAs): the document's own read, its text and
+  // its blocks answer as they did, and its ask list, whose threads hold the comment, reads again.
+  "an edit of a comment a project document owns reads its ask list again, and not the document, its text or its blocks":
+    {
+      event: event(
+        "comment.edited",
+        { anchor: { artifact_id: "artifact-1" }, ask_id: null, id: "comment-1" },
+        documentOwner
+      ),
+      refreshes: ["docAsks", "documentPanel", "comment"],
+      spares: ["docDocument", "docText", "docBlocks"],
+    },
   "a resolution of a comment leaves the reads of its blocks alone": {
     event: event("comment.resolved", { anchor: null, ask_id: null, id: "comment-1" }),
     refreshes: ["comment"],
