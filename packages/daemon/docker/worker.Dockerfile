@@ -1228,10 +1228,20 @@ ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
 # postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
+# Index reads, package sets and the signing key use runtime-base's 120 s, 300 s and 60 s bounds.
+# The checksum remains outside the retry, before any index signed by that key is read.
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
+    && retry 60 "pgdg key" curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -1240,14 +1250,23 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
 # v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
+# The pinned shallow fetch produced a 2364 KiB pack in 0.75 s in a gVisor pod.
+# Each attempt gets 60 s. Checkout and compilation stay outside the retry.
+RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && git init \
+    && retry 60 "pg_textsearch source" git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install

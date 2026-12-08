@@ -796,12 +796,12 @@ jobs:
         id: report-browser
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: the measured cold browser build, its longest ladder, the probe's 20 s and its three retried calls' sleeps and failed attempts.
+        # 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s: cold build, longest ladder, probe and seven calls' fault allowance.
         run: |
-          echo "download-retry: budget 2213 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest single ladder, + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2997 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report browser \
             --what "the browser image (.github/docker/browser.Dockerfile)" \
-            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2213
+            --outcome ${{ steps.browser-build.outcome }} --attempts 5 --floor 0 --budget 2997
 
       # Browser image, run 2: apt hosts alone so apt-get update opens outage 1; G = 380 s.
       # why: .github/ci-notes/ci-job-download-retry.md#the-image-arms-outages-and-their-coverage
@@ -823,12 +823,12 @@ jobs:
         id: report-browser-apt
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s: the measured cold browser build, its longest ladder, the probe's 20 s and its three retried calls' sleeps and failed attempts.
+        # 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s: cold build, longest ladder, probe and seven calls' fault allowance.
         run: |
-          echo "download-retry: budget 2213 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest single ladder, + the probe's 20 s, + 3 x 150 + 22 s, the sleeps of each of its three retried calls and the time their failed attempts took in job 138409597173"
+          echo "download-retry: budget 2997 s = 71 s of measured cold build + 1650 s for the Dockerfile's longest ladder + 20 s for the probe + 7 x 150 s of sleeps + 206 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report browser-apt \
             --what "the browser image (.github/docker/browser.Dockerfile), the apt hosts alone" \
-            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2213
+            --outcome ${{ steps.browser-apt-build.outcome }} --attempts 5 --floor 0 --budget 2997
 
       - name: Leave no proxy behind the ci-ok report
         if: always()
@@ -1051,12 +1051,12 @@ jobs:
         id: report-worker
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 1800 + 4650 + 20 + 68 x 150 + 354 = 17024 s: worker-image.yaml's build job key, the probe's 20 s, and its 68 retried calls' sleeps and failed attempts.
+        # 1800 + 4650 + 20 + 74 x 150 + 1098 = 18668 s: build key, longest ladder, probe and 74 calls' fault allowance.
         run: |
-          echo "download-retry: budget 17024 s = the gate's price for this build, 1800 + 4650 s (worker-image.yaml, the build job's key: the 1800 s that hold its build and its Dockerfile's longest single ladder), + the probe's 20 s, + 68 x 150 + 354 s, the sleeps of each of its 68 inline retries, the 338 s their failed attempts took in job 138409597020, and 16 s for the four tar-stage calls' four failed attempts each"
+          echo "download-retry: budget 18668 s = 1800 s for the build + 4650 s for its longest ladder + 20 s for the probe + 74 x 150 s of sleeps + 1098 s of failed-attempt allowance, derived in ci-job-download-retry.md"
           .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
             --what "the worker image (packages/daemon/docker/worker.Dockerfile)" \
-            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 17024
+            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 18668
 
       - name: Leave no proxy behind the ci-ok report
         if: always()

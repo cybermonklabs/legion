@@ -280,7 +280,7 @@ harness_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
         "//:github_pgvector_textsearch",
-    ],
+    ] + glob(["testdata/permanent-answers/crane-*"]),
 )
 
 # Job test: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a case

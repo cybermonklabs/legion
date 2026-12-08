@@ -1001,7 +1001,7 @@ done
 # function text must be the first copy's, so a copy that drifts fails here. Then each copy is run,
 # its RUN's own pattern before it, under dash and under BusyBox's sh with BusyBox's grep, cat,
 # rm, mktemp and timeout, the shells and tools of the images' bases, against the stand-in command
-# above: for each tool the RUN's retried commands run (curl, apt-get, bun, go and its notices
+# above: for each tool the RUN's retried commands run (curl, apt-get, git, bun, go and its notices
 # script, npm, apk, uv, Playwright's installer, corepack's shims and the Google Cloud SDK's
 # install.sh), each of that tool's permanent answers is one attempt and each transient one five. A
 # RUN whose retried commands run no tool with captured answers fails a check that names it:
@@ -1031,7 +1031,7 @@ with open(os.path.join(repository, ".github/scripts/ci-retry.sh")) as handle:
 # The tool of each retried command: its command word, the first that is no `env` and no
 # assignment, by its base name (corepack's shims, the loop's "$shim" among them, are corepack's),
 # or Playwright where any word of the command ends playwright-core/cli.js, the installer node runs.
-tools = {"curl": "curl", "apt-get": "apt", "bun": "bun", "go": "go", "go-third-party-notices.sh": "go",
+tools = {"curl": "curl", "apt-get": "apt", "git": "git", "bun": "bun", "go": "go", "go-third-party-notices.sh": "go",
          "npm": "npm", "apk": "apk", "uv": "uv", '"$shim"': "corepack", "pnpm": "corepack",
          "pnpx": "corepack", "yarn": "corepack", "yarnpkg": "corepack", "install.sh": "gcloud"}
 copy = 0

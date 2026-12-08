@@ -68,10 +68,10 @@ images jobs as the third term above says:
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
   runs in its `go` stage, 5 x 900 + 150 = 4650 s. That key names no measured build of its own, so
-  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 68 inline
-  retries in 22 RUN lines: 43 in 20, and the 25 curls of two more (mise's tarball, and the notices
+  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 74 inline
+  retries in 24 RUN lines: 49 in 22, and the 25 curls of two more (mise's tarball, and the notices
   stage's 17 reads and 7 HEAD checks).
-  The failed attempts of all but four took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
+  The recorded calls other than the four tar-stage calls took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
   azure-cli wheels' four, 21.5 s; the WebKit download's three, 8.1 s; and 7.3 s across the rest.
@@ -83,9 +83,16 @@ images jobs as the third term above says:
   338 + 16 = 354 s. The tar RUNs use `retry 65` for each file address.
   `fetch()` tries the next address only after the current address's ladder gives up.
   That ladder's 150 s of sleeps alone outlasts a 60 s outage, so no arm reaches a fallback address.
-  The three file downloads therefore count as three calls in the 43, and their failed
+  The three file downloads therefore count as three calls in the 49, and their failed
   attempts carry the 1 s charge.
-  1800 + 4650 + 20 + 68 x 150 + 354 = 17024 s.
+  The textsearch-build stage adds six calls: four apt calls, the key and the pinned git fetch.
+  Until a corrected fault build measures them, each apt call is charged four failed attempts
+  of 46 s, rounded above the recorded runtime-base aggregate of 45.9 s.
+  The key and git each get four failed attempts of 1 s.
+  The git fetch failed on a CONNECT 504 in 0.046 s in a gVisor pod.
+  These are allowances, not measurements of the new stage.
+  Their charge is `4 x 4 x 46 + 2 x 4 x 1 = 744 s`, making the failed-attempt term 1098 s.
+  1800 + 4650 + 20 + 74 x 150 + 1098 = 18668 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
   download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its six
@@ -106,10 +113,16 @@ images jobs as the third term above says:
 - The browser image: 71 s, the largest cold "Build and push" step in runs 42429205771,
   45386202309 and 45689869465, plus the `apt-get install` of the package set in
   .github/docker/browser.Dockerfile,
-  5 x 300 + 150 = 1650 s, above the signing key's and the index read's 750 s each. Its one RUN
-  line makes three retried calls, the signing key, `apt-get update` and `apt-get install`, and
-  their failed attempts took 21.3 s, 22 s rounded up: the update's three, 21.2 s, and the key's
-  three, 0.2 s. 71 + 1650 + 20 + 3 x 150 + 22 = 2213 s.
+  5 x 300 + 150 = 1650 s, above the signing key's and the index read's 750 s each.
+  Its final stage makes three retried calls, the signing key, `apt-get update` and `apt-get install`.
+  Their failed attempts took 21.3 s, 22 s rounded up: the update's three, 21.2 s, and the key's
+  three, 0.2 s.
+  The textsearch-build stage adds four calls: the key, the index, the packages and the pinned git fetch.
+  Until a corrected fault build measures them, its two apt calls each get four failed attempts
+  of 22 s, rounded above the final stage's recorded aggregate.
+  The key and git each get four failed attempts of 1 s, as for the worker stage.
+  Their charge is `2 x 4 x 22 + 2 x 4 x 1 = 184 s`, making the failed-attempt term 206 s.
+  Seven calls across three RUN lines give 71 + 1650 + 20 + 7 x 150 + 206 = 2997 s.
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
@@ -345,12 +358,14 @@ need no key. Neither call reads a setting or an environment value that turns the
 a refresh that fails is logged as the warning "background model refresh failed" and fails
 nothing.
 
-THE BROWSER'S RUNS. Its one RUN line makes three retried calls: the signing key's download
-from www.postgresql.org, `apt-get update` and `apt-get install`. In run 1 the signing key's host
-is the first listed host reached, at 5.4 s in job 138409597173, so it opens outage 1, which ends at
-65.4 s. The apt hosts are first reached at 76.4 s, about 11 s after that, inside G, so they are
-passed on and run 1 drives only the key. Run 2, the `browser-apt` arm, lists the apt hosts alone,
-so `apt-get update` opens an outage of its own and the apt calls are driven.
+THE BROWSER'S RUNS. The final stage makes three retried calls: the signing key's download
+from www.postgresql.org, `apt-get update` and `apt-get install`.
+The textsearch-build stage also retries those three fetches and its pinned git fetch.
+In the measured build of job 138409597173, the signing key's host was the first listed host
+reached, at 5.4 s, so it opened outage 1, which ended at 65.4 s.
+The apt hosts were first reached at 76.4 s, about 11 s after that, inside G, so they passed.
+Run 2, the `browser-apt` arm, lists the apt hosts alone so the first apt index read opens its outage.
+The corrected build's report must establish which RUNs meet those faults.
 
 THE WORKER RUNS. The worker image is built once for each run of the matrix of
 download-retry-images-worker, each run a job of its own. A stage runs its RUN lines in order, and
