@@ -34,8 +34,7 @@ import (
 // after the event, and the row moves the clock there once the read is armed. So this row does not
 // hold the tuning StartIntakes passes: TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning
 // runs StartIntakes itself and holds that the durable it creates carries production's ack wait and
-// max_ack_pending, and TestProductionsIntakeTuningIsTheShippedTimersAndNoHook pins production's
-// tuning (newIntakeTuning), its real clock among it.
+// max_ack_pending.
 func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
