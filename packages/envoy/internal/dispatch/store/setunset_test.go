@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -175,6 +179,130 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				t.Fatal(err)
 			}
 			setunset.Value(t, "all synchronous database and role cleanups finished")
+		},
+	})
+}
+
+// This build has no later migration or rung that consumes its product. A changed migration
+// record or schema reaches the value comparison through a copy, not a later setup failure.
+// The ladder and copy cleanups use their known created names, not a value the scenario prints.
+func TestTheTemplateBuildReturnsTheSameSchemaWithTheRecorderSetAndUnset(t *testing.T) {
+	t.Parallel()
+	setunset.Run(t, setunset.Scenario{
+		Variables: []string{"DISPATCH_TEST_DATABASE_URL"},
+		Spans: []string{
+			"create store.templateLadder", "migrate store.templateLadder", "drop store.templateLadder",
+			"create store.copyOfTemplate", "drop store.copyOfTemplate",
+		},
+		Run: func(t *testing.T) {
+			ctx := context.Background()
+			admin := adminDatabaseURL(t)
+			ladder := ladderOver(t, admin, ladderTestSet)
+			ladder.lockingClock = clocktest.New(time.Unix(0, 0).UTC())
+			rung := &templateRung{version: 2, name: "dispatch_template_" + randomDatabaseSuffix(t), built: make(chan struct{})}
+			ladder.build(t, admin, rung, nil)
+			database := openDatabaseCopy(t, admin, "dispatch_setunset_"+randomDatabaseSuffix(t), rung.name)
+			var schema string
+			var versions []int64
+			var relations, columns, constraints []string
+			err := database.Pool.QueryRow(ctx, `
+				select current_schema(),
+				       array(select version from schema_migrations order by version),
+				       array(select tablename from pg_tables
+				             where schemaname = current_schema() order by tablename),
+				       array(select table_name || '.' || column_name || ': ' || udt_name || ' ' || is_nullable
+				             from information_schema.columns where table_schema = current_schema()
+				             order by table_name, ordinal_position),
+				       array(select conrelid::regclass::text || ': ' || pg_get_constraintdef(oid)
+				             from pg_constraint where connamespace = current_schema()::regnamespace
+				             order by conrelid::regclass::text, conname)`).Scan(&schema, &versions, &relations, &columns, &constraints)
+			setunset.Value(t, "templateLadder.build product: schema %s, versions %v, relations %q, columns %q, constraints %q, error %v",
+				schema, versions, relations, columns, constraints, err)
+			if err != nil {
+				t.Fatalf("read the completed template's copy: %v", err)
+			}
+		},
+	})
+}
+
+// The ladder's own drop runs before Run returns, so its actual error and the remaining database
+// are compared. As in the broker's drop scenario, an upstream IS_TEMPLATE mark makes Postgres
+// refuse the real drop with 42809; clearing it permits the next drop. Cleanup also clears it and
+// drops the known database if setup or a helper fails. Neither returned error supplies cleanup.
+func TestTheTemplateDropsReturnTheSameErrorsWithTheRecorderSetAndUnset(t *testing.T) {
+	t.Parallel()
+	setunset.Run(t, setunset.Scenario{
+		Variables: []string{"DISPATCH_TEST_DATABASE_URL"},
+		Spans: []string{
+			"create store.templateLadder", "migrate store.templateLadder", "drop store.templateLadder",
+		},
+		Run: func(t *testing.T) {
+			ctx := context.Background()
+			admin := adminDatabaseURL(t)
+			upstream, err := url.Parse(setunset.Upstream(t, "DISPATCH_TEST_DATABASE_URL"))
+			if err != nil {
+				t.Fatal("the upstream server's URL does not parse")
+			}
+			observer, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(*upstream, "postgres")))
+			if err != nil {
+				t.Fatalf("connect to observe the ladder's template: %v", err)
+			}
+			t.Cleanup(func() { observer.Close(ctx) })
+			ladder := ladderOver(t, admin, ladderTestSet)
+			ladder.lockingClock = clocktest.New(time.Unix(0, 0).UTC())
+			name := "dispatch_template_" + randomDatabaseSuffix(t)
+			quoted := pgx.Identifier{name}.Sanitize()
+			t.Cleanup(func() {
+				var exists bool
+				if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", name).Scan(&exists); err != nil {
+					t.Errorf("look for the ladder's template during cleanup: %v", err)
+				} else if !exists {
+					return
+				}
+				if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template false"); err != nil {
+					t.Errorf("clear the ladder's template mark during cleanup: %v", err)
+				}
+				drop := testdbcost.Start(t, "drop", "store.setunsetCleanup", testdbcost.String("database", "template"), testdbcost.DB(name))
+				_, err := observer.Exec(ctx, "drop database if exists "+quoted+" with (force)")
+				drop.End(err)
+				if err != nil {
+					t.Errorf("drop the ladder's known template during cleanup: %v", err)
+				}
+			})
+			rung := &templateRung{version: 2, name: name, built: make(chan struct{})}
+			ladder.build(t, admin, rung, nil)
+			if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template true"); err != nil {
+				t.Fatalf("mark the ladder's database as a template: %v", err)
+			}
+			describe := func(what string, failure error) (bool, bool) {
+				var exists, marked bool
+				if err := observer.QueryRow(ctx, `
+					select exists (select from pg_database where datname = $1),
+					       coalesce((select datistemplate from pg_database where datname = $1), false)`,
+					name).Scan(&exists, &marked); err != nil {
+					t.Fatalf("read the ladder's template after its drop: %v", err)
+				}
+				setunset.Value(t, "%s: error %s, remaining database %s, exists %t, is_template %t",
+					what, setunset.Normalize(fmt.Sprint(failure)), setunset.Normalize(name), exists, marked)
+				return exists, marked
+			}
+			failure := ladder.dropAll(admin)
+			exists, marked := describe("templateLadder.dropAll refused", failure)
+			var postgres *pgconn.PgError
+			if !errors.As(failure, &postgres) || postgres.Code != "42809" {
+				t.Fatalf("drop the marked template = %v, want SQLSTATE 42809", failure)
+			}
+			if !exists || !marked {
+				t.Fatal("the refused drop did not leave the marked template on the server")
+			}
+			if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template false"); err != nil {
+				t.Fatalf("clear the ladder's template mark: %v", err)
+			}
+			failure = ladder.dropAll(admin)
+			exists, _ = describe("templateLadder.dropAll after clearing the mark", failure)
+			if failure != nil || exists {
+				t.Fatalf("drop the unmarked template = %v, database remains %t; want no error and no database", failure, exists)
+			}
 		},
 	})
 }

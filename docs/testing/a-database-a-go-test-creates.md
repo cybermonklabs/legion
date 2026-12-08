@@ -234,6 +234,16 @@ In `packages/envoy`: the broker's `internal/cipher/store` and `internal/cipher/s
 Each of these scenarios whose copies migrate through `pgmigrate` (Dispatch's `store`, `store/storetest`, `delivery/deliverytest`, `embedqueue`, `legion/metrics` and `textversions/textversionstest`, and the broker's `store/storetest`) migrates in both copies on a `clocktest` clock that nothing moves, set through `SetLockingClockForTest`, so the runner's lock watch never dials.
 On the real clock the watch opens a connection of its own only once a statement outlasts its first tick (200 ms) and reads lock waits on it until the statement returns, so whether it dials, and what it reads, depends on timing, which the recorder moves.
 `pgmigrate`'s own tests cover the watch instead (`TestACancelAfterTheLockWaitEndedIsNoLockTimeout`, `TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout`, `TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish`, `TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout` and `TestObserveNamesOnlyAHolderTheLatestReadingsSupport`).
+Dispatch's `store` also has two isolated helper-level comparator witnesses in `setunset_test.go`.
+`TestTheTemplateBuildReturnsTheSameSchemaWithTheRecorderSetAndUnset` builds one template of its own through both migrations of `ladderTestSet`, with the same unmoved clock, and reads its completed product through a copy.
+It prints the schema, ordered migration versions, relations, columns and constraints, and no later migration or rung build consumes that product.
+So a lost final migration record in an otherwise copyable template differs as a value, rather than failing a later migration before the comparator.
+`TestTheTemplateDropsReturnTheSameErrorsWithTheRecorderSetAndUnset` calls its own ladder's `dropAll` inside `Run`, not only after the child's tests in `TestMain`.
+Its upstream observer marks the owned database `IS_TEMPLATE true`, so the real drop returns SQLSTATE `42809`, and the scenario prints the full normalized returned error and the database's existence and template mark.
+It clears the mark, calls `dropAll` again and prints the successful drop's error and catalog state.
+Cleanup clears the mark and drops the known created name even after an earlier failure; neither cleanup depends on a printed product or returned error.
+These witnesses keep the existing comparison of every value, statement and connection, empty connections included.
+Their prepared statement and product/error faults count only when both children pass and the comparator reports the intended difference; a child's setup or copy failure is no proof.
 Dispatch's `store/storetest` scenario builds a server template under a scheme of its own with the real `migrateWithThisTree`, drops a planted unfinished build, sweeps an unheld template, and finds the completed template from another connection.
 Its migration wrapper waits for the migration's sessions to end through `setunset.Upstream`, so `endSessionsOn` sees no lingering client in either copy.
 It plants those databases, clones the built template and drops its scheme's databases with the server-template rows' helpers `createRowDatabase`, `cloneRowTemplate` and `dropDatabases`, on its connection to the server itself, which the comparison does not read.
@@ -245,7 +255,7 @@ Its one wait, until the backend that gave the template its table has ended befor
 In Dispatch's `store/storetest` scenario, the check of its filled template for a session the Fill left open (`noSessionLeftOpen`) reads the template's sessions once in each copy.
 Before `fillThroughStore` returns, each connection it records has written its Terminate and read its socket, sending nothing, until the server closed it (`awaitSessionEnd`), and a backend closes its socket only after it has left `pg_stat_activity`.
 So the check's poll, kept for a connection whose wait gave up, finds none of those backends on its first look, however slowly the server ends them.
-Neither scenario reaches the failure of a helper's turn of JIT off after a create that succeeded, which no step can bring about without a hook into the helper.
+Neither row-helper scenario reaches the failure of a helper's turn of JIT off after a create that succeeded.
 The broker's scenario plants an unfinished build before its ordinary build-and-reuse steps.
 `TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorderSetAndUnset` keeps its session of another login on a leftover build, but marks that owned database `IS_TEMPLATE true` through its upstream observer before the helper runs.
 Postgres refuses the first real drop with SQLSTATE `42809`, which `testdb.Drop` returns without retrying; each copy asserts that code and the leftover's existence.
