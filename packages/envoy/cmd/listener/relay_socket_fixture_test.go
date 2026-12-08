@@ -211,9 +211,9 @@ func withUpgradeWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.upgradeWait = wait }
 }
 
-// withBrokerHTTP has the broker-token verifier ask the broker on client, in place of its own
-// client bounded at its introspection timeout, so a row whose client sets no timeout bounds each
-// ask by its context alone: the upgrade request's, or the check's (withCheckContext).
+// withBrokerHTTP replaces the broker-token verifier's HTTP client, including its request and
+// transport timeouts. A client and transport with no timeout leave each ask bounded by its
+// context: the upgrade request's, or the check's (withCheckContext).
 func withBrokerHTTP(client *http.Client) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.brokerHTTP = client }
 }

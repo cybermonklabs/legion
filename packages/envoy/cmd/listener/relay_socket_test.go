@@ -422,8 +422,9 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // the blocked write still waits. A write blocked on such a client holds the connection for up to
 // relaySocketWriteWait, so neither the close nor the watch's ping, the drop nor the stop may wait
 // for it. The row holds the socket's writer inside its write of a frame at the gate (heldWrites),
-// which holds gorilla/websocket's write lock, runs the socket's checks on a fake clock only the row
-// moves (withSocketClock), and reads each close and ping the socket writes (withControlWrites).
+// which holds gorilla/websocket's write lock, queues a second frame behind it, runs the socket's
+// checks on a fake clock only the row moves (withSocketClock), and reads each close and ping the
+// socket writes (withControlWrites).
 // The revoke row first lets one live check write its ping, which then waits for the write lock
 // behind the held writer. From the close's start the row moves the fake clock no more and lets
 // nothing go until the client's read has ended and the stop has returned, so a close, a drop or a
@@ -433,9 +434,9 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // is established. That deadline can fail the setup but cannot prove the later close, drop or stop.
 // Every other real bound on the row's path is past the run (the read deadline,
 // three check intervals of testwait.PastTheRun; each data write's and ping's deadline; the token's
-// life; the upgrade's and the dial's handshake) or at the give-up (each check's ask of the broker,
-// on a client with no timeout; the dial; the frame's flush). Controls: end taking the data
-// writers' lock (no close write comes), the watch writing its ping in line (the revoke row's next
+// life; the upgrade's and the dial's handshake) or at the give-up (each ask of the broker,
+// on a client and transport with no timeout; the dial; both frames' flushes). Controls: end taking
+// the data writers' lock (no close write comes), the watch writing its ping in line (the revoke row's next
 // check is never armed), end dropping the connection after a failed close write on a timer of the
 // sockets' clock (the client's read never ends), or the stop waiting for the socket's pump (the
 // stop never returns).
@@ -486,10 +487,12 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
 			// do once the row has ended.
 			giveUp := testwait.Context(t)
+			brokerTransport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+			t.Cleanup(brokerTransport.CloseIdleConnections)
 			rig := newRelaySocketRig(t, withSocketClock(fake), withControlWrites(rec), withHeldWrites(held), withCloseGrace(closeGrace),
 				withCheckEvery(testwait.PastTheRun), withWriteWait(testwait.PastTheRun),
 				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }),
-				withUpgradeWait(testwait.PastTheRun), withBrokerHTTP(&http.Client{}),
+				withUpgradeWait(testwait.PastTheRun), withBrokerHTTP(&http.Client{Transport: brokerTransport}),
 				// Limits that hold every frame, so no slow consumer closes the socket first.
 				withPendingLimits(1<<16, 1<<30))
 			const session = "ses_edge_reads_nothing"
@@ -499,14 +502,21 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			// The client subscribes and reads nothing from here on. The gate is shut only after the
 			// dial, whose answer it would hold, and then the socket's write of a frame waits there.
 			dialer, dialed := countingDialer(testwait.PastTheRun)
-			conn, _ := rig.dialSubscribedContext(giveUp, t, session, token, dialer)
+			conn, socket := rig.dialSubscribedContext(giveUp, t, session, token, dialer)
 			counted := dialed()
 			subscribed := counted.read.Load()
 			held.hold(t)
-			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(testnats.Context(t)); err != nil {
+			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(giveUp); err != nil {
 				t.Fatalf("flush the frame: %v", err)
 			}
 			held.waitHeld(t, "the socket's write of the frame to wait at the gate")
+			if err := publishFlood(t, rig.owner.url, session, 1).FlushWithContext(giveUp); err != nil {
+				t.Fatalf("flush the queued frame: %v", err)
+			}
+			testwait.Until(t, "the socket to hold a frame behind the one it is writing", func() (int, bool) {
+				frames, _ := socket.held()
+				return frames, frames > 1
+			})
 
 			before, stopped := row.start(t, rig, fake, rec, token)
 
