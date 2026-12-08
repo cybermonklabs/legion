@@ -298,10 +298,10 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 
 // While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
 // caps and the approval pair by the rules that need no repository list: an entry's shape, its
-// cap and a repository named twice, wherever the entry stands in the list, and a pair with one
-// half set or an App id that is no number. Each command names the repository list and each
-// setting so refused, by its name alone, names no valid setting beside them, and connects to
-// nothing.
+// cap, a repository that is no GitHub owner/name and a repository named twice, wherever the entry
+// stands in the list, and a pair with one half set or an App id that is no number. Each command
+// names the repository list and each setting so refused, by its name alone, names no valid
+// setting beside them, and connects to nothing.
 func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -323,6 +323,8 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
 		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
