@@ -2,7 +2,9 @@
 //
 // A person's sign-in on a machine keeps its enrollment while the machine needs it: the built
 // agent-secrets against the real broker (ciphertest.NewRig: real handlers, real Postgres) with a
-// lease of a few seconds, and the broker's own sweep (enroll.Service.EndLapsed) run by the test.
+// lease of a few seconds, and the broker's own sweep (enroll.Service.EndLapsed), which the test
+// runs on a cadence of its own while it waits (waitLeases, waitRenewals) rather than at each poll
+// of a wait.
 // Before the sign-in renewer, nothing renewed a sign-in's enrollment, so its lease lapsed after
 // BROKER_LEASE_SECONDS whatever it held: the sweep then revoked a grant a person had approved and
 // cancelled a request still waiting for one. They skip without BROKER_TEST_DATABASE_URL, as every
@@ -50,7 +52,9 @@ import (
 // than half a lease of the renewer's recent-use window.
 //
 // Each row has its own rig and runs beside the others. The waits (testwait.Until) ask every 10 ms,
-// and several rows scan /proc and ask Postgres at that pace at once.
+// and several rows scan /proc and ask Postgres at that pace at once. A renewal wait's ask is one
+// read of the enrollment; the sweep runs only at the wait's start, at each renewal, and once each
+// half lease between (waitRenewals).
 const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
@@ -144,19 +148,49 @@ func (r *renewalRig) ageUse() {
 	}
 }
 
-// waitRenewals observes n changed live expiries of this enrollment, sweeping while it waits so
-// an enrollment whose renewal fails still loses its grants and pending requests. The first
-// renewal may shorten the minute's startup lease; any different live expiry counts.
+// waitRenewals waits for n renewals of this enrollment, one testwait.Until each: a renewal is a
+// live expiry other than the one seen before it. The first renewal may shorten the minute's
+// startup lease, so any different live expiry counts, not only a later one.
+//
+// Each poll is one read of the enrollment (leaseState): its expiry and the broker's own liveness
+// test on the database's clock, so a lease that lapsed fails the wait at that poll whether or not
+// a sweep has ended the enrollment yet. The sweep runs on its own cadence, so an enrollment whose
+// renewal fails still loses its grants and pending requests: at the start, on the first poll once
+// half a lease has passed since the last sweep finished, and at each renewal, where it also starts
+// the wait for the next. A renewal counts only once a read after a sweep finds the enrollment
+// live, so the caller's checks of grants and requests read what that sweep left.
 func (r *renewalRig) waitRenewals(n int) {
 	r.t.Helper()
+	var swept time.Time
+	sweep := func() {
+		r.sweep()
+		swept = time.Now()
+	}
+	sweep()
 	previous := r.leaseExpiry()
 	for renewal := 1; renewal <= n; renewal++ {
-		previous = testwait.Until(r.t, fmt.Sprintf("renewal %d of %d of enrollment %s", renewal, n, r.enrollmentID), func() (time.Time, bool) {
-			r.sweep()
-			if !r.enrollmentLive() {
+		requireLive := func(live bool) {
+			if !live {
 				r.t.Fatalf("enrollment %s ended while waiting for renewal %d of %d (renewer log %q)", r.enrollmentID, renewal, n, r.renewerLog())
 			}
-			expires := r.leaseExpiry()
+		}
+		previous = testwait.Until(r.t, fmt.Sprintf("renewal %d of %d of enrollment %s", renewal, n, r.enrollmentID), func() (time.Time, bool) {
+			sweptFirst := time.Since(swept) >= r.lease/2
+			if sweptFirst {
+				sweep()
+			}
+			expires, live := r.leaseState()
+			requireLive(live)
+			if expires.Equal(previous) {
+				return expires, false
+			}
+			// A poll that swept has already read after its sweep. Any other sweeps now and reads
+			// again, so the renewal counts only once a read after a sweep finds it live.
+			if !sweptFirst {
+				sweep()
+				expires, live = r.leaseState()
+				requireLive(live)
+			}
 			return expires, !expires.Equal(previous)
 		})
 	}
@@ -188,6 +222,18 @@ func (r *renewalRig) enrollmentLeaseExpiry(enrollmentID string) time.Time {
 		r.t.Fatalf("read enrollment %s lease: %v", enrollmentID, err)
 	}
 	return expires
+}
+
+// leaseState reads the sign-in's enrollment's lease expiry and whether it is live in one
+// statement, so both describe the same row at the same moment. Live is the test enrollmentLive
+// reads, the broker's own on the database's clock. It writes nothing: the sweep is the caller's.
+func (r *renewalRig) leaseState() (expires time.Time, live bool) {
+	r.t.Helper()
+	if err := r.broker.Store.Pool.QueryRow(r.ctx,
+		`select lease_expires_at, revoked_at is null and enrollment_lease_live(lease_expires_at) from enrollments where id = $1`, r.enrollmentID).Scan(&expires, &live); err != nil {
+		r.t.Fatalf("read enrollment %s lease: %v", r.enrollmentID, err)
+	}
+	return expires, live
 }
 
 // requestRow is what the broker holds of one secret request.
