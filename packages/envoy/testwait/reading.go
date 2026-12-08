@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
-// descriptionLimit is the most bytes a give-up prints of its last reading, descriptionCut
-// included. A reading's slices and maps are printed whole, so one that holds many values, or
-// holds the same ones many times, would otherwise make a failure line megabytes long.
+// descriptionLimit is the most bytes a give-up line prints of its last reading, descriptionCut
+// included, counted as the line prints them: each module's announce writes a newline or a carriage
+// return as its two-byte escape (printedSize). The reading is the one part of the line with a
+// bound. A reading's slices and maps are printed whole, so one that holds many values, or holds the
+// same ones many times, would otherwise make a failure line megabytes long.
 const descriptionLimit = 4 << 10
 
 // descriptionCut ends a reading that descriptionLimit cut.
@@ -29,8 +32,9 @@ const descriptionCut = "<the reading is cut here, at 4 KiB>"
 // struct, a slice or a map the field holds by value as what it holds. No struct, slice or map
 // behind any pointer is read. Since Describe reads what an exported field's pointer points to, a
 // reading that holds such a pointer to a value a goroutine still writes must be a snapshot its
-// caller takes. A slice or map met again inside its own printing prints <cycle>, and the text
-// stops at descriptionLimit with descriptionCut.
+// caller takes. A slice or map met again inside its own printing prints <cycle>. Describe's text
+// stays as %+v writes it, and stops with descriptionCut where a give-up line would print more than
+// descriptionLimit bytes of it, each newline and carriage return counted as the two of its escape.
 func Describe(value any) string {
 	if value == nil {
 		return "<nil>"
@@ -40,12 +44,14 @@ func Describe(value any) string {
 	return string(d.out)
 }
 
-// describer is one Describe: the text so far, whether descriptionLimit cut it, and the slices and
-// maps it is printing, so a reading that holds itself ends.
+// describer is one Describe: the text so far, the bytes a give-up line prints of it, whether
+// descriptionLimit cut it, and the slices and maps it is printing, so a reading that holds itself
+// ends.
 type describer struct {
-	out  []byte
-	cut  bool
-	path map[place]bool
+	out     []byte
+	printed int
+	cut     bool
+	path    map[place]bool
 }
 
 // place is a slice or a map by its type, its address and, for a slice, its length: a value at the
@@ -56,31 +62,49 @@ type place struct {
 	length  int
 }
 
-// text adds s to the text, or, where s would take it past descriptionLimit, as much of s as leaves
-// room for descriptionCut, in whole runes, then descriptionCut, and nothing after.
+// text adds s to the text, or, where a give-up line would then print more than descriptionLimit
+// bytes of it, cuts the text to leave room for descriptionCut, then adds descriptionCut and nothing
+// after. The cut keeps as much of s as fits, or, where the text so far leaves no room, drops the
+// end of that text. It cuts between whole runes, so never inside a newline's escape, and copies
+// each byte it keeps as it is, an invalid UTF-8 byte among them.
 func (d *describer) text(s string) {
 	if d.cut {
 		return
 	}
-	if len(d.out)+len(s) <= descriptionLimit {
+	if size := printedSize(s); d.printed+size <= descriptionLimit {
 		d.out = append(d.out, s...)
+		d.printed += size
 		return
 	}
 	keep := descriptionLimit - len(descriptionCut)
-	if len(d.out) > keep {
-		for keep > 0 && !utf8.RuneStart(d.out[keep]) {
-			keep--
+	if d.printed > keep {
+		for d.printed > keep {
+			_, n := utf8.DecodeLastRune(d.out)
+			d.printed -= printedSize(string(d.out[len(d.out)-n:]))
+			d.out = d.out[:len(d.out)-n]
 		}
-		d.out = d.out[:keep]
 	} else {
-		n := keep - len(d.out)
-		for n > 0 && !utf8.RuneStart(s[n]) {
-			n--
+		n := 0
+		for n < len(s) {
+			_, size := utf8.DecodeRuneInString(s[n:])
+			width := printedSize(s[n : n+size])
+			if d.printed+width > keep {
+				break
+			}
+			d.printed += width
+			n += size
 		}
 		d.out = append(d.out, s[:n]...)
 	}
 	d.out = append(d.out, descriptionCut...)
+	d.printed += len(descriptionCut)
 	d.cut = true
+}
+
+// printedSize is how many bytes a give-up line prints of text: each module's announce writes a
+// newline or a carriage return as its two-byte escape, and every other byte as it is.
+func printedSize(text string) int {
+	return len(text) + strings.Count(text, "\n") + strings.Count(text, "\r")
 }
 
 // top prints v, the reading itself, as %+v prints the value it is handed.

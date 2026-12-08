@@ -46,7 +46,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A passing test reads no stacks; a failed one prints one dump under the bound that ended last.
   `Describe` prints the last reading a give-up's failure text carries (`last read`, in `Until`'s and in Envoy's `UntilPolling`, `UntilChanged` and `Next`): as `%+v` prints it at its top level; below the top it reads a basic value or calls a `Format`, `Error` or `String` method behind a pointer of an exported field, which prints `<nil>` where it is nil and its address otherwise, and it reads nothing behind an unexported field (no method of its value, no pointer it holds, which prints as its address) and no struct, slice or map behind any pointer.
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
-  The reading's text stops at 4 KiB, with a mark that says it was cut there.
+  The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
   `packages/envoy/testwait` prints no stacks for a wait whose bound no watched member gave, whether the wait fails the test itself (`WithinPolling`, the daemon's `ReceiveWithin`) or its caller does (by the moment Envoy's `GiveUpAt` names, or after a `Holds` under a bound of the caller's own), nor for a wait with no test to print to (Envoy's `InMain`, `InHelper` and `ReceiveInHelper`, which return an error);
   `giveup_inventory_test.go`, in each module's `internal/testwait`, names every exported member of that package and says which give up, which hand out a watched bound and why the others do neither.
 
