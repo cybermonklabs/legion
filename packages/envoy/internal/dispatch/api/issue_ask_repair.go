@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssueAskRepairInterval is how often RunIssueAskRepair repairs the asks of closed and reopened
-// issues after the boot's own pass. Old and new processes share one database during a roll, so a
-// process older than the withdrawal can close an issue after this one's boot pass, leaving its
-// asks open, or reopen one without restoring its withdrawn asks: each interval converges them.
+// IssueAskRepairInterval is the default interval at which RunIssueAskRepair repairs the asks of
+// closed and reopened issues after the boot's own pass. Old and new processes share one database
+// during a roll, so a process older than the withdrawal can close an issue after this one's boot
+// pass, leaving its asks open, or reopen one without restoring its withdrawn asks: each interval
+// converges them. A zero interval uses this default. A nonzero interval, which only a test sets
+// (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period, not the
+// lookback repairIssueAsksOnTick subtracts from each pass's start.
 const IssueAskRepairInterval = 10 * time.Minute
 
 // issueAskRepairTimeout bounds one interval pass. Each issue commits on its own, so a pass cut
@@ -105,9 +109,11 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 	return repair, err
 }
 
-// RunIssueAskRepair runs RepairIssueAsks every IssueAskRepairInterval until ctx ends, each pass
-// under issueAskRepairLease for one interval, so one process repairs per interval however many
-// serve the database; leases is required, as it is of every leased loop. The ticks are
+// RunIssueAskRepair runs RepairIssueAsks every interval until ctx ends, each pass under
+// issueAskRepairLease for one interval, so one process repairs per interval however many serve
+// the database; leases is required, as it is of every leased loop. A zero interval uses
+// IssueAskRepairInterval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period. The ticks are
 // duty.RunLeased's, a ticker's: the first one interval after the call, then one each interval;
 // the first tick a pass overran comes at once with the moment it was due, and only the ones after
 // it are dropped. A pass that fails or runs out of time is logged, and the next interval's pass
@@ -118,21 +124,23 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // (docs.Service.RunSettlementResumption), but one whose settlement fails every time keeps owing
 // it, and a pass that swept every closed issue owing a settlement would read such documents each
 // interval, for good. After its first pass, which sweeps them all, each pass sweeps only the
-// documents marked owing since the last pass that listed its candidates began, less one interval,
-// so a write whose transaction began before that pass and committed after it is still swept, and
-// the issues that pass did not repair: each one whose repair failed and each one it did not reach
-// before its time ran out. The window moves with every pass that listed its candidates, so one
+// documents marked owing since the last pass that listed its candidates began, less
+// IssueAskRepairInterval regardless of interval, so a write whose transaction began before that
+// pass and committed after it is still swept, and the issues that pass did not repair: each one
+// whose repair failed and each one it did not reach before its time ran out. The window moves
+// with every pass that listed its candidates, so one
 // issue that fails every pass costs each pass that issue alone rather than a sweep of every closed
 // issue owing a settlement; a pass that could not list them moves nothing and carries what the
 // pass before it carried. The window and the carried issues live in this call, in the one process
 // that runs it: when the lease moves, another process's pass starts from its own window and
 // carried issues (no window on its first interval pass, so it sweeps every closed issue whose
 // documents owe a settlement) and never sees these.
-func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
+func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &server{deps: deps}
 	var markedSince *time.Time
 	var unrepaired []string
-	duty.RunLeased(ctx, leases, issueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, issueAskRepairLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		markedSince, unrepaired = s.repairIssueAsksOnTick(ctx, markedSince, unrepaired)
 	})
 }
@@ -140,9 +148,9 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
 // repairIssueAsksOnTick is one interval pass of RunIssueAskRepair, bounded by
 // issueAskRepairTimeout, logging what it changed and why it failed. It sweeps the documents marked
 // owing after markedSince (all, when it is nil) and the closed issues of retry, and answers the
-// next pass's bound and retry: one interval before the pass began, by the database's clock, and
-// the issues it did not repair; or markedSince and retry as they were, when it could not list its
-// candidates.
+// next pass's bound and retry: IssueAskRepairInterval before the pass began, by the database's
+// clock, and the issues it did not repair; or markedSince and retry as they were, when it could
+// not list its candidates.
 func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Time, retry []string) (*time.Time, []string) {
 	passCtx, cancel := context.WithTimeout(ctx, issueAskRepairTimeout)
 	defer cancel()

@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -242,6 +243,10 @@ type AppContextOptions struct {
 	OutboxPublishes bool
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (cmd/dispatch builds one on
+	// Metrics), which every access line the router and the API write charges; nil charges
+	// nothing. See api.Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
 	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See
 	// api.Deps.AnswersLatency.
@@ -357,6 +362,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached: opts.ListenerRosterUncached,
 		OutboxPublishes:        opts.OutboxPublishes,
 		Metrics:                opts.Metrics,
+		Shares:                 opts.Shares,
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
@@ -464,7 +470,8 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
-	ctx *AppContext
+	ctx     *AppContext
+	noRooms bool
 	// retainedHeld counts the bytes of store reads held by responses in flight, and by the reads
 	// abandoned requests left running, up to maxRetainedBytesHeld (serveRetainedAsset).
 	retainedHeld *semaphore.Weighted
@@ -502,23 +509,39 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
-// New returns an http.Handler that serves all dispatch routes, and the API server's background
+// New returns an http.Handler for the process's roles, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
-// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// publishes before draining HTTP. ResumeDeliveries is the pass the worker runs under its
+// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext) (http.Handler, api.Background) {
+func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux)
-	// The end of /api/v1 sits outside the cookie-origin guard, so once it has passed it answers
-	// every path under /api/v1, a cross-origin write's included, and until then each refusal the
-	// guard writes there carries the version's headers too.
-	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
-	if ctx.devSignInHost != "" {
-		handler = requireHost(ctx.devSignInHost, handler)
+	r, background := mount(ctx, mux, set)
+	var handler http.Handler = mux
+	switch {
+	case set.Has(roles.API):
+		// Keep the version headers and sunset refusal outside the cookie-origin guard.
+		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+		if ctx.devSignInHost != "" {
+			handler = requireHost(ctx.devSignInHost, handler)
+		}
+	case set.Has(roles.Rooms):
+		docSocket := r.enforceCookieOrigin(mux)
+		if ctx.devSignInHost != "" {
+			docSocket = requireHost(ctx.devSignInHost, docSocket)
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if opensDocumentSocket(req) {
+				if _, pattern := mux.Handler(req); pattern != "" {
+					docSocket.ServeHTTP(w, req)
+					return
+				}
+			}
+			mux.ServeHTTP(w, req)
+		})
 	}
 	return r.resolveClientAddress(handler), background
 }
@@ -526,26 +549,34 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 // mount builds New's router and mounts every route the server serves on mux, the API's table
 // among them (api.Register), so a mux that keeps what is mounted on it reads the server's routes
 // from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
-func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
+func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Background) {
+	deps := ctx.apiDeps
+	deps.ProcessRoles = set
+	if !set.Has(roles.API) {
+		return &router{ctx: ctx, noRooms: !set.Has(roles.Rooms)}, api.Register(mux, ctx.lifetime, deps)
+	}
 	r := newRouter(ctx)
-	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
+	r.noRooms = !set.Has(roles.Rooms)
+	// Every route the server itself answers writes one access-log line (accesslog.Handler), charged
+	// on the process's ledger (AppContextOptions.Shares); the dashboard's own files, served by
+	// staticHandler, write none.
+	shares := deps.Shares
+	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart), shares))
+	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback), shares))
+	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout, shares))
+	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami, shares))
+	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports, shares))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM, shares))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
-	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
+	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest), shares))
+	background := api.Register(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
 	mux.HandleFunc("/", r.staticHandler)
 	if ctx.devSignInHost != "" {
-		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
+		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn, shares))
 	}
 	return r, background
 }
@@ -832,7 +863,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	if isReservedPath(normalized, serverRoots) {
 		// An unknown API path writes its access-log line too, so a client calling a route that
 		// does not exist is visible beside the callers of the routes that do (writeNoRoute).
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	// No path of the static handler answers a source map, to any caller: a map is read at GET
@@ -1346,6 +1377,10 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
+		if docSocket && r.noRooms {
+			next.ServeHTTP(w, req)
+			return
+		}
 		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
 			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
@@ -1545,7 +1580,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Link", apiV1Index)
 		if !end.IsZero() {
 			if !r.now().Before(end) {
-				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded)(w, req)
+				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded, r.ctx.apiDeps.Shares)(w, req)
 				return
 			}
 			header.Set("Sunset", sunset)

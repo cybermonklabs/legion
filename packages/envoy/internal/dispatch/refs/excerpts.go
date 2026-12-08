@@ -708,10 +708,12 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 // takes no owner lock, when its one update, of the owed rows and the rows stamped below its
 // version, runs the generic Index Scan of refs_pkey. Two writers that take their rows in one order
 // never each hold a row that the other waits for, the cycle that Postgres ends by killing one of
-// them, so the owe waits for such a reconciliation at the first row both take. A lock of the owed
-// rows alone leaves that cycle open: the owe holds an owed row while its update waits on a stamped
-// row before it that the reconciliation writes, and the reconciliation then waits on the owed row.
-// The lock in key order closes the cycle only for the rows the owe has not locked before it:
+// them, so the owe waits for such a reconciliation at the first row both take, a wait that lifts
+// only the session's default statement_timeout and keeps any bound the transaction set of its own
+// (store.WriteBatch.QueueLockWait). A lock of the owed rows alone leaves that cycle open: the owe
+// holds an owed row while its update waits on a stamped row before it that the reconciliation
+// writes, and the reconciliation then waits on the owed row. The lock in key order closes the
+// cycle only for the rows the owe has not locked before it:
 // Replacement.Queue deletes the document's dropped edges earlier in the same batch
 // (replaceVersionRefs), so the owe already holds those rows' locks when the first statement runs,
 // and a cycle through one of them stays open (the first case below). The second, a statement of
@@ -747,7 +749,7 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 //     depending on the order its scan takes. Where the marking is the one ended, its next pass
 //     tries again, and the rows it did not owe still hold their current cut.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("lock the reference excerpts of "+fromID, `
+	b.QueueLockWait("lock the reference excerpts of "+fromID, `
 		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id
 		for no key update

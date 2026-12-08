@@ -204,6 +204,9 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	ctx := context.Background()
 	proofs, now := proofFixture(t)
 	proofs.judgeAt = &now
+	// never is the stop of a sweep no maintenance pass cuts short, so each sweep runs to its
+	// short batch.
+	never := func() bool { return false }
 	gone := now.Add(time.Minute)
 	live := gone.Add(2 * time.Second)
 
@@ -219,7 +222,7 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	// 1 s after the two records end, 1 s before the live one does.
 	sweptAt := gone.Add(jtiRetentionMargin + time.Second)
 	proofs.judgeAt = &sweptAt
-	deleted, err := proofs.Sweep(ctx)
+	deleted, err := proofs.Sweep(ctx, never)
 	if err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
@@ -231,7 +234,7 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	}
 	liveEnded := live.Add(jtiRetentionMargin + time.Second)
 	proofs.judgeAt = &liveEnded
-	if deleted, err := proofs.Sweep(ctx); err != nil || deleted != 1 {
+	if deleted, err := proofs.Sweep(ctx, never); err != nil || deleted != 1 {
 		t.Fatalf("Sweep 1 s after the live record ended deleted %d records, %v; want that 1", deleted, err)
 	}
 
@@ -241,7 +244,7 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 			t.Fatalf("record %s: %v", jti, err)
 		}
 	}
-	if deleted, err := proofs.Sweep(ctx); err != nil || deleted != 2 {
+	if deleted, err := proofs.Sweep(ctx, never); err != nil || deleted != 2 {
 		t.Fatalf("Sweep on the database's clock deleted %d records, %v; want the 2 a margin past their end", deleted, err)
 	}
 	judgedAroundTheCall(t, proofs.pool, "Sweep on the database's clock", func(span time.Duration) time.Time {
@@ -250,7 +253,7 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 		}
 		return recordEndingAfter(t, proofs, "jti-window", span)
 	}, func() string {
-		deleted, err := proofs.Sweep(ctx)
+		deleted, err := proofs.Sweep(ctx, never)
 		if err != nil {
 			t.Fatalf("Sweep: %v", err)
 		}

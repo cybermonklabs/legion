@@ -39,6 +39,9 @@ type property struct {
 		Type string `json:"type"`
 		Ref  string `json:"$ref"`
 	} `json:"items"`
+	AdditionalProperties struct {
+		Type string `json:"type"`
+	} `json:"additionalProperties"`
 }
 
 // schema is the part of the plugin's schema the tests read.
@@ -86,7 +89,8 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchProcess",
+		"envoy-infra:gcp:DispatchRole", "envoy-infra:gcp:DispatchAutoscaler", "envoy-infra:gcp:DispatchPoolSizes",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -385,6 +389,58 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, "string", cluster.Properties[field].Type, field)
 	}
 	require.ElementsMatch(t, []string{"name", "location"}, cluster.Required)
+
+	roles := dispatch.InputProperties["roles"]
+	require.Equal(t, "array", roles.Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchRole", roles.Items.Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "roles")
+	role := s.Types["envoy-infra:gcp:DispatchRole"]
+	require.ElementsMatch(t, []string{"name", "roles"}, role.Required)
+	require.Equal(t, "string", role.Properties["name"].Type)
+	require.Equal(t, "array", role.Properties["roles"].Type)
+	require.Equal(t, "string", role.Properties["roles"].Items.Type)
+	require.Equal(t, "integer", role.Properties["replicas"].Type)
+	require.Equal(t, "integer", role.Properties["pdbMinAvailable"].Type)
+	require.Equal(t, "string", role.Properties["cpu"].Type)
+	require.Equal(t, "string", role.Properties["memory"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchAutoscaler", role.Properties["autoscaler"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchPoolSizes", role.Properties["poolSizes"].Ref)
+	autoscaler := s.Types["envoy-infra:gcp:DispatchAutoscaler"]
+	require.ElementsMatch(t, []string{"minReplicas", "maxReplicas", "targetCpuUtilization"}, autoscaler.Required)
+	for _, field := range autoscaler.Required {
+		require.Equal(t, "integer", autoscaler.Properties[field].Type, field)
+	}
+	poolSizes := s.Types["envoy-infra:gcp:DispatchPoolSizes"]
+	require.Empty(t, poolSizes.Required)
+	require.ElementsMatch(t, []string{"shared", "rooms", "roomAppends", "compaction", "eventHorizon", "outbox", "textTrees", "leases"}, slices.Collect(maps.Keys(poolSizes.Properties)))
+	for field, spec := range poolSizes.Properties {
+		require.Equal(t, "integer", spec.Type, field)
+	}
+
+	// connectionBudget, the instance's connections and each Dispatch role's and process's share of
+	// them, is an optional object, not secret, of plain values a consumer's configuration knows:
+	// two integers, a map from a role's name to its integer budget, and a list of processes, each
+	// a kind with two integers. Each type is named, for the reason DispatchCluster is.
+	connectionBudget := dispatch.InputProperties["connectionBudget"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchConnectionBudget", connectionBudget.Ref)
+	require.False(t, connectionBudget.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
+	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
+	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
+	require.Equal(t, "object", budget.Properties["roles"].Type)
+	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)
+	process := s.Types["envoy-infra:gcp:DispatchProcess"]
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, slices.Collect(maps.Keys(process.Properties)))
+	require.Equal(t, "string", process.Properties["kind"].Type)
+	require.Equal(t, "integer", process.Properties["count"].Type)
+	require.Equal(t, "integer", process.Properties["connections"].Type)
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
+
 	// existingDatabaseInstance, the connection name of a Cloud SQL instance the component does not
 	// make, is an optional string Input, neither plain nor secret: a consumer takes it from another
 	// resource or stack (its replica's connectionName), and the component checks it for a seed

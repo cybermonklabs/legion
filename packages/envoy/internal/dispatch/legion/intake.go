@@ -33,6 +33,7 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -292,11 +293,22 @@ type timeSource interface {
 	AfterFunc(d time.Duration, f func()) clock.Timer
 }
 
+// LeaseCallers returns the callers reserved by the Legion state intake.
+func LeaseCallers() []string {
+	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
+}
+
+// Duties returns the database lease and hold of the Legion state intake: the consumer lease its
+// take-over runs under and its hold, each of bus.DispatchLegionStateDurable
+// (delivery.DurableDuties).
+func Duties() []string {
+	return delivery.DurableDuties(bus.DispatchLegionStateDurable)
+}
+
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
-// statements and its hold's renewal, each of bus.DispatchLegionStateDurable. The server reserves
-// them while it wires itself, before the lease pool's callers are complete, whether or not it then
-// starts the intake, so every configuration reserves the same callers.
+// statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
+// A process running the worker role reserves them even when the intake is idle.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }
@@ -645,8 +657,8 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a
 // wait for an error: a database step that fails is retried in place, so a runner never moves past
 // a message it could not apply. While it waits it tells NATS the message is still in hand
-// (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
-// ended first.
+// (InProgress), so the ack wait does not redeliver it. It reports false when the handling ends
+// first or a whole read finds that the intake no longer owns its hold.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
 	wait := in.firstRetry
 	for ctx.Err() == nil {
@@ -657,7 +669,7 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 			}
 			return result, true
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errWholeReadHoldLost) {
 			break
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,13 +16,11 @@ import (
 
 func (startup *startupState) startOutbox() {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
-	boot, broker, met := startup.boot, startup.broker, startup.met
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	boot, broker, met, runner := startup.boot, startup.broker, startup.met, &startup.runner
+	// The outbox runs only with NATS and the worker role. Else the publisher and its wait are nil.
+	// Shutdown waits for its last batch and release of its hold before closing the pool.
 	var outboxPublisher *outbox.Outbox
-	var outboxStopped chan struct{}
+	var outboxStopped <-chan struct{}
 	// The API server's writer of an issue message, which the outbox posts the message about the
 	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
 	// API server is registered (routes.New, in prepareServer), so it reads the writer from here
@@ -38,7 +38,7 @@ func (startup *startupState) startOutbox() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
-	if natsClient != nil {
+	if natsClient != nil && runner.allows(jobOutboxPublisher) {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
@@ -49,10 +49,12 @@ func (startup *startupState) startOutbox() {
 		// by the windows this deployment gave its listeners (roleHolderWindows).
 		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
 		outboxPublisher = outbox.New(outbox.Deps{
-			Store:      &store.Store{Pool: outboxPool},
-			Publisher:  natsClient,
-			Broker:     broker,
-			Listen:     database.Pool.Listener,
+			Store:     &store.Store{Pool: outboxPool},
+			Publisher: natsClient,
+			Broker:    broker,
+			Listen: func(ctx context.Context) (*pgx.Conn, error) {
+				return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+			},
 			RoleClaims: holders,
 			Sessions:   holders,
 			KeptLanes:  natsClient,
@@ -67,11 +69,7 @@ func (startup *startupState) startOutbox() {
 			RoleForwardsHeld: outboxRoleForwardsHeld,
 			Metrics:          met,
 		})
-		outboxStopped = make(chan struct{})
-		go func() {
-			defer close(outboxStopped)
-			outboxPublisher.Run(ctx)
-		}()
+		outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() { outboxPublisher.Run(ctx) })
 	}
 	startup.outboxPublisher = outboxPublisher
 	startup.outboxStopped = outboxStopped

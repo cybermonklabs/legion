@@ -319,7 +319,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
 	var left *string
@@ -653,6 +653,14 @@ const insertHeadForAttribution = `
 // lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
+
+// lockHeadLinkReadOf takes, for the rest of tx, the link read's lock of repo's pull request
+// number (lockHeadLinkRead). Another head write of that pull request, or the window's park of
+// its owed link read (parkLinkReads), holds it to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, lockHeadLinkRead, repo, number)
+}
 
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`

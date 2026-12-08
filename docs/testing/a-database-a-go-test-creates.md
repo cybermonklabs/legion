@@ -58,7 +58,7 @@ Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of 
 The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 
-Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
+Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, an environment variable it sets (`t.Setenv`, which Go refuses in a parallel test), a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
 `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with neither the call nor the comment.
 Eight run at once (`storeTestParallelism`).
 

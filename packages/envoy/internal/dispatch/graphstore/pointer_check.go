@@ -247,10 +247,12 @@ func (c *pointerCheck) planPlaces(nodes []Node, written bool) {
 }
 
 // pointerRead is one statement of a pointerCheck: what it reads, as a failure of it is named, and
-// the callback that reads its rows into the check.
+// the callback that reads its rows into the check. The statement is sql with args, or what queue
+// queues, for a lock that waits through a lock-wait helper (queueLensLock).
 type pointerRead struct {
 	what, sql string
 	args      []any
+	queue     func(*store.WriteBatch) store.Queued
 	fill      func(pgx.Rows) error
 }
 
@@ -275,14 +277,11 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 		reads = append(reads, c.readNodeProjects())
 	}
 	if len(c.locked) > 0 {
+		const what = "lock the lenses whose kind the write states"
 		reads = append(reads, pointerRead{
-			what: "lock the lenses whose kind the write states",
-			sql: `select 1 from graph_nodes held
-				where held.kind = $1 and held.id = any($2::text[])
-				order by held.id
-				for no key update of held`,
-			args: []any{KindLens, c.locked},
-			fill: func(pgx.Rows) error { return nil },
+			what:  what,
+			queue: func(b *store.WriteBatch) store.Queued { return queueLensLock(b, what, c.locked) },
+			fill:  func(pgx.Rows) error { return nil },
 		})
 	}
 	if len(c.lenses) > 0 {
@@ -293,7 +292,13 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 	}
 	for index, read := range reads {
 		last := index == len(reads)-1
-		b.Queue(read.what, read.sql, read.args...).Query(func(rows pgx.Rows) error {
+		var queued store.Queued
+		if read.queue != nil {
+			queued = read.queue(b)
+		} else {
+			queued = b.Queue(read.what, read.sql, read.args...)
+		}
+		queued.Query(func(rows pgx.Rows) error {
 			if err := read.fill(rows); err != nil {
 				return fmt.Errorf("%s: %w", read.what, err)
 			}
@@ -303,6 +308,17 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 			return nil
 		})
 	}
+}
+
+// queueLensLock queues on b the lock of the graph_nodes rows of the lenses whose kind a write
+// states, in ascending id, a wait that lifts the session's default statement_timeout and keeps any
+// bound the transaction set of its own (store.WriteBatch.QueueLockWait): a writer of one of those
+// lenses ahead holds its row through its whole transaction.
+func queueLensLock(b *store.WriteBatch, what string, lenses []string) store.Queued {
+	return b.QueueLockWait(what, `select 1 from graph_nodes held
+		where held.kind = $1 and held.id = any($2::text[])
+		order by held.id
+		for no key update of held`, KindLens, lenses)
 }
 
 // decide holds each ruled tuple to its rule (pointerEnds.check), and then each placed part_of to

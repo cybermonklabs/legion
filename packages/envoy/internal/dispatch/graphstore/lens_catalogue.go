@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -75,14 +76,14 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 // node, its source and one tuple, and no code changes.
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
-// written. The read of it takes a transaction lock on the id first, so two adds of one id at once
-// run one after the other, and the second reads the first's node and is refused.
+// written. The read of it takes a transaction lock on the id first (lockLensKind), so two adds of
+// one id at once run one after the other, and the second reads the first's node and is refused.
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
-		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
+	if err := lockLensKind(ctx, tx, kind.ID); err != nil {
+		return "", err
 	}
 	if _, held, err := ReadNode(ctx, tx, KindLensKind, kind.ID); err != nil {
 		return "", fmt.Errorf("read whether the catalogue holds lens kind %s: %w", kind.ID, err)
@@ -113,6 +114,17 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		return "", err
 	}
 	return source, nil
+}
+
+// lockLensKind takes, in tx, the transaction lock of the lens kind id, which every add of that id
+// takes before it reads whether the catalogue holds it (AddLensKind), a wait that lifts the
+// session's default statement_timeout and keeps any bound the transaction set of its own
+// (store.ExecLockWait): an add of the id ahead holds it through its whole transaction.
+func lockLensKind(ctx context.Context, tx pgx.Tx, id string) error {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, id); err != nil {
+		return fmt.Errorf("take the lock of lens kind %s: %w", id, err)
+	}
+	return nil
 }
 
 // checkLensKind refuses a kind the catalogue cannot hold (ErrLensKindMalformed), naming each

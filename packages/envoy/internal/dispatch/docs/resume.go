@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -9,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SettlementResumeInterval is how often the server arms the settlements documents still owe that no
-// settlement committed.
+// SettlementResumeInterval is the default interval at which the server arms the settlements
+// documents still owe that no settlement committed. RunSettlementResumption uses it with a zero
+// interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period, not settlementResumeAge.
 const SettlementResumeInterval = time.Minute
 
 // settlementResumeAge is how long a document's pending-settlement row stands before the resumption
@@ -26,8 +29,9 @@ const settlementResumeAge = time.Minute
 // together; the rest wait for the passes after it. Each armed document loads its room and renders
 // it, and cold room loads share the rooms pool's four connections (store/pool.go), which take them
 // in turn. The last reading of the backlog was 21 documents, so one pass clears the known backlog,
-// and a larger one drains at 50 a SettlementResumeInterval rather than all at once. That is
-// reasoning, not a measurement: nobody has timed 50 settlements on the serving process.
+// and a larger one drains at 50 a pass rather than all at once, by default a
+// SettlementResumeInterval apart. That is reasoning, not a measurement: nobody has timed 50
+// settlements on the serving process.
 const settlementResumeBatch = 50
 
 // settlementResumptionLease names the lease each resumption pass runs under (duty.Exclusive). A
@@ -37,14 +41,15 @@ const settlementResumeBatch = 50
 const settlementResumptionLease = "settlement-resumption"
 
 // RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every SettlementResumeInterval,
-// until ctx ends (resumeOwedSettlements). Each pass runs under settlementResumptionLease for the
-// period SettlementResumeInterval (duty.RunLeased), so one of the envoy-dispatch processes serving
+// at most settlementResumeBatch of them in a pass, at start and every interval until ctx ends
+// (resumeOwedSettlements). A zero interval uses SettlementResumeInterval. Each pass runs under
+// settlementResumptionLease for that period (duty.RunLeased), so one of the processes serving
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
-func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
+func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, SettlementResumeInterval)
+	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
 			s.log().Error("dispatch: resume owed document settlements", "error", err)
 		}

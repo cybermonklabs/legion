@@ -198,6 +198,11 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	// VerifyEvery replaces VerifyInterval, ReadRequestInterval and verifyRetry in the verify
+	// loop, and replaces each failure backoff from verifyRetryAfter with this fixed wait.
+	// Zero keeps the defaults. Only a test sets it (the server's DISPATCH_TEST_LEASE_INTERVAL),
+	// which the server also uses as the verify loop's MinGap.
+	VerifyEvery time.Duration
 	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
 	// (readCIResultsRuns), on GitHub, this Reconciler's own client. The pass lists the runs of a
 	// project's default repository under the name the repository has now, and asks which projects

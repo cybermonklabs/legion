@@ -1,9 +1,11 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -22,14 +24,16 @@ import (
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
-// blockIndexStep is the wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the wait
-// once none is. The owed reads go through partial indexes (document_block_versions_owed,
-// document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
-// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
-// markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
-// message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
-// nothing owed reads nothing else.
+// blockIndexStep is the default wait before the next tick while any batch was full,
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation and
+// RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
+// after an attempt that did not run. The owed reads go through partial indexes
+// (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
+// comment_block_state_owed, message_block_state_owed, ask_block_state_owed), and the window arm's
+// reads through the markers' own (document_block_versions_windows_owed,
+// comment_block_state_windows_owed, message_block_state_windows_owed,
+// ask_block_state_windows_owed), so a tick that finds nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
@@ -137,8 +141,8 @@ type BlockIndexTick struct {
 	// rows deleted rather than a full batch because that
 	// arm reads window owners and retires only the few that still hold a whole-text row: a
 	// pass that read its whole slice and deleted twenty rows is not full by any count of its
-	// own, and the walk would then advance one slice every BlockIndexReconcileInterval instead
-	// of every blockIndexStep.
+	// own, and with a zero interval the walk would then advance one slice every
+	// BlockIndexReconcileInterval instead of every blockIndexStep.
 	Full bool
 }
 
@@ -169,25 +173,30 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
-// One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
+// One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
+// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
 // The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
-// is full and the full interval once none is, so a tick inside it is one some process already
-// made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+// that pass returned, and so is the period each runs under: a tick inside it is one some process
+// already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
+// With a nonzero interval, it waits that interval instead.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	var cursors BlockIndexCursors
 	// logged is the last tick this loop logged: a tick that indexed nothing and leaves the same
 	// counts (a document whose live text stays ahead, skipped every tick) logs nothing.
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
+	})
+}
+
+func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
+	ctx = store.WithTransactionTracking(ctx)
+	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
+		return cmp.Or(interval, tick(ctx))
 	})
 }
 
@@ -769,11 +778,7 @@ func (owner wholeTextOwner) retire() string {
 // It takes a pool rather than hanging off Service so a test can run the pass itself against a
 // pool of its own.
 func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after string, limit int) (retired int, next string, err error) {
-	rows, err := pool.Query(ctx, owner.owners(), after, limit)
-	if err != nil {
-		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := owner.listOwners(ctx, pool, after, limit)
 	if err != nil {
 		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
 	}
@@ -800,6 +805,34 @@ func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after st
 	return int(tag.RowsAffected()), next, nil
 }
 
+// listOwners reads at most limit owner keys of this kind's windows past after (owners), in a
+// pipeline of its own (ownersRead).
+func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
+	var keys []string
+	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// ownersStatementTimeout is the statement_timeout of the read of a kind's window owners (owners),
+// past the role's default.
+const ownersStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
+
+// ownersRead is the pipeline listOwners sends on the pool: owners past after, at most limit of
+// them, collected into keys, behind the statements that run the read read-only under
+// ownersStatementTimeout in a transaction of its own (store.QueueBoundedRead).
+func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, ownersStatementTimeout)
+	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
+		var err error
+		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return batch
+}
+
 // retireWholeText walks one slice of each kind's window owners, the kinds in order, and deletes
 // the whole-text rows the windows have replaced. The kinds share blockIndexRetireBatch as a
 // budget of rows deleted, not of keys read as the window arm's batch is: each kind's pass reads
@@ -809,8 +842,9 @@ func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after st
 // Every kind's cursor goes there before the first pass, so a kind the budget leaves nothing for,
 // and a kind after one whose pass returned an error, keep the cursor they had. That matters
 // because this walk reads every window owner of a kind, not only the owners that owe a delete:
-// a cursor dropped back to the empty string costs the kind a whole lap over its owners, one
-// slice every BlockIndexReconcileInterval for as long as the slices retire nothing.
+// a cursor dropped back to the empty string costs the kind a whole lap over its owners. With a
+// zero interval and no full batch, RunBlockIndexReconciliation waits BlockIndexReconcileInterval
+// between slices; a nonzero interval replaces that wait.
 func (s *Service) retireWholeText(ctx context.Context, cursors map[string]string, tick *BlockIndexTick) error {
 	next := make(map[string]string, len(wholeTextOwners))
 	for _, owner := range wholeTextOwners {
@@ -1237,9 +1271,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
 // appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
 // the pass writes.
+//
+// The read runs under versionEventStatementTimeout, set before it and given back after it in its
+// own round trip (store.QueueStatementTimeout), so the rest of tx keeps the bound it had.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
-	var eventID int64
-	err := tx.QueryRow(ctx, `
+	eventID := graphstore.NoEvent
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
+	batch.Queue(`
 		select id from events
 		where (issue_key = $1 or artifact_id = $2::uuid)
 		  and (type = 'artifact.version' and payload->>'artifact_id' = $3 and payload->'version'->>'number' = $4
@@ -1248,15 +1287,22 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc
 		limit 1
-	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).Scan(&eventID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return graphstore.NoEvent, nil
-	}
-	if err != nil {
+	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&eventID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil
 }
+
+// versionEventStatementTimeout is the statement_timeout of versionEventID's read, past the role's
+// default.
+const versionEventStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
 // source_seq of eventID, the event that recorded that version (versionEventID). A version write

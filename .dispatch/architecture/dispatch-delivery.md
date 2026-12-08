@@ -1,7 +1,7 @@
 ---
 title: Delivery timeline intake and reconcile
 parent: dispatch-deploys
-depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
+depends_on: [contracts, envoy-listener, dispatch-github, dispatch-duty, dispatch-events, dispatch-legion, dispatch-model, dispatch-platform, dispatch-refs, dispatch-store, dispatch-text]
 paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/internal/dispatch/prclose]
 ---
 The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways.
@@ -11,6 +11,10 @@ Both intakes route by one `SettingsCache`, read at start and again when `deliver
 The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows.
 The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read: each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0.
 It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).
+
+The server starts the delivery intakes and reconciliations only with the `worker` role and their required configuration.
+`IntakeLeaseCallers` declares six callers, three for each durable: the take-over lease, hold statements and hold renewal.
+`ReserveIntakeLeases` reserves those callers at boot on a `worker` process even when the intakes will stay idle.
 
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, `prclose` runs after the head refresh even without delivery settings.
 It considers attributed pull requests from branches in the same repository: those whose own issue is `done` or has been in `backlog` for at least an hour and has no unfinished Legion phase, and those of other issues that advance a live priority, have no running Legion tree or live or unresponsive session claim, and have not changed on GitHub for more than seven days.
@@ -163,7 +167,7 @@ After a conflict merge, the independent read is the review when behavior and che
 `Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry and each pull request whose queue place was not read, at any rank, where that pull request may land on the default branch, including both the pull request's head and the last-read queue head where they differ and the queued head is not the head of the asking pull request or of the layer asked about.
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
-`Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
+`Evaluator` runs on `worker` under the separate `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `Attributor.LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, writes none of the window's tables, and logs the project and the value, or the error.
 The lease is freed after it as after any pass, so a process of the release that stores the value takes it for its own pass, and only that release posts verdicts.
@@ -186,3 +190,6 @@ Each pass counts every GitHub request it makes for a repository, by endpoint, re
 A pass whose check-token mint fails logs its line too, with the requests the mint made.
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
+
+Its request writers' lock-only statements lift the session's default `statement_timeout` for that statement alone and keep any bound the transaction set of its own (`store.ExecLockWait`, `store.QueueLockWait`): a program's deploys (`lockDeployProgram`), the session groups (`lockSessionGroups`) and the change log's lock queued ahead of a group write (`queueLockChanges`), so a holder past the role's default of 30 s fails no write (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`).
+The head write's and the window park's link-read locks (`lockHeadLinkReadOf`, `lockParkableLinkReadsOf`) wait the same way (`TestTheDeliveryWritersLocksWaitPastTheRolesDefault`), and so does the merge window's post budget lock (`lockPostBudget`, `TestTheMergeWindowsPostBudgetLockWaitsPastTheRolesDefault`).

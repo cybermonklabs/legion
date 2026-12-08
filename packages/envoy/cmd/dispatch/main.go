@@ -18,8 +18,6 @@ func main() {
 	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
-	startup.openLeasePool()
-	startup.reserveLeases()
 	if !startup.buildAppContext() {
 		return
 	}
@@ -29,7 +27,7 @@ func main() {
 	closeWatch := startup.startGitHubLoops()
 	defer closeWatch()
 	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
+	if startup.startsIntakes() {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
 		// a panic before serving unwinds past it, so the intakes are stopped here too; after
 		// shutdown has waited for them, this returns at once.

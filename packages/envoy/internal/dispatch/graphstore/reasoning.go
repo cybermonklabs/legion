@@ -489,18 +489,18 @@ func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string
 }
 
 // planRetarget is the read phase of Retarget, which writes nothing: it first takes the node's
-// graph_nodes row `for no key update`, the one node row a retarget takes, so two retargets of one
-// node's pointers queue there and the second reads what the first moved, and then reads the
-// pointers the node holds. A node that does not hold pointer is ErrPointerNotHeld, and a move to
-// the far end it holds already answers no tuple. Otherwise it answers the retraction of the old
-// far end and the assertion of the new one, in that order, for the write that moves it. That both
-// far ends exist, are not gone and may be seen by the caller is the route's to check before it
-// calls this (pointerRules).
+// graph_nodes row `for no key update` (takeNodeRow), the one node row a retarget takes, so two
+// retargets of one node's pointers queue there and the second reads what the first moved, and
+// then reads the pointers the node holds. A node that does not hold pointer is ErrPointerNotHeld,
+// and a move to the far end it holds already answers no tuple. Otherwise it answers the retraction
+// of the old far end and the assertion of the new one, in that order, for the write that moves it.
+// That both far ends exist, are not gone and may be seen by the caller is the route's to check
+// before it calls this (pointerRules).
 func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
-	if _, err := tx.Exec(ctx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
+	if _, err := takeNodeRow(ctx, tx, pointer.FromKind, pointer.FromID); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
 	}
 	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})

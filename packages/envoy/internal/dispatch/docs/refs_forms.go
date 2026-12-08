@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RefsFormsLease names the lease one pass of the forms duty runs under
@@ -78,19 +77,18 @@ type RefsFormsTick struct {
 // A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of these queues. One tick at start,
-// then every blockIndexStep while a batch of any queue is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends, as the block-index pass is paced
+// then every interval until ctx ends. A zero interval uses blockIndexStep while a batch of any
+// queue is full and BlockIndexReconcileInterval once none is, as the block-index pass is paced
 // (duty.RunLeasedAfterEachPass). A tick is one pass of each queue, the forms queue first and the
 // bootstrap queue last, so a row the older release relays while the first pass runs is listed by
 // the passes after it. Each queue keeps the block index's two pieces of state across its passes:
 // the keyset cursor each pass starts from, and the documents its passes found live ahead
 // (formsLiveAhead), apart from the others', since a cursor is a row of one queue's order. The
 // passes run on the one connection of the lease pool the loop reserves ("refs forms",
-// cmd/dispatch's main), whichever of them was full or failed.
-func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+// cmd/dispatch's job table), whichever of them was full or failed.
+func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	drains := newFormsDrains()
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, drains)
 	})
 }
@@ -192,8 +190,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // queue in the same transaction, and with it the source's row of each other queue it is in. A
 // document is indexed here, at its latest version, by the block index's own writer
 // (drainFormsDocument), at most blockIndexDocumentBatch of them a pass, the bound the block index
-// reads documents under; the pass ends at the first document past that bound, and the next pass,
-// which comes after blockIndexStep, starts there.
+// reads documents under; the pass ends at the first document past that bound, and the next pass
+// starts there. With a zero interval, RunRefsFormsReconciliation waits blockIndexStep after a
+// full batch; a nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces that wait.
 //
 // The rows are listed by keyset, as the block index lists its documents, so a row this drain
 // leaves owed never holds back the rows past it: a document whose live text is ahead, one holding

@@ -594,23 +594,25 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 
 // goingOverdueRuns is the sweep's read of the runs it ends, $1 the cut (sweepGoingRequests): every
 // run whose ends_at is at or before the cut with no terminal frame stored
-// (graphstore.RunEndingSQL), oldest deadline first. Once the sweep runs, going_requests holds
-// about an hour of runs, since the sweep removes a run's rows an hour after it was asked
-// (contracts.GoingRequestTTL, goRunsPastTheHour), so the read is of that hour.
+// (graphstore.RunEndingSQL), oldest deadline first, at most $2 (maintenanceSweepBatch) of them a
+// pass. Once the sweep runs, going_requests holds about an hour of runs, since the sweep removes a
+// run's rows an hour after it was asked (contracts.GoingRequestTTL, goRunsPastTheHour), so the
+// read is of that hour.
 var goingOverdueRuns = `
 	select r.id::text
 	from going_requests r
 	where r.ends_at <= coalesce($1::timestamptz, now())
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
-	order by r.ends_at, r.id`
+	order by r.ends_at, r.id
+	limit $2`
 
 // sweepGoingRequests is the sweep of the runs of the command bar, once a maintenance pass
 // (RunMaintenanceSweep), in two steps.
 //
-// It first ends every run past its ends_at with no terminal frame stored, with the deadline's
-// error (contracts.GoingErrorAnswerDidNotArrive), as it always did (endOverdueGoingRuns). Ending
-// those runs is what nothing else does: the pod that was answering one may have died, and nobody
-// may be reading it.
+// It first ends the overdue runs, at most maintenanceSweepBatch a pass (endOverdueGoingRuns): the
+// runs past their ends_at with no terminal frame stored, each with the deadline's error
+// (contracts.GoingErrorAnswerDidNotArrive). Ending those runs is what nothing else does: the pod
+// that was answering one may have died, and nobody may be reading it.
 //
 // Then it takes the runs past contracts.GoingRequestTTL, an hour by the run's created_at
 // (goRunsPastTheHour): a run is readable for one hour, as the release before kept it, and then the
@@ -621,8 +623,11 @@ var goingOverdueRuns = `
 // graph_nodes or of graph_tuples. It also states gone the node of a run whose rows a process of the
 // release before deleted an hour old, which leaves the node live.
 //
-// A failure of either step is answered once both have run, so a run one step could not reach
-// costs the other step nothing.
+// Each read answers a bounded batch of runs (maintenanceSweepBatch, goingGoneBatch), each run is a
+// transaction of its own whose delete removes that run's rows alone, and the pass starts no read
+// and no run past its cutoff (eachGoingRun): the runs it leaves are the next pass's. A failure of
+// either step is answered once both have run, so a run one step could not reach costs the other
+// step nothing.
 //
 // cut is the moment the pass judges against: a run is overdue at an ends_at at or before it, and
 // past its TTL at a created_at, or a node's made_at, more than contracts.GoingRequestTTL before
@@ -643,7 +648,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 // (errGoingRunGone) and is passed over.
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, maintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -659,9 +664,17 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 // run neither fails the loop nor costs the runs read after it their turn. A loop whose context
 // ends - the process shutting down - stops at the next run and answers that once, joined with the
 // runs' failures before it, rather than failing every run left at its first statement. A loop
-// begun on a context that has already ended fails at its read, which answers that end named by
-// read, as goRunsPastTheHour's second read does after a shutdown during its first.
+// begun on a context that has already ended starts no read and answers that end named by read,
+// as goRunsPastTheHour's second read does after a shutdown during its first. A pass that reaches
+// its cutoff (sweepStopped) starts no read and no run after it, and answers the runs' failures
+// before it: the runs it left are the next pass's.
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
+	if sweepStopped(ctx) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%s: %w", read, err)
+		}
+		return nil
+	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", read, err)
@@ -674,6 +687,9 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
+		}
+		if sweepStopped(ctx) {
+			break
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)
@@ -737,11 +753,11 @@ var goingRowlessRuns = `
 // going_requests row is more than an hour old (goingRunsPastTheHour), and then the interaction
 // nodes, not gone and more than an hour old, whose row a process of the release before deleted
 // (goingRowlessRuns). Each run either read answers is taken by goRunGone through the sweep's one
-// loop over runs (eachGoingRun). Both reads always run: a pass whose context ended fails the read
-// that comes after, under that read's name, so a shutdown during the first read's loop can name
-// the end twice, once from that loop and once from the second read. It logs one line where it did
-// anything: how many runs of the first read and nodes of the second it stated gone, and how many
-// runs' rows it removed.
+// loop over runs (eachGoingRun). Both reads run unless the pass has reached its cutoff
+// (eachGoingRun). A pass whose context ended fails the read that comes after, under that read's
+// name, so a shutdown during the first read's loop can name the end twice, once from that loop and
+// once from the second read. It logs one line where it did anything: how many runs of the first
+// read and nodes of the second it stated gone, and how many runs' rows it removed.
 func goRunsPastTheHour(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	var runsStated, rowlessStated, removed int
 	var failed []error

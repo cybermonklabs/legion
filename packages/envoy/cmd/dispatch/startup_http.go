@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -27,8 +28,7 @@ func (state *startupState) prepareServer() {
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes := state.answersLatency, state.waitIntakes
-	leases := state.leases
-	textVersionsLeases := leases.textVersions
+	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
@@ -44,7 +44,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 	})
 
-	routesHandler, background := routes.New(appCtx)
+	routesHandler, background := routes.New(appCtx, boot.Roles)
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -64,42 +64,42 @@ func (state *startupState) prepareServer() {
 	// having taken nothing, and a serving fill commits or rolls back its batch in flight and
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
-	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
+	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := make(chan struct{})
-	fillStopped := make(chan struct{})
-	if boot.SearchFillOff {
-		close(fillStopped)
-		bounds := searchFillBounds(boot.SearchFillLockTimeout)
-		if boot.SearchFillReadTimeout > 0 {
-			bounds.client = boot.SearchFillReadTimeout
-		}
-		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
-	} else {
-		go func() {
-			defer close(fillStopped)
-			if err := textversions.Run(ctx, textversions.Config{
-				Leases:         textVersionsLeases,
-				Horizon:        background.EventHorizon(),
-				Latency:        answersLatency,
-				Serving:        serving,
-				Events:         textVersionsEventsWake,
-				Released:       textVersionsReleasedWake,
-				StandbyRetry:   boot.SearchFillStandbyRetry,
-				ReleaseTimeout: boot.SearchFillReleaseTimeout,
-			}); err != nil {
-				slog.Error("dispatch: start the keyword fill", "error", err)
+	var fillStopped <-chan struct{}
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
 			}
-		}()
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:         leases.keywordFill,
+					Horizon:        background.EventHorizon(),
+					Latency:        answersLatency,
+					Serving:        serving,
+					Events:         textVersionsEventsWake,
+					Released:       textVersionsReleasedWake,
+					StandbyRetry:   boot.SearchFillStandbyRetry,
+					ReleaseTimeout: boot.SearchFillReleaseTimeout,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
-	waitFill := func() { <-fillStopped }
+	waitFill := func() { waitForJob(fillStopped) }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
 	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
 	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
 	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
 	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
+	// missed is counted within 11 minutes. It starts in a worker with an embedder or with none,
 	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
@@ -119,21 +119,30 @@ func (state *startupState) prepareServer() {
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
-	countsStopped := make(chan struct{})
-	go func() {
-		defer close(countsStopped)
+	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	})
+	waitCounts := func() { waitForJob(countsStopped) }
+	// The share loop logs, at each UTC minute boundary, a line for each caller that held more than
+	// a tenth of the database time this process charged in the minute that ended
+	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
+	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	sharesStopped := make(chan struct{})
+	go func() {
+		defer close(sharesStopped)
+		shares.Run(ctx)
 	}()
-	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	waitShares := func() { <-sharesStopped }
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its share loop and will not serve: it cancels ctx, waits for all four to stop, which
+	// releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run
+	// on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		os.Exit(1)
 	}
 	state.announcer = announcer
@@ -141,6 +150,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
 	state.serving = serving
 }
@@ -149,34 +159,34 @@ func (state *startupState) serve() {
 	ctx, cancel, database := state.ctx, state.cancel, state.database
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
-	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
+	announcer, issuerHealth := state.announcer, state.issuerHealth
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
+	leases, runner := state.leases, &state.runner
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitIntakes, waitFill, waitCounts, waitShares := state.waitIntakes, state.waitFill, state.waitCounts, state.waitShares
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
+	sweeper, reconciler := state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
 	var reads *gitHubReads
-	if appCfg != nil {
+	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
-			githubreads.DeliveryReconcile:  reconcile.HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuerHealth, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -210,7 +220,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
+	}, leases.jobs[jobRegistryPrune], boot.LeaseInterval, announcer, runner)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
@@ -219,17 +229,20 @@ func (state *startupState) serve() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitShares()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
 		slog.Error("dispatch: register this server process", "error", err)
 		exitAfterIntakes()
 	}
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	registerPoolMetrics(met, database.Pool, registration)
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
@@ -240,12 +253,13 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// statement in flight rolls back through the pool, and the share loop.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,

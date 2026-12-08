@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -121,17 +122,33 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
-// LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
+// LockInteraction takes the interaction node row of the run whose id is run (takeNodeRow), and
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
 // (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	locked, err := takeNodeRow(ctx, tx, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return locked, nil
+}
+
+// takeNodeRow takes the graph_nodes row of the node (kind, id) in tx (NodeRowLockSQL), a wait that
+// lifts the session's default statement_timeout and keeps any bound the transaction set of its
+// own (store.WriteBatch.QueueLockWait): a writer of that node ahead holds its row through its
+// whole transaction. It answers whether the store held the row to take.
+func takeNodeRow(ctx context.Context, tx pgx.Tx, kind, id string) (bool, error) {
+	var locked bool
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait("", NodeRowLockSQL, kind, id).Exec(func(tag pgconn.CommandTag) error {
+			locked = tag.RowsAffected() == 1
+			return nil
+		})
+		return nil
+	})
+	return locked, err
 }
 
 // FrameValueSQL is the value of one frame tuple as SQL over the frame's sequence, name and data,

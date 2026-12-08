@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
-// Every Dispatch process a test starts against one Postgres may open store.ConnectionsPerProcess
-// connections, so n processes running at once need n * store.ConnectionsPerProcess beside the
+// Every Dispatch process a test starts against one Postgres runs at or below the default pool
+// sizes, so it may open up to store.ConnectionsPerProcess connections, and n processes running
+// at once need n * store.ConnectionsPerProcess beside the
 // slots Postgres reserves for superusers. A server that allows fewer does not fail where the
 // arithmetic is wrong. It fails later and elsewhere: a room that cannot take a connection (503
 // DOC_SERVICE_UNAVAILABLE), a socket dropped mid-read, a lease that cannot be taken, or a process
@@ -78,7 +79,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func())
 	// the minimum for one process refuses the next row that runs more.
 	suite := testlimits.ServerConnections + reserved
 	t.Fatalf("this start would run %d Dispatch process(es) at once in this test binary, which may open %d "+
-		"connections (store.ConnectionsPerProcess=%d each), against a Postgres that allows %d with %d of "+
+		"connections at the default pool sizes (store.ConnectionsPerProcess=%d each), against a Postgres that allows %d with %d of "+
 		"them reserved for superusers. The server must allow at least %d for this start, and %d for the "+
 		"whole suite (testlimits.ServerConnections + the reserve). A smaller one does not fail here but "+
 		"later, as 53300 refusals inside a room, a lease or a socket.\n"+
@@ -127,7 +128,7 @@ func connectionRefusalCause(refused, databaseURL string) string {
 	}
 	return reason + fmt.Sprintf("The server allows max_connections=%d and has %d client backends open now "+
 		"(pg_stat_activity), while %d other Dispatch process(es) of this test binary run, each of which may "+
-		"open %d (store.ConnectionsPerProcess). The connection ceiling check counts only those processes; "+
+		"open %d at the default pool sizes (store.ConnectionsPerProcess). The connection ceiling check counts only those processes; "+
 		"the rest are this binary's own pools and the server's other clients. Free the server's "+
 		"connections, or raise max_connections.",
 		allowed, open, dispatchProcessesRunning.Load(), store.ConnectionsPerProcess)

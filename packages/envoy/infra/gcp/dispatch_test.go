@@ -303,8 +303,8 @@ func proxyContainer(t *testing.T, template map[string]any) map[string]any {
 
 // Unset, proxyCpu and proxyMemory size the cloud-sql-proxy sidecar for one server pod's pools,
 // 1 CPU and 2Gi as its request and its limit, the sizes the proxy's own Kubernetes sidecar
-// example requests: every database call of the pod, up to dispatchConnectionsPerPod, passes
-// through its TLS.
+// example requests: every database call of the pod, up to dispatchConnectionsPerPod at the
+// default sizes with all roles, passes through its TLS.
 func TestDispatchProxyContainerDefaultsToOneCPUAnd2Gi(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -967,6 +967,15 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		}},
 		{"a seed inside the existing cluster's location", "existingCluster.location", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-" + lower + "1"}
+		}},
+		// A role's name is named by roles alone, so the refusal never quotes it.
+		{"a lowercase seed as a connection budget role's name", "connectionBudget.roles", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121, lower: 1}}
+		}},
+		{"a seed inside a connection budget process's kind", "connectionBudget.otherProcesses[1].kind", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
+				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
+			}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

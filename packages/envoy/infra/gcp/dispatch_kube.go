@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
+	autoscalingv2 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/autoscaling/v2"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
@@ -307,6 +309,36 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
+func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole, budget dispatchConnectionBudget) corev1.EnvVarArray {
+	capacity := len(base) + 1
+	if entry.poolSizes != nil {
+		capacity += len(dispatchPoolTable)
+	}
+	if budget.budget > 0 {
+		capacity += 2
+	}
+	env := make(corev1.EnvVarArray, len(base), capacity)
+	copy(env, base)
+	env = append(env, valueEnv("DISPATCH_ROLES", entry.roles.String()))
+	if entry.poolSizes != nil {
+		for _, row := range &dispatchPoolTable {
+			if size := row.override(entry.poolSizes); size != nil {
+				env = append(env, valueEnv(row.setting, strconv.Itoa(*size)))
+			}
+		}
+	}
+	return budget.appendEnv(env)
+}
+
+// appendEnv adds the checked budget and peak pod count last, if a budget was given.
+func (b dispatchConnectionBudget) appendEnv(env corev1.EnvVarArray) corev1.EnvVarArray {
+	if b.budget == 0 {
+		return env
+	}
+	return append(env, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(b.budget)),
+		valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(b.processes)))
+}
+
 // The pod volumes of the two secrets the app's pod mounts through the CSI driver beside the NATS
 // seed, whose volume is natsSeedFile: the Azure embedder's key and the endpoint answerer's bearer
 // token. Each is the volume of its mountedSecrets entry, which names both the SecretProviderClass
@@ -563,15 +595,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
-	// selector, its spreading (dispatchSpread) and its budget match, so Service <hostname>, which
-	// selects app=<hostname>, sends user traffic to the app's pods and to no other workload's.
+	// selector, its spreading (dispatchSpread) and its budget match. Service <hostname> selects
+	// the only app workload serving the API. Nil replicas leaves the count to the autoscaler.
 	// checksums names the component Secrets the pod's environment reads (secretChecksum). The
 	// template carries safe-to-evict only when no budget covers it (safeToEvictAnnotation).
 	// creator is whether the workload's pods create JetStream consumers, which the app's and the
 	// listener's do and the front door's do not: a creator's Deployment takes the writer hold's
 	// update rule (heldReplacement) while replaceUnderHold is set, and every other Deployment keeps
-	// the strategy its replica count gives it (dispatchStrategyFor) and is waited for.
-	deployment := func(name string, replicas int, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	// the strategy its replica count (or the autoscaler's minimum) gives it and is waited for.
+	deployment := func(name string, replicas int, autoscaled bool, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		annotations := pulumi.StringMap{}
@@ -587,10 +619,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
 		}
+		var replicaCount pulumi.IntPtrInput
+		if !autoscaled {
+			replicaCount = pulumi.Int(replicas)
+		}
 		workload, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 			Metadata: meta,
 			Spec: appsv1.DeploymentSpecArgs{
-				Replicas: pulumi.Int(replicas),
+				Replicas: replicaCount,
 				Strategy: deploymentStrategy(strategy),
 				Selector: selector,
 				Template: corev1.PodTemplateSpecArgs{
@@ -646,19 +682,31 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return err
 	}
 
+	appPodNames := []string{s.hostname}
+	if len(s.roles) > 0 {
+		appPodNames = make([]string, len(s.roles))
+		for i, entry := range s.roles {
+			appPodNames[i] = entry.name
+		}
+	}
+	appPeers := make(networkingv1.NetworkPolicyPeerArray, len(appPodNames), len(appPodNames)+1)
+	for i, app := range appPodNames {
+		appPeers[i] = podPeer(app)
+	}
+
 	// The merge window's conflict worker, only with mergeWindowImage: one pod of its own
 	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
 	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
 	// carries the fetch token it needs.
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, false, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, appPeers)}); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
@@ -697,12 +745,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, false, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		// Whatever reaches the proxy gets tailnet egress as a front-door node, on every front-door
-		// pod, so only the two workloads that dial the hub through it may. With natsInCluster no
+		// Whatever reaches the proxy gets tailnet egress as a front-door node. Only the app
+		// workloads and the listener that dial the hub through it may connect. With natsInCluster no
 		// proxy runs and the front door admits nothing at all: the Service is not registered, and
 		// port 1055 being the policy's only rule today, the policy is still created with an empty
 		// Ingress, which denies every source.
@@ -713,7 +761,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				return dispatchAccountUIDs{}, err
 			}
 			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
-			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}))
+			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, append(appPeers, podPeer(listenerName))))
 		}
 		if err := policy(tailnetName, frontDoorIngress); err != nil {
 			return dispatchAccountUIDs{}, err
@@ -766,7 +814,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// This pod and the clustered hub's listener pod run the same binary at the same budget, and
 	// what holds the two graces equal is
 	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both.
-	if _, err := deployment(listenerName, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, corev1.PodSpecArgs{
+	if _, err := deployment(listenerName, s.listenerReplicas, false, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
 		Containers: corev1.ContainerArray{
 			corev1.ContainerArgs{
@@ -1047,8 +1095,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.apiV1End != "" {
 		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
-		// it is ahead, 410 API_V1_ENDED once it has passed. It renders last, and only when set, so
-		// a deployment that leaves it unset renders the pod it always had.
+		// it is ahead, 410 API_V1_ENDED once it has passed. It renders only when set, so a
+		// deployment that leaves it unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
@@ -1067,29 +1115,91 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	appReady := readyProbe(8766, 10, 3, 3)
 	appReady.InitialDelaySeconds = pulumi.Int(5)
-	appPod := corev1.PodSpecArgs{
-		ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
-		InitContainers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
-				Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), database.connectionName},
-				Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
-				StartupProbe: proxyStartup, LivenessProbe: proxyLiveness,
-			},
+	proxyContainers := corev1.ContainerArray{
+		corev1.ContainerArgs{
+			Name: pulumi.String("cloud-sql-proxy"), Image: pulumi.String(s.images.proxy), RestartPolicy: pulumi.String("Always"),
+			Args:      pulumi.StringArray{pulumi.String("--private-ip"), pulumi.String("--structured-logs"), pulumi.String("--address=127.0.0.1"), pulumi.String("--port=5432"), pulumi.String("--health-check"), pulumi.String("--http-address=0.0.0.0"), pulumi.String("--http-port=9801"), database.connectionName},
+			Resources: sizedResources(s.appResources.proxyCPU, s.appResources.proxyMemory, s.appResources.proxyEphemeralStorage), SecurityContext: &corev1.SecurityContextArgs{RunAsNonRoot: pulumi.Bool(true)},
+			StartupProbe: proxyStartup, LivenessProbe: proxyLiveness,
 		},
-		Containers: corev1.ContainerArray{
-			corev1.ContainerArgs{
-				Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(s.appResources.appCPU, s.appResources.appMemory, s.appResources.appEphemeralStorage), Env: appEnv, VolumeMounts: appMounts, Lifecycle: appPreStop,
-				StartupProbe: answersProbe(8766, 10, 180), LivenessProbe: answersProbe(8766, 10, 3), ReadinessProbe: appReady,
+	}
+	appStartup, appLiveness := answersProbe(8766, 10, 180), answersProbe(8766, 10, 3)
+	appPod := func(cpu, memory string, env corev1.EnvVarArray) corev1.PodSpecArgs {
+		return corev1.PodSpecArgs{
+			ServiceAccountName: pulumi.String(s.hostname), TerminationGracePeriodSeconds: pulumi.Int(s.graceSeconds), EnableServiceLinks: pulumi.Bool(false),
+			InitContainers: proxyContainers,
+			Containers: corev1.ContainerArray{
+				corev1.ContainerArgs{
+					Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy), Command: pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-dispatch")}, Resources: sizedResources(cpu, memory, s.appResources.appEphemeralStorage), Env: env, VolumeMounts: appMounts, Lifecycle: appPreStop,
+					StartupProbe: appStartup, LivenessProbe: appLiveness, ReadinessProbe: appReady,
+				},
 			},
-		},
-		Volumes: appVolumes,
+			Volumes: appVolumes,
+		}
 	}
 	// envoy-dispatch reads the dispatch Secret and ENVOY_TOKEN from the listener's, so a change to
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
-		return dispatchAccountUIDs{}, err
+	waitForAppGrants := pulumi.DependsOn(appGrants)
+	if len(s.roles) == 0 {
+		env := s.connectionBudgets[s.hostname].appendEnv(appEnv)
+		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
+		if _, err := deployment(s.hostname, s.replicas, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+	// The Deployment of the entry that runs api waits for the Deployment of each other entry, so
+	// the other entries register first and the entry that runs api last: an apply makes each other
+	// entry's pods ready before it rolls the pods of the entry that runs api. So an apply that adds
+	// a worker entry and takes worker from the entry that runs api fails, with the old pods still at
+	// work, when the new worker pods do not become ready. No other entry's Deployment waits for
+	// another's. Under replaceUnderHold every entry's Deployment takes heldReplacement, whose
+	// skipAwaitAnnotation lets the apply go on without that readiness: the order holds, and the
+	// operator's check of the running pods, not the apply, shows the replacement.
+	ordered := slices.DeleteFunc(slices.Clone(s.roles), dispatchRole.hasAPI)
+	if api := slices.IndexFunc(s.roles, dispatchRole.hasAPI); api >= 0 {
+		ordered = append(ordered, s.roles[api])
+	}
+	var others []pulumi.Resource
+	for _, entry := range ordered {
+		opts := []pulumi.ResourceOption{waitForAppGrants}
+		if entry.hasAPI() {
+			opts = append(opts, pulumi.DependsOn(others))
+		}
+		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if a := entry.autoscaler; a != nil {
+			if _, err := autoscalingv2.NewHorizontalPodAutoscaler(ctx, entry.name, &autoscalingv2.HorizontalPodAutoscalerArgs{
+				Metadata: metadata(entry.name),
+				Spec: autoscalingv2.HorizontalPodAutoscalerSpecArgs{
+					ScaleTargetRef: autoscalingv2.CrossVersionObjectReferenceArgs{
+						ApiVersion: pulumi.String("apps/v1"), Kind: pulumi.String("Deployment"), Name: pulumi.String(entry.name),
+					},
+					MinReplicas: pulumi.Int(a.MinReplicas),
+					MaxReplicas: pulumi.Int(a.MaxReplicas),
+					Metrics: autoscalingv2.MetricSpecArray{autoscalingv2.MetricSpecArgs{
+						Type: pulumi.String("Resource"),
+						Resource: &autoscalingv2.ResourceMetricSourceArgs{
+							Name: pulumi.String("cpu"),
+							Target: autoscalingv2.MetricTargetArgs{
+								Type: pulumi.String("Utilization"), AverageUtilization: pulumi.Int(a.TargetCpuUtilization),
+							},
+						},
+					}},
+				},
+			}, append([]pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{workload})}, child...)...); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+		}
+		if !entry.hasAPI() {
+			others = append(others, workload)
+			if err := policy(entry.name, networkingv1.NetworkPolicyIngressRuleArray{}); err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+		}
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for
 	// the app's Service on 8766, which the deployment's load balancer takes as its backend.
@@ -1126,7 +1236,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
-		ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)}),
+		ingressFrom(core.DefaultListenerPort, appPeers),
 	}); err != nil {
 		return dispatchAccountUIDs{}, err
 	}

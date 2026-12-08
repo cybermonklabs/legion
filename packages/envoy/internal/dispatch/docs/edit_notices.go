@@ -129,9 +129,11 @@ type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
+// editNoticeSweepSchedule is the default pace with a zero interval: five seconds between
+// sweeps, the period of the timer this loop replaced, so under load it sweeps no more often than
+// that timer did, and a notice goes at most five seconds after its quiet window ends. A nonzero
+// interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that
+// gap and the retry wait (RunEditNotices).
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
@@ -183,15 +185,21 @@ const nextEditNoticeDue = `
 // pglisten.Hub wake on EditNoticesChannel, which a trigger on document_edit_notices notifies each
 // time a writer gives a notice a due time, and which the hub also signals after each successful
 // LISTEN - and at the earliest due time of any notice, which each sweep reads after it sends
-// (nextEditNoticeDue). Sweeps start at least five seconds apart, so a notice goes within five
-// seconds of its due time, and a notice still due after a sweep - past a full batch, or one whose
-// send failed - is swept again five seconds later. With no notice due or pending it holds no
-// timer and makes no statement. A nil wake leaves the loop with its start and its due times.
+// (nextEditNoticeDue). With a zero interval, sweeps start at least five seconds apart, so a notice
+// goes within five seconds of its due time, and a notice still due after a sweep - past a full
+// batch, or one whose send failed - is swept again five seconds later. A nonzero interval, which
+// only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces those five seconds
+// (editNoticeSweepSchedule). With no notice due or pending it holds no timer and makes no
+// statement. A nil wake leaves the loop with its start and its due times.
 //
 // The window is a row, not a timer, so a notice still pending when a process stops is sent by
 // the next sweep of any process: each process's boot sweep reads the earliest due time.
-func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
+func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := editNoticeSweepSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+	}
+	s.runEditNotices(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {

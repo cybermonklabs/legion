@@ -695,9 +695,11 @@ type excerptSchedule struct {
 	retryBase time.Duration
 }
 
-// referenceExcerptSchedule is the server's pace: two seconds between passes, the step the timer
-// this loop replaced took while a batch was full, so under load the loop runs no more often than
-// that timer did; one minute before a failed document's first retry.
+// referenceExcerptSchedule is the default pace with a zero interval: two seconds between
+// passes, the step the timer this loop replaced took while a batch was full, so under load the
+// loop runs no more often than that timer did; one minute before a failed document's first
+// retry. A nonzero interval, which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL),
+// replaces both waits (RunReferenceExcerptReconciliation).
 var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
 
 // ReferenceExcerptLease names the lease one reconciliation pass runs under. The excerpts it
@@ -717,20 +719,29 @@ const ReferenceExcerptLease = "reference-excerpts"
 // through the owe's own notify, and which the hub also signals after each successful LISTEN, so
 // what was written while the listener had no connection is caught up then - and when a pass asks
 // for one: at once while a full batch leaves documents it can still record, and when the earliest
-// document it deferred falls due (refs.NextExcerptRetry). Passes start at least two seconds apart.
-// With nothing owed and nothing deferred it holds no timer and makes no statement. A nil wake
-// leaves the loop with its start and its own due times.
+// document it deferred falls due (refs.NextExcerptRetry). With a zero interval, passes start at
+// least two seconds apart. With nothing owed and nothing deferred it holds no timer and makes no
+// statement. A nil wake leaves the loop with its start and its own due times.
 //
-// A document the pass cannot read or record is deferred, one minute after its first failure and
-// doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
-// fills every batch ahead of the documents that sort after it; a document holding an element
-// this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
-// one database, is deferred the same way, its mentions left owed for a build that reads it. The
-// first pass each process runs also runs refs.MarkStaleExcerpts, once per process, and a marking
-// that fails is tried again by the next pass. A mention owed an excerpt is answered with the
-// document's name until this stores one.
-func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
+// A document the pass cannot read or record is deferred, with a zero interval one minute after
+// its first failure and doubling to six hours (refs.DeferExcerptsAt), so it neither holds the
+// loop at its gap between passes nor fills every batch ahead of the documents that sort after
+// it; a document holding an element this build does not know (ErrDocNewerContent), which a newer
+// build wrote while two builds serve one database, is deferred the same way, its mentions left
+// owed for a build that reads it. The first pass each process runs also runs
+// refs.MarkStaleExcerpts, once per process, and a marking that fails is tried again by the next
+// pass. A mention owed an excerpt is answered with the document's name until this stores one.
+//
+// A zero interval keeps those defaults (referenceExcerptSchedule). A nonzero interval, which only
+// a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both the two seconds between
+// passes and the minute before a failed document's first retry.
+func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := referenceExcerptSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+		schedule.retryBase = interval
+	}
+	s.runReferenceExcerptReconciliation(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {

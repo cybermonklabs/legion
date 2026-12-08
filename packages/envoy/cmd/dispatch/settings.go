@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -88,6 +89,24 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+func readPoolSizes(env settingValues) (store.PoolSizes, error) {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		if _, set := env.lookup(pool.Setting); !set {
+			continue
+		}
+		n, err := positiveSetting(env, pool.Setting)
+		if err != nil {
+			return store.PoolSizes{}, err
+		}
+		if n == 0 {
+			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.Setting)
+		}
+		*pool.Size = new(n)
+	}
+	return sizes, nil
 }
 
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is

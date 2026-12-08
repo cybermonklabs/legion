@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -20,7 +21,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 	}()
 
-	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
+	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
 	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
@@ -28,7 +29,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var natsClient *bus.Client
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
-	} else {
+	} else if runner.allows(jobNATSStreamKeeper) {
 		var err error
 		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
 		if err != nil {
@@ -36,28 +37,30 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			os.Exit(1)
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		runner.recordJob(jobNATSStreamKeeper)
 	}
 
-	// The live agent conversation relay takes a connection of its own: a viewer's core
-	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// The API's live agent conversation relay uses its own NATS connection so replacing the
+	// publisher connection cannot drop a viewer's core subscription. The relay never touches
+	// JetStream. With test hooks and no NATS, the e2e harness publishes into a local stream.
 	var agentStream agentstream.Source
-	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
+	if boot.Roles.Has(dispatchroles.API) {
+		if natsClient == nil {
+			if boot.TestHooksEnabled {
+				agentStream = agentstream.NewMemory()
+				slog.Info("dispatch: agent conversation relay served from the test hook")
+			} else {
+				slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			}
 		} else {
-			slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			if err != nil {
+				slog.Error("dispatch: connect the agent conversation relay", "error", err)
+				os.Exit(1)
+			}
+			closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
+			agentStream = agentstream.NewNATS(streamConn)
 		}
-	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
-		if err != nil {
-			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
-		}
-		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
-		agentStream = agentstream.NewNATS(streamConn)
 	}
 
 	// A person's targeted message to a session that neither the listener's registry nor its

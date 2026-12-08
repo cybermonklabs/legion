@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -44,7 +46,7 @@ const (
 	testHookAcksChannel = "dispatch_test_hook_acks"
 	// testHookLockNamespace is the first key of every test-hook lock ("HOOK"), in the two-key form
 	// so it can never collide with the single-key locks internal/dispatch/docs takes, and apart
-	// from the other two-key namespaces of the server: the loop leases' (duty.leaseNamespace,
+	// from the other two-key namespaces of the server: the loop leases' (duty.LeaseNamespace,
 	// "LOOP"), the copy locks' (docs.copiedAsksLockNamespace, "COPY"), the owner locks'
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
@@ -174,7 +176,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Listener(ctx)
+	conn, err := f.server.deps.Store.Pool.Dedicated(ctx, store.TestHooksListenerApplicationName)
 	if err != nil {
 		return nil, err
 	}
@@ -497,6 +499,11 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			memory.ResetHistory()
 		}
 	case hookPublishFrame:
+		// Only API peers serve the live socket. Other peers still acknowledge
+		// the hook, but have no conversation relay to receive the frame.
+		if set := s.deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
+			break
+		}
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {
 			return testHookFailure(http.StatusServiceUnavailable, "STREAM_UNAVAILABLE",

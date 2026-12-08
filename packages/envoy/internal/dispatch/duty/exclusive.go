@@ -30,7 +30,7 @@ type trackedLeases interface {
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
 }
 
-// leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
+// LeaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
 // internal/dispatch/docs already fills - a document's room, a project's rank allocation, an agent's
 // artifacts and the migration runner are each a single key (the enumeration in docs/copied_asks.go,
@@ -46,7 +46,7 @@ type trackedLeases interface {
 // lockDeploymentIssueDependencies) and the boot's repository rename pass's
 // (store.repoRenameLockNamespace, "RNAM"), each a first key of its own, so a lease's second key,
 // its name's hashtext, separates the leases from each other and from nothing else.
-const leaseNamespace int32 = 0x4C4F4F50
+const LeaseNamespace int32 = 0x4C4F4F50
 
 // takeLease tries for a lease without queueing behind its holder, and freeLease gives it back. Both
 // are session-level - not the pg_advisory_xact_lock the copy locks take - because a pass holds its
@@ -92,7 +92,7 @@ const leaseHeld = `
 // which is the only way two processes are kept out of one pass.
 func LeaseHeld(ctx context.Context, db LeaseReader, name string) (bool, error) {
 	var held bool
-	if err := db.QueryRow(ctx, leaseHeld, leaseNamespace, name).Scan(&held); err != nil {
+	if err := db.QueryRow(ctx, leaseHeld, LeaseNamespace, name).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
 	}
 	return held, nil
@@ -279,7 +279,7 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // it holds the durable's Hold and the durable does not deliver to it yet. Such a pass reads and
 // records nothing, and due is not read.
 //
-// The lease is a session-level two-key advisory lock, leaseNamespace and the name's hashtext, taken
+// The lease is a session-level two-key advisory lock, LeaseNamespace and the name's hashtext, taken
 // on a connection of its own with pg_try_advisory_lock: a lease the database reports held elsewhere
 // is a skip and not a queue, because the other process is running that very pass and waiting for it
 // would only run the same work again, late. The lease's own statements run under LeaseCall, never
@@ -324,7 +324,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 	}
 	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, leaseNamespace, name).Scan(&held)
+	err = conn.QueryRow(takeCtx, takeLease, LeaseNamespace, name).Scan(&held)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -551,7 +551,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 // included: a lease connection is closed before its unlock only by a statement under LeaseCallOn
 // that failed, so the line says the lease went with its session rather than by its unlock.
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, leaseNamespace, name); err != nil {
+	if err := FreeSessionLockOn(c, conn, freeLease, LeaseNamespace, name); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

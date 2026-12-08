@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -531,54 +533,60 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	// ~300 B vector issues_search built on COPY; updating the upper 76% leaves their first COPY
 	// versions dead, landing issues right near production's 3,512 heap pages with TOAST pages once
 	// vacuumed and analyzed. Also seed one primary doc artifact per issue so spec resolution
-	// exercises artifacts_one_primary as production does.
-	for _, statement := range []string{
-		`with buckets(lo, hi, lexemes, positions) as (
-			values
-				(2400,  2765,   20, 30),
-				(2765,  4000,   25, 34),
-				(4000,  5000,   30, 40),
-				(5000,  6000,   35, 43),
-				(6000,  7000,   44, 48),
-				(7000,  8000,   54, 57),
-				(8000,  9000,   72, 69),
-				(9000,  9300,   80, 73),
-				(9300,  9600,  100, 96),
-				(9600,  9900, 1788,  2),
-				(9900,  9960, 3052,  2),
-				(9960,  9990, 4738,  2),
-				(9990, 10000, 8114,  2)
-		), vectors as (
-			select b.lo, b.hi, (
-				select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
-					(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
-					 from generate_series(1, b.positions) j), ' ')
-				from generate_series(1, b.lexemes) n
-			)::tsvector as spec
-			from buckets b
-		), assigned as (
-			select i.key,
-			       ((('x' || substr(md5('list-corpus width/' || i.key), 1, 8))::bit(32)::bigint & 2147483647) % 10000) as slot
-			from issues i
-		)
-		update issues i set
-			search = i.search || setweight(v.spec, 'C')
-		from assigned a
-		join vectors v on a.slot >= v.lo and a.slot < v.hi
-		where i.key = a.key`,
-		`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
-			select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
-			from issues`,
-		`insert into user_issue_state (login, issue_key, pinned)
-			select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
-		`insert into issue_links (issue_key, kind, target_key)
-			select i.key, 'blocked_by', b.key from issues i
-			join issues b on b.project_key = i.project_key and b.number = i.number - 1
-			where i.number % 13 = 0`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
+	// exercises artifacts_one_primary as production does. These writes over the 17,646 issues run
+	// with statement_timeout off; the listings under test keep the role's default.
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`with buckets(lo, hi, lexemes, positions) as (
+				values
+					(2400,  2765,   20, 30),
+					(2765,  4000,   25, 34),
+					(4000,  5000,   30, 40),
+					(5000,  6000,   35, 43),
+					(6000,  7000,   44, 48),
+					(7000,  8000,   54, 57),
+					(8000,  9000,   72, 69),
+					(9000,  9300,   80, 73),
+					(9300,  9600,  100, 96),
+					(9600,  9900, 1788,  2),
+					(9900,  9960, 3052,  2),
+					(9960,  9990, 4738,  2),
+					(9990, 10000, 8114,  2)
+			), vectors as (
+				select b.lo, b.hi, (
+					select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
+						(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
+						 from generate_series(1, b.positions) j), ' ')
+					from generate_series(1, b.lexemes) n
+				)::tsvector as spec
+				from buckets b
+			), assigned as (
+				select i.key,
+				       ((('x' || substr(md5('list-corpus width/' || i.key), 1, 8))::bit(32)::bigint & 2147483647) % 10000) as slot
+				from issues i
+			)
+			update issues i set
+				search = i.search || setweight(v.spec, 'C')
+			from assigned a
+			join vectors v on a.slot >= v.lo and a.slot < v.hi
+			where i.key = a.key`,
+			`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
+				select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
+				from issues`,
+			`insert into user_issue_state (login, issue_key, pinned)
+				select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
+			`insert into issue_links (issue_key, kind, target_key)
+				select i.key, 'blocked_by', b.key from issues i
+				join issues b on b.project_key = i.project_key and b.number = i.number - 1
+				where i.number % 13 = 0`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
 	}
 	settleSpeedCorpus(t, database)
 

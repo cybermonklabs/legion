@@ -56,8 +56,9 @@ func TestTheIssueReferencesReadRunsWithJITOff(t *testing.T) {
 // local jit = off, before any other statement of the list; and after the read the same session
 // reads jit on, so the setting was the transaction's alone. The negative controls:
 // inReferencesListRead without its set local jit = off, under which the transaction's first
-// statement after its begin is the statement over graph_edges; and the route reading refs.Edges
-// on the pool, under which that statement runs in no transaction.
+// statement after its begin is the setting of the statement over graph_edges' own
+// statement_timeout, which refs sends in one batch with that statement; and the route reading
+// refs.Edges on the pool, under which that statement runs in no transaction.
 func TestTheReferencesListReadRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -234,22 +235,40 @@ func shownSQL(sql string) string {
 }
 
 // jitStatements records each statement the connections of the pool it traces send, with the
-// backend each ran on, in the order they started (pgx.QueryTracer).
+// backend each ran on, in the order they ran: a statement sent alone as it starts
+// (pgx.QueryTracer), and each statement of a pipelined batch as its result is read
+// (pgx.BatchTracer), since refs sends the list read's statement over graph_edges in a batch,
+// between the setting of its own statement_timeout and the giving back of the one before.
 type jitStatements struct {
 	mu   sync.Mutex
 	sent []jitStatement
 }
 
 func (b *jitStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sent = append(b.sent, jitStatement{backend: conn.PgConn().PID(), sql: data.SQL})
+	b.record(conn, data.SQL)
 	return ctx
 }
 
 func (b *jitStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// all is every statement b has recorded, in the order they started.
+func (b *jitStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (b *jitStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.record(conn, data.SQL)
+}
+
+func (b *jitStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// record appends one statement sql that conn sent.
+func (b *jitStatements) record(conn *pgx.Conn, sql string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sent = append(b.sent, jitStatement{backend: conn.PgConn().PID(), sql: sql})
+}
+
+// all is every statement b has recorded, in the order they ran.
 func (b *jitStatements) all() []jitStatement {
 	b.mu.Lock()
 	defer b.mu.Unlock()

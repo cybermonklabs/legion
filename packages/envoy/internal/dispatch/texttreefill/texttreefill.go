@@ -32,6 +32,7 @@
 package texttreefill
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,11 +52,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// fillLease names the lease one pass runs under, and fillPeriod the period one pass serves
-// (duty.Exclusive): a pass reads every stored text that has no tree at this build's display
-// parser version, so two envoy-dispatch processes filling, or one filling again after a restart,
-// inside one aligned hour would be that whole reading twice. The period is also what paces the
-// retention, which runs on every tick whether or not the fill has anything left to do.
+// fillLease names the lease one pass runs under, and fillPeriod the default period one pass
+// serves (duty.Exclusive): a pass reads every stored text that has no tree at this build's
+// display parser version, so two envoy-dispatch processes filling, or one filling again after a
+// restart, inside one aligned hour would be that whole reading twice. Run uses fillPeriod with
+// a zero interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces both the ticker and lease period, including the pace
+// of retention, which runs on every tick whether or not the fill has anything left to do.
 const (
 	fillLease  = "text-tree-fill"
 	fillPeriod = time.Hour
@@ -191,19 +194,20 @@ const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 const restOfBatch = storedTexts + ` where created_at < $1`
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and keeps the table to the two newest versions, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease). It runs until
-// ctx ends.
+// version, and keeps the table to the two newest versions, once per aligned interval across
+// processes and restarts (duty.Exclusive, fillLease). It runs until ctx ends.
+// A zero interval uses fillPeriod (one hour).
 //
-// Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
+// Its ticks are duty.RunLeased's, a ticker's of interval, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
 // of it boots, because the pass keys on pmdoc.DisplayTreeVersionNow and finds no finished row for
 // it. A pass that runs longer than the period - the first one over a filled database does, since
 // it ends only when every text is stored - holds the lease for its whole length, and the ticks it
 // overran are dropped. leases is required, as it is of every leased loop.
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, fillPeriod)
 	ctx = store.WithTransactionTracking(ctx)
-	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool)
 	})
 }

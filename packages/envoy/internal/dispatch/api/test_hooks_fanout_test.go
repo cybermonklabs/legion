@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -207,6 +208,45 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 	response := testwait.Receive(t, "the hook's answer once the silent process's lock went", answered)
 	if response.Code != http.StatusOK {
 		t.Fatalf("disconnect hook after the silent process died: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+}
+
+func TestPublishFrameFanoutAppliesOnlyToAPIPeers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		set       roles.Set
+		withRelay bool
+		want      int
+	}{
+		{"rooms", roles.Set(roles.Rooms), false, http.StatusOK},
+		{"worker", roles.Set(roles.Worker), false, http.StatusOK},
+		{"api with relay", roles.Set(roles.API), true, http.StatusOK},
+		{"api without relay", roles.Set(roles.API), false, http.StatusServiceUnavailable},
+		{"default", 0, false, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			peer := server{deps: Deps{ProcessRoles: row.set}}
+			if row.withRelay {
+				peer.deps.AgentStream = agentstream.NewMemory()
+			}
+			const session, frame = "peer-session", `{"frames":[]}`
+			status, body := peer.runTestHook(t.Context(), testHookCall{
+				Hook: hookPublishFrame, As: "replay", Session: session, Frame: frame,
+			})
+			if status != row.want {
+				t.Fatalf("peer acknowledged the frame with %d (%s), want %d", status, body, row.want)
+			}
+			if status == http.StatusServiceUnavailable && !strings.Contains(string(body), "STREAM_UNAVAILABLE") {
+				t.Errorf("API peer without a stream returned %s, want STREAM_UNAVAILABLE", body)
+			}
+			if row.withRelay {
+				got, err := peer.deps.AgentStream.Replay(t.Context(), session)
+				if err != nil || string(got) != frame {
+					t.Fatalf("API peer's replay = %s (%v), want %s", got, err, frame)
+				}
+			}
+		})
 	}
 }
 

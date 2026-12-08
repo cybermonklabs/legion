@@ -14,7 +14,6 @@ import (
 func (startup *startupState) buildAppContext() bool {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	broker, boot, built := startup.broker, startup.boot, startup.built
-	parentStatusFixLeases := startup.leases.parentStatusFix
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
@@ -24,7 +23,7 @@ func (startup *startupState) buildAppContext() bool {
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+		api.Deps{Store: database, Docs: documentService, Events: broker}, startup.leases.parentStatusFix, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")

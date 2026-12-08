@@ -203,6 +203,7 @@ const tables = [
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
+  "merge_window_queue_reads",
   "merge_window_repositories",
   "merge_window_verdicts",
   // Keyed by an event id, which the reset restarts.

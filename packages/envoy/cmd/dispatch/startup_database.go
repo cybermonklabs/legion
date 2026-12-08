@@ -27,7 +27,8 @@ import (
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := store.Open(ctx, boot.DatabaseURL, store.WithRoles(boot.Roles),
+		store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(startup.leaseCallers))
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)

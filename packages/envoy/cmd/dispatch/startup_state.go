@@ -6,10 +6,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -51,6 +49,11 @@ type startupState struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	runner          jobRunner
+	leaseCallers    *store.LeaseCallers
+	leases          bootLeases
+	declaredCallers []string
+
 	natsClient     *bus.Client
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
@@ -76,18 +79,18 @@ type startupState struct {
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
 	serviceTokens   *oidc.LazyVerifier
+	issuerHealth    issuers
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
+	shares          *accesslog.Shares
 
-	leaseCallers *store.LeaseCallers
-	leases       startupLeases
-	appCtx       *routes.AppContext
+	appCtx *routes.AppContext
 
 	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
+	outboxStopped     <-chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
 
 	listenerHub *pglisten.Hub
@@ -104,6 +107,7 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
+	waitShares       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -111,34 +115,6 @@ type startupState struct {
 	serving          chan struct{}
 	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
 	exitDeadline time.Time
-}
-
-type startupLeases struct {
-	settlementResumption    duty.Leases
-	searchTermStats         duty.Leases
-	referenceExcerpt        duty.Leases
-	documentCompaction      duty.Leases
-	editNotices             duty.Leases
-	blockIndex              duty.Leases
-	refsForms               duty.Leases
-	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
-	windowReconcile         duty.Leases
-	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
-	architectureImport      duty.Leases
-	deliveryReconcile       duty.Leases
-	maintenanceSweep        duty.Leases
-	registryPrune           duty.Leases
-	embeddingProjectKeyFill duty.Leases
-	searchItemsFill         duty.Leases
-	textTreeFill            duty.Leases
-	parentStatusFix         duty.Leases
-	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	textVersions            *pgxpool.Pool
 }
 
 type startupWakes struct {

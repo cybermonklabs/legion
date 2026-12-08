@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -87,22 +88,40 @@ func (s *Store) clk() clock.Clock {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
-// poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
-// sharedPoolSize, so a connection string that asks for a pool size is asking for something
-// that will not happen, and ignoring it silently would leave the operator tuning a number
-// nobody reads.
-//
-// The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and only the rooms and health pools
-// override them, deliberately and per pool (Pool.separate).
+// poolSizeParam is the connection-string parameter Open refuses. Configure the
+// shared pool through DISPATCH_POOL_SIZE_SHARED instead. Other parameters, such
+// as the shared pool's minimums, stay in force.
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
-// Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
-// string that names its database. Its pool is PoolConfig's, so every connection it opens scans
+type openOptions struct {
+	roles        roles.Set
+	sizes        PoolSizes
+	leaseCallers *LeaseCallers
+}
+
+// OpenOption configures a Dispatch store before it connects.
+type OpenOption func(*openOptions)
+
+// WithRoles opens pools for set. Without this option Open serves all roles.
+func WithRoles(set roles.Set) OpenOption {
+	return func(o *openOptions) { o.roles = set }
+}
+
+// WithPoolSizes overrides configurable pools' sizes for the selected roles.
+func WithPoolSizes(sizes PoolSizes) OpenOption {
+	return func(o *openOptions) { o.sizes = sizes }
+}
+
+// WithLeaseCallers attaches a registry prepared before Open.
+func WithLeaseCallers(callers *LeaseCallers) OpenOption {
+	return func(o *openOptions) { o.leaseCallers = callers }
+}
+
+// Open connects to databaseURL and verifies the database is reachable. Its pool is
+// PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
 // does; each also adds each statement and each wait for a connection a request makes to that
 // request's access-log line (requestTimer), and gives back a large statement's encoded arguments
@@ -112,7 +131,7 @@ const DSNSetting = "DATABASE_URL"
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
 // since Dispatch logs it.
-func Open(ctx context.Context, databaseURL string) (*Store, error) {
+func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -122,14 +141,25 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"%s sets %s, which Dispatch does not honour. Remove the parameter and use %s (default %d)",
+			DSNSetting, poolSizeParam, poolTable[sharedPool].Setting, sharedPoolSize)
 	}
+	options := openOptions{roles: roles.All}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	if err := options.sizes.Check(options.roles); err != nil {
+		return nil, err
+	}
+	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+		return nil, err
+	}
+	sizes := options.sizes.effective(options.roles)
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sharedPoolSize
+	config.MaxConns = int32(sizes[sharedPool])
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -139,7 +169,19 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	wrapped := &Pool{
+		pool:        pool,
+		roles:       options.roles,
+		poolSizes:   sizes,
+		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+	}
+	if options.leaseCallers != nil {
+		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
+			wrapped.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -174,26 +216,32 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC), carries sessionSettings, and records its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout). A pool of a size or shape of its
+// own, such as a test's pool of one connection, starts from it, or from Pool.Config, never from
+// the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
-// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+// databaseURL names, carrying sessionSettings and recording its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout), as every connection of a
+// PoolConfig pool does: for a connection that is not opened from a Store's Pool.Config, as
+// Census's and CheckVersions' are.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
 }

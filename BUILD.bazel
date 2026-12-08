@@ -957,6 +957,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
+        "//packages/envoy/internal/dispatch/roles:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
         "//packages/envoy/internal/dispatch/routes:all_files",
         "//packages/envoy/internal/dispatch/searchorigin:all_files",

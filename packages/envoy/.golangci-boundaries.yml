@@ -925,6 +925,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
             - '**/packages/envoy/dispatchwire/doctree/**.go'
@@ -1072,6 +1073,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
             - '**/packages/envoy/dispatchwire/doctree/**.go'
@@ -1169,6 +1171,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/rank$
             - github.com/sjawhar/envoy/internal/dispatch/bytelru$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
+            - github.com/sjawhar/envoy/internal/dispatch/roles$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
@@ -1819,6 +1822,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
             - '**/packages/envoy/dispatchwire/doctree/**.go'
@@ -1954,6 +1958,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
+            - '**/packages/envoy/internal/dispatch/roles/**.go'
             - '**/packages/envoy/dispatchwire/*.go'
             - '**/packages/envoy/dispatchwire/blocks/**.go'
             - '**/packages/envoy/dispatchwire/doctree/**.go'

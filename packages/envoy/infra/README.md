@@ -875,6 +875,8 @@ component's own unless `existingCluster` or `existingDatabaseInstance` names one
 program makes ([A cluster and a database instance the component does not
 make](#a-cluster-and-a-database-instance-the-component-does-not-make)). The table below says which
 resources each of those is, the sandbox and the public origin in the paragraph under it.
+The table shows the workload layout when `roles` is omitted.
+See [Dispatch role Deployments](#dispatch-role-deployments) for split workloads.
 
 | Resource | Purpose | With `clusterOnly` |
 | --- | --- | --- |
@@ -932,15 +934,49 @@ the resources that input's value comes from.
 The sandbox builds every resource of that table except the front door's: no Tailscale Service
 `svc:<hostname>`, no `<hostname>-tailnet` Deployment, Service, NetworkPolicy or ServiceAccount,
 no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the Role nor the
-RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
-remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
-input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
+RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. With `roles` omitted,
+two Deployments remain, the app and the listener, each with its Service, NetworkPolicy and optional budget.
+The app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
 is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
 `DISPATCH_SIGNIN_CLIENT_SECRET` with the sign-in inputs.
+
+### Dispatch role Deployments
+
+Omit `roles` to keep the single app Deployment and the server's default roles and pool sizes.
+Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceAccount `<hostname>`.
+The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
+`clusterOnly` refuses `roles`.
+
+Each entry takes:
+
+- `name`: a unique DNS label, at most 63 characters, used for the Deployment and its `app` label.
+  Do not use the listener, tailnet front door or merge window Deployment's name.
+- `roles`: a nonempty list of distinct words `api`, `rooms` and `worker`, or `all` by itself.
+  Run `api` and `rooms` together in exactly one entry, named `<hostname>`.
+  At least one entry must run `worker`.
+  The component writes the canonical list to `DISPATCH_ROLES`.
+- Exactly one of `replicas` and `autoscaler`.
+  A fixed count must be at least one.
+  An autoscaler takes `minReplicas` of at least one, `maxReplicas` at least that minimum, and `targetCpuUtilization` from 1 to 100 percent of the pod's CPU request.
+  An autoscaled Deployment omits `spec.replicas`.
+  The fixed count or the minimum determines the update strategy, unless `replaceUnderHold` applies.
+- Optional `cpu` and `memory`, which inherit `appCpu` and `appMemory` when omitted.
+  Autopilot's pod resource checks include the shared `proxyCpu` and `proxyMemory` settings.
+- Optional `pdbMinAvailable`, from one through `replicas` or `autoscaler.minReplicas`, which creates a PodDisruptionBudget for that entry.
+  Pods of entries without a budget keep the `safe-to-evict: "false"` annotation.
+- Optional `poolSizes`: set any of `shared`, `rooms`, `roomAppends`, `compaction`, `eventHorizon`, `outbox`, `textTrees` and `leases`.
+  The component renders only the `DISPATCH_POOL_SIZE_*` settings that the entry supplies.
+  It refuses a size for a pool the entry's roles do not open or a size below that pool's floor.
+  The lease pool's floor is the number of lease callers for the entry's roles.
+
+The Service and NetworkPolicy `<hostname>` still select only the API pods.
+Each non-API entry has its own NetworkPolicy with no ingress rules.
+The listener, SOCKS5 proxy and merge window admit pods from every role entry whenever those services are enabled.
 
 ### A cluster and a database instance the component does not make
 
@@ -1612,15 +1648,18 @@ only on purpose. The container runs as uid 999, the envoy image's `envoy` user, 
 container of a front-door pod shares, since tailscaled writes its certificate cache readable by
 its own uid alone.
 
-`databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections. Cloud
-SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is
-500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
-`max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
-(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools and its permanent
-`LISTEN` connections); the listener's and the front door's pods open none. During a roll, every
-app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
-their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
-PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
+`databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
+Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (125), including dedicated Postgres listener and sender connections.
+The delivery hub and event stream relay open their listeners only while subscribed.
+The listener and front door open none.
+With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
+Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
+For a rolling update, count that many new and terminating pods plus one surge pod.
+For `Recreate`, including under `replaceUnderHold`, count only the new pods.
+Multiply each entry's peak pod count by its per-pod demand and add the results.
+Choose a `databaseTier` whose `max_connections`, less PostgreSQL's three superuser-reserved slots,
+can fit that total and the connections used by any other clients.
 The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose one vCPU served
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
@@ -1650,10 +1689,11 @@ component does not reach the component's children, measured rather than read off
 instance's recorded dependencies never hold the URN the consumer's option named). Unset, the
 instance waits for nothing of the consumer's.
 
-`replicas`, `frontDoorReplicas` and `listenerReplicas` are the pod counts of the app, the front
-door and the listener: 1, 2 and 1 by default, each refused by name below 1 before the component
-registers a resource. Each Deployment takes its update strategy from its own count, but for the
-app's and the listener's while `replaceUnderHold` is `true` ([The pods](#the-pods)). The front door
+Without `roles`, `replicas` sets the app's pod count (1 by default).
+`frontDoorReplicas` and `listenerReplicas` set those workloads' pod counts (2 and 1 by default).
+The component refuses each count below 1 before it registers a resource.
+Each Deployment takes its update strategy from its own count, except when `replaceUnderHold`
+applies to the app or listener ([The pods](#the-pods)). The front door
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
@@ -1669,6 +1709,55 @@ So the component refuses a `terminationGracePeriodSeconds` under `preStopSeconds
 It refuses a `preStopSeconds` below 1, or one whose sum with 30 overflows, naming `preStopSeconds`.
 The listener's and the front door's pods keep their own, and `clusterOnly` refuses both inputs, as it refuses every input that configures Dispatch.
 With both unset the app pod renders as it did before they existed.
+
+`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container and checks at preview that Dispatch fits the database instance.
+Its fields:
+
+- `maxConnections`, at least 1: the instance's `max_connections`.
+
+- `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
+
+- `roles`: each Deployment's budget, at least 1, for all of its pods together. Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
+  The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
+  A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
+
+- `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch, the census Job and a file backfill Job.
+
+`DISPATCH_CONNECTION_PROCESSES` is the most pods of that Deployment that hold connections at one time under its update rule ([The pods](#the-pods)).
+Rolled, that is the new replicas, the `maxSurge` pods, and as many old pods as the replicas still in their grace period. Recreated, it is the replicas alone.
+An autoscaled Deployment uses its minimum to select the update rule and its maximum to count the pods.
+The component refuses `connectionBudget.roles` if an entry's peak pod count times its demand per pod exceeds the entry's budget. Demand uses that entry's roles and configured pool sizes, or all roles at default sizes when there are no role entries.
+It refuses `connectionBudget` if the sum of all role budgets and each other process's count times its connections exceeds `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
+The refusal shows the account. It also refuses out-of-range fields, missing required budget keys and empty role names.
+Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
+
+Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
+the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times the default 125, or 625.
+The other Dispatch processes are the migration runner's lock watch (1), `census` (1), `versions` (1) and the operator's read login (2), which are 5 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
+Each opens the store's shared pool of 64 (`store.sharedPoolSize`), though `backfill-files`'s loop holds about 2, and nothing stops the deployment from declaring both in one apply.
+The instance's budget is 800 less 165 less 3, 632.
+With neither Job declared the account holds 625 + 5 = 630 of it, and the component accepts:
+
+```yaml
+connectionBudget:
+  maxConnections: 800
+  otherDatabases: 165
+  roles:
+    server: 625
+  otherProcesses:
+    - { kind: migration-lock-watch, count: 1, connections: 1 }
+    - { kind: census, count: 1, connections: 1 }
+    - { kind: versions, count: 1, connections: 1 }
+    - { kind: dispatch-read, count: 1, connections: 2 }
+```
+
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 64 }` or `- { kind: backfill-graph-store, count: 1, connections: 64 }` takes the account to 694, 62 above the budget, and with both to 758, 126 above it; the preview refuses each such account, naming each kind with its count and connections, the total and the budget.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which leaves a budget of 604 and puts even the 630 above it.
+So the deployment either raises the instance's `max_connections` to cover the account, 826 for 630 beside 193 and 3, 890 with one of the two Jobs and 954 with both;
+or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
+
+The app pods then render `DISPATCH_CONNECTION_BUDGET=625` and `DISPATCH_CONNECTION_PROCESSES=5`.
 
 `natsInCluster`, `false` by default, has the app's `envoy-dispatch` and the listener's
 `envoy-listener` dial `natsUrl` themselves, at an address their own cluster resolves, rather than
@@ -1889,8 +1978,13 @@ first. Changing it replaces the pods of each Deployment.
 `appPdbMinAvailable`, from 1 to `replicas`, registers the PodDisruptionBudget `<hostname>` over
 the app's pods; `frontDoorPdbMinAvailable`, from 1 to `frontDoorReplicas`, registers
 `<hostname>-tailnet` over the front door's; and `listenerPdbMinAvailable`, from 1 to
-`listenerReplicas`, registers `<hostname>-listener` over the listener's. Each selects its own
-Deployment's `app` label alone and sets that `minAvailable`. A Deployment with a budget loses the
+`listenerReplicas`, registers `<hostname>-listener` over the listener's.
+
+With `roles`, use each entry's `pdbMinAvailable` instead of `appPdbMinAvailable`.
+The front door and listener budgets do not change.
+
+Each budget sets `minAvailable` and selects only its own Deployment's `app` label.
+A Deployment with a budget loses the
 `safe-to-evict` annotation ([The pods](#the-pods)): the budget bounds every voluntary eviction,
 the cluster autoscaler's scale-down among them, and lets the autoscaler move those pods as far as
 the budget allows. It also makes a drain wait, a manual upgrade, a node repair or an auto-upgrade
@@ -4075,9 +4169,10 @@ beside a new pod that never becomes ready. With `true`:
   metadata, so the apply does not wait for its rollout. A check of the running pods, not the
   apply, shows the replacement.
 
-The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
-listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false` every
+The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>` (with
+`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template
+does not change, so the rule by itself rolls no pod. Dispatch's front door keeps the strategy its
+replica count gives it. With `false` every
 Deployment renders exactly as before: the hub's listener rolls with `maxSurge: 1` and
 `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one replica and rolls with those
 bounds above one. Each of those rolling strategies writes its bounds itself, so the component's

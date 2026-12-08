@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // directPersonLogin returns the canonical login of a person acting for themselves.
 func directPersonLogin(actor model.Actor) string {
@@ -18,7 +21,17 @@ const ownReplyDismissal = `
 	update user_threads set dismissed_at = $3
 	where login = $1 and thread_id = $2 and replied_at is not null and not unread`
 
+// ownAgentDismissalLockRoot locks the root of the Agent thread a person's own reply dismisses,
+// before the dismissal reads it (queueOwnAgentDismissalRootLock).
 const ownAgentDismissalLockRoot = `select 1 from messages where id = $1 for update`
+
+// queueOwnAgentDismissalRootLock queues ownAgentDismissalLockRoot's lock of root. The wait lifts
+// the session's default statement_timeout and keeps any bound the transaction set of its own
+// (store.WriteBatch.QueueLockWait): a session reply ahead holds the root for key share through
+// its whole transaction.
+func queueOwnAgentDismissalRootLock(b *store.WriteBatch, root string) {
+	b.QueueLockWait("lock the Agent thread root", ownAgentDismissalLockRoot, root)
+}
 
 // Run in its own statement after the root lock, with a fresh snapshot. A session reply
 // that held the root first is visible here; a later session reply clears the mark.

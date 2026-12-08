@@ -1699,8 +1699,9 @@ connections_needed() {
 # token. PARALLEL is how many runs the batch runs at once, SKILL_SCENARIOS_PARALLEL (default 5)
 # when it is not given; an owner-walk batch runs one at a time and gives 1.
 #
-# Each run's Dispatch server opens at most store.ConnectionsPerProcess connections to the batch's
-# Postgres: its counted pools and its permanent listeners (packages/envoy/internal/dispatch/store/
+# Each run's Dispatch server runs at the default pool sizes, so it opens at most
+# store.ConnectionsPerProcess connections to the batch's Postgres: its counted pools and its
+# listener rows (packages/envoy/internal/dispatch/store/
 # pool.go), which `store/cmd/connections -process` prints, so this script holds no number of its
 # own. Postgres admits 100 by default, too few for 5 servers at once, so a container this batch
 # starts gets max_connections of that count for each concurrent run and 20 more for the batch's own

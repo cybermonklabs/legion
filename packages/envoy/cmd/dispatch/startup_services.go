@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,16 +24,18 @@ import (
 )
 
 func (startup *startupState) prepareServices() {
-	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
+	boot, ctx, dataDir, runner := startup.boot, startup.ctx, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	var issuerHealth issuers
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
-		go signIn.Run(ctx)
+		runner.startJob(jobSignIn, func() { signIn.Run(ctx) })
+		issuerHealth.signIn = signIn
 	}
 
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
@@ -58,6 +61,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	logProcessRoles(ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
 	// first, and sets its gate on the service, so no carry passes it (api.NewSpecForm). The form
@@ -74,6 +78,7 @@ func (startup *startupState) prepareServices() {
 	// kept for one release: decisions-step
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
+	startup.issuerHealth = issuerHealth
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -190,6 +195,11 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
+	// The process's one ledger of each caller's database time: every access line the router and
+	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
+	// its share loop (shares.Run, in prepareServer) logs each caller above a tenth of each minute.
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -198,6 +208,7 @@ func (startup *startupState) configureRuntime() {
 	startup.answersLatency = answersLatency
 	startup.built = built
 	startup.met = met
+	startup.shares = shares
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

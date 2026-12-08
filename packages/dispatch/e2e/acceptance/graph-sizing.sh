@@ -676,7 +676,7 @@ declared C10 "read the block index's lease" "$loop_source" \
   's/^const BlockIndexLease = "\(.*\)"$/\1/p'
 lease_name="$answer"
 declared C10 "read the first key of a loop lease" "$lease_source" \
-  's/^const leaseNamespace int32 = \(0x[0-9A-Fa-f]*\)$/\1/p'
+  's/^const LeaseNamespace int32 = \(0x[0-9A-Fa-f]*\)$/\1/p'
 lease_namespace=$(( answer ))
 [[ "$drain_documents" -le "$document_batch" ]] ||
   fail C10 "one tick carries the whole corpus" \

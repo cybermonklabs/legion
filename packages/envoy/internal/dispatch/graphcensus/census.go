@@ -278,8 +278,8 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
+// the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -325,6 +325,13 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	// as a table's statistics count its rows.
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
+	// The census reads the whole store in one snapshot, an operator's read-only pass that ran with
+	// no bound before the role's default statement_timeout and has no measurement, so its
+	// transaction runs with none. `envoy-dispatch census` alone (store.Census) keeps its own bound,
+	// pgmigrate.CensusStatementTimeout.
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have

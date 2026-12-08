@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,6 +155,48 @@ func TestAConnectDeadlineKeepsTheQuerysOtherPairsByteForByte(t *testing.T) {
 	if seconds, err := strconv.Atoi(rest); err != nil || seconds < 1 {
 		t.Fatalf("WithConnectDeadline set connect_timeout=%q; want a whole number of seconds, at least 1", rest)
 	}
+}
+
+func TestWithApplicationName(t *testing.T) {
+	t.Parallel()
+	const databaseURL = "postgres://u@h:5432/db"
+	for _, row := range []struct{ test, query, name, want string }{
+		{"set", "", "worker", "?application_name=worker"},
+		{"replace", "?application_name=old&options=-c%20work_mem%3D7MB&application%5Fname=older&sslmode=disable",
+			"worker", "?options=-c%20work_mem%3D7MB&sslmode=disable&application_name=worker"},
+		{"escape", "?sslmode=disable", "worker/room +&", "?sslmode=disable&application_name=worker%2Froom%20%2B%26"},
+	} {
+		t.Run(row.test, func(t *testing.T) {
+			got := WithApplicationName(t, databaseURL+row.query, row.name)
+			if want := databaseURL + row.want; got != want {
+				t.Errorf("WithApplicationName = %q, want %q", got, want)
+			}
+			config, err := pgconn.ParseConfig(got)
+			if err != nil {
+				t.Fatalf("pgconn.ParseConfig: %v", err)
+			}
+			if name := config.RuntimeParams["application_name"]; name != row.name {
+				t.Errorf("pgconn.ParseConfig application_name = %q, want %q", name, row.name)
+			}
+		})
+	}
+	t.Run("unparseable URL", func(t *testing.T) {
+		recorder := &fatalRecorder{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			WithApplicationName(recorder, unparsableDSN, "worker")
+		}()
+		<-done
+		if len(recorder.messages) != 1 || !strings.Contains(recorder.messages[0], "does not parse") {
+			t.Fatalf("WithApplicationName failed with %d messages, want one saying the URL does not parse", len(recorder.messages))
+		}
+		for _, part := range []string{plantedPart, "rest", "db.example"} {
+			if strings.Contains(recorder.messages[0], part) {
+				t.Errorf("WithApplicationName's failure prints %q of the URL it could not parse", part)
+			}
+		}
+	})
 }
 
 // noDeadline is a testing.TB with no Deadline method, as a benchmark's *testing.B and a fuzz

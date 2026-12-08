@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -235,7 +236,7 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // copiedAsksLockNamespace is the first key of every copy lock ("COPY"). The two-key form is taken
 // with a namespace of its own by each family of locks that uses it: the copy locks, the owner
 // locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
-// duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
+// duty's leases (duty.LeaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
 // testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
 // api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
@@ -265,7 +266,7 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // server's other namespaces of it are the owner locks' (store.OwnerLockNamespace), which every
 // writer of an owner's rows takes, the owner lock gate's (store.OwnerLockGateNamespace), which a
 // writer takes shared before its owner lock while no earlier build is in the fleet,
-// internal/dispatch/duty's (duty.leaseNamespace), under which a
+// internal/dispatch/duty's (duty.LeaseNamespace), under which a
 // background loop holds the lease that keeps one process at a time running its periodic pass, the
 // test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
 // which each process marks itself as one a hook call must reach, a person's marks' (the api
@@ -287,12 +288,14 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
 // every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
 // opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// all have asks of their own and that retracts none takes none. The wait lifts the session's
+// default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait): a sibling's settlement holds the lock through its whole transaction.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil

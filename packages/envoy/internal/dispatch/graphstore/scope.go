@@ -30,11 +30,11 @@ type Scope struct {
 //
 // The rows are locked in ascending (kind, id) before the update, in a statement of their own, as
 // every write of this store takes them (queueNodes): an update over an unnest takes its rows in
-// whatever order the plan reads them. The lock and the fill are one batch of their own
-// (store.RunWrite), and the fill states each attribute it moved in the same statement as its
-// update, read off the rows the update returns, in ascending (kind, id), the order the rows were
-// locked in, so the log reads the facts in that order and no Go code runs between the update and
-// its facts. It answers the count the statement reads off those rows.
+// whatever order the plan reads them (lockScopeNodes). The lock and the fill are one batch of
+// their own (store.RunWrite), and the fill states each attribute it moved in the same statement
+// as its update, read off the rows the update returns, in ascending (kind, id), the order the rows
+// were locked in, so the log reads the facts in that order and no Go code runs between the update
+// and its facts. It answers the count the statement reads off those rows.
 func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	if len(scopes) == 0 {
 		return 0, nil
@@ -52,12 +52,7 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 	}
 	var filled int64
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("lock the nodes whose scope the write fills", `
-			select 1 from graph_nodes held
-			join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id
-			order by held.kind, held.id
-			for no key update of held
-		`, kinds, ids)
+		lockScopeNodes(b, kinds, ids)
 		b.Queue("fill the scope of graph nodes", `
 			with filled as (
 				update graph_nodes set
@@ -88,4 +83,18 @@ func FillScopes(ctx context.Context, tx pgx.Tx, scopes []Scope) (int64, error) {
 		return 0, err
 	}
 	return filled, nil
+}
+
+// lockScopeNodes queues on b the lock of the rows of the nodes (kinds[i], ids[i]) the store holds,
+// in ascending (kind, id), a wait that lifts the session's default statement_timeout and keeps any
+// bound the transaction set of its own (store.WriteBatch.QueueLockWait): a writer of one of those
+// nodes ahead holds its row through its whole transaction. A node the store does not hold locks
+// nothing.
+func lockScopeNodes(b *store.WriteBatch, kinds, ids []string) {
+	b.QueueLockWait("lock the nodes whose scope the write fills", `
+		select 1 from graph_nodes held
+		join unnest($1::text[], $2::text[]) as named(kind, id) on named.kind = held.kind and named.id = held.id
+		order by held.kind, held.id
+		for no key update of held
+	`, kinds, ids)
 }

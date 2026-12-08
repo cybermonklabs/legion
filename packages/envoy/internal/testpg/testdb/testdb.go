@@ -238,6 +238,19 @@ func WithoutJIT(name string) string {
 	return "alter database " + pgx.Identifier{name}.Sanitize() + " set jit = off"
 }
 
+// WithRoleStatementTimeout is the statement that gives the role of the login that runs it a
+// default statement_timeout of d, in whole milliseconds, for every session of that role on the
+// database name from then on: Dispatch's migration 20261206100651_role_statement_timeout gives the
+// server's role its default in its own database the same way (store.RoleStatementTimeout). It
+// names the role current_user, so the connection that runs it signs in as the login the test's own
+// sessions use, as an admin connection to the same server does. A copy of a database keeps none of
+// its role settings, so a harness that gives its databases the default runs it on each database it
+// makes, beside WithoutJIT. DatabaseOn does not: a database a test makes there starts with no
+// statement_timeout of its role's, so a test can read what a migration gives it.
+func WithRoleStatementTimeout(name string, d time.Duration) string {
+	return "alter role current_user in database " + name + " set statement_timeout = '" + strconv.FormatInt(d.Milliseconds(), 10) + "ms'"
+}
+
 // NewDatabaseName is prefix, an underscore and eight random bytes in hex: the name of a database a
 // test, or a harness, makes of its own on a server others share.
 func NewDatabaseName(prefix string) (string, error) {
@@ -331,6 +344,22 @@ func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, er
 	}
 	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "connect_timeout"), "connect_timeout="+connectTimeout(end, bounded)), "&")
 	return parsed.String(), nil
+}
+
+// WithApplicationName replaces every application_name pair in databaseURL with name and keeps
+// every other query pair byte for byte. A URL that does not parse fails t without printing it.
+// It escapes the name so pgx reads it back unchanged. It writes spaces as %20 because pgx reads
+// a + as a plus.
+func WithApplicationName(t testing.TB, databaseURL, name string) string {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		// Even the error wrapped by url.Parse can quote the URL's password.
+		t.Fatal("the URL of the test database does not parse")
+	}
+	escapedName := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+escapedName), "&")
+	return parsed.String()
 }
 
 // ServerKey is adminURL without its connect_timeout pairs, the server and query a test names apart

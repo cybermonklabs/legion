@@ -1,0 +1,48 @@
+kind: Added
+body: |-
+  Dispatch's server runs as roles. The setting `DISPATCH_ROLES` names one or more of `api`, `rooms`
+  and `worker`, or `all`, the default, which starts what every process started before. `api`
+  serves every HTTP route but the document socket, and the live socket; `rooms` serves the
+  document socket (`/ws/doc/{room}`) and its schema admission; `worker` runs fleet background
+  loops. The keyword fill (`search-text-versions-fill`) stays on `api` until it moves to `worker`.
+  Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only
+  the lease callers and opens only the pools of its roles. An unknown role stops the boot
+  and names the word it refused. Each pool size is a
+  setting with today's size as its default and a floor below which the boot stops:
+  `DISPATCH_POOL_SIZE_SHARED` (64), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
+  `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
+  declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
+  demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
+  runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
+  `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. With
+  both leases counted, `store.LeasePoolSize` is 34 and a process running `all` at the default pool
+  sizes opens up to 125 connections to Postgres (`store.ConnectionsPerProcess`). In envoy-infra `dispatchConnectionsPerPod`
+  is 125 to match, and CI's and the worker image's test Postgres allow 1,023. Each pass of the
+  maintenance sweep and of the delivery resume starts no statement, round or send after one
+  interval, and each delete of the four sweeps removes at most 1,000 rows. `envoy-infra`'s
+  `gcp:Dispatch` takes `roles`, a list of entries, each rendered as a Deployment of its own with
+  its replica count or a HorizontalPodAutoscaler. The Deployment of the entry that runs `api`
+  waits for each other entry's Deployment, so an apply makes the other entries' pods ready before
+  it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the
+  writer hold's `Recreate` strategy and `pulumi.com/skipAwait`, so that apply still updates the
+  other entries' Deployments first but waits for no pod to become ready, and the operator's check
+  of the running pods shows the replacement. It counts each entry's pods at one time by its
+  own demand. `gcp:Dispatch`'s `connectionBudget.roles` takes one budget for each role entry,
+  keyed by the entry's name, with `server` for the entry that runs `api`. Each Deployment renders
+  its own `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES`: that entry's budget,
+  and its pods at one time. The server's start check multiplies `DISPATCH_CONNECTION_PROCESSES` by
+  the demand of its own roles at its pool sizes (`store.ConnectionsFor`), not by
+  `store.ConnectionsPerProcess`.
+  The separate pools for leases, event horizon, outbox, display tree fill and registry use
+  `dispatch-leases`, `dispatch-horizon`, `dispatch-outbox`, `dispatch-text-trees` and
+  `dispatch-registry`, respectively. The event relay, delivery hub and outbox LISTEN connections
+  use `dispatch-relay`, `dispatch-delivery-hub` and `dispatch-outbox-listen`; the test hooks
+  listener uses `dispatch-test-hooks`. Each named separate pool and each of these listeners puts
+  the `application_name` that `DATABASE_URL` gives before its own name, joined with `/` (for
+  example `X/dispatch-rooms`), and uses its bare name when `DATABASE_URL` gives none. The
+  shared pool keeps `DATABASE_URL`'s name. The room-sync listener
+  (`dispatch-listener <process id>`) and sender (`dispatch-sender <process id>`) keep their
+  process-specific names unchanged.
+time: 2026-12-03T13:00:00Z
+custom:
+    Issue: INFRA-7369

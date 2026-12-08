@@ -1,0 +1,191 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// Each lock a request writer of this package takes waits for its holder past the role's default
+// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
+// store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
+// store.LockOwnersAndRead): the write ahead holds it through its whole transaction
+// (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
+// The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
+// thread, which the test writes first.
+func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
+	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	const login = "marks@example.test"
+	message := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: login}, "Held.", "session:ses_lock_waits")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_threads (login, thread_id, kind, project_key, read_through) values ($1, $2::uuid, 'message', 'WAIT', now())
+	`, login, message); err != nil {
+		t.Fatalf("write the caller's Inbox row of the message's thread: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2::uuid, now())
+	`, login, message); err != nil {
+		t.Fatalf("write the caller's dismissal of the message's thread: %v", err)
+	}
+	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
+	}
+	agentArtifacts := func(ctx context.Context, tx pgx.Tx) error { return lockAgentArtifacts(ctx, tx, "ses_lock_waits") }
+	projectDependencies := func(ctx context.Context, tx pgx.Tx) error { return lockProjectIssueDependencies(ctx, tx, "WAIT") }
+	rankAllocation := func(ctx context.Context, tx pgx.Tx) error { return lockProjectRankAllocation(ctx, tx, "WAIT") }
+	specTerms := func(ctx context.Context, tx pgx.Tx) error { return lockSpecTerms(ctx, tx, "WAIT-1") }
+	delivered := func(ctx context.Context, tx pgx.Tx) error { return lockDeliveredMessage(ctx, tx, message) }
+	withdrawn := func(ctx context.Context, tx pgx.Tx) error { return lockWithdrawnMessages(ctx, tx, []string{message}) }
+	replyParent := func(ctx context.Context, tx pgx.Tx) error { return lockReplyParentMessage(ctx, tx, message) }
+	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
+	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
+		return lockInboxAgentThreads(ctx, tx, login, []string{message})
+	}
+	threads := func(ctx context.Context, tx pgx.Tx) error { return lockInboxThreads(ctx, tx, login, []string{message}) }
+	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			queueOwnAgentDismissalRootLock(b, message)
+			return nil
+		})
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
+		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
+		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
+		{Name: "a project's rank allocation (lockProjectRankAllocation)", Hold: rankAllocation, Wait: rankAllocation},
+		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
+		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
+		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},
+		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
+		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
+		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
+		{Name: "the root of the Agent thread an own reply dismisses (queueOwnAgentDismissalRootLock)", Hold: agentRoot, Wait: agentRoot},
+		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
+		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
+		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
+		{
+			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
+			Hold: func(ctx context.Context, tx pgx.Tx) error {
+				return store.LockOwner(ctx, tx, store.IssueOwner("WAIT-2"))
+			},
+			Wait: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := lockIssueOwners(ctx, tx, "WAIT-1", "WAIT-2")
+				return err
+			},
+		},
+	})
+}
+
+// The Inbox's mark-all transaction bounds every statement at inboxReadStatementTimeout
+// (boundInboxStatements), its owner-lock waits included (store.QueueLockWait,
+// store.LiftDefaultStatementTimeout): the helper lifts only the role's default and keeps a bound
+// the transaction set of its own. With the test server's inboxStatementBound well below the role's
+// default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
+// while the holder still holds the lock, and a holder let go before a longer bound lets the same
+// request succeed and mark the thread.
+func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
+	// Not parallel: swaps the default logger (captureLog) and measures a wall-clock wait against a
+	// 200 ms statement bound.
+	ctx := context.Background()
+	const (
+		shortBound  = 200 * time.Millisecond
+		pastBound   = 500 * time.Millisecond
+		longerBound = 5 * time.Second
+	)
+	t.Run("ends at the Inbox's own bound while the owner lock is held", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{
+			settle:              time.Hour,
+			inboxStatementBound: shortBound,
+		})
+		if roleDefault := storetest.StatementTimeoutIn(t, database.Pool, "at the role's default"); roleDefault <= pastBound {
+			t.Fatalf("role default statement_timeout = %s, want longer than %s so the Inbox's own %s bound is what ends the wait",
+				roleDefault, pastBound, shortBound)
+		}
+		issue := createInteractionIssue(t, handler, "INBX", "Inbox kept bound", "A spec")
+		seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Still bounded?")
+		through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder's transaction: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+			t.Fatalf("hold %s's owner lock: %v", issue.Key, err)
+		}
+
+		logged := captureLog(t)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		began := time.Now()
+		go func() {
+			answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
+		}()
+		response, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered)
+		if !answeredEarly {
+			select {
+			case response = <-answered:
+			case <-time.After(pastBound):
+				_ = holder.Commit(ctx)
+				response = awaitResponse(t, answered)
+				t.Fatalf("mark-all did not end within %s after queuing under its %s bound (answered %d %s after the holder let go): the owner-lock wait lifted the Inbox's bound",
+					pastBound, shortBound, response.Code, response.Body.String())
+			}
+		}
+		elapsed := time.Since(began)
+		if response.Code != http.StatusInternalServerError {
+			t.Fatalf("mark-all answered %d %s after %s, want 500 from its %s statement_timeout",
+				response.Code, response.Body.String(), elapsed, shortBound)
+		}
+		if elapsed < shortBound {
+			t.Fatalf("mark-all failed after %s, before its %s bound: %s", elapsed, shortBound, logged.String())
+		}
+		logText := logged.String()
+		if !strings.Contains(logText, "SQLSTATE 57014") || !strings.Contains(logText, "lock the marked threads' issues") {
+			t.Fatalf("mark-all's failure log did not record SQLSTATE 57014 on the issue owner lock wait:\n%s", logText)
+		}
+	})
+	t.Run("succeeds when the holder lets go before the bound", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{
+			settle:              time.Hour,
+			inboxStatementBound: longerBound,
+		})
+		issue := createInteractionIssue(t, handler, "INBX", "Inbox released", "A spec")
+		seedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Released in time?")
+		through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
+
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder's transaction: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+			t.Fatalf("hold %s's owner lock: %v", issue.Key, err)
+		}
+
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			answered <- postInboxRead(t, handler, "alice", map[string]any{"read_through": through})
+		}()
+		if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, "the Mark all read", answered); answeredEarly {
+			t.Fatalf("mark-all answered %d %s while this test held %s's owner lock", early.Code, early.Body.String(), issue.Key)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("let %s's owner lock go: %v", issue.Key, err)
+		}
+		if response := awaitResponse(t, answered); response.Code != http.StatusOK || markedBy(t, response) != 1 {
+			t.Fatalf("mark-all once the holder let go: status=%d body=%s, want 200 marking the 1 thread",
+				response.Code, response.Body.String())
+		}
+	})
+}

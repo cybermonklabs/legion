@@ -9,13 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // holdRenew is how often the fill's hold is renewed (holdOptions.Renew), and the bound on the
@@ -53,29 +51,27 @@ const (
 // for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
 const StandbyRetryBound = standbyRetry
 
-// The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
-// releases its hold and runs its batches and its reads one at a time, and the hold's renewal
-// goroutine, which renews the hold beside them.
+// The fill's goroutine takes and releases its hold and runs its batches and reads one at a time.
+// The renewal goroutine renews the hold while the fill runs.
 const (
 	fillCaller        = "search text versions fill"
 	fillRenewalCaller = "search text versions fill hold renewal"
 )
 
-// ReserveLeases reserves the fill's two connections of the lease pool, its own goroutine's and its
-// hold's renewal's (store.LeaseCallers.ForAll), and answers the pool they are taken from, which is
-// the Config.Leases Run takes. The server reserves them while it wires itself, as every caller of
-// the lease pool does, so the count it checks against store.LeasePoolSize is the one the pool is
-// sized for.
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll(fillCaller, fillRenewalCaller)
+// LeaseCallers returns the names boot reserves for the fill and its hold renewal.
+func LeaseCallers() []string { return []string{fillCaller, fillRenewalCaller} }
+
+// Leases is the pool surface used to hold, renew, and write fill batches.
+type Leases interface {
+	duty.Holds
+	txBeginner
 }
 
 // Config is what a serving process runs the fill with (Run).
 type Config struct {
 	// Leases is the lease pool the fill takes its hold on, renews it on and writes its batches
-	// through (ReserveLeases): on a pool of its own, a batch waits for no request and a renewal
-	// waits for no batch.
-	Leases *pgxpool.Pool
+	// through. A batch waits for no request and a renewal waits for no batch.
+	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
 	// Latency is the statistic of the answers reads this process serves, which the server

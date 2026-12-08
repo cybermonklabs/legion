@@ -190,22 +190,31 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
   // The description is drawn in the documents' own editor, whose handles a test edits through.
   const editors = recordedEditors();
   // Hold the real factory's result until the row can let the description commit inside act.
-  let opening: { release: () => void; result: Promise<EditorHandle> } | undefined;
+  let opening:
+    | { built: Promise<EditorHandle>; release: () => void; result: Promise<EditorHandle> }
+    | undefined;
   const createEditor: CreateEditor = (root, options) => {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const result = editors.runtime.createEditor(root, options).then(async (handle) => {
+    const built = editors.runtime.createEditor(root, options);
+    const result = built.then(async (handle) => {
       await promise;
       return handle;
     });
-    opening = { release: resolve, result };
+    opening = { built, release: resolve, result };
     return result;
   };
   const runtime = { ...editors.runtime, createEditor };
-  const description = async () => {
-    const { release, result } = await waitFor(() => {
+  const started = () =>
+    waitFor(() => {
       if (opening === undefined) throw new Error("The description editor did not start");
       return opening;
     });
+  /** Finish building the description's editor on the real clock, its result still held. */
+  const descriptionBuilt = async () => {
+    await (await started()).built;
+  };
+  const description = async () => {
+    const { release, result } = await started();
     opening = undefined;
     await act(async () => {
       release();
@@ -260,20 +269,27 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
   };
+  const backToPriority = async (user: UserEvent) => {
+    await user.click(await screen.findByRole("link", { name: "Back to the priority" }));
+    await description();
+  };
   /** The page reloaded on the tab it was on: a new app, with a client and a store of its own,
    *  which takes up the writes the tab kept, as the app does once signed in. */
-  const reload = () => {
+  const reload = async ({ waitForDescription = true } = {}) => {
     view.unmount();
     client.clear();
     client = signedIn();
     view = draw(client);
     act(() => writesOf(client).resume("alice"));
+    if (waitForDescription) await description();
     return client;
   };
   return {
+    backToPriority,
     beforeEffects,
     client,
     description,
+    descriptionBuilt,
     editors,
     listing,
     patch,
@@ -282,6 +298,13 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     view,
     writtenElsewhere,
   };
+}
+
+/** Finish mounting the description editor on the real clock before a row holds it. */
+async function pageWithDescriptionEditor(...args: Parameters<typeof page>) {
+  const drawn = page(...args);
+  await drawn.description();
+  return drawn;
 }
 
 /** The page's own heading, the priority's title, in its header: the description is drawn as the
@@ -445,7 +468,7 @@ test("the title's notice stands outside the heading, which is named by the title
   // The clock is held, so the typing has not rested when the other person's title arrives,
   // however long the typing takes here.
   const user = userEvent.setup({ delay: null });
-  const { description, patch, writtenElsewhere } = page();
+  const { patch, writtenElsewhere } = await pageWithDescriptionEditor();
   const title = await openTitle(user);
   await onFakeClock(async () => {
     await user.type(title, ", mine");
@@ -468,7 +491,6 @@ test("the title's notice stands outside the heading, which is named by the title
   expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
   expect(heading.getAttribute("aria-describedby")).toBe(notice.id);
   expect(patch).not.toHaveBeenCalled();
-  await description();
 });
 
 test("the keyboard reaches the description's editor from the disclosure above it", async () => {
@@ -507,7 +529,7 @@ test("the owner is a chip beside the title, which opens into its field and write
   // The clock is held while the reader types, so the typing does not rest and write part of it
   // before the reader leaves the field, however long the typing takes here.
   const user = userEvent.setup({ delay: null });
-  const { description, patch } = page();
+  const { patch } = await pageWithDescriptionEditor();
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
   const owner = screen.getByRole("combobox", { name: "Owner" });
   expect(document.activeElement).toBe(owner);
@@ -521,7 +543,6 @@ test("the owner is a chip beside the title, which opens into its field and write
   // Left, the field is the chip again, reading what the reader wrote.
   expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   expect(screen.getByRole("button", { name: "Owner LINUX controller" })).toBeDefined();
-  await description();
 });
 
 // The changes to one priority go out in press order (`priority:<id>`): a change made while an
@@ -531,7 +552,7 @@ test("a change made while an earlier change to the priority is out waits for it"
   // before the reader leaves the field, however long the typing takes here: each change is one
   // write, written as the reader leaves the field.
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch } = page();
+  const { client, patch } = await pageWithDescriptionEditor();
   const first = Promise.withResolvers<Priority>();
   patch.mockImplementationOnce(() => first.promise);
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
@@ -565,7 +586,6 @@ test("a change made while an earlier change to the priority is out waits for it"
     expected: { title: "Rocq and Lean speed work restarted" },
     title: "Rocq and Lean speed work restarted again",
   });
-  await description();
 });
 
 test("the page carries no tab strip, no version control and no delete", async () => {
@@ -713,7 +733,7 @@ test.each([
     keepRefusedTitle(id, mine, "Their title");
     if (id === "rocq-lean")
       priorities.mockRejectedValue(new ApiError(500, { error: "Dispatch could not read it" }));
-    const client = reload();
+    const client = await reload({ waitForDescription: false });
     expect(await screen.findByText(says)).toBeDefined();
     expect(writesOf(client).rows()).toMatchObject([
       { claimed: false, detail: { id, text: mine }, status: "refused" },
@@ -819,11 +839,10 @@ async function keptTitle(writtenElsewhere: (overrides: Partial<PriorityRow>) => 
  *  (`sent`), and else a text the field kept on its own as another person's arrived
  *  (`keptTitle`). Answers the page and the notice it draws. */
 async function titleBesideTheirs(sent: boolean) {
-  const drawn = page();
+  const drawn = await pageWithDescriptionEditor();
   const { notice, user } = sent
     ? await refusedTitle(drawn.priorities, drawn.patch)
     : await keptTitle(drawn.writtenElsewhere);
-  await drawn.description();
   return { ...drawn, notice, user };
 }
 
@@ -843,7 +862,7 @@ const titleFlows = [
 test.each(titleFlows)(
   "a title %s outlives leaving the page, is offered again on the way back, and using it lets it go",
   async (_flow, { over, sent }) => {
-    const { client, description, patch, user } = await titleBesideTheirs(sent);
+    const { backToPriority, client, patch, user } = await titleBesideTheirs(sent);
     const mine = `${ROWS[1]?.title}, mine`;
     const sentBefore = sent ? 1 : 0;
     expect(patch).toHaveBeenCalledTimes(sentBefore);
@@ -869,7 +888,7 @@ test.each(titleFlows)(
     expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(mine);
     expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
 
-    await user.click(screen.getByRole("link", { name: "Back to the priority" }));
+    await backToPriority(user);
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(mine)).toBeDefined();
     expect(screen.queryByTestId("pending-writes")).toBeNull();
@@ -883,7 +902,6 @@ test.each(titleFlows)(
     ]);
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(keptWrites()).toEqual([]);
-    await description();
   }
 );
 
@@ -893,9 +911,9 @@ test.each(titleFlows)(
 test.each(titleFlows)(
   "a title %s outlives a reload, and keeping theirs lets it go",
   async (_flow, { sent }) => {
-    const { description, patch, reload } = await titleBesideTheirs(sent);
+    const { patch, reload } = await titleBesideTheirs(sent);
     expect(keptWrites()).toHaveLength(1);
-    const client = reload();
+    const client = await reload();
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(`${ROWS[1]?.title}, mine`)).toBeDefined();
     expect(writesOf(client).rows()).toMatchObject([{ claimed: true, status: "refused" }]);
@@ -907,7 +925,6 @@ test.each(titleFlows)(
     expect(keptWrites()).toEqual([]);
     expect(titleHeading().textContent).toBe("Theirs");
     expect(patch).toHaveBeenCalledTimes(sent ? 1 : 0);
-    await description();
   }
 );
 
@@ -915,13 +932,12 @@ test.each(titleFlows)(
 // it again, or another person wrote the same text. It goes, from the store and from what the tab
 // keeps, so leaving the page puts nothing on the shell's line.
 test("a title another person's change refused goes once the page reads it, so leaving shows nothing", async () => {
-  const { client, description, patch, priorities, writtenElsewhere } = page();
+  const { client, patch, priorities, writtenElsewhere } = await pageWithDescriptionEditor();
   const { user } = await refusedTitle(priorities, patch);
   writtenElsewhere({ title: `${ROWS[1]?.title}, mine` });
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(keptWrites()).toEqual([]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 
   await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
   await screen.findByRole("link", { name: "Back to the priority" });
@@ -933,18 +949,17 @@ test("a title another person's change refused goes once the page reads it, so le
 // the page draws itself afresh for each: the write it held for the priority before goes back to
 // the shell's line, which offers the reader's text to copy, as leaving the page does.
 test("going to another priority's page hands the title another person's change refused back to the line", async () => {
-  const { client, description, patch, priorities } = page();
+  const { client, description, patch, priorities } = await pageWithDescriptionEditor();
   const { user } = await refusedTitle(priorities, patch);
-  await description();
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
+  await description();
   const line = await screen.findByTestId("pending-writes");
   expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(
     `${ROWS[1]?.title}, mine`
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 // The title's field writes what the reader typed as it leaves with the page, which happens after
@@ -1000,7 +1015,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
 // text the field kept as their title arrived and the refused write's are one.
 test("a title written once the page read another person's, before the field took it in, names the title the field started from, and is offered once", async () => {
   const user = userEvent.setup({ delay: null });
-  const { beforeEffects, client, description, patch, writtenElsewhere } = page();
+  const { beforeEffects, client, patch, writtenElsewhere } = await pageWithDescriptionEditor();
   const title = await openTitle(user);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   await onFakeClock(async () => {
@@ -1028,7 +1043,6 @@ test("a title written once the page read another person's, before the field took
   expect(within(notices[0] as HTMLElement).getAllByText(mine)).toHaveLength(1);
   expect(title).toHaveValue("Theirs");
   expect(patch).toHaveBeenCalledTimes(1);
-  await description();
 });
 
 // The same for the description: the typing in its editor comes to rest once the page drew
@@ -1079,7 +1093,9 @@ test("a description written once the page read another person's, before the edit
 // writes it all the same, over the title the field took in, and it lands.
 test("Use my text writes the title the field holds already, over the title it took in, and it lands", async () => {
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch } = page();
+  const { client, description, descriptionBuilt, patch } = page();
+  // The editor is built before the clock is held; its result stays held through the title write.
+  await descriptionBuilt();
   const title = await openTitle(user);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   await onFakeClock(async () => {
@@ -1109,7 +1125,7 @@ test("Use my text writes the title the field holds already, over the title it to
 // The server here takes a title written over the one it holds, and refuses any other.
 test("Use my text pressed as the field's own write leaves names that write's title, and lands", async () => {
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch, priorities, writtenElsewhere } = page();
+  const { client, patch, priorities, writtenElsewhere } = await pageWithDescriptionEditor();
   let stored = ROWS[1]?.title ?? "";
   const title = await openTitle(user);
   await onFakeClock(async () => {
@@ -1137,7 +1153,6 @@ test("Use my text pressed as the field's own write leaves names that write's tit
   expect(stored).toBe(mine);
   expect(titleHeading().textContent).toBe(mine);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 // The same for the description: the editor holds the reader's text still, and Use my text writes
@@ -1229,7 +1244,7 @@ test.each(
   "Use my text in the %s, of %s, is made on the stopped write, which its landing lets go",
   async (attribute, _run, count, again) => {
     const user = userEvent.setup({ delay: null });
-    const { client, description, patch, priorities } = page();
+    const { backToPriority, client, description, patch, priorities } = page();
     const start = ROWS[1]?.[attribute] ?? "";
     const ends = (attribute === "title" ? [", A", "B", "C"] : [" A", " B", " C"]).slice(0, count);
     const texts = ends.map((_end, at) => {
@@ -1270,9 +1285,8 @@ test.each(
     let notice = await screen.findByRole("alert", { name: named });
     if (again) {
       await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
-      await user.click(await screen.findByRole("link", { name: "Back to the priority" }));
+      await backToPriority(user);
       notice = await screen.findByRole("alert", { name: named });
-      await description();
     }
     const [newest, ...older] = within(notice).getAllByRole("button", {
       name: /^Use (my|this) text$/,

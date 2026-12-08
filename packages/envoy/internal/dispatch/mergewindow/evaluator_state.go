@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
@@ -125,7 +126,7 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 		return 0, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation); err != nil {
+	if err = lockPostBudget(ctx, tx, installation); err != nil {
 		return 0, time.Time{}, err
 	}
 	if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(-time.Hour)); err != nil {
@@ -160,6 +161,14 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 		return 0, time.Time{}, err
 	}
 	return id, time.Time{}, tx.Commit(ctx)
+}
+
+// lockPostBudget takes, for the rest of tx, the lock of installation's rolling post budget
+// (reservePost). Another reservation for that installation, by this process or another replica,
+// holds it to its commit. The wait lifts the session's default statement_timeout while keeping
+// any bound the transaction set of its own (store.ExecLockWait).
+func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
 }
 
 type repositoryToken struct {

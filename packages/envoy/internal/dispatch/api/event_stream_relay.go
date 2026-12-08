@@ -176,9 +176,8 @@ type eventStreamRelay struct {
 	server   *server
 	lifetime context.Context
 
-	// dial is the listener's (pglisten.Listener). Nil dial is the shared pool's Listener, taken
-	// when a generation starts rather than when the relay is built: Register mounts a relay on
-	// every server, a storeless one included (the route table's).
+	// dial overrides the production listener for tests. The default is dialed
+	// only when a generation starts, so building a storeless relay is safe.
 	dial func(ctx context.Context) (*pgx.Conn, error)
 	// coalesce is the window a notification waits before its read; zero is eventRelayCoalesce.
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
@@ -385,7 +384,9 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	}
 	dial := r.dial
 	if dial == nil {
-		dial = r.server.deps.Store.Pool.Listener
+		dial = func(ctx context.Context) (*pgx.Conn, error) {
+			return r.server.deps.Store.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
+		}
 	}
 	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
 	// fake moves the relay through a redial as it moves it through a coalescing window).

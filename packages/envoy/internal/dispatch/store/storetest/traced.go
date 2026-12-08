@@ -59,7 +59,8 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 // configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test
 // is given it, so everything tracer sees is that code's. pgx reports one query start per statement
 // sent on its own and one batch start per batch, whatever that batch holds, so a tracer that also
-// implements pgx.BatchTracer counts a read's round trips.
+// implements pgx.BatchTracer sees each batch, and what it counts of one is its own:
+// StatementCounter and StatementRecorder below count each statement of a batch.
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
 	return reopenedPool(t, pool, func(config *pgxpool.Config) {
@@ -70,7 +71,10 @@ func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[s
 	})
 }
 
-// StatementCounter counts every statement started on the pool it traces (Traced).
+// StatementCounter counts every statement started on the pool it traces (Traced): each statement
+// sent on its own, and each statement of a batch, all of a batch's when the batch is sent
+// (pgx.BatchTracer). A tracer that is a pgx.QueryTracer alone counts no statement of a batch,
+// such as the lock store.ExecLockWait takes and the statement_timeout statements around it.
 type StatementCounter struct{ count atomic.Int64 }
 
 func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -79,6 +83,18 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart counts each statement the batch holds, once.
+func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil {
+		c.count.Add(int64(len(data.Batch.QueuedQueries)))
+	}
+	return ctx
+}
+
+func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // Count is how many statements c has counted.
 func (c *StatementCounter) Count() int64 {
@@ -145,7 +161,10 @@ func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window 
 	}
 }
 
-// StatementRecorder records the SQL of every statement run on the pool it traces (Traced).
+// StatementRecorder records the SQL of every statement run on the pool it traces (Traced): each
+// statement sent on its own, and each statement of a batch, in the batch's order, when the batch
+// is sent (pgx.BatchTracer). A tracer that is a pgx.QueryTracer alone sees no statement of a
+// batch, such as the lock store.ExecLockWait takes and the statement_timeout statements around it.
 type StatementRecorder struct {
 	mu  sync.Mutex
 	sql []string
@@ -160,7 +179,25 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// Statements is the SQL of every statement r has recorded, in the order they started.
+// TraceBatchStart records every statement of the batch, under one lock, so another statement
+// of the pool falls before or after the batch's and never among them.
+func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	r.mu.Lock()
+	for _, queued := range data.Batch.QueuedQueries {
+		r.sql = append(r.sql, queued.SQL)
+	}
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *StatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *StatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// Statements is the SQL of every statement r has recorded, in the order they were sent.
 func (r *StatementRecorder) Statements() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

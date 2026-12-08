@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"time"
@@ -63,14 +64,14 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 // searchItemsFillLease names the lease the one pass of the search items fill runs under, so one
 // process of a roll fills and the other skips: two would walk the same keyset, each batch of the
 // second waiting on the shared lock behind the first's and writing nothing the first had not.
-// Lower case and hyphenated, as every other lease name is (they are listed in
-// store.LeasePoolSize's comment).
+// Lower case and hyphenated, as every other lease name is (cmd/dispatch/roles.go lists them).
 const searchItemsFillLease = "search-items-fill"
 
-// searchItemsFillRetry is how long a process waits before trying for the lease again after a try
-// that neither finished the fill nor ran at all, for the reason embeddingProjectKeyFillRetry gives:
+// searchItemsFillRetry is the default wait before trying for the lease again after a try that
+// neither finished the fill nor ran at all, for the reason embeddingProjectKeyFillRetry gives:
 // a holder that dies mid-pass costs the fill that wait rather than lasting until something next
-// boots.
+// boots. A zero retry uses it. A nonzero retry, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter.
 const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
@@ -78,24 +79,27 @@ const searchItemsFillRetry = 5 * time.Minute
 // starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
-// duty.Exclusive makes one attempt, so the process that skipped tries again every
-// searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
-// once in the life of a release has no period. A failure is logged and the process serves on,
-// since nothing in this release reads the table; ctx ending is no failure. The one failure it
-// stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
-// progressRowGone): waiting brings neither the row nor its table back.
-func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
+// duty.Exclusive makes one attempt, so the process that skipped tries again after a wait,
+// jittered; duty's loops tick for ever and gate on a period, and a pass made once in the life of a
+// release has no period. A zero retry uses searchItemsFillRetry. A nonzero retry, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A
+// failure is logged and the process serves on, since nothing in this release reads the table;
+// ctx ending is no failure. The one failure it stops on for good is the fill's record not being
+// there to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row
+// nor its table back.
+func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runSearchItemsFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
 // runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
 // fake to the next try.
-func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
+	retry = cmp.Or(retry, searchItemsFillRetry)
 	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          searchItemsFillLease,
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          retry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",
 		failedLine:     "dispatch: the search items fill failed",

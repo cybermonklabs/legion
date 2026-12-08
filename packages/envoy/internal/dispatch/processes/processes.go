@@ -69,7 +69,9 @@ var (
 	// counts a row of an earlier build until it is pruned (store.OwnerLockLegacyWindow, the same
 	// ten minutes).
 	PruneAge = 10 * time.Minute
-	// PruneInterval is the prune loop's period, and the period of its lease (duty.Exclusive).
+	// PruneInterval is the prune loop's default ticker and lease period (duty.Exclusive).
+	// RunPrune uses it with a zero interval. A nonzero interval, which only a test sets (the
+	// server's DISPATCH_TEST_LEASE_INTERVAL), replaces both periods, including the first wait.
 	PruneInterval = time.Minute
 )
 
@@ -91,7 +93,7 @@ const heartbeatTimeout = 2 * time.Second
 const registryLock int64 = 0x4450524F43524547
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
-// PruneInterval however many serve the database.
+// interval however many serve the database (RunPrune).
 const pruneLease = "server-processes"
 
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
@@ -409,10 +411,10 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
-	config := pool.Config()
-	config.MaxConns = 1
-	config.MinConns = 0
-	config.MinIdleConns = 0
+	config, err := pool.RegistryConfig()
+	if err != nil {
+		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
+	}
 	own, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
@@ -487,13 +489,20 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
 	}
 	return nil, tx.Commit(ctx)
+}
+
+// lockRegistry takes registryLock in tx, a wait that lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
+// admission or the renewal of another process ahead holds it through its whole transaction.
+func lockRegistry(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock)
 }
 
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
@@ -595,6 +604,15 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
+// PoolStat reports the connection counts of the registry's own one-connection pool, or nil on a
+// nil or zero Registration.
+func (r *Registration) PoolStat() *pgxpool.Stat {
+	if r == nil || r.pool == nil {
+		return nil
+	}
+	return r.pool.Stat()
+}
+
 // beat is one heartbeat, bounded by heartbeatTimeout. It returns the refusal renew reports, and
 // nil otherwise. A failure is logged and the next tick tries again; a process whose heartbeats
 // keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a
@@ -638,7 +656,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := lockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool
@@ -728,14 +746,16 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	return nil
 }
 
-// RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
+// RunPrune deletes, every interval until ctx ends, the rows whose heartbeat is older than
 // PruneAge by the database's clock: what processes that died without deregistering left behind.
+// A zero interval uses PruneInterval.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
 // and only the ones after it are dropped.
-func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	duty.RunLeased(ctx, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
+func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, PruneInterval)
+	duty.RunLeased(ctx, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)

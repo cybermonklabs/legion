@@ -73,15 +73,16 @@ func (e *DeployNotNewest) Error() string {
 }
 
 // lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
-// program of repo. Two programs of one repository record their deploys side by side.
+// program of repo. Two programs of one repository record their deploys side by side. The wait
+// lifts the session's default statement_timeout while keeping any bound the transaction set of its
+// own (store.ExecLockWait), since the deploy ahead holds the lock through its whole transaction.
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
 }
 
 // DeployFanOutChannel is the Postgres notification channel a deploy that owes its deploy.recorded
-// events announces itself on, at the commit of the write that recorded it. Each process's fan-out
-// worker listens on it (RunDeployFanOut).
+// events announces itself on, at the commit of the write that recorded it. RunDeployFanOut listens
+// on it.
 const DeployFanOutChannel = "dispatch_deploy_fan_out"
 
 func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {

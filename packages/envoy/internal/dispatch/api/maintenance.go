@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -18,79 +19,163 @@ import (
 // keeps these statements off any tight loop in production.
 const MaintenanceSweepInterval = time.Minute
 
-// maintenanceLease names the lease one pass of this sweep runs under. The name is the one the
-// suggestion outcome sweep carried this work under before it moved here, and it stays so: during
-// a rolling deploy the earlier build's pass, which swept the keys and the owed deliveries inside
-// its own suggestion pass, and this build's timer still exclude each other on that work, which a
-// new name would not.
+const maintenanceSweepBatch = 1000
+
+// sweepCutoff is one pass's stop time on the loop's clock. The deadline context wakes blocked
+// reads and feeders; checking the clock also lets a pass refuse work the moment the cutoff is
+// reached, without waiting for the deadline's cancellation to be delivered.
+type sweepCutoff struct {
+	clock clock.Clock
+	at    time.Time
+}
+
+type sweepCutoffKey struct{}
+
+func withSweepCutoff(ctx context.Context, c clock.Clock, interval time.Duration) (context.Context, context.CancelFunc) {
+	cutoff := sweepCutoff{clock: c, at: c.Now().Add(interval)}
+	return c.WithDeadline(context.WithValue(ctx, sweepCutoffKey{}, cutoff), cutoff.at)
+}
+
+func sweepCutoffFrom(ctx context.Context) sweepCutoff {
+	cutoff, _ := ctx.Value(sweepCutoffKey{}).(sweepCutoff)
+	return cutoff
+}
+
+func sweepStopped(ctx context.Context) bool {
+	cutoff := sweepCutoffFrom(ctx)
+	return ctx.Err() != nil || (cutoff.clock != nil && !cutoff.clock.Now().Before(cutoff.at))
+}
+
+var errSweepCutoff = errors.New("the sweep pass reached its cutoff")
+
+// sweepPassError drops only the pass's own stop, not a statement failure that happened to be
+// reported at the same time. The stop is errSweepCutoff, or the context's error once the context
+// has ended. An error that holds no stop is answered as it is. A joined error (one whose Unwrap
+// answers []error, as errors.Join's does) is judged member by member, and so is each join inside
+// it, since eachGoingRun joins its runs' failures with the context's error and sweepGoingRequests
+// joins its two steps' errors: it answers the join of the members that are no stop, or nil where
+// none is left. A wrap of one error whose chain reaches a join that leaves a failure is answered
+// whole, the stop's text in it, since the wrap's own text cannot be put around that failure alone
+// and the failure must not be dropped. Any other error that holds a stop answers nil.
+func sweepPassError(ctx context.Context, err error) error {
+	if !errors.Is(err, errSweepCutoff) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var failed []error
+		for _, member := range joined.Unwrap() {
+			if failure := sweepPassError(ctx, member); failure != nil {
+				failed = append(failed, failure)
+			}
+		}
+		return errors.Join(failed...)
+	}
+	for wrapped := errors.Unwrap(err); wrapped != nil; wrapped = errors.Unwrap(wrapped) {
+		if _, ok := wrapped.(interface{ Unwrap() []error }); ok {
+			if sweepPassError(ctx, wrapped) != nil {
+				return err
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// deleteSweepBatches executes a bounded delete until it finds a short batch or the pass ends.
+// Each batch commits on its own.
+func deleteSweepBatches(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	for !sweepStopped(ctx) {
+		tag, err := pool.Exec(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() < maintenanceSweepBatch {
+			break
+		}
+	}
+	return nil
+}
+
+// maintenanceLease names only the four maintenance sweeps, which stop starting statements one
+// interval after their pass begins. It keeps the old name so a rolling release still excludes an
+// earlier build's suggestion pass that swept keys under the same lease. Delivery resume uses its
+// own lease.
 const maintenanceLease = "suggestion-outcomes"
 
-// RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
-// spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
-// past its window that stored no terminal event, states gone every run past the hour and removes
-// its rows (sweepGoingRequests), deletes the oldest search records past their 90 days with their
-// opened hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process
-// that died left owed (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is
-// nil where nothing delivers. It stops when ctx is done.
+// DeliveryResumeLease names the lease held while resuming owed deliveries.
+const DeliveryResumeLease = "delivery-resume"
+
+// RunMaintenanceSweep deletes expired Idempotency-Keys and DPoP proofs, ends overdue answer runs,
+// states gone every run past the hour and removes its rows (sweepGoingRequests), and deletes the
+// oldest search records past their 90 days with their opened hits. It starts no statement one
+// interval after a pass begins and stops when ctx ends. Each delete removes at most 1,000 rows
+// from its table and commits on its own. Search records have one batch per pass.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows
-// by the clock alone, an answer run passes its ends_at and a search record its 90 days by the
-// clock too, and a delivery is owed because the process that claimed it died, which commits
-// nothing for a notification to carry.
+// by the clock alone, as do an answer run's ends_at and a search record's 90 days.
 // They share one loop rather than taking one each: a loop of its own would need a lease
 // connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
 // milliseconds.
 //
-// Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
-// however many serve the database and a second process's tick, which falls between the first's
-// rather than on it, finds that interval served; leases is required, as it is of every leased
-// loop (cmd/dispatch exits at boot if the lease pool cannot be opened). The period is interval
-// itself and not MaintenanceSweepInterval: this loop ticks on what its caller asked for. The
-// ticks are duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
+// Each pass runs under maintenanceLease and records the tick's period, so one process sweeps
+// per interval however many serve the database. Another process's tick within that period
+// finds it served. The lease pool is required, as it is for every leased loop. The period is
+// the interval the caller supplied, not necessarily MaintenanceSweepInterval. The ticks are
+// duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
 // ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
 // logged and the others still run.
-func RunMaintenanceSweep(
-	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
-) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
 // moves a fake to the next tick rather than shortening the interval.
-func runMaintenanceSweepOn(
-	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
-) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, resumeDeliveries)
+		pass, stop := withSweepCutoff(ctx, c, interval)
+		defer stop()
+		maintenancePass(pass, pool)
 	})
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
+// record sweep, in that order.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
-func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
-	if err := sweepRequestKeys(ctx, pool); err != nil {
+func maintenancePass(ctx context.Context, pool *store.Pool) {
+	if err := sweepPassError(ctx, sweepRequestKeys(ctx, pool)); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
-	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
+	proofs := store.NewDPoPProofs(pool)
+	_, err := proofs.Sweep(ctx, func() bool { return sweepStopped(ctx) })
+	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
-	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
+	if err := sweepPassError(ctx, sweepGoingRequests(ctx, pool, nil)); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
 	}
-	if err := sweepSearchRecords(ctx, pool); err != nil {
+	if err := sweepPassError(ctx, sweepSearchRecords(ctx, pool)); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
-	if resumeDeliveries == nil {
-		return
-	}
-	if err := resumeDeliveries(ctx); err != nil {
-		slog.Warn("dispatch: delivery sweep failed", "error", err)
-	}
+}
+
+// RunDeliveryResume resumes owed deliveries under delivery-resume, apart from the maintenance
+// lease. A pass stops starting reads, settlements and sends one interval after it begins. It
+// keeps the lease until the sends it handed out finish: at most the interval plus one send's
+// bound, about 17 seconds (listenerTakeoverWindow plus the listener client's call window).
+func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
+	runDeliveryResumeOn(ctx, clock.Real(), interval, leases, resume)
+}
+
+func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
+	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+		pass, stop := withSweepCutoff(ctx, c, interval)
+		defer stop()
+		if err := sweepPassError(pass, resume(pass)); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
+	})
 }
