@@ -110,6 +110,8 @@ var eventWriters = map[string]eventWriter{
 	"ask.handed_back":                           {"api/reviews.go", `"ask.handed_back"`},
 	"ask.opened":                                {"api/asks.go", `"ask.opened"`},
 	"ask.resolved":                              {"api/ask_transitions.go", `"ask.resolved"`},
+	"ask.rewrite_failed":                        {"api/ask_rewrite.go", `"ask.rewrite_failed"`},
+	"ask.rewriting":                             {"api/ask_rewrite.go", `"ask.rewriting"`},
 	"block.invalid":                             {"docs/ask_blocks.go", `"block.invalid"`},
 	"block.repaired":                            {"docs/ask_blocks.go", `"block.repaired"`},
 	"child.added":                               {"api/issue_patch.go", `"child.added"`},
@@ -183,7 +185,7 @@ var retainedEventTypes = map[string]string{
 // The allowance is the pages a batch starts and does not fill, divided by 1,000: two pages for
 // each index counted, which starts empty, gains its root page once it holds more than one page and
 // ends on a leaf page the batch did not fill, and one page each for the heap and the TOAST table.
-// The bounds were stated when the table had 30 indexes, 29 of its own and its TOAST table's,
+// The original bounds were stated when the table had 30 indexes, 29 of its own and its TOAST table's,
 // which eventsAllowancePages counts from the catalog. Two of them, partial indexes, hold the
 // events of ten types and no other: events_issue_ask_turns the four ask turns (ask.answered,
 // ask.handed_back, ask.opened and ask.resolved), and events_issue_status_marks an issue.* event
@@ -199,11 +201,16 @@ var retainedEventTypes = map[string]string{
 // events_issue_parent holds an issue.created, issue.updated or issue.closed event whose payload
 // names a parent, and events_issue_blocked_by holds every issue.created, issue.updated and
 // issue.closed event. The third, events_session_failed_message_deliveries, holds message.delivery
-// events whose state is failed and whose actor is a session. By the rule, a type whose events
-// enter this index would take the allowance of all 33 indexes:
-// (2 × 33 + 2) × 8,192 / 1,000 = 558 bytes an event, rounded up.
-// A bound is stated again only when its measured figure passes it. No measured figure passes
-// the bound stated at 30 indexes, so each bound stays as stated.
+// events whose state is failed and whose actor is a session. A batch of those events enters
+// the 28 common indexes and this partial index, so its allowance would be
+// (2 × 29 + 2) × 8,192 / 1,000 = 492 bytes an event, rounded up.
+// An original bound is stated again only when its measured figure passes it. None of those
+// figures passes its original bound, so the original bounds stay as stated.
+//
+// The two Rewrite fixtures were measured with 33 indexes. Neither type enters a partial index,
+// so each takes the 476-byte allowance of the 28 common indexes. ask.rewriting measured 975 bytes,
+// rounded to 1,024, giving a bound of 1,500. ask.rewrite_failed measured 1,033 bytes, rounded to
+// 1,088, giving a bound of 1,564.
 var eventBytesBounds = map[string]int64{
 	"access_group.changed":                      924,
 	"architecture.sync_failed":                  3804,
@@ -224,6 +231,8 @@ var eventBytesBounds = map[string]int64{
 	"ask.handed_back":                           2428,
 	"ask.opened":                                4732,
 	"ask.resolved":                              2300,
+	"ask.rewrite_failed":                        1564,
+	"ask.rewriting":                             1500,
 	"block.invalid":                             1180,
 	"block.repaired":                            1628,
 	"child.added":                               1244,
@@ -867,6 +876,12 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsSession,
 			payload: eventsPayloadOf(t, source, map[string]any{"artifact": renamed, "previous_name": f.world.spare.Name})}
 	},
+	"ask.rewrite_failed": func(t *testing.T, f *eventsFixture) eventsPayload {
+		return eventsAskRewrite(t, f, model.RewriteFailed)
+	},
+	"ask.rewriting": func(t *testing.T, f *eventsFixture) eventsPayload {
+		return eventsAskRewrite(t, f, model.RewriteRewriting)
+	},
 	"block.invalid": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "docs/ask_blocks.go, an invalid question block's repair"
 		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsPerson, payload: eventsPayloadOf(t, source, model.BlockInvalidEventPayload{
@@ -1010,6 +1025,33 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 	"suggestion.rejected": func(t *testing.T, f *eventsFixture) eventsPayload {
 		return suggestionDecision(t, f, false)
 	},
+}
+
+// eventsAskRewrite builds the rewrite event from the largest captured issue ask's wording.
+// The failure is the refusal applyAskRewrite returns after an agent edits that question.
+func eventsAskRewrite(t *testing.T, f *eventsFixture, state string) eventsPayload {
+	t.Helper()
+	opened, ok := f.largest(t, "ask.opened", eventsOnIssue)
+	if !ok {
+		t.Fatalf("the fixture holds no ask.opened on %s to give its rewrite a wording", eventsIssue)
+	}
+	raw, err := json.Marshal(opened.payload)
+	if err != nil {
+		t.Fatalf("encode the captured question for its rewrite: %v", err)
+	}
+	ask := typedEventPayload[model.AskEventPayload](t, "ask.opened", raw).Ask
+	rewrite := model.TextRewrite{
+		State: state, By: model.RewriteByPerson, At: eventsFixtureTime, Original: askWordingRead(ask),
+	}
+	actor, source := eventsPerson, "api/ask_rewrite.go, startAskRewrite"
+	if state == model.RewriteFailed {
+		actor, source = reviewerActor, "api/ask_rewrite.go, writeAskRewriteFailure"
+		rewrite.Reason = "the asking agent changed the question while it was rewritten"
+	}
+	return eventsPayload{source: source, owner: eventsOnIssue, actor: actor,
+		payload: eventsPayloadOf(t, source, model.AskRewriteEventPayload{
+			ID: f.world.ask, IssueKey: new(eventsIssue), Rewrite: rewrite, ScopeArtifactID: f.world.primary,
+		})}
 }
 
 // suggestionDecision is the payload of a suggestion's accept or reject (api/comment_actions.go,
