@@ -97,6 +97,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 
 - Paths are repository-relative, clean, and never leave the tree.
   A `file_rename` refuses a destination under its own source or overlapping sources; an unknown field is refused for every kind.
+  Keys are case-sensitive: a known field spelled in another case, such as `Kind`, is an unknown field.
 
 ### A file split
 
@@ -281,14 +282,16 @@ base=$(git rev-parse origin/main)
 legion-carry apply <id>
 kind_tree=$(git write-tree)
 mkdir -p tools/moves/registry/<id>/diffs
-# Edit the configuration or other files the kind cannot express.
-git diff --full-index "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
+# Edit, add or remove the configuration or other files the kind cannot express.
+git add -- <changed-paths>
+git diff --cached --full-index "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
 ```
 
+Stage the edits before recording the diff: `git diff` against a tree compares the working tree only at paths the index holds, so it leaves out a new file.
 Add `patches` and `patches_base: "$base"` to the manifest, using the value of `base`, not the literal shell expression.
-Include every patched path in `writes`, then stage and commit the complete move.
-The edited working tree already holds the kind and patch result: do not apply the kind again.
-For a second diff, record the staged result of the first as its comparison tree, so the files apply in their listed order.
+Include every patched path in `writes`, then stage the manifest and the diffs and commit the complete move.
+The index and the working tree already hold the kind and patch result: do not apply the kind again.
+For a second diff, set `kind_tree=$(git write-tree)` after you record the first, so it holds the first diff's staged result, then edit, stage and record the second against it: the files apply in their listed order.
 
 A head-side patch conflict is left as exit 2, with Git's real conflict stages, or as a real conflicted jj commit.
 Text conflicts show visible markers.

@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -86,10 +88,32 @@ type Manifest struct {
 
 var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// Parse reads one map and refuses: an unknown field, an unknown kind, an ID that is not 14 UTC
-// digits naming a real second, a dash and a slug, an empty writes or sources, missing destinations
-// except for module_merge, a path that is empty, absolute, unclean or leaves the tree, and a
-// file_rename whose sources and destinations differ in length.
+// schemaKeys are the JSON keys of Manifest's fields, exactly as encoding/json names them from
+// the fields' tags. The decoder matches a key to a field without regard to case; Parse takes
+// only these spellings.
+var schemaKeys = func() map[string]bool {
+	keys := map[string]bool{}
+	t := reflect.TypeFor[Manifest]()
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		keys[name] = true
+	}
+	return keys
+}()
+
+// Parse reads one map and refuses: an unknown field, a field's key in a case other than the
+// schema's included, an unknown kind, an ID that is not 14 UTC digits naming a real second, a
+// dash and a slug, an empty writes or sources, missing destinations except for module_merge, a
+// path that is empty, absolute, unclean or leaves the tree, and a file_rename whose sources and
+// destinations differ in length.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -99,6 +123,17 @@ func Parse(data []byte) (Manifest, error) {
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, errors.New("the map holds more than one JSON value")
+	}
+	// fields holds the map's top-level keys as written, each one of schemaKeys, for the fields
+	// refused where they are present at all.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return Manifest{}, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if !schemaKeys[key] {
+			return Manifest{}, fmt.Errorf("the map is not the manifest schema: unknown field %q: keys are case-sensitive", key)
+		}
 	}
 	stamp := idPattern.FindStringSubmatch(m.ID)
 	if stamp == nil {
@@ -111,11 +146,6 @@ func Parse(data []byte) (Manifest, error) {
 	case FileRename, FileSplit, GoDeclExtract, ModuleMerge:
 	default:
 		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract, ModuleMerge)
-	}
-	// fields holds the map's top-level keys, for the fields refused where they are present at all.
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return Manifest{}, err
 	}
 	if m.Kind == ModuleMerge {
 		if len(m.Destinations) != 0 {
