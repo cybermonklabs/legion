@@ -256,6 +256,10 @@ type Horizon struct {
 	// callers to arrive, and some hold a caller in it, so that it waits only once later
 	// observations have ended.
 	afterObservationParked func()
+	// afterStallDecision reports whether an observation scheduled a diagnosis, outside the lock
+	// and before that observation's result is published. Tests use it to prove suppression even
+	// when a wrongly scheduled diagnosis has not reached its query yet. Production leaves it nil.
+	afterStallDecision func(scheduled bool)
 	// afterObservationBoundary runs, outside the lock, each time Safe or Await has read the count
 	// of observations started at its call (observationBoundary), before it looks for one. Nothing
 	// in production sets it; the package's tests hold a caller in it to have it look only after
@@ -839,6 +843,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		}
 	}
 	h.mu.Unlock()
+	if h.afterStallDecision != nil {
+		h.afterStallDecision(stalled != nil)
+	}
 	close(flight.done)
 	if warnFailure {
 		h.log().Warn("dispatch: event horizon observation failed; live event readers cannot advance until one succeeds",

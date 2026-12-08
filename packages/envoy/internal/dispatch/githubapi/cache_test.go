@@ -59,11 +59,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, "api")), client, cache)
 		}()
-		select {
-		case <-waiter.joined:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("reader %d did not wait in the cache for the shared answer", i)
-		}
+		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
 	}
 	free()
 	done.Wait()
@@ -558,19 +554,10 @@ func TestProxyCacheLetsACancelledWaiterLeave(t *testing.T) {
 		_, err := cache.read(waiter, key, nil, nil)
 		done <- err
 	}()
-	select {
-	case <-waiter.joined:
-	case <-time.After(10 * time.Second):
-		t.Fatal("caller did not join the shared read")
-	}
+	testwait.Receive(t, "the caller to join the shared read", waiter.joined)
 	cancel()
-	select {
-	case err := <-done:
-		if err != context.Canceled {
-			t.Fatalf("cancelled waiter: %v, want context.Canceled", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("cancelled waiter kept waiting")
+	if err := testwait.Receive(t, "the cancelled waiter to stop waiting", done); err != context.Canceled {
+		t.Fatalf("cancelled waiter: %v, want context.Canceled", err)
 	}
 }
 
@@ -628,11 +615,7 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx), client, cache)
 		leaderDone <- response
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("first caller did not reach GitHub")
-	}
+	testwait.Receive(t, "the first caller to reach GitHub", entered)
 	waiter := &joinedCacheContext{Context: context.Background(), joined: make(chan struct{})}
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -640,25 +623,12 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, cache)
 		waiterDone <- response
 	}()
-	select {
-	case <-waiter.joined:
-	case <-time.After(10 * time.Second):
-		t.Fatal("second caller did not join the shared read")
-	}
+	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)
 	cancel()
-	select {
-	case <-leaderDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("cancelled first caller kept waiting for GitHub")
-	}
+	testwait.Receive(t, "the cancelled first caller to stop waiting for GitHub", leaderDone)
 	release <- struct{}{}
-	select {
-	case got := <-waiterDone:
-		if got.Code != 200 || got.Body.String() != `{"state":"open"}` || len(fake.seen()) != 1 {
-			t.Fatalf("live caller after another leaves: status %d body %s, %d upstream reads; want 200 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("live caller did not receive the shared answer")
+	if got := testwait.Receive(t, "the live caller to receive the shared answer", waiterDone); got.Code != 200 || got.Body.String() != `{"state":"open"}` || len(fake.seen()) != 1 {
+		t.Fatalf("live caller after another leaves: status %d body %s, %d upstream reads; want 200 and 1 read", got.Code, got.Body.String(), len(fake.seen()))
 	}
 }
 
@@ -704,13 +674,8 @@ func TestProxyCacheBoundsASharedReadNoCallerEnds(t *testing.T) {
 	limits.stall.Store(true)
 	stalled := make(chan *httptest.ResponseRecorder, 1)
 	go func() { stalled <- cacheRequest(client, cache, path) }()
-	select {
-	case got := <-stalled:
-		if got.Code != http.StatusBadGateway || errorCode(t, got) != "GITHUB_UPSTREAM" {
-			t.Fatalf("stalled shared read: status %d body %s, want 502 GITHUB_UPSTREAM", got.Code, got.Body.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("a shared read stalled before GitHub outlived its bound, holding its path")
+	if got := testwait.Receive(t, "the shared read stalled before GitHub to end at its bound and release its path", stalled); got.Code != http.StatusBadGateway || errorCode(t, got) != "GITHUB_UPSTREAM" {
+		t.Fatalf("stalled shared read: status %d body %s, want 502 GITHUB_UPSTREAM", got.Code, got.Body.String())
 	}
 	limits.stall.Store(false)
 	if got := cacheRequest(client, cache, path); got.Code != http.StatusOK || len(fake.seen()) != 1 {

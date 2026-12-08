@@ -809,17 +809,20 @@ func requireNotLost(t *testing.T, registration *Registration, what string) {
 	}
 }
 
-// requireRefusal waits up to 10 s for the registration's heartbeat to report a refusal naming the
-// peer and the rotation advice, then requires that, a few heartbeats later, nothing made the
-// process live again.
+// requireRefusal waits for the registration's heartbeat to report a refusal naming the peer and
+// the rotation advice, then requires that, a few heartbeats later, nothing made the process live
+// again. The shared wait reports the last live processes if no refusal comes.
 func requireRefusal(t *testing.T, database *store.Store, registration *Registration, peer, what string) {
 	t.Helper()
 	var refusal error
-	select {
-	case refusal = <-registration.Lost():
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s reported no refusal within 10 s of heartbeats; live = %v", what, liveIDs(t, database))
-	}
+	testwait.Until(t, what+" to report a refusal from its heartbeat (live processes last read)", func() ([]string, bool) {
+		select {
+		case refusal = <-registration.Lost():
+			return nil, true
+		default:
+			return liveIDs(t, database), false
+		}
+	})
 	if !errors.Is(refusal, ErrKeySetMismatch) {
 		t.Fatalf("%s reported %v, want ErrKeySetMismatch", what, refusal)
 	}

@@ -151,7 +151,6 @@ for arm in ${R7_ARMS:-stated recorded sleep}; do
   rc=0
   LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_SERVER="$server" LEGIONBENCH_WORK="$work/run" LEGIONBENCH_ARM="$arm" \
     LEGIONBENCH_GATE="$gate" LEGIONBENCH_RATE="$rate" LEGIONBENCH_AFTER="${R7_AFTER:-5m}" \
-    LEGIONBENCH_READ_TIMEOUT="${R7_READ_TIMEOUT:-30m}" \
     "$work/bin/legionbench.test" -test.run '^TestFarmChangeLockHolds$' -test.v -test.count=1 -test.timeout 3h || rc=$?
   mark "arm $arm exits $rc"
   if [ "$arm" = sleep ]; then

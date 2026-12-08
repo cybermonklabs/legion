@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type closeNotifyBody struct {
@@ -300,33 +301,31 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		}()
 
 		if expectedBlocked > 0 {
-			select {
-			case <-ready:
-			case <-done:
-				t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d timed out waiting for %d answered and %d blocked batches", pass, batchesPerPass, expectedBlocked)
-			}
+			testwait.Until(t, fmt.Sprintf("pass %d to answer %d batches and block %d batches", pass, batchesPerPass, expectedBlocked), func() (string, bool) {
+				select {
+				case <-ready:
+					return "ready", true
+				case <-done:
+					t.Fatalf("pass %d finished before %d batches answered and %d blocked", pass, batchesPerPass, expectedBlocked)
+				default:
+				}
+				return "waiting for answered and blocked batches", false
+			})
 			h.Clock.Advance(5 * time.Minute)
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d did not end at askTimeout", pass)
-			}
+			testwait.Receive(t, fmt.Sprintf("pass %d to end at askTimeout", pass), done)
 		} else {
-			select {
-			case <-done:
-			case <-blockedAny:
-				h.Clock.Advance(5 * time.Minute)
+			testwait.Until(t, fmt.Sprintf("pass %d to finish", pass), func() (string, bool) {
 				select {
 				case <-done:
-				case <-time.After(10 * time.Second):
-					t.Fatalf("pass %d did not end after blocking unexpectedly", pass)
+					return "finished", true
+				case <-blockedAny:
+					h.Clock.Advance(5 * time.Minute)
+					testwait.Receive(t, fmt.Sprintf("pass %d to end after blocking unexpectedly", pass), done)
+					t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
+				default:
 				}
-				t.Fatalf("pass %d blocked on the worker instead of finishing the remaining %d batch(es)", pass, remainingBatches)
-			case <-time.After(10 * time.Second):
-				t.Fatalf("pass %d did not finish", pass)
-			}
+				return "waiting for the final pass", false
+			})
 		}
 
 		_, _, passAnswered, distinctAsked, distinctAnswered, repeatedAnswered, repeatedInPass := cw.stats(base1)
