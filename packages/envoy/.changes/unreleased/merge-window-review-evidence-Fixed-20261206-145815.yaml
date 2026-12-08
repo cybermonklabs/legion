@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+    Where approval is a standing approving review, the merge window requires an independent
+    approval for each conflict-resolving merge of a pull request's own base branch strictly after
+    the first approved commit: the default branch, or, for a layer of a stack, the head branch of
+    the open pull request below it. Different reviewers can cover different merges. Stale approvals
+    retain historical reads, dismissal revokes its named read, and later change requests affect
+    standing readiness without erasing earlier reads. Missing actor links on those required merges
+    refuse readiness, while failed evidence reads remain unread. Clean base merges need no new
+    review. A pull request ready on an approval of an earlier head that they carry says so in the
+    window's check run: `approved at <sha7>, carried across merges of <base>`. A layer whose base
+    branch no open pull request has as its head branch is not ready on an approval that needs those
+    merges read, and its verdict says that the head of its base branch is not known.
+
+    When completed attribution names no issue, the window can use the issue whose external link
+    names the pull request. Attribution still wins, and an owed link read remains unread.
+
+    A pull request outside the merge queue is ready only once every check the repository requires,
+    other than the window's own check run and, where the rules require the approval check, that
+    check, has passed at its current head. A required check that failed, still runs or has no run
+    there leaves it not ready, and the verdict names the check; a check that is not required holds
+    nothing back. A queued pull request stays ready by its place.
+time: 2026-12-06T14:58:15Z
+custom:
+    Issue: merge-window-review-evidence

@@ -507,7 +507,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // rollBackStepCommits runs the way back of the step commits, in the header of the migration whose
 // name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, first of every
 // way back of the rollback, since that migration stands above every other (docs/kubernetes.md,
-// docs/rollbacks/20261207040651_step_commits.md): it takes the keys startCommit and endCommit off
+// docs/rollbacks/20261208143936_step_commits.md): it takes the keys startCommit and endCommit off
 // each queued step record and off each kept start (step_starts.record), drops
 // step_starts.start_commit and step_starts.end_commit and deletes its version row, so the roll
 // forward adds the columns again. It touches nothing any way back after it reads.

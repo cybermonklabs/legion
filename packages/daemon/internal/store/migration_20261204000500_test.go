@@ -20,7 +20,7 @@ const stackedMergeSnapshotsRelease = "the release that clears stacked merge snap
 
 // runTheStackedMergeSnapshotsWayBack runs the way back of the release that clears stacked merge
 // snapshots on conn, which a rollback past it runs after the ways back of the releases that
-// reached main later, the step commits' (20261207040651_step_commits), the three of
+// reached main later, the step commits' (20261208143936_step_commits), the three of
 // runTheClaimTokenWaysBack and the other newer releases above it, and before the tree run's way
 // back and the older ones below it, since a rollback runs the ways back newest release first.
 func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
