@@ -743,6 +743,12 @@ listener or a listener of an earlier release reports none. The listener also pub
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
+With the answer loop on, the daemon also opens a fourth durable consumer per project (`intake.OpenHandoffs`):
+`legion-go-<project>-answers`, filtering `notifications.legion.<project>.agents.>`, the listener's hand-offs for the project's stopped agents.
+Here, `<project>` is the project token.
+To form it, lowercase the project name and remove characters other than letters and digits.
+With the answer loop off, the daemon does not open this consumer.
+
 So the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
