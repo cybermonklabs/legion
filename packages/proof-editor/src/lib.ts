@@ -109,6 +109,7 @@ import {
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
+import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
@@ -883,6 +884,8 @@ async function theConstruction(
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
+    // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
+    .use(cellLineWidthsPlugin)
     .use(insertMenuPlugin)
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])

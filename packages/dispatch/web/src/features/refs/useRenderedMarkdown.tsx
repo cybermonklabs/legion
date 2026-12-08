@@ -1,4 +1,8 @@
-import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
+import {
+  type DOMSerializer,
+  drawCellLineWidths,
+  type ProseMirrorNode,
+} from "@legion/proof-editor/display";
 import {
   type ReactNode,
   type RefObject,
@@ -760,9 +764,12 @@ export function useRenderedMarkdown(
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        // Each table cell's one-line width, which the table rules make its column's narrowest.
+        const stopCellLines = drawCellLineWidths(element);
         drawing.current = () => {
           stopHighlighting();
           stopDiagrams();
+          stopCellLines();
         };
         notifyRendered();
       };
