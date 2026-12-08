@@ -89,16 +89,20 @@
 //     `local://` and the caller's own `artifact://` the gate asks that scheme's own handler in the
 //     host for the same path once per call (`locateBackingPath`, `urlArgument`), with the part of
 //     the session an extension's context gives, and its dry run, its reads and its marker all use
-//     the words the CLI receives; a URL no file backs does not exist. Every other file-backed
-//     scheme needs more of the session than an extension gets (`UNRESOLVED_SCHEMES`), as do
-//     those two without the context's `local://` mapping; an `artifact://` outside the caller's
-//     artifacts directory is no file of the caller's; and a path with an empty, `.` or `..`
-//     segment the shell would normalise first, which the gate does not repeat (`plainUrlPath`). A
-//     file operand of these is refused as `unreadable`, with the path `realpath` prints for the
-//     URL to send instead. A file operand the bash tool gives as written (a scheme the session
-//     does not serve, `https://`) names no file of the session and is refused too, and so is
-//     one whose lookup the host refuses, since the bash tool then starts no command; such a
-//     refused lookup on any other word mints no marker, for the same reason.
+//     the words the CLI receives; a URL no file backs does not exist, and since a link whose
+//     target is another scheme's URL is one, its refusal names the path `realpath` prints for it
+//     too. Every other file-backed scheme needs more of the session than an extension gets
+//     (`UNRESOLVED_SCHEMES`), as do those two without the context's `local://` mapping; an
+//     `artifact://` outside the caller's artifacts directory is no file of the caller's; and a
+//     path with an empty, `.` or `..` segment the shell would normalise first, which the gate
+//     does not repeat (`plainUrlPath`). A file operand of these is refused as `unreadable`, with
+//     the path `realpath` prints for the URL to send instead. A file operand the bash tool gives
+//     as written (a scheme the session does not serve, `https://`) names no file of the session
+//     and is refused too, and so is one whose lookup failed: the host refused it, or it gave no
+//     answer within the lookups' one budget, 20 s or what is left of the reads' half when that is
+//     less, which the gate's own timer keeps, since the host's handlers read no signal. A failed
+//     lookup on any other word mints no marker, since the gate cannot tell the word the CLI
+//     receives.
 //     The gate reads a regular file alone: a missing file, a directory, a device, a FIFO and
 //     `/dev/stdin` are refused as `unreadable` before any read, with the advice to send the
 //     call again in a later message when an earlier call of the same message writes the file.
@@ -1767,12 +1771,15 @@ export function commandArgv(command: unknown): string[] | undefined {
  * characters in all at least, and `://` right after them (`local://q.md`, `https://h/x`; not
  * `a://x`, `1x://y` or `--x=local://y`).
  */
-export function isUrlPath(word: string): boolean {
+function isUrlPath(word: string): boolean {
   return /^[A-Za-z][A-Za-z0-9+.-]+:\/\//.test(word);
 }
 
-/** A character Rust's `char::is_whitespace` takes, which `names_nothing` reads with, at the start. */
-const RUST_WHITESPACE = /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+/**
+ * A character Rust's `char::is_whitespace` takes, which `names_nothing` reads with, at the start:
+ * the Unicode White_Space property (not JavaScript's `\s`, which differs on U+0085 and U+FEFF).
+ */
+const RUST_WHITESPACE = /^\p{White_Space}/u;
 
 /**
  * Whether a URL (`isUrlPath`) names nothing below its scheme, so the bash tool gives it as
@@ -1781,7 +1788,7 @@ const RUST_WHITESPACE = /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u20
  */
 function namesNothing(url: string): boolean {
   const rest = url.slice(url.indexOf("://") + 3).replace(/^\/+/, "");
-  return rest.replace(/\/+$/, "") === "" || RUST_WHITESPACE.test(rest);
+  return rest === "" || RUST_WHITESPACE.test(rest);
 }
 
 /**
@@ -1822,16 +1829,17 @@ const RESOLVED_SCHEMES = ["local", "artifact"];
 const UNRESOLVED_SCHEMES = ["skill", "agent", "memory", "vault", "attachment"];
 
 /**
- * The words the CLI receives from one call's `commandArgv`, as Oh My Pi's bash tool gives them:
- * `words` maps each written word the bash tool replaces (`urlArgument`) to the word it gives, with
- * the host path behind its URL, and every other word reaches the CLI as written. `failed` maps each
- * word whose lookup the host refused to the host's message, in argv order: with any there, the
- * bash tool starts no command. `missing` holds each word whose `local://` or `artifact://` URL no
- * file backs (a missing file, or a link the scheme's handler does not follow). `unresolved` maps
- * each word the bash tool replaces and the gate cannot (`UNRESOLVED_SCHEMES`, a `local://` or
- * `artifact://` whose path the shell would normalise first (`plainUrlPath`), or of a session
- * whose context gives no `local://` mapping, an `artifact://` outside the caller's own artifacts
- * directory) to its URL's scheme. The gate keeps each word of those three as written.
+ * The words the CLI receives from the argv of the command that runs, as Oh My Pi's bash tool
+ * gives them: `words` maps each written word the bash tool replaces (`urlArgument`) to the word it
+ * gives, with the host path behind its URL, and every other word reaches the CLI as written.
+ * `failed` maps each word whose lookup failed to why, in argv order: the host refused it (the bash
+ * tool then starts no command), or it gave no answer within the lookups' budget (`giveWords`).
+ * `missing` holds each word whose `local://` or `artifact://` URL no file backs (a missing file,
+ * or a link the scheme's handler does not follow). `unresolved` maps each word the bash tool
+ * replaces and the gate cannot (`UNRESOLVED_SCHEMES`, a `local://` or `artifact://` whose path the
+ * shell would normalise first (`plainUrlPath`), or of a session whose context gives no `local://`
+ * mapping, an `artifact://` outside the caller's own artifacts directory) to its URL's scheme.
+ * The gate keeps each word of those three as written.
  */
 type GivenWords = {
   words: ReadonlyMap<string, string>;
@@ -3636,8 +3644,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // host path the bash tool gives the command. `scoped.fileInputs` holds the same operands as
       // written, index by index, since the bash tool renames no flag: a refusal names the operand
       // as written, and the path the bash tool gives where that differs.
-      // `base` is the directory a relative operand resolves against, as the CLI resolves it; the
-      // CLI's predicate reads an upload's path against it too, below.
       const inputs = fileOperands(scoped.argv.map((word) => given.words.get(word) ?? word));
       const refuseFile = (
         index: number,
@@ -3663,19 +3669,22 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         };
       };
       // The word that holds each operand is the operand, or its flag, `=` and the operand. A lookup
-      // of it the host refused: the bash tool starts no command that names it. A URL no file
-      // backs (`missing`): it does not exist, which a call earlier in the message can change. A
-      // URL the bash tool maps and the gate cannot (`unresolved`): the gate reads nothing for it,
-      // and the agent can name the file by the path `realpath` prints for the URL in a bash call.
+      // of it that failed (`failed`): the gate cannot tell the file the command reads. A URL no
+      // file backs (`missing`): it does not exist, which a call earlier in the message can change,
+      // or it is a link whose target is another scheme's URL, which the handler does not follow
+      // and the path `realpath` prints for the URL names. A URL the bash tool maps and the gate
+      // cannot (`unresolved`): the gate reads nothing for it, and the agent can name the file by
+      // the path `realpath` prints for the URL in a bash call.
       for (const [index, { flag, operand }] of scoped.fileInputs.entries()) {
         const message = given.failed.get(operand) ?? given.failed.get(`${flag}=${operand}`);
         if (message !== undefined)
+          return refuseFile(index, `AskGate could not resolve before its review (${message})`);
+        if (given.missing.has(operand) || given.missing.has(`${flag}=${operand}`))
           return refuseFile(
             index,
-            `the bash tool cannot resolve for an external command (${message}), so it would not start the command`
+            `does not exist. If it is a link to another Oh My Pi URL, send the call again with the path that \`realpath ${operand}\` prints in a bash call`,
+            true
           );
-        if (given.missing.has(operand) || given.missing.has(`${flag}=${operand}`))
-          return refuseFile(index, "does not exist", true);
         const scheme = given.unresolved.get(operand) ?? given.unresolved.get(`${flag}=${operand}`);
         if (scheme !== undefined)
           return refuseFile(
@@ -3693,6 +3702,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         );
       const files: FileDigest[] = [];
       let uploadText: string | undefined;
+      // `base` is the directory a relative operand resolves against, as the CLI resolves it; the
+      // CLI's predicate reads an upload's path against it too, below.
       let base = cwd;
       if (inputs.length > 0) {
         const relativeAt = inputs.findIndex((file) => !path.isAbsolute(file.operand));
@@ -3796,60 +3807,92 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     });
 
     /**
-     * The words the CLI receives from `command` (`GivenWords`). Each `local://` and `artifact://`
-     * URL a word holds (`urlArgument`) is looked up once through its scheme's own handler in the
-     * host (`Deps.backingPath`), with the context the caller's `ctx` gives (`UrlContext`), the
-     * lookups of one call within DRY_RUN_TIMEOUT_MS together; any other URL costs no lookup. An
-     * `artifact://` path is taken only inside the caller's own artifacts directory: the host's
-     * handler falls back to other sessions' artifacts, which the bash tool, holding its own
-     * session, does not. Every later step of the call (its reads, its dry run, its marker) takes
-     * this one answer.
+     * The words the CLI receives from `argv`, the words after the program of the command that
+     * runs, as written (`GivenWords`). Each `local://` and `artifact://` URL a word holds
+     * (`urlArgument`) is looked up once through its scheme's own handler in the host
+     * (`Deps.backingPath`), with the context the caller's `ctx` gives (`UrlContext`); any other URL
+     * costs no lookup. The lookups of one call share one budget, started at the first:
+     * DRY_RUN_TIMEOUT_MS, or what is left before `readsEnd` when that is less. The host's handlers
+     * read no signal, so each lookup races the budget's own timer, and a lookup still running when
+     * it ends, or one after it, fails. An `artifact://` path is taken only inside the caller's own
+     * artifacts directory: the host's handler falls back to other sessions' artifacts, which the
+     * bash tool, holding its own session, does not. Every later step of the call (its reads, its
+     * dry run, its marker) takes this one answer.
      */
-    const giveWords = async (command: unknown, ctx: GateCtx): Promise<GivenWords> => {
+    const giveWords = async (
+      argv: readonly string[],
+      ctx: GateCtx,
+      readsEnd: number
+    ): Promise<GivenWords> => {
       const words = new Map<string, string>();
       const failed = new Map<string, string>();
       const missing = new Set<string>();
       const unresolved = new Map<string, string>();
       let context: UrlContext | undefined;
-      let signal: AbortSignal | undefined;
-      for (const word of new Set(commandArgv(command))) {
-        const found = urlArgument(word);
-        if (found === undefined) continue;
-        const scheme = found.url.slice(0, found.url.indexOf("://")).toLowerCase();
-        if (UNRESOLVED_SCHEMES.includes(scheme)) {
-          unresolved.set(word, scheme);
-          continue;
+      // Set at the first lookup, so a call that needs none sets no timer.
+      let budget:
+        | { controller: AbortController; expired: Promise<never>; timer: Timer }
+        | undefined;
+      try {
+        for (const word of new Set(argv)) {
+          const found = urlArgument(word);
+          if (found === undefined) continue;
+          const scheme = found.url.slice(0, found.url.indexOf("://")).toLowerCase();
+          if (UNRESOLVED_SCHEMES.includes(scheme)) {
+            unresolved.set(word, scheme);
+            continue;
+          }
+          if (!RESOLVED_SCHEMES.includes(scheme)) continue;
+          // A path the shell would normalise before it asks the handler is not asked for (no
+          // lookup): its file operand takes the same note, the path `realpath` prints.
+          if (!plainUrlPath(found.url)) {
+            unresolved.set(word, scheme);
+            continue;
+          }
+          const options = ctx.localProtocolOptions;
+          const artifacts = scheme === "artifact" ? options?.getArtifactsDir?.() : undefined;
+          if (options === undefined || (scheme === "artifact" && !artifacts)) {
+            unresolved.set(word, scheme);
+            continue;
+          }
+          if (context === undefined) {
+            const sessionFile = ctx.sessionManager.getSessionFile?.() ?? undefined;
+            context = {
+              cwd: ctx.cwd,
+              localProtocolOptions: options,
+              ...(sessionFile === undefined ? {} : { sessionFile }),
+              sessionId: ctx.sessionManager.getSessionId(),
+            };
+          }
+          if (budget === undefined) {
+            const budgetMs = Math.max(0, Math.min(DRY_RUN_TIMEOUT_MS, readsEnd - deps.now()));
+            const controller = new AbortController();
+            const { promise: expired, reject } = Promise.withResolvers<never>();
+            const timer = setTimeout(() => {
+              reject(new Error(`no answer within ${budgetMs} ms`));
+              controller.abort();
+            }, budgetMs);
+            budget = { controller, expired, timer };
+          }
+          const { controller, expired } = budget;
+          try {
+            // Once the budget is spent, no further lookup starts. Promise.race subscribes to the
+            // lookup, so one that rejects after the budget ended is handled.
+            const host = await (controller.signal.aborted
+              ? expired
+              : Promise.race([deps.backingPath(found.url, context, controller.signal), expired]));
+            if (host === undefined) missing.add(word);
+            else if (artifacts && !inside(host, artifacts)) unresolved.set(word, scheme);
+            else words.set(word, `${found.prefix}${host}`);
+          } catch (error) {
+            failed.set(word, messageOf(error));
+          }
         }
-        if (!RESOLVED_SCHEMES.includes(scheme)) continue;
-        // A path the shell would normalise before it asks the handler is not asked for (no
-        // lookup): its file operand takes the same note, the path `realpath` prints.
-        if (!plainUrlPath(found.url)) {
-          unresolved.set(word, scheme);
-          continue;
-        }
-        const options = ctx.localProtocolOptions;
-        const artifacts = scheme === "artifact" ? options?.getArtifactsDir?.() : undefined;
-        if (options === undefined || (scheme === "artifact" && !artifacts)) {
-          unresolved.set(word, scheme);
-          continue;
-        }
-        if (context === undefined) {
-          const sessionFile = ctx.sessionManager.getSessionFile?.() ?? undefined;
-          context = {
-            cwd: ctx.cwd,
-            localProtocolOptions: options,
-            ...(sessionFile === undefined ? {} : { sessionFile }),
-            sessionId: ctx.sessionManager.getSessionId(),
-          };
-        }
-        signal ??= AbortSignal.timeout(DRY_RUN_TIMEOUT_MS);
-        try {
-          const host = await deps.backingPath(found.url, context, signal);
-          if (host === undefined) missing.add(word);
-          else if (artifacts && !inside(host, artifacts)) unresolved.set(word, scheme);
-          else words.set(word, `${found.prefix}${host}`);
-        } catch (error) {
-          failed.set(word, messageOf(error));
+      } finally {
+        if (budget !== undefined) {
+          clearTimeout(budget.timer);
+          // Nothing reads a lookup once the words are given: one still running is abandoned.
+          budget.controller.abort();
         }
       }
       return { words, failed, missing, unresolved };
@@ -3863,8 +3906,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
      * argv-only otherwise. Undefined when it was minted; else the refusal of a mint that failed,
      * since the CLI would refuse the call anyway. A command whose argument vector the gate cannot
      * read gets no marker: `block` mode refuses it, and `warn` mode lets it run with a note, as
-     * the CLI then posts it with a warning. A command one of whose lookups the host refused gets
-     * none either, and undefined: the bash tool starts no such command, so no marker is owed.
+     * the CLI then posts it with a warning. A command one of whose lookups failed gets none
+     * either, and undefined: the gate cannot tell the words the CLI receives, so it keys nothing,
+     * and the CLI checks such a call as one with no marker (where the host refused the lookup, the
+     * bash tool starts no command at all).
      */
     const mintFor = (
       toolCallId: string,
@@ -3921,7 +3966,11 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (ctx.agent.kind !== "main") {
           if (event.toolName !== "bash" || scopedCommand(event.input.command) === undefined)
             return undefined;
-          const words = await giveWords(event.input.command, ctx);
+          const words = await giveWords(
+            commandArgv(event.input.command) ?? [],
+            ctx,
+            started + DRY_RUN_TIMEOUT_MS
+          );
           return mintFor(event.toolCallId, event.input.command, words, null, "subagent");
         }
         if (event.toolName === "write") return stripRebuttal(event);
@@ -3943,7 +3992,13 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command);
           if (scoped === undefined) return undefined;
-          const words = await giveWords(event.input.command, ctx);
+          // The reads take at most READ_SHARE of the call's deadline, raced from handler entry as
+          // the review is, which keeps the rest; the lookups behind its internal URLs are reads.
+          const deadlineMs = callDeadlineMs();
+          const readsEnd = started + Math.floor(deadlineMs * READ_SHARE);
+          // The words of the command that runs, its override removed: a URL in an override
+          // reaches no CLI, so it is not looked up.
+          const words = await giveWords(scoped.argv, ctx, readsEnd);
           given = words;
           // The surface an override of this call is written on, whether it carries one or not:
           // both refusals say what becomes of one sent on it.
@@ -3970,10 +4025,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
             // both model calls.
             const stop = openStop(event.toolCallId);
             try {
-              // The reads take at most READ_SHARE of the call's deadline, raced from handler
-              // entry as the review is, which keeps the rest.
-              const deadlineMs = callDeadlineMs();
-              const readsEnd = started + Math.floor(deadlineMs * READ_SHARE);
               const run = await readArgs(scoped, event.input, ctx, stop, readsEnd, words);
               // An upload its dry run shows is no markdown document passes as an ungated call
               // does, with no entry and no marker, which the CLI needs for no such upload; an

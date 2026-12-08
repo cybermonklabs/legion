@@ -494,6 +494,7 @@ test.skipIf(omp === undefined && !onActions)(
 // not give, and so are a `local://` link to it and a `local://` URL with a `..` segment. What these
 // rows do not cover: `agent://`, `memory://`, `vault://` and `attachment://` are refused the same
 // way as `skill://`, which the unit rows of askgate.test.ts show.
+
 /** Where the shim of a row that reads the gate's marker copies it (`captureMarkers`). */
 const markerCaptures = temporaryDirectories("askgate-markers-");
 /** A user skill of the test's home, with a file beside its SKILL.md. */

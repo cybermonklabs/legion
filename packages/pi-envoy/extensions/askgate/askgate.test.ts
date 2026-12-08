@@ -44,6 +44,7 @@ import * as core from "./askgate-core";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
   ADVISOR_GATE_RECORD_ENTRY_TYPE,
+  type BackingPath,
   type CompleteRequest,
   checkMode,
   createAskGate,
@@ -370,6 +371,8 @@ interface BindOptions {
   now?: () => number;
   /** The session's context gives no `local://` mapping (`ctx.localProtocolOptions`). */
   withoutLocalProtocol?: boolean;
+  /** The lookup behind each internal URL; the entry's binding over `fakeRouter` unless a test says otherwise. */
+  backingPath?: BackingPath;
 }
 
 /**
@@ -633,10 +636,9 @@ function bind(opts: BindOptions = {}): BoundGate {
       return (opts.dryRun ?? core.spawnDryRun)(script, runOpts);
     },
     // The entry's binding (`locateBackingPath`) over a fake of the host's router.
-    backingPath: core.locateBackingPath(
-      fakeRouter(defaultArtifactsDir, lookups),
-      fakeParseInternalUrl
-    ),
+    backingPath:
+      opts.backingPath ??
+      core.locateBackingPath(fakeRouter(defaultArtifactsDir, lookups), fakeParseInternalUrl),
     markerStore: store,
     recordCheckMode: (mode) => setRecordMode(sessionDir, self, mode),
   })(pi as never);
@@ -7679,9 +7681,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       );
       expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain(
-        '`--question-file` names "local://missing.md", which does not exist.'
-      );
+      expect(result?.reason).toContain('"local://missing.md"');
+      expect(result?.reason).toContain("does not exist");
       expect(markersIn(g.store)).toEqual([]);
     });
 
@@ -7691,9 +7692,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       const result = await g.bash("nope", "dispatch ask --issue DSP-1 --question-file nope://q.md");
       expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain(
-        '`--question-file` names "nope://q.md", which is an Oh My Pi internal URL that the bash tool gives the command as written, so the command would read no file of this session.'
-      );
+      expect(result?.reason).toContain('"nope://q.md"');
+      expect(result?.reason).toContain("as written");
       expect(markersIn(g.store)).toEqual([]);
       expect(g.lookups).toEqual([]);
     });
@@ -7709,9 +7709,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       );
       expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain(
-        '`--question-file` names "local:// q.md", which is an Oh My Pi internal URL that the bash tool gives the command as written, so the command would read no file of this session.'
-      );
+      expect(result?.reason).toContain('"local:// q.md"');
+      expect(result?.reason).toContain("as written");
       expect(markersIn(g.store)).toEqual([]);
       expect(g.lookups).toEqual([]);
     });
@@ -7731,9 +7730,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         const result = await g.bash(scheme, `dispatch ask --issue DSP-1 --question-file ${url}`);
         expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
         expect(result?.block).toBe(true);
-        expect(result?.reason).toContain(
-          `\`--question-file\` names ${JSON.stringify(url)}, which is an Oh My Pi \`${scheme}://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${url}\` prints in a bash call.`
-        );
+        expect(result?.reason).toContain(JSON.stringify(url));
+        expect(result?.reason).toContain(`\`${scheme}://\``);
+        expect(result?.reason).toContain(`\`realpath ${url}\``);
         expect(markersIn(g.store)).toEqual([]);
         expect(g.lookups).toEqual([]);
       });
@@ -7749,9 +7748,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       );
       expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain(
-        '`--question-file` names "artifact://9", which is an Oh My Pi `artifact://` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file\'s path, which `realpath artifact://9` prints in a bash call.'
-      );
+      expect(result?.reason).toContain('"artifact://9"');
+      expect(result?.reason).toContain("`artifact://`");
+      expect(result?.reason).toContain("`realpath artifact://9`");
       expect(markersIn(g.store)).toEqual([]);
     });
 
@@ -7765,9 +7764,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       );
       expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
       expect(result?.block).toBe(true);
-      expect(result?.reason).toContain(
-        "which is an Oh My Pi `local://` URL, whose file AskGate cannot find as the bash tool does."
-      );
+      expect(result?.reason).toContain('"local://q.md"');
+      expect(result?.reason).toContain("`local://`");
+      expect(result?.reason).toContain("`realpath local://q.md`");
       expect(markersIn(g.store)).toEqual([]);
       expect(g.lookups).toEqual([]);
     });
@@ -7787,13 +7786,14 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
           scheme,
           `dispatch ask --issue DSP-1 --question-file local://to-${scheme}.md`
         );
+        // First the lookups: a gate that followed the link would ask the scheme's handler.
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual([`local://to-${scheme}.md`]);
         expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
         expect(result?.block).toBe(true);
-        expect(result?.reason).toContain(
-          `\`--question-file\` names "local://to-${scheme}.md", which does not exist.`
-        );
         expect(markersIn(g.store)).toEqual([]);
-        expect(g.lookups.map((lookup) => lookup.url)).toEqual([`local://to-${scheme}.md`]);
+        expect(result?.reason).toContain(`"local://to-${scheme}.md"`);
+        expect(result?.reason).toContain("does not exist");
+        expect(result?.reason).toContain(`\`realpath local://to-${scheme}.md\``);
       });
 
     test("a local:// URL ending in :1-2 is the file of that name, not a read selector", async () => {
@@ -7834,9 +7834,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         const result = await g.bash("dotted", `dispatch ask --issue DSP-1 --question-file ${url}`);
         expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
         expect(result?.block).toBe(true);
-        expect(result?.reason).toContain(
-          `\`--question-file\` names ${JSON.stringify(url)}, which is an Oh My Pi \`local://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${url}\` prints in a bash call.`
-        );
+        expect(result?.reason).toContain(JSON.stringify(url));
+        expect(result?.reason).toContain("`local://`");
+        expect(result?.reason).toContain(`\`realpath ${url}\``);
         expect(markersIn(g.store)).toEqual([]);
         expect(g.lookups).toEqual([]);
       });
@@ -7932,6 +7932,86 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       ]);
       expect(g.lookups).toEqual([]);
       // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    // The host's handlers read no signal, so only the gate's own timer ends a lookup that never
+    // settles. The lookups of a call share one budget: DRY_RUN_TIMEOUT_MS, or what is left of the
+    // reads' half of the call's deadline when that is less. The row holds the clock, so the
+    // lookup still runs a millisecond short of the budget and is given up at it; the waits' one
+    // bound is the row's deadline, read before the clock is held.
+    for (const [budgetMs, timeoutMs] of [
+      [core.DRY_RUN_TIMEOUT_MS, undefined],
+      [2_000, "4000"],
+    ] as const)
+      test(`a lookup that reads no signal and never settles holds the gate ${budgetMs} ms${timeoutMs === undefined ? "" : ` under a ${timeoutMs} ms deadline`}, and its file is refused with no marker`, async () => {
+        enterRow();
+        const ownRow = rowCheck();
+        const boundMs = Math.floor(timeLeft());
+        jest.useFakeTimers();
+        try {
+          const signals: AbortSignal[] = [];
+          const g = bind({
+            env:
+              timeoutMs === undefined ? gateEnv : { ...gateEnv, OMP_ASKGATE_TIMEOUT_MS: timeoutMs },
+            cwd: work,
+            backingPath: (_url, _context, signal) => {
+              signals.push(signal);
+              return Promise.withResolvers<string | undefined>().promise;
+            },
+          });
+          const answer: { done: boolean; result?: Result } = { done: false };
+          void g
+            .bash("hung", "dispatch ask --issue DSP-1 --question-file local://q.md")
+            .then((result) => {
+              answer.result = result;
+              answer.done = true;
+            });
+          await turnsUntil(() => signals.length > 0, "the gate's lookup to start", { boundMs });
+          stillOn(ownRow, "moving the test's clock to a millisecond short of the lookups' budget");
+          jest.advanceTimersByTime(budgetMs - 1);
+          await turn();
+          expect(signals[0].aborted).toBe(false);
+          expect(answer.done).toBe(false);
+          stillOn(ownRow, "moving the test's clock to the lookups' budget");
+          jest.advanceTimersByTime(1);
+          expect(signals[0].aborted).toBe(true);
+          await turnsUntil(() => answer.done, "the gate to answer at the budget", { boundMs });
+          expect(answer.result?.block).toBe(true);
+          expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+          expect(markersIn(g.store)).toEqual([]);
+          expect(g.dryRuns).toEqual([]);
+          expect(answer.result?.reason).toContain('"local://q.md"');
+          expect(answer.result?.reason).toContain(`${budgetMs} ms`);
+        } finally {
+          if (ownRow()) jest.useRealTimers();
+        }
+        // What can hang is a lookup the gate never starts or a gate that never answers at the
+        // budget; each wait ends at the row's deadline (`boundMs`).
+      });
+
+    // An override reaches no CLI: the gate removes it and puts it back as a shell comment. So a
+    // URL in its reason is looked up for nothing, and a lookup of one that fails (a malformed
+    // escape, which the host's parser refuses) must not cost the command that runs its marker.
+    test("a rebuttal whose reasons are local:// URLs costs no lookup, and the command that runs keeps its marker", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const result = await g.bash(
+        "rebutted",
+        "dispatch comment --issue DSP-1 --body hi --advisor-rebuttal local://reason.md --advisor-rebuttal local://bad%ZZ.md"
+      );
+      expect(g.lookups).toEqual([]);
+      expect(result?.input?.command).toContain(
+        "# '--advisor-rebuttal' 'local://reason.md' '--advisor-rebuttal' 'local://bad%ZZ.md'"
+      );
+      expect(g.entries).toMatchObject([{ tool: "dispatch_comment", outcome: "rebuttal" }]);
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(["comment", "--issue", "DSP-1", "--body", "hi"]),
+          outcome: "rebuttal",
+        },
+      ]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages; a rebuttal
+      // asks no model.
     });
 
     test("urlArgument takes from each word the URL the bash tool asks the host to map, as host_arg does", () => {

@@ -844,15 +844,20 @@ changed after the review, and an upload sends the bytes the CLI read for that ch
 file is not one of them: the model reads the path, not the picture. An operand given as an Oh My
 Pi internal URL, `local://q.md` or the session's own `artifact://1`, is read at the host path the
 bash tool gives the command in its place, and the dry run and the marker use that path too, since
-it is what the CLI receives. Any other internal URL is refused as unreadable: one the bash tool
-maps with more of the session than an extension gets (`skill://`, `agent://`, `memory://`,
-`vault://`, `attachment://`, another session's `artifact://`) with a note to send the path that
-`realpath <URL>` prints in a bash call instead, and one the bash tool gives as written because
-the session serves no such scheme. The file must be a regular file. The gate refuses a missing
-file, a directory, a device and a FIFO before it reads them, and a path that reaches a file
-descriptor of whichever process opens it (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`,
-`/proc/thread-self/fd/N`, `/proc/<n>/fd/N`, and any link to one): AskGate would open it in Oh My
-Pi's process and the command in its shell. For text from standard input, use `--<field>-file -`
+it is what the CLI receives. Any other internal URL is refused as unreadable, and so is one of
+those two when the extension context gives no `localProtocolOptions` or the URL's path has an
+empty, `.` or `..` segment. For those two cases and for a URL the bash tool maps with more of the
+session than an extension gets (`skill://`, `agent://`, `memory://`, `vault://`,
+`attachment://`, another session's `artifact://`), the note says to send the path that
+`realpath <URL>` prints in a bash call instead. A `local://` or `artifact://` URL no file backs
+does not exist, and its note gives the same fallback for a link whose target is another URL. A
+URL the bash tool gives as written, because the session serves no such scheme, is refused too,
+and so is one whose lookup fails or gives no answer within 20 s (or the rest of the reads' half,
+if less). The file must be a regular file. The gate refuses a missing file, a directory, a device
+and a FIFO before it reads them, and a path that reaches a file descriptor of whichever process
+opens it (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`, `/proc/thread-self/fd/N`,
+`/proc/<n>/fd/N`, and any link to one): AskGate would open it in Oh My Pi's process and the
+command in its shell. For text from standard input, use `--<field>-file -`
 with a quoted here-document. For an upload, that is `--content-file -`:
 the CLI reads `--path -` as a file named `-`. Only one flag of a call may read standard input.
 The CLI refuses `--<field> -` for each text flag except an upload's `--path`. The gate cuts all
@@ -1013,7 +1018,8 @@ AskGate on, and the start notice names the file.
 verdict blocks by default: the write does not post. `OMP_ASKGATE=warn`, or a session whose latest
 `experiments` entry turns its `askgate_block` arm off, lets the write post with the reason. The
 CLI's checks warn by default: a gated write with no matching marker, a file changed after the
-review, and a file missing when the gate ran each post with a warning and an `unmarked` or
+review, and a file the gate could not read when it ran (missing, or named by an internal URL the
+gate cannot resolve as the bash tool does) each post with a warning and an `unmarked` or
 `unreadable` entry that the report counts. They refuse only when the session chose block
 explicitly: `OMP_ASKGATE=block`, or, with no such variable, an `experiments` entry whose arm is on.
 AskGate ignores any other value of `OMP_ASKGATE`, `off` included, and the first review shows one
@@ -1139,7 +1145,7 @@ why. The note reaches a headless session too:
 | `skipped` | the session's main model is on a provider that does not bill the gate model's account |
 | `rebuttal` | the agent sent `--advisor-rebuttal <line>`, which is recorded and kept only as a shell comment, or `"advisor_rebuttal"`, which is recorded and removed |
 | `breaker` | the third attempt at one thing on one target, after the gate refused it twice there |
-| `unreadable` (warn mode) | a file the literal call names was missing or not a regular file when the gate ran |
+| `unreadable` (warn mode) | a file the literal call names was missing or not a regular file when the gate ran, or is named by an internal URL the gate cannot resolve as the bash tool does |
 | `abandoned` (warn mode) | the call or the run ended before the review answered |
 | `shutdown` (warn mode) | the session shut down before the review answered |
 | `unmarked` (warn mode) | the CLI found no marker for a gated write sent in another form |
