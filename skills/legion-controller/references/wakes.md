@@ -44,7 +44,7 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
-## `workspace-kept`, `workspace-taken`, `workspace-no-reader`, a `Pod release answered` comment
+## `workspace-kept`, `workspace-taken`
 
 Read `skill://legion-controller/references/workspace-notices.md`.
 
