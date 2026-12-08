@@ -1073,8 +1073,6 @@ function startCodexThreadRuntime(
       env: codexProcessEnv(codexPid, process.env),
       executable: record.codex_executable ?? "codex",
     })
-    /** Resolves once the first transcript follower has read its transcript or stopped. */
-    const transcriptReady = Promise.withResolvers<void>()
     const client = createEnvoyClient({
       baseUrl: envoy.url,
       credential: envoy.credential,
@@ -1104,27 +1102,32 @@ function startCodexThreadRuntime(
       warn,
     })
     delivery = codexDelivery
+    /** Defers an unready frame without accepting it or substituting a fallback card. */
+    const nativeReady = async (): Promise<void> => {
+      stopping.signal.throwIfAborted()
+      if (follower?.caughtUp === true) return
+      const readiness = Promise.withResolvers<boolean>()
+      const cancel = follower?.onCaughtUp(() => readiness.resolve(true))
+      const timer = new AbortController()
+      try {
+        const caughtUp = await Promise.race([
+          readiness.promise,
+          delay(TRANSCRIPT_CATCH_UP_MS, false, {
+            signal: AbortSignal.any([stopping.signal, timer.signal]),
+          }),
+        ])
+        if (!caughtUp) throw new Error("the Codex transcript is still being read")
+        stopping.signal.throwIfAborted()
+      } finally {
+        cancel?.()
+        timer.abort()
+      }
+    }
     const deliver = async (item: Parameters<typeof codexDelivery.deliver>[0]): Promise<void> => {
       if (legacy === undefined) {
         // A new owner may register a thread that is already in a turn. Classify its first
         // delivery after replaying that turn, without delaying its registration.
-        if (follower !== undefined && !follower.caughtUp) {
-          const readiness = Promise.withResolvers<boolean>()
-          const cancel = follower.onCaughtUp(() => readiness.resolve(true))
-          const timer = new AbortController()
-          try {
-            const caughtUp = await Promise.race([
-              readiness.promise,
-              delay(TRANSCRIPT_CATCH_UP_MS, false, {
-                signal: AbortSignal.any([stopping.signal, timer.signal]),
-              }),
-            ])
-            if (!caughtUp) throw new Error("the Codex transcript is still being read")
-          } finally {
-            cancel()
-            timer.abort()
-          }
-        }
+        if (follower !== undefined) await nativeReady()
         await requireActive()
       }
       await codexDelivery.deliver(item)
@@ -1151,7 +1154,6 @@ function startCodexThreadRuntime(
         },
         { warn },
       )
-      follower.onCaughtUp(transcriptReady.resolve)
     }
 
     moveTo = (next) => {
@@ -1261,7 +1263,7 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: deliver,
+          notification: ({ content, eventId }) => deliver({ content, eventId }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
@@ -1292,13 +1294,7 @@ function startCodexThreadRuntime(
               ),
             sessionId: () => id.id,
             state,
-            nativeReady: () => {
-              const current = follower
-              if (current === undefined) return transcriptReady.promise
-              const caughtUp = Promise.withResolvers<void>()
-              current.onCaughtUp(caughtUp.resolve)
-              return caughtUp.promise
-            },
+            nativeReady,
             nativeAdmission: {
               ready: async () => {
                 const current = record
@@ -1327,7 +1323,7 @@ function startCodexThreadRuntime(
                 )
               },
             },
-            wasWritten: (messageId) => stream?.hasWritten(messageId, state.messageOf) === true,
+            wasWritten: (messageId) => stream?.hasWritten(messageId) === true,
             warn,
             log: warn,
           }),

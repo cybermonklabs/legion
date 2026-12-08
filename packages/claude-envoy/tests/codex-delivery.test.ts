@@ -209,6 +209,45 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("an ordinary notice taken by the hook remains delivered when the server stops during its read", async () => {
+    const directory = inbox()
+    const { delivery, queued, taken } = harness(directory, false, 3_600_000)
+    delivery.turnStarted()
+    const outcomes: string[] = []
+    const written = delivery.deliver({ content: "ordinary notice" }).then(
+      () => outcomes.push("delivered"),
+      () => outcomes.push("refused"),
+    )
+    await untilWaiting(directory)
+    let checked = false
+    spyOn(fsPromises, "readFile").mockImplementation(
+      new Proxy(realReadFile, {
+        async apply(read, receiver, args) {
+          const value = await Reflect.apply(read, receiver, args)
+          const path = String(args[0])
+          if (!checked && path.startsWith(`${directory}/`) && !path.includes("/waiting/")) {
+            checked = true
+            await delivery.stop()
+          }
+          return value
+        },
+      }),
+    )
+    const admit = mock(() => "take" as const)
+    try {
+      const hook = await realTakeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, admit)
+      await written
+      expect(checked).toBe(true)
+      expect(hook.map(({ item }) => item)).toEqual([{ content: "ordinary notice" }])
+      expect(outcomes).toEqual(["delivered"])
+      expect(taken).toEqual([{ content: "ordinary notice" }])
+      expect(queued).toEqual([])
+      expect(admit).not.toHaveBeenCalled()
+    } finally {
+      await delivery.stop()
+    }
+  })
+
   for (const ending of ["turn end", "server stop"] as const) {
     test(`an undecided hook stays unsettled at ${ending}`, async () => {
       const directory = inbox()

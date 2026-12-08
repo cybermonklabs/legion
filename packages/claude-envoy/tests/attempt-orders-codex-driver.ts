@@ -295,7 +295,7 @@ export class CodexOrderDriver implements HostDriver {
       expect: stream.expect,
       warn,
       log: warn,
-      wasWritten: (messageId) => stream.hasWritten(messageId, state.messageOf),
+      wasWritten: (messageId) => stream.hasWritten(messageId),
       nativeReady: () => Promise.resolve(),
       nativeAdmission: {
         ready: () => true,

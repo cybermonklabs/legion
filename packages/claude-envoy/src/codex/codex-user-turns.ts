@@ -279,8 +279,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
 
   const recover = async (): Promise<void> => {
     const actorId = options.sessionId()
-    await options.nativeReady?.()
-    checkActor(actorId)
+    try {
+      await options.nativeReady?.()
+    } catch (error) {
+      warn(`could not recover Codex messages: ${messageFor(error)}`)
+      return
+    }
+    if (options.sessionId() !== actorId) return
     await recoverCommandReplies(options, codexCommandRefusal(), actorId)
     await recoverReservations({
       actorId,

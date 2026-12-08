@@ -33,7 +33,7 @@ export interface CodexAgentStream {
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
   expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): void
-  hasWritten(messageId: string, messageOf: (row: string) => string | undefined): boolean
+  hasWritten(messageId: string): boolean
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -91,7 +91,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     dispatchMessageId: string
   } & CodexExpectedReceipt)[] = []
   const toolNames = new Map<string, string>()
-  const nativeRows = new Set<string>()
   const nativeByMessage = new Map<string, string>()
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
@@ -161,12 +160,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if ("id" in event) {
         for (const messageId of messageIdsOf(event)) confirm(messageId, event.id)
       }
-      if (event.kind === "user" || event.kind === "hook-context") nativeRows.add(event.id)
       switch (event.kind) {
-        case "native-user": {
-          nativeRows.add(event.id)
+        case "native-user":
           return
-        }
         case "hook-context":
           return
         case "settings":
@@ -266,17 +262,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         expected.splice(removable, 1)
       }
     },
-    hasWritten(messageId, messageOf) {
-      if (nativeByMessage.has(messageId)) return true
-      for (const row of nativeRows) if (messageOf(row) === messageId) return true
-      return false
-    },
+    hasWritten: (messageId) => nativeByMessage.has(messageId),
     rebind(next) {
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
       expected.length = 0
-      nativeRows.clear()
       nativeByMessage.clear()
       toolNames.clear()
       publishSettings()

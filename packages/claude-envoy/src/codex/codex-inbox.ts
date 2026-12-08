@@ -161,20 +161,27 @@ export async function takeInbox(
   }
   if (names.length === 0) return []
   const completed = join(directory, TAKEN_DIRECTORY[taker])
-  const destination = admit === undefined ? completed : join(directory, "checking")
-  await mkdir(destination, { recursive: true, mode: 0o700 })
-  if (destination !== completed) await mkdir(completed, { recursive: true, mode: 0o700 })
+  await mkdir(completed, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
+    let destination = completed
+    if (maxContextBytes !== undefined || admit !== undefined) {
+      // Waiting files are immutable and whole (`putInbox`). Only a marked Send needs the
+      // undecided-admission window; ordinary notices are taken by one atomic rename.
       let waitingItem: CodexInboxItem
       try {
         waitingItem = InboxItemSchema.parse(JSON.parse(await readFile(join(waiting, name), "utf8")))
       } catch {
         continue
       }
-      const items = [...taken.map(({ item }) => item), waitingItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (maxContextBytes !== undefined) {
+        const items = [...taken.map(({ item }) => item), waitingItem]
+        if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      }
+      if (admit !== undefined && waitingItem.dispatchMessageId !== undefined) {
+        destination = join(directory, "checking")
+        await mkdir(destination, { recursive: true, mode: 0o700 })
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))
@@ -188,7 +195,8 @@ export async function takeInbox(
       // An unreadable taken file is not a delivery; the durable reservation can recover it.
       continue
     }
-    const admission = admit === undefined ? "take" : admit(item)
+    const admission =
+      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item) : "take"
     if (admission === "retry") {
       // An undecided admission is no delivery: the server may still queue it, and order holds.
       await rename(join(destination, name), join(waiting, name))

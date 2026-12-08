@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite"
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test"
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import * as fs from "node:fs"
 import { join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectories, temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import type { Subprocess } from "bun"
 import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import {
   admissionHeld,
@@ -12,14 +14,16 @@ import {
   admissionHookResolved,
   claimAdmission,
   claimantAlive,
+  type CodexAdmission,
   hookResolutionArguments,
   hostBypassesTrust,
+  hookHost,
   nativeAdmissionReady,
   nativeMessageRows,
   observeAdmissionHook,
 } from "../src/codex/codex-admission"
 import type { NativeConfigLayer } from "../src/codex/codex-cli"
-import { codexInboxDirectory, inboxContext, putInbox, takeInbox } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import {
   dispatchPrompt,
   hookContextEntry,
@@ -27,11 +31,79 @@ import {
   messageIdsOf,
 } from "../src/codex/codex-message-id"
 import { processStarted } from "../src/session-identity"
+import * as sessionIdentity from "../src/session-identity"
+import * as codexSession from "../src/codex/codex-session-record"
+import { codexHostExecutable } from "./codex-server-process"
+import { waitFor } from "./channel-session-harness"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-admission")
 const host = { pid: process.pid, started: processStarted(process.pid) ?? "" }
 restoreEnvironment(["CODEX_HOME"])
 afterEach(() => mock.restore())
+
+const nativeDirectory = temporaryDirectory("codex-admission-host")
+let nativeProcess: Subprocess<"pipe", "ignore", "ignore">
+let nativeHost: { pid: number; started: string }
+beforeAll(() => {
+  nativeProcess = Bun.spawn([codexHostExecutable(nativeDirectory), "-c", "read line"], {
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  nativeHost = {
+    pid: nativeProcess.pid,
+    started: processStarted(nativeProcess.pid) ?? "",
+  }
+})
+afterAll(async () => {
+  nativeProcess.stdin.end()
+  await nativeProcess.exited
+})
+
+let hookRun = 0
+async function runToolHook(
+  options: CodexAdmission,
+  transcriptPath: string | null = options.transcriptPath,
+  whileHostAlive?: () => void,
+) {
+  const directory = join(options.stateDirectory, `hook-${hookRun++}`)
+  mkdirSync(directory)
+  const input = join(directory, "input.json")
+  const output = join(directory, "stdout")
+  const errors = join(directory, "stderr")
+  const status = join(directory, "status")
+  writeFileSync(input, JSON.stringify({
+    session_id: options.sessionId,
+    transcript_path: transcriptPath,
+  }))
+  const child = Bun.spawn(
+    [
+      codexHostExecutable(join(directory, "host")),
+      "-c",
+      '"$1" --smol "$2" < "$3" > "$4" 2> "$5"; echo $? > "$6"; read line',
+      "codex",
+      process.execPath,
+      join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts"),
+      input, output, errors, status,
+    ],
+    {
+      env: { ...process.env, ...NO_TRANSPILER_CACHE, PLUGIN_DATA: options.stateDirectory },
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+    },
+  )
+  try {
+    await waitFor(async () => existsSync(status), "the shipped tool hook to finish")
+    expect(readFileSync(status, "utf8").trim()).toBe("0")
+    whileHostAlive?.()
+    return { stdout: readFileSync(output, "utf8"), stderr: readFileSync(errors, "utf8") }
+  } finally {
+    child.stdin.end()
+    await child.exited
+  }
+}
 
 function setup() {
   const root = scratch()
@@ -122,17 +194,20 @@ test("concurrent hook processes publish one complete durable claim", async () =>
   expect(outputs.sort()).toEqual(["false", "false", "false", "true"])
 })
 
-test("PostToolUse takes and queued prompts share one admission claim and native hook receipt", async () => {
+test("the shipped PostToolUse hook admits a Send once and frames only its native receipt", async () => {
   const options = setup()
   const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  await putInbox(inbox, { content: "notice" })
   await putInbox(inbox, { content: "words", dispatchMessageId: "m" })
-  const admit = (item: { dispatchMessageId?: string | undefined }) =>
-    claimAdmission(options, item.dispatchMessageId ?? "", host)
-      ? ("take" as const)
-      : ("skip" as const)
-  const taken = await takeInbox(inbox, "hook", 8000, admit)
-  expect(taken).toHaveLength(1)
-  expect(claimAdmission(options, "m", host)).toBe(false)
+  const first = await runToolHook(options, options.transcriptPath, () => {
+    expect(admissionHeld(options, "m")).toBe(true)
+    expect(claimAdmission(options, "m", host)).toBe(false)
+  })
+  expect(first.stderr).toBe("")
+  const context = JSON.parse(first.stdout).hookSpecificOutput.additionalContext as string
+  expect(context).toContain("notice")
+  expect(context).toContain("words")
+  expect(hookMessageIds(context)).toEqual(["m"])
   writeFileSync(
     options.transcriptPath,
     `${JSON.stringify({
@@ -144,21 +219,24 @@ test("PostToolUse takes and queued prompts share one admission claim and native 
         internal_chat_message_metadata_passthrough: {
           content_item_kinds: ["hooks.additional_context"],
         },
-        content: [{ type: "input_text", text: inboxContext(taken.map(({ item }) => item)) }],
+        content: [{ type: "input_text", text: context }],
       },
     })}\n`,
   )
   expect(nativeMessageRows(options.transcriptPath).get("m")).toBe("hook-native")
   await putInbox(inbox, { content: "words", dispatchMessageId: "m" })
-  expect(await takeInbox(inbox, "hook", 8000, admit)).toEqual([])
+  expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })
+  expect(await takeInbox(inbox, "server")).toEqual([])
 })
 
-test("an undecided PostToolUse admission returns the line, in order, for a later taker", async () => {
+test("the shipped PostToolUse hook leaves an undecided Send and later lines waiting in order", async () => {
   const options = setup()
   const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
   await putInbox(inbox, { content: "first", dispatchMessageId: "m1" })
   await putInbox(inbox, { content: "second", dispatchMessageId: "m2" })
-  expect(await takeInbox(inbox, "hook", 8000, () => "retry")).toEqual([])
+  const result = await runToolHook(options, null)
+  expect(result.stdout).toBe("")
+  expect(result.stderr).toContain("admission undecided")
   const later = await takeInbox(inbox, "server")
   expect(later.map(({ item }) => item.content)).toEqual(["first", "second"])
 })
@@ -252,11 +330,10 @@ test("the hook Codex resolves for the session decides a host that has run no pro
   )
   expect(admissionHookResolved([{ ...resolved, enabled: false }], plugin, true)).toBe(false)
 
-  const host = { pid: process.pid, started: processStarted(process.pid) ?? "" }
   const ready = (argv: readonly string[], hooks: (typeof resolved)[] = [resolved]) =>
     nativeAdmissionReady(
       options,
-      host,
+      nativeHost,
       options.stateDirectory,
       plugin,
       process.env,
@@ -290,7 +367,7 @@ test("the hook Codex resolves for the session decides a host that has run no pro
   expect(
     await nativeAdmissionReady(
       options,
-      host,
+      nativeHost,
       options.stateDirectory,
       plugin,
       process.env,
@@ -381,7 +458,7 @@ test("an app server that cannot list hooks leaves the capability unknown", async
   await expect(
     nativeAdmissionReady(
       options,
-      { pid: process.pid, started: processStarted(process.pid) ?? "" },
+      nativeHost,
       options.stateDirectory,
       join(options.stateDirectory, "plugin"),
       process.env,
@@ -409,7 +486,7 @@ test("Codex caches a false capability lookup until host, hook, trust or configur
   const hooks = mock(async (_args: readonly string[]) => [])
   const layers = mock(async (_args: readonly string[]): Promise<NativeConfigLayer[]> => [])
   const ready = (argv: readonly string[] = ["codex"]) =>
-    nativeAdmissionReady(options, host, cwd, plugin, env, argv, hooks, layers)
+    nativeAdmissionReady(options, nativeHost, cwd, plugin, env, argv, hooks, layers)
   expect(await Promise.all([ready(), ready()])).toEqual([false, false])
   expect(hooks).toHaveBeenCalledTimes(1)
   writeFileSync(join(options.stateDirectory, "config.toml"), "[hooks.state.test]\nenabled=false")
@@ -425,7 +502,7 @@ test("Codex caches a false capability lookup until host, hook, trust or configur
   expect(hooks).toHaveBeenCalledTimes(5)
   // A genuine hook execution proves capability even after that cached false answer.
   writeFileSync(manifest, JSON.stringify(shippedHooks))
-  observeAdmissionHook(options, host, cwd, plugin)
+  observeAdmissionHook(options, nativeHost, cwd, plugin)
   expect(await ready()).toBe(true)
   expect(hooks).toHaveBeenCalledTimes(5)
 })
@@ -451,7 +528,7 @@ test("a failed capability lookup is not kept: a later check with nothing changed
   const ready = () =>
     nativeAdmissionReady(
       options,
-      host,
+      nativeHost,
       cwd,
       plugin,
       env,
@@ -466,6 +543,81 @@ test("a failed capability lookup is not kept: a later check with nothing changed
   await expect(ready()).rejects.toThrow("codex app-server timed out")
   expect(await ready()).toBe(true)
   expect(lookups).toBe(2)
+})
+
+test("readiness refuses a host the shipped admission hook cannot identify", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const hook = {
+    key: "test",
+    currentHash: "test",
+    eventName: "userPromptSubmit",
+    handlerType: "command",
+    command: admissionHookCommand(plugin),
+    async: false,
+    enabled: true,
+    trustStatus: "trusted",
+  }
+  expect(
+    await nativeAdmissionReady(
+      options, host, options.stateDirectory, plugin, process.env, ["codex"],
+      async () => [hook], async () => [],
+    ),
+  ).toBe(false)
+})
+
+test("readiness and the admission hook use the same supported ps host identity", async () => {
+  const options = setup()
+  const readFile = fs.readFileSync
+  const readlink = fs.readlinkSync
+  const unavailable = () => { throw Object.assign(new Error("no proc"), { code: "ENOENT" }) }
+  spyOn(fs, "readFileSync").mockImplementation(new Proxy(readFile, {
+    apply(read, receiver, args) {
+      if (String(args[0]).startsWith(`/proc/${nativeHost.pid}/`)) return unavailable()
+      return Reflect.apply(read, receiver, args)
+    },
+  }))
+  spyOn(fs, "readlinkSync").mockImplementation(new Proxy(readlink, {
+    apply(read, receiver, args) {
+      if (String(args[0]) === `/proc/${nativeHost.pid}/exe`) return unavailable()
+      return Reflect.apply(read, receiver, args)
+    },
+  }))
+  spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
+  const psHost = { pid: nativeHost.pid, started: sessionIdentity.processStarted(nativeHost.pid) ?? "" }
+  expect(psHost.started.startsWith("ps:")).toBe(true)
+  expect(hookHost()).toEqual(psHost)
+  const plugin = join(options.stateDirectory, "plugin")
+  expect(await nativeAdmissionReady(
+    options, psHost, options.stateDirectory, plugin, process.env,
+    codexSession.codexArguments(nativeHost.pid), async () => [{
+      key: "test", currentHash: "test", eventName: "userPromptSubmit", handlerType: "command",
+      command: admissionHookCommand(plugin), async: false, enabled: true, trustStatus: "trusted",
+    }], async () => [],
+  )).toBe(true)
+})
+
+test("shared-host directories retain their own current readiness answers", async () => {
+  const options = setup()
+  const plugin = join(options.stateDirectory, "plugin")
+  const first = join(options.stateDirectory, "first")
+  const second = join(options.stateDirectory, "second")
+  mkdirSync(first)
+  mkdirSync(second)
+  const hooks = mock(async () => [])
+  const ready = (cwd: string) => nativeAdmissionReady(
+    options, nativeHost, cwd, plugin, process.env, ["codex"], hooks, async () => [],
+  )
+  expect(await ready(first)).toBe(false)
+  expect(await ready(second)).toBe(false)
+  expect(await ready(first)).toBe(false)
+  expect(await ready(second)).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(2)
+  mkdirSync(join(first, ".codex"))
+  writeFileSync(join(first, ".codex", "config.toml"), "[features]\nhooks = false\n")
+  expect(await ready(first)).toBe(false)
+  expect(await ready(second)).toBe(false)
+  expect(hooks).toHaveBeenCalledTimes(3)
 })
 
 test("Codex hook receipt framing survives prose changes and ignores equal unframed words", () => {

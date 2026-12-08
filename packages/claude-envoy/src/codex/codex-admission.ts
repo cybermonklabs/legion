@@ -6,7 +6,13 @@ import { z } from "zod"
 import { processStarted } from "../session-identity"
 import type { NativeConfigLayer, NativeHook } from "./codex-cli"
 import { messageIdsOf } from "./codex-message-id"
-import { codexExecutable, codexHome, codexProcessId, VALUE_OPTIONS } from "./codex-session-record"
+import {
+  codexArguments,
+  codexExecutable,
+  codexHome,
+  codexProcessId,
+  VALUE_OPTIONS,
+} from "./codex-session-record"
 import { transcriptEventsFromValue } from "./codex-transcript"
 
 const NativeClaimantSchema = z.object({
@@ -36,14 +42,20 @@ export function claimantAlive(claim: NativeClaimant): boolean {
   return started === claim.started
 }
 
-export function hookHost(): NativeClaimant {
-  const pid = codexProcessId()
-  const executable = codexExecutable(pid)
+/** The same host proof for readiness and both native hooks. The program name comes from the
+ * executable where /proc exposes it, else the existing ps-backed argument lookup. */
+function nativeHost(pid: number): NativeClaimant | undefined {
+  const executable = codexExecutable(pid) ?? codexArguments(pid)?.[0]
   const started = processStarted(pid)
-  if (executable === undefined || basename(executable) !== "codex" || started === undefined) {
-    throw new Error("cannot identify the native Codex host process")
-  }
+  if (executable === undefined || basename(executable) !== "codex" || started === undefined)
+    return undefined
   return { pid, started }
+}
+
+export function hookHost(): NativeClaimant {
+  const host = nativeHost(codexProcessId())
+  if (host === undefined) throw new Error("cannot identify the native Codex host process")
+  return host
 }
 
 function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T {
@@ -403,10 +415,15 @@ export function admissionHookResolved(
   )
 }
 
-// One answer per actual host start and configuration. A lookup that failed is dropped, so the
-// next check asks again. A native execution observation is checked first, so it can prove
-// capability without another RPC.
-const readiness = new Map<number, { fingerprint: string; answer: Promise<boolean> }>()
+// Each directory of a shared host keeps its current answer. A replaced start drops all of the
+// old host's entries. A failed lookup is evicted; native execution is always checked first.
+const readiness = new Map<
+  number,
+  {
+    started: string
+    directories: Map<string, { fingerprint: string; answer: Promise<boolean> }>
+  }
+>()
 
 /**
  * Whether the host will admit this session's next marked prompt: it has already run the
@@ -425,11 +442,18 @@ export async function nativeAdmissionReady(
   listHooks: (overrides: readonly string[]) => Promise<readonly NativeHook[]>,
   readLayers: (overrides: readonly string[]) => Promise<readonly NativeConfigLayer[]>,
 ): Promise<boolean> {
+  NativeClaimantSchema.parse(host)
+  if (nativeHost(host.pid)?.started !== host.started) return false
   if (admissionHookReady(options, host, cwd, pluginRoot, env)) return true
   if (!claimantAlive(host)) return false
   const configuration = configurationFingerprint(cwd, pluginRoot, env)
   const fingerprint = JSON.stringify([host.pid, host.started, cwd, pluginRoot, argv, configuration])
-  const cached = readiness.get(host.pid)
+  let cachedHost = readiness.get(host.pid)
+  if (cachedHost?.started !== host.started) {
+    cachedHost = { started: host.started, directories: new Map() }
+    readiness.set(host.pid, cachedHost)
+  }
+  const cached = cachedHost.directories.get(cwd)
   if (cached?.fingerprint === fingerprint) return cached.answer
   const answer = (async () => {
     if (argv === undefined) return false
@@ -437,13 +461,18 @@ export async function nativeAdmissionReady(
     if (overrides === undefined) return false
     const hooks = await listHooks(overrides)
     // Configuration can change while the host resolves it. Never use that old answer.
-    if (!claimantAlive(host) || configurationFingerprint(cwd, pluginRoot, env) !== configuration)
+    if (
+      nativeHost(host.pid)?.started !== host.started ||
+      !claimantAlive(host) ||
+      configurationFingerprint(cwd, pluginRoot, env) !== configuration
+    )
       return false
     return admissionHookResolved(hooks, pluginRoot, hostBypassesTrust(argv))
   })()
-  readiness.set(host.pid, { fingerprint, answer })
+  const directories = cachedHost.directories
+  directories.set(cwd, { fingerprint, answer })
   void answer.catch(() => {
-    if (readiness.get(host.pid)?.answer === answer) readiness.delete(host.pid)
+    if (directories.get(cwd)?.answer === answer) directories.delete(cwd)
   })
   return answer
 }

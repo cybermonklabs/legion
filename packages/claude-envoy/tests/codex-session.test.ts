@@ -94,7 +94,12 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { FakeNats, settled, waitFor } from "./channel-session-harness"
-import { type CodexServer, codexHomes, startCodexServer } from "./codex-server-process"
+import {
+  type CodexServer,
+  codexHomes,
+  codexHostExecutable,
+  startCodexServer,
+} from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
@@ -1949,7 +1954,38 @@ test("equal untagged text never confirms a receipt-aware Codex Send", async () =
       text: dispatchPrompt(MESSAGE, "same words"),
     })
     expect(written).toEqual(["real-native"])
-    expect(stream.hasWritten(MESSAGE, () => undefined)).toBe(true)
+    expect(stream.hasWritten(MESSAGE)).toBe(true)
+  } finally {
+    stream.stop()
+  }
+})
+
+test("Codex transcript replay indexes every native receipt before any expectation", async () => {
+  const stream = startCodexAgentStream({ connection: new FakeNats(), sessionId: "replay" })
+  const confirmed: string[] = []
+  try {
+    for (const kind of ["user", "native-user", "hook-context"] as const) {
+      const messageId = `${MESSAGE}-${kind}`
+      stream.event({
+        kind,
+        id: `row-${kind}`,
+        at: 1,
+        text: kind === "hook-context"
+          ? hookContextEntry(messageId, "stored words")
+          : dispatchPrompt(messageId, "stored words"),
+      })
+      expect(stream.hasWritten(messageId)).toBe(true)
+      stream.expect("stored words", messageId, {
+        receipt: "unwritten",
+        confirmWrite: async (row) => { confirmed.push(row) },
+      })
+    }
+    expect(confirmed).toEqual(["row-user", "row-native-user", "row-hook-context"])
+    expect(stream.hasWritten("unwritten")).toBe(false)
+    stream.rebind("new-session")
+    for (const kind of ["user", "native-user", "hook-context"] as const) {
+      expect(stream.hasWritten(`${MESSAGE}-${kind}`)).toBe(false)
+    }
   } finally {
     stream.stop()
   }
@@ -2003,7 +2039,7 @@ test("a positive receipt lost after frame settlement recovers on restart without
       deliveries++
     },
     expect: stream.expect,
-    wasWritten: (id: string) => stream.hasWritten(id, state.messageOf),
+    wasWritten: (id: string) => stream.hasWritten(id),
     reply: async () => {
       throw new Error("not a command")
     },
@@ -2241,7 +2277,7 @@ for (const path of [
           deliveries++
         },
         expect: stream.expect,
-        wasWritten: (id) => stream.hasWritten(id, state.messageOf),
+        wasWritten: (id) => stream.hasWritten(id),
         reply: async (_delivery, result) => {
           replies.push(result)
         },
@@ -2772,15 +2808,6 @@ if (process.argv[2] === "app-server") {
 `,
     )
     chmodSync(executable, 0o755)
-    await writeCodexSessionRecord(codexSessionRecordFile(homes.pluginData, process.pid), {
-      codex_executable: executable,
-      codex_home: homes.codexHome,
-      codex_started: processStarted(process.pid) ?? null,
-      cwd: homes.cwd,
-      session_id: sessionId,
-      source: "startup",
-      transcript_path: transcript,
-    })
     server = startCodexServer(
       {
         HOME: homes.home,
@@ -2791,7 +2818,17 @@ if (process.argv[2] === "app-server") {
         ENVOY_HEARTBEAT_MS: "200",
       },
       root,
+      codexHostExecutable(join(root, "native-host")),
     )
+    await writeCodexSessionRecord(codexSessionRecordFile(homes.pluginData, server.process.pid), {
+      codex_executable: executable,
+      codex_home: homes.codexHome,
+      codex_started: processStarted(server.process.pid) ?? null,
+      cwd: homes.cwd,
+      session_id: sessionId,
+      source: "startup",
+      transcript_path: transcript,
+    })
     const state = () => server?.stderr() ?? ""
     await waitFor(
       async () =>
@@ -3055,6 +3092,47 @@ for (const boundary of ["transcript", "capability", "credentials", "accept", "ha
       expect(accepts).toBe(boundary === "accept" || boundary === "handoff" ? 1 : 0)
     })
   }
+}
+
+for (const ending of ["session moved", "readiness failed"] as const) {
+  test(`Codex recovery returns normally after transcript readiness when ${ending}`, async () => {
+    const file = userTurnStateFile(directory, `recovery-transcript-${ending}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle(`${MESSAGE}#1`)
+    const entered = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    let session = "s1"
+    let requests = 0
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      sessionId: () => session,
+      state,
+      nativeReady: async () => {
+        entered.resolve()
+        await released.promise
+        if (ending === "readiness failed") throw new Error("the Codex transcript is still being read")
+      },
+      dispatch: async () => {
+        requests++
+        throw new Error("an unready or moved session asks Dispatch nothing")
+      },
+      deliver: async () => { throw new Error("no native handoff") },
+      reply: async () => { throw new Error("no reply") },
+      ask: async () => { throw new Error("not a BTW") },
+      expect: () => { throw new Error("no native row") },
+      warn: (text) => warnings.push(text),
+    })
+    const recovering = router.recover()
+    const result = recovering.then(() => "returned", (error: unknown) => String(error))
+    await entered.promise
+    if (ending === "session moved") session = "s2"
+    released.resolve()
+    expect(await result).toBe("returned")
+    expect(requests).toBe(0)
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    expect(warnings).toEqual(ending === "readiness failed"
+      ? ["could not recover Codex messages: the Codex transcript is still being read"] : [])
+  })
 }
 
 test("a Codex refusal whose HTTP answer is lost settles once and never becomes a native write", async () => {

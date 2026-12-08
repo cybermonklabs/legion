@@ -29,6 +29,9 @@ body: |-
   A frame of a confirmed attempt settles as taken without another Dispatch request. A frame saves a settled accept answer before a queued recovery pass takes the attempt. Claude Code and Codex record an answered command reply and confirm its reservation before releasing the owner, so a restart or pass posts no second reply.
   Claude Code starts a slash command as one action on its attempt owner. After earlier state-file writes, it rechecks withdrawal and saved outcomes, then records the start and invokes the native command without yielding between them. It releases the owner without waiting for execution or a reply. A Stop can persist its withdrawal while the start waits for an earlier owner action, and that command never runs.
   Attempt-order checks require a final relay ACK after host work settles, compare every native input with Dispatch's stored body rather than the stale frame, and compare committed known command output with the fixture's result. Codex's isolated host counts markerless native writes too. Negative controls cover lost ACKs, wrong inputs, duplicate markerless writes and corrupted results.
+  Codex fallback cards remain notices, without a Send's native admission marker or write receipt. Ordinary inbox notices are taken atomically, so stopping the server during a hook read does not duplicate them.
+  Codex readiness and its hooks verify the same native host, including supported ps fallbacks. Shared-host threads retain separate current readiness answers for their directories.
+  Transcript catch-up before Codex acceptance is bounded and cancelled when the runtime stops. An unreadable transcript defers the frame without acceptance, handoff or a fallback card, and recovery returns normally when its session moves during that wait.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
