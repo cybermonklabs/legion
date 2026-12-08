@@ -1455,7 +1455,7 @@ type fenceRouteWrite struct {
 	// release gives up), before the counters are read; nil for a write that needs nothing more.
 	before  func(t *testing.T)
 	request func(t *testing.T) *http.Request
-	// key is the Idempotency-Key sent with the request, or empty for none.
+	// key is the Idempotency-Key to set on the request, or empty to keep the request's own header.
 	key string
 	// file is the bytes of the file the write uploads, nil for a write that uploads none.
 	file []byte
@@ -1471,9 +1471,11 @@ type fenceRouteWrite struct {
 // is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
 // raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
 // of the database is as it stood once the raise had answered (databaseFingerprint). The extra
-// scenarios retain the per-role publication at /api/v1, send the by-session publication and a
-// message POST at /api/v2 under keys whose rows hold the 409 without a commit mark, and upload a
-// file, which leaves at most its object in the file store, which no row names. The delivery rank's
+// scenarios retain the per-role publication at /api/v1, send an acceptance PATCH at /api/v1, the
+// by-session publication and a message POST at /api/v2 under keys whose rows hold the 409 without a
+// commit mark, and upload a file, which leaves at most its object in the file store, which no row
+// names. The marked status write at /api/v2 also runs under a key, with a fresh write_id and the
+// issue's current sequence, as the daemon sends it. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other
 // write moves the request counter's passed and the transaction counter's stale_epoch by one: its
@@ -1502,6 +1504,22 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	file := []byte("the bytes a deposed daemon uploads\n")
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
+		{route: "PATCH /api/v1/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-acceptance-status",
+			request: func(t *testing.T) *http.Request {
+				current := readMarkedIssueState(t, rig.database, issue.Key)
+				return rig.daemonWrite(t, http.MethodPatch, issuePath, 2, map[string]any{
+					"status": "retro", "expected_sequence": current.lastSeq, "refuse_open_foreign_children": true, "actor": daemon,
+				})
+			}},
+		{route: "POST /api/v2/issues/{key}/status-writes", request: func(t *testing.T) *http.Request {
+			current := readMarkedIssueState(t, rig.database, issue.Key)
+			writeID := uuid.NewString()
+			request := rig.daemonWrite(t, http.MethodPost, markedStatusWritePath("v2", issue.Key), 2, map[string]any{
+				"status": "in_progress", "expected_sequence": current.lastSeq, "write_id": writeID, "actor": daemon,
+			})
+			request.Header.Set(contracts.IdempotencyKeyHeader, markedStatusWriteKey(writeID, current.lastSeq, 0))
+			return request
+		}},
 		{route: "DELETE /api/v1/issues/{key}/claim", before: func(t *testing.T) {
 			wantStatus(t, "the daemon's claim of the issue",
 				rig.serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/claim", 2, map[string]any{"actor": daemon})), http.StatusOK)
@@ -1570,6 +1588,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			if write.key != "" {
 				request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
 			}
+			key := request.Header.Get(contracts.IdempotencyKeyHeader)
 			answered := rig.sent(request)
 			testwait.Receive(t, name+": the write to pass the first check", reached)
 			requireFenceAnswer(t, name+": the raise to 3 while the write is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
@@ -1583,12 +1602,12 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			}
 			awaitBackgroundWrites(t, rig.served)
 			after := databaseFingerprint(t, rig.database)
-			if write.key != "" {
+			if key != "" {
 				var status int
 				var response []byte
 				var committed bool
 				if err := rig.database.Pool.QueryRow(context.Background(),
-					`select status, response, committed_at is not null from request_keys where idempotency_key = $1`, write.key).Scan(&status, &response, &committed); err != nil {
+					`select status, response, committed_at is not null from request_keys where idempotency_key = $1`, key).Scan(&status, &response, &committed); err != nil {
 					t.Fatalf("%s: read the key's row: %v", name, err)
 				}
 				var kept refusalAnswer
