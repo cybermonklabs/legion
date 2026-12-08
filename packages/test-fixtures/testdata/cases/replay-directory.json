@@ -2,9 +2,25 @@
   "rule": "replay-directory",
   "source": "packages/contracts/scripts/contracts-replay.ts#replayDirectory",
   "cases": [
-    {"name": "the first fixture pin", "input": "fixture:replay/test@1", "want": "contracts/replay/example/fixture_replay_test_1"},
-    {"name": "the second fixture pin", "input": "fixture:replay/test@2", "want": "contracts/replay/example/fixture_replay_test_2"},
-    {"name": "every slash colon and at sign", "input": "a//b::c@@d", "want": "contracts/replay/example/a__b__c__d"},
-    {"name": "other characters stay", "input": "v1.2-rc_3+build", "want": "contracts/replay/example/v1.2-rc_3+build"}
+    {
+      "name": "the first fixture pin",
+      "input": "fixture:replay/test@1",
+      "want": "contracts/replay/example/fixture_replay_test_1"
+    },
+    {
+      "name": "the second fixture pin",
+      "input": "fixture:replay/test@2",
+      "want": "contracts/replay/example/fixture_replay_test_2"
+    },
+    {
+      "name": "every slash colon and at sign",
+      "input": "a//b::c@@d",
+      "want": "contracts/replay/example/a__b__c__d"
+    },
+    {
+      "name": "other characters stay",
+      "input": "v1.2-rc_3+build",
+      "want": "contracts/replay/example/v1.2-rc_3+build"
+    }
   ]
 }

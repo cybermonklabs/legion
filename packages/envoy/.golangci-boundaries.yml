@@ -2321,6 +2321,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/contracttest$
             - pkg: github.com/sjawhar/envoy/contracttest/internal/fixturedoc$
             - pkg: github.com/sjawhar/envoy/contracttest/internal/fixturedoc/cmd/emit$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/replayfixture$
+            - pkg: github.com/sjawhar/envoy/contracttest/internal/replayfixture/cmd/record$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$

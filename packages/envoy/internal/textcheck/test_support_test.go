@@ -140,6 +140,11 @@ var envoySupportList = []supportListEntry{
 		reason: "Writes the fixture contract as the emitter step of the fixture register's contracts-fixture entry, which only tests run.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "contracttest/internal/replayfixture/cmd/record",
+		reason: "Writes the recordings of the fixture register's contracts-test-replay entry as its record command; only tests read them.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
