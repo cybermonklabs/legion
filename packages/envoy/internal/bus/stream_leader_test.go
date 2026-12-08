@@ -354,31 +354,12 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	}
 }
 
-// cutContext is a context the row ends when it chooses, by closing done, and that reports
-// context.DeadlineExceeded from then on, as the context of a send whose wait ran out does. Its
-// deadline and values are its parent's.
-type cutContext struct {
-	context.Context
-	done chan struct{}
-}
-
-func (c *cutContext) Done() <-chan struct{} { return c.done }
-
-func (c *cutContext) Err() error {
-	select {
-	case <-c.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
-
 // earlyAnswerJetStream loses the answer to a start's first create of the stream. That send goes
 // out under a context the row ends the moment creates, a listener on the same connection, sees the
 // create reach the server, and it answers context.DeadlineExceeded, as a send whose wait ran out
 // does, whatever the server sent back. So the server has taken the first create, its answer never
 // reaches the start, and the start sends the create again (sentAgain), on any machine. It records
-// whether an answer the start took for a create sent again named no leader (leaderless).
+// whether an answer the start took for a create sent again named no leader (answeredNoLeader).
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext
 	wait    context.Context
@@ -386,27 +367,27 @@ type earlyAnswerJetStream struct {
 	sent    int
 	// first is the first create as the listener saw it reach the server, nil when it saw none.
 	first []byte
-	// leaderless is whether a create's answer the start took named no leader for the stream.
-	leaderless bool
+	// answeredNoLeader is whether a create's answer the start took named no leader for the stream.
+	answeredNoLeader bool
 }
 
 func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	if js.sent++; js.sent > 1 {
 		info, err := js.JetStreamContext.AddStream(cfg, opts...)
 		if err == nil && (info.Cluster == nil || info.Cluster.Leader == "") {
-			js.leaderless = true
+			js.answeredNoLeader = true
 		}
 		return info, err
 	}
-	cut := &cutContext{Context: js.wait, done: make(chan struct{})}
+	cut, cancel := context.WithCancel(js.wait)
 	go func() {
-		defer close(cut.done)
+		defer cancel()
 		if seen, err := js.creates.NextMsgWithContext(js.wait); err == nil {
 			js.first = seen.Data
 		}
 	}()
 	_, _ = js.JetStreamContext.AddStream(cfg, append(slices.Clone(opts), nats.Context(cut))...)
-	<-cut.done
+	<-cut.Done()
 	return nil, context.DeadlineExceeded
 }
 
@@ -423,8 +404,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	wait := forgedWait(t)
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
+	conn := clusterConn(t, cluster)
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -460,7 +440,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 			t.Fatalf("create %d the start sent was %s, want the first create's %s: an equal create", i, again.Data, early.first)
 		}
 	}
-	t.Logf("a create's answer the start took named no leader: %t", early.leaderless)
+	t.Logf("a create's answer the start took named no leader: %t", early.answeredNoLeader)
 }
 
 // A run of the reconnect hooks that finds the stream with no leader, as one whose other members
