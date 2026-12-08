@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestHeartbeatKVWritesPerHeartbeat counts the KV writes one heartbeat costs. N sessions, each

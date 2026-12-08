@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // The closed set of events that may charge a claim's budget is runtime.Outcome, declared below

@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/cybermonklabs/legion/tools/models/internal/buildjob"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/selection"
 )
 
 var fullCommit = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
 )
 
 // profilesFile is the profiles file as its author writes it: one JSON object, {"kinds": [...],

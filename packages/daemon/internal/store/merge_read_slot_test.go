@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The merge read's slot is one for the whole database. Two readers, each a store of its own on one

@@ -1,6 +1,6 @@
 package sessionanswers
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // Older hosts record this before handoff: Claude Code writes an attempt error, and Oh My Pi
 // writes a reply. A generic transport failure is not a command outcome.

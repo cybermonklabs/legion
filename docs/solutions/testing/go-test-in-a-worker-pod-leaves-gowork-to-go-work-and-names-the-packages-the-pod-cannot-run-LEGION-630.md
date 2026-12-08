@@ -21,11 +21,11 @@ related_issues:
 Extends docs/solutions/testing/a-worker-pod-ships-no-go-or-tmux-provision-them-under-home-each-relaunch-and-record-every-figure-in-the-handoff.md.
 
 - Do not export `GOWORK=off` for `go test` inside `$LEGION_WORKSPACE`. `packages/daemon/go.mod`
-  replaces `github.com/sjawhar/envoy => ../envoy`, and the go.sum entries that module's packages
+  replaces `github.com/cybermonklabs/legion/packages/envoy => ../envoy`, and the go.sum entries that module's packages
   need (`aws-sdk-go-v2/service/kms` for `internal/broker/policy`) live in `packages/envoy/go.sum`,
   which only the `go.work` workspace mode consults. With `GOWORK=off`,
   `internal/agentsecrets` fails at setup with `missing go.sum entry for module providing package
-  … (imported by github.com/sjawhar/envoy/internal/broker/policy)`. The recipe's `GOWORK=off` is
+  … (imported by github.com/cybermonklabs/legion/packages/envoy/internal/broker/policy)`. The recipe's `GOWORK=off` is
   for a scratch copy of a package outside the repository only; its sentence that the daemon has
   no intra-repository module dependency is no longer true.
 - Expect these packages to fail in a pod for the environment, and say so in the handoff instead of

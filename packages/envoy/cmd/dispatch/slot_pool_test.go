@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A slotPool serves its takers first come, first served (processSlots.reserve rests on it): a taker

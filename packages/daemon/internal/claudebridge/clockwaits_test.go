@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtypes"
 )
 
 // The bridge waits on nothing but its Config.Clock. A row that reads the stop on a stopClock sees

@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // publishReviewAs publishes a review of the pull request numbered number at head, as Envoy relays

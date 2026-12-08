@@ -3,7 +3,7 @@ package mergewindow_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 // issueRank is the known rank of an issue of project at priority p (none for a negative p) and

@@ -279,7 +279,7 @@ export function pathKeepsBytesOf(name: string): boolean {
 }
 
 /** The words of a step record, written once for Dispatch's store and the Legion daemon, a Go module
- *  of its own that reads them through `github.com/sjawhar/envoy/steprecord`. A word one side drifts
+ *  of its own that reads them through `github.com/cybermonklabs/legion/packages/envoy/steprecord`. A word one side drifts
  *  on is a `400 STEP_INPUT` the daemon's outbox ends the row on, and the record is lost.
  *
  *  The kinds of a run: a step a plan names, at its place from 1, and the retro and the merge,
@@ -333,7 +333,7 @@ export const STEP_TASK_MAX = 64;
  *  of an owner's plan: lowercase letters, digits and hyphens, the first a letter or a digit, at
  *  most `STEP_TASK_MAX` bytes. Generated into Go as `contracts.StepTaskPattern`: Dispatch refuses
  *  a step write and a plan write that names a task outside it, and the Legion daemon, through
- *  `github.com/sjawhar/envoy/steprecord`, refuses a plan whose task block has such an id, whose
+ *  `github.com/cybermonklabs/legion/packages/envoy/steprecord`, refuses a plan whose task block has such an id, whose
  *  steps Dispatch could record none of. */
 export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MAX - 1}}$`);
 

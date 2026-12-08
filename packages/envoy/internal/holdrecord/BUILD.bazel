@@ -8,7 +8,7 @@ go_library(
         "journal.go",
         "table.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/holdrecord",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",

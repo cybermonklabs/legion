@@ -31,7 +31,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // machineID is the machine id the document renders Dispatch's grant for. Dispatch's grant holds
