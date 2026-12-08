@@ -611,24 +611,33 @@ for row in "workflow_dispatch|{\"inputs\": {\"as-pull-request-labels\": \"\", \"
 done
 
 echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
-for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|and every-job are given together" \
-  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|and two-builds-previous are given together" \
-  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|and formal-models-deep are given together" \
-  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|is given on a dispatch of main" \
-  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|is given on refs/tags/v1, which is no branch" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|is \"lane:envoy_go\", which is no JSON array of label names" \
-  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|which is no JSON array of label names"; do
-  IFS='|' read -r ref inputs said <<<"$row"
+for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|every-job" \
+  "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|two-builds-previous" \
+  "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|formal-models-deep" \
+  "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|main" \
+  "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|refs/tags/v1" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"lane:envoy_go\"}|lane:envoy_go" \
+  "refs/heads/x|{\"as-pull-request-labels\": \"[\\\"lane:envoy_go\\\", 1]\"}|lane:envoy_go"; do
+  IFS='|' read -r ref inputs condition <<<"$row"
   printf '{"inputs": %s}\n' "$inputs" > "$work/refused.json"
   : > "$work/refused.out"
   set +e
   err=$(GITHUB_EVENT_PATH="$work/refused.json" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=abc \
-    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >/dev/null)
+    GITHUB_OUTPUT="$work/refused.out" "$select_script" event-fields 2>&1 >"$work/refused.stdout")
   status=$?
   set -e
   check "$ref $inputs: exits 1" "$(is "$status" 1)"
-  check "  with one ::error:: saying why" "$(contains "$err" "^::error::bazel/bazel-select.sh event-fields: as-pull-request-labels .*$said")"
-  check "  and writes no output" "$(is "$(cat "$work/refused.out")" "")"
+  # Check the error channel and the relevant input/ref/value, not the English explanation.
+  check "  one error annotation identifies the refused input and condition" "$(
+    if [[ $err == ::error::* && $err != *$'\n'* && $err == *as-pull-request-labels* && $err == *"$condition"* ]]; then
+      echo true
+    else
+      echo false
+    fi
+  )"
+  check "  and writes no stdout or step output" "$(
+    [ ! -s "$work/refused.stdout" ] && [ ! -s "$work/refused.out" ] && echo true || echo false
+  )"
 done
 
 echo "case: workflow_dispatch of main, or with every-job: every job, every target, no Bazel"

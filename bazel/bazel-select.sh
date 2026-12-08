@@ -145,7 +145,9 @@ case "$verb" in
       (.inputs // {}) as $inputs
       | ($inputs["as-pull-request-labels"] // "" | tostring) as $given
       | (if $event != "workflow_dispatch" or ($given | test("^\\s*$")) then null
-         else ($given | try fromjson catch null) as $labels
+         # Collect the parse result before binding it: jq 1.6 otherwise catches downstream
+         # refusal errors here as if fromjson had failed.
+         else ($given | [try fromjson catch null][0]) as $labels
          | if ($labels | type) != "array" or any($labels[]; type != "string") then
              refused("is \($given | tojson), which is no JSON array of label names")
            elif ($inputs["every-job"] | tostring) == "true" then

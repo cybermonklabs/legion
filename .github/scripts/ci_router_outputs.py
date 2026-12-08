@@ -400,13 +400,17 @@ def formatted(template, values):
     return FORMAT_PART.sub(part, template)
 
 
-EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# A closing delimiter inside a quoted string is part of the expression.
+EMBEDDED = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|.)*?)\}\}", re.S)
 
 
 def interpolate(text, evaluator):
+    """Keep a whole expression's value typed, and write embedded values as text."""
     text = str(text)
-    whole = EMBEDDED.fullmatch(text.strip())
-    if whole:
+    stripped = text.strip()
+    whole = EMBEDDED.match(stripped)
+    # fullmatch could backtrack past the first closing delimiter and join several expressions.
+    if whole and whole.end() == len(stripped):
         return evaluator.evaluate(whole.group(1))
     return EMBEDDED.sub(lambda m: text_of(evaluator.evaluate(m.group(1))), text)
 

@@ -1013,6 +1013,61 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
+echo "case: interpolation keeps whole-expression types and joins embedded expressions as text"
+interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/actions/bazel-test/action.yml" <<'PY'
+import json
+from pathlib import Path
+import sys
+import yaml
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
+
+evaluator = Evaluator({
+    "runner": {"temp": "/runner/temp"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+})
+action = yaml.safe_load(Path(sys.argv[2]).read_text())
+step = next(step for step in action["runs"]["steps"]
+            if step.get("name") == "Keep each Go test target's test2json events")
+values = {
+    "env": evaluated_env(step, evaluator),
+    "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
+    "mixed": interpolate("before-${{ 'a}}''b' }}-${{ true }}-after", evaluator),
+    "literal": interpolate("literal }} text", evaluator),
+}
+for name, expression in {
+    "boolean": "${{ false }}",
+    "number": "${{ 2.5 }}",
+    "null": "${{ null }}",
+    "array": "${{ fromJSON('[1,2]') }}",
+    "object": """${{ fromJSON('{"legs":[1,2]}') }}""",
+    "quoted": "${{ 'left}}''${{right' }}",
+    "format": "${{ format('{{{0}}}', 'item') }}",
+}.items():
+    values[name] = interpolate(expression, evaluator)
+try:
+    interpolate("prefix-${{ 'not closed }}", evaluator)
+    values["malformed_refused"] = False
+except Refused:
+    values["malformed_refused"] = True
+for name, result in values.items():
+    print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
+PY
+)
+check "the real Go-event step receives its complete OUT, UNIT and LEG" \
+  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
+check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
+check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"
+check "a whole boolean stays a boolean" "$(is "$(value "$interpolated" boolean)" false)"
+check "a whole number stays a number" "$(is "$(value "$interpolated" number)" 2.5)"
+check "a whole null stays null" "$(is "$(value "$interpolated" null)" null)"
+check "a whole array stays an array" "$(is "$(value "$interpolated" array)" '[1,2]')"
+check "a whole object stays an object" "$(is "$(value "$interpolated" object)" '{"legs":[1,2]}')"
+check "quoted delimiters and expression openers stay inside one expression" "$(is "$(value "$interpolated" quoted)" "\"left}}'\${{right\"")"
+check "format still reads quoted doubled braces" "$(is "$(value "$interpolated" format)" '"{item}"')"
+check "a malformed embedded expression is refused, not left as literal text" "$(is "$(value "$interpolated" malformed_refused)" true)"
+
 echo "case: format() writes its values in, reads a doubled brace as one, and refuses a brace it cannot read"
 mkdir -p "$work/format/.github/workflows" "$work/format-brace/.github/workflows"
 cat > "$work/format/.github/workflows/ci.yaml" <<'YAML'

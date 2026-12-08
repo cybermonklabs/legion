@@ -223,7 +223,7 @@ builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
-ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which runs no host go), and
+ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
@@ -584,6 +584,11 @@ Over four answers of the tool and seven label lists, no list makes the dispatch 
 It also holds the refusals, the two jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
+
+`.github/scripts/ci_router_outputs.py#interpolate` reads step environments, concurrency keys and matrix values.
+It joins multiple expressions with literal text, including the Go-event action's `OUT` path.
+A single whole expression keeps its native value, so a matrix array remains an array.
+Quoted strings can contain `}}` and doubled single quotes without ending the expression.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -2841,9 +2846,11 @@ no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
-The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, back into test2json
-events beside them, one `*.jsonl` per target, so `go_cpu_record.py coverage` reads a Bazel run's
-events.
+The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, with `go tool test2json`.
+It writes one `*.jsonl` per target under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set.
+The job's dispatch-results step reads these events, as does `go_cpu_record.py coverage` when CPU records are present.
+Go-test callers install the pinned Go before bazel-test.
+Non-Go callers need no Go toolchain.
 A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
 write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
@@ -3176,8 +3183,9 @@ holds every module those jobs' host go downloads and the objects of every packag
 entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
 included, which the fill deletes.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
-none: it runs no ceiling step and no host go, and its one Go step, the CI store's memory test
-under `--config=memory`, is a Bazel run, whose test binary Bazel's caches hold.
+none: it runs no ceiling step.
+Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
+The job installs host Go for `go tool test2json` and dispatch-results, not for its test build.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,

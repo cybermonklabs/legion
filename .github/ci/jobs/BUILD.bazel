@@ -795,6 +795,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":postgres_service_settings",
+        "//packages/envoy:go.mod",
     ],
 )
 

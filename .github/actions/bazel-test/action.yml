@@ -23,7 +23,10 @@ description: >-
   file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
-  (--nozip_undeclared_test_outputs).
+  (--nozip_undeclared_test_outputs). It also converts each Go test target's test.log with
+  `go tool test2json` into one `*.jsonl` file per target under `$RUNNER_TEMP/go-test-events/`.
+  The job's .github/actions/dispatch-results step reads these events whether or not CPU sampling
+  is enabled (`go-cpu-exec`).
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -33,9 +36,10 @@ description: >-
   in one step and not the other would give the two different targets. A list-only step runs no
   unit, and `bazel/bazel-select.sh units` reads it as none.
 
-  Bazel must be on PATH (.github/actions/setup-bazel), and the job's own steps start the
-  services and install the tools the unit's tests use; this action decides nothing about which
-  tests a change reaches.
+  Bazel must be on PATH (.github/actions/setup-bazel). Go-test callers must also install Go
+  (actions/setup-go) for `go tool test2json`. A missing Go tool fails event conversion.
+  The job's own steps start the services and install the tools the unit's tests use.
+  This action decides nothing about which tests a change reaches.
 inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
@@ -223,14 +227,14 @@ runs:
             cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
           done
 
-    # With the CPU record, each Go test target's test.log (-test.v=test2json, .bazelrc's ci
-    # configuration) read back into test2json events under $RUNNER_TEMP/go-test-events/, beside
-    # the record's cpu/, in the form `go test -json` writes, so `go_cpu_record.py coverage`
-    # holds each package whose events show a test binary running to a row of the record. A label
-    # is a Go test where the BEP file's targetConfigured says its kind is go_test, and its import
-    # path is the path of its package under the module of the nearest go.mod.
-    - name: Keep each Go test target's events beside the CPU record
-      if: always() && inputs.go-cpu-exec != '' && inputs.list-only != 'true'
+    # Read each Go test target's test.log (-test.v=test2json, .bazelrc's ci configuration)
+    # into go test -json events under $RUNNER_TEMP/go-test-events/. dispatch-results reads
+    # these events independently of the optional CPU record in cpu/. With CPU records,
+    # go_cpu_record.py coverage checks that every package that ran has a record.
+    # BEP targetConfigured identifies go_test rules. The nearest go.mod supplies each
+    # target's module path, and the target's package supplies the rest of its import path.
+    - name: Keep each Go test target's test2json events
+      if: always() && inputs.list-only != 'true'
       shell: bash
       env:
         OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
@@ -258,6 +262,10 @@ runs:
             done
             [ -n "$module" ] || continue
             path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
+            if ! command -v go > /dev/null; then
+              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
+              exit 1
+            fi
             go tool test2json -p "$path${package#"$module"}" < "$log" > "$events/bazel-$UNIT-$LEG-${package//\//-}-$name.jsonl"
           done
 
