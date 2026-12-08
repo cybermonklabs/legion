@@ -11,9 +11,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
 	"runtime"
 	"testing"
 	"time"
@@ -28,11 +25,9 @@ import (
 // statement is boundBroken, and one of as many statements, each boundClean. The work of the
 // judgment of the broken one (specFormOf at actRead), the CPU time of the thread that judges it
 // (cputest.OnThread), and the bytes that the process allocates during it, are each less than
-// boundWorkTimes times those of the clean one, the least of two samples of each. The route answers
-// at most specFormFindingsHeld findings, and counts them all in findings_total. A context that
-// ends stops the judgment: it answers the context's error at the next text, and judges no text
-// after it. Each subtest judges what it compares, so each runs alone (`-run`) as it runs among the
-// others.
+// boundWorkTimes times those of the clean one, the least of two samples of each.
+// TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte checks findings and
+// cancellation in the ordinary and race builds, without measuring heap or CPU time.
 func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 	// Not parallel: it reads the whole process's heap statistics (heapAllocated, runtime/metrics'
 	// /gc/heap/allocs:bytes) around each judgment, which every goroutine's allocations move, collects
@@ -41,7 +36,7 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 	// moves.
 	tree := newSpecFormTree(t, testServerOptions{})
 	served := tree.deps.SpecForm
-	statements := (boundDocumentBytes - len("# Bound\n")) / len(boundStatements(boundBroken, 1))
+	statements := boundBrokenStatements()
 	documents := map[string]model.Artifact{
 		"broken": uploadFormDocument(t, tree.handler, tree.root, "broken.md", boundStatements(boundBroken, statements)),
 		"clean":  uploadFormDocument(t, tree.handler, tree.root, "clean.md", boundStatements(boundClean, statements)),
@@ -96,39 +91,6 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 		if times >= boundWorkTimes || bytes >= boundWorkTimes {
 			t.Errorf("the judgment of %d broken statements is %.1f times the work (%v) and %.1f times the allocation (%.1f MB) of as many clean ones, want less than %d times each",
 				statements, times, work["broken"], bytes, float64(allocated["broken"])/1e6, boundWorkTimes)
-		}
-	})
-	t.Run("the findings it answers", func(t *testing.T) {
-		_, _, findings, err := judge(context.Background(), "broken")
-		if err != nil {
-			t.Fatalf("judge the broken document: %v", err)
-		}
-		response := dispatchRequest(t, tree.handler, http.MethodGet, "/api/v1/artifacts/"+documents["broken"].ID+"/spec-form", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read the broken document's form: status=%d body=%.300s", response.Code, response.Body.String())
-		}
-		var read specFormRead
-		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("the route answers %d of %d findings in %d bytes", len(read.Findings), read.FindingsTotal, response.Body.Len())
-		if len(read.Findings) != specFormFindingsHeld || read.FindingsTotal != findings || read.FindingsTotal <= specFormFindingsHeld {
-			t.Errorf("the route answers %d findings and findings_total %d, want %d and %d", len(read.Findings), read.FindingsTotal, specFormFindingsHeld, findings)
-		}
-	})
-	t.Run("a context that ends", func(t *testing.T) {
-		inner, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		// The context ends at the poll of the text half way through the statements: the reads
-		// before the judgment poll it a few times at most, and the judgment once for each
-		// statement's text.
-		ctx := &cancelAtPoll{Context: inner, cancel: cancel, poll: int64(statements / 2)}
-		_, _, _, err := judge(ctx, "broken")
-		polls := ctx.polls.Load()
-		t.Logf("the judgment polled its context %d times, and ended at poll %d with the error %v", polls, ctx.poll, err)
-		if !errors.Is(err, context.Canceled) || polls != ctx.poll {
-			t.Errorf("the judgment polled its context %d times and ended with the error %v, want context.Canceled at poll %d, the poll that saw the context end",
-				polls, err, ctx.poll)
 		}
 	})
 }

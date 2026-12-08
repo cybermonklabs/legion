@@ -37,6 +37,10 @@ import (
 // to must hold there: listCorpusLargest issues under the largest priority, listCorpusLargestOpen
 // of them open, listCorpusAdvancing under any and the rest under none.
 //
+// Each filter and the page past the end run as parallel subtests. Each owns its server, trace and
+// statement pools; they share only the corpus's rows, which these requests do not change.
+// The group finishes before the deep-chain cases write more issues into that corpus.
+//
 // /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
 // its requests' stored and resolved texts are held to its walking text on the same arguments
 // instead. Last, an issue parentDepthCap+1 links below an issue that states the same priority is
@@ -115,12 +119,31 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
 	generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	// Each filter owns the trace listingRequest drains and both plans' connection pools.
+	comparing := func(t *testing.T) func(target string) listAnswer {
+		t.Helper()
+		trace := &speedTrace{}
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+		return func(target string) listAnswer {
+			t.Helper()
+			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+			return want
+		}
+	}
 
 	largest, second, third := corpus.priorities[0], corpus.priorities[1], corpus.priorities[2]
+	// The corpus starts thirty days before the run, so a moment's text changes from run to run. A
+	// subtest's name writes each moment as its distance from the corpus's start instead, so every
+	// leaf keeps one name across runs: moment records each moment's text beside that name.
+	var moments []string
 	moment := func(place int) string {
-		return url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
+		text := url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
+		moments = append(moments, text, fmt.Sprintf("start+%dm", place))
+		return text
 	}
-	for _, filter := range []struct {
+	filters := []struct {
 		query string
 		// total is the count the merge base's answer must carry, 0 for any count above none, and
 		// empty marks a filter that matches no issue.
@@ -166,28 +189,43 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		{query: "advances=any&own=true"},
 		{query: "advances=none&own=true", empty: true},
 		{query: "advances=any&own=true&status=backlog&status=icebox&moved=true"},
-	} {
-		for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
-			if filter.query == "" && paging == "" {
-				// Every issue resolved, three times over, proves nothing the paged reads do not.
-				continue
+	}
+	stable := strings.NewReplacer(moments...)
+	t.Run("the filters", func(t *testing.T) {
+		for _, filter := range filters {
+			name := "filter (none)"
+			if filter.query != "" {
+				name = "filter " + stable.Replace(filter.query)
 			}
-			target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			switch {
-			case filter.empty && want.total != 0:
-				t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
-			case !filter.empty && want.total == 0:
-				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
-			case filter.total != 0 && want.total != filter.total:
-				t.Errorf("%s answers %d issues in the merge base's text, want the corpus's %d", target, want.total, filter.total)
-			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				compare := comparing(t)
+				for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
+					if filter.query == "" && paging == "" {
+						// Every issue resolved, three times over, proves nothing the paged reads do not.
+						continue
+					}
+					target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
+					want := compare(target)
+					switch {
+					case filter.empty && want.total != 0:
+						t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
+					case !filter.empty && want.total == 0:
+						t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+					case filter.total != 0 && want.total != filter.total:
+						t.Errorf("%s answers %d issues in the merge base's text, want the corpus's %d", target, want.total, filter.total)
+					}
+				}
+			})
 		}
-	}
-	if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic,
-		fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
-		t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
-	}
+		t.Run("a page past the end", func(t *testing.T) {
+			t.Parallel()
+			compare := comparing(t)
+			if want := compare(fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
+				t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
+			}
+		})
+	})
 
 	for _, target := range []string{
 		"/api/v2/issues?advances=" + largest + "&limit=50",
@@ -554,7 +592,8 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 }
 
 // listAnswer is one listing answer: the bytes the route writes for it, its issues' keys in
-// order, and the count of every issue its filters match.
+// order, and the count of every issue its filters match. The server's answer carries its keys and
+// count only where its bytes are not the merge base's (compareWithMergeBase).
 type listAnswer struct {
 	body  []byte
 	keys  []string
@@ -578,7 +617,10 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
-	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
+	if !bytes.Equal(served.body, want.body) {
+		// Passing comparisons read only the bytes, not a second decoding of the same answer.
+		served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
+	}
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
 	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
 	return want, listing
