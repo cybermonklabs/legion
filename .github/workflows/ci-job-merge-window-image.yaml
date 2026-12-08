@@ -53,7 +53,7 @@ jobs:
           job: merge-window-image
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-window-image
-          flags: --test_env=MERGE_WINDOW_IMAGE
+          flags: --config=testhooks --test_env=MERGE_WINDOW_IMAGE
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

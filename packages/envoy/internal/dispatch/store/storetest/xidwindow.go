@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -43,9 +45,8 @@ import (
 // the window the rig checks two things. Its shape reads no clock and holds in every build: the
 // window holds at most the statements the measurement declared (XidShape), and nothing else. The
 // tracer also opens the window on the transaction's own context the moment a statement's result
-// says it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends), so a
-// decorator of a collaborator can read off the context of a call that the call is inside it
-// (store.InXidWindow); no rig wraps a collaborator today. The second check holds where the build
+// says it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends). The
+// second check holds where the build
 // judges a window's time at all (XidJudgesGaps), D6 of the INFRA-636 plan: every statement-free
 // gap is at most its bound (XidGap.Bound), and the gaps together take no longer than the
 // statements do and the time their CPUs' device softirqs may hold. A gap's bound is XidMaxGap,
@@ -231,8 +232,7 @@ func (c xidThreadClock) stamp() time.Time {
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
 // backend runs while Measure or Record runs. Install it on a pool with Traced. Whether either runs
 // or not, it opens each transaction's xid window on that transaction's context at the first
-// statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of a
-// collaborator reads (store.InXidWindow).
+// statement whose own result says it wrote (store.OpenXidWindow).
 type XidTracer struct {
 	mu sync.Mutex
 	// recording is read at the start of every statement, before the statement's Start, so it is

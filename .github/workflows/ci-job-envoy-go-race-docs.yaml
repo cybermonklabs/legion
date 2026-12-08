@@ -144,7 +144,7 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=3600 --run_under=${{ github.workspace }}/.github/scripts/race_memory.py --test_env=RACE_MEM_LIMIT_KB=8388608
+          flags: --config=testhooks --config=race --test_timeout=3600 --run_under=${{ github.workspace }}/.github/scripts/race_memory.py --test_env=RACE_MEM_LIMIT_KB=8388608
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

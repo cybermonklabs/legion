@@ -42,8 +42,8 @@ name: CI job text-checks
 # configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
 # from a cache.
 #
-# The job's checks run at the same time: each is a target of the one unit, and bazel test runs the
-# reached targets beside each other, so no step here queues through .github/scripts/harness-pool.sh
+# The job's checks run as two units, so only envoy's selects testhooks, and bazel test runs each
+# unit's reached targets beside each other. No step queues through .github/scripts/harness-pool.sh
 # (.github/ci-notes/ci-job-text-checks.md#why-no-step-of-the-job-runs-in-the-harness-pool).
 #
 # setup-bazel restores the repository cache ci-caches.yaml's bazel-repository job fills and the disk
@@ -83,7 +83,7 @@ env:
 
 jobs:
   text-checks:
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
+    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['envoy'] != null
     runs-on: ubuntu-24.04-arm
     # The job took 377 s and the repository walks, run apart under --config=race (which this job
     # does not use), 264 s; one runner of both stays well inside 15 minutes.
@@ -92,19 +92,22 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: text-checks/text-checks
       BAZEL_TARGETS: >-
-        //packages/envoy/internal/textcheck:textcheck_test
-        //packages/envoy/internal/textcheck:textcheck_go_list_test
-        //packages/envoy/internal/textcheck:textcheck_packages_walk_test
         //packages/envoy/infra/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_go_list_test
         //packages/daemon/internal/textcheck:textcheck_repository_walk_test
         //tools/...
-        //packages/envoy/internal/dispatch/api:api_source_guards_test
-        //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps
+      # Only the envoy module's tests get testhooks; the other modules link production.
+      BAZEL_UNIT_2: text-checks/envoy
+      BAZEL_TARGETS_2: >-
+        //packages/envoy/internal/textcheck:textcheck_test
+        //packages/envoy/internal/textcheck:textcheck_go_list_test
+        //packages/envoy/internal/textcheck:textcheck_packages_walk_test
+        //packages/envoy/internal/dispatch/api:api_source_guards_test
+        //packages/envoy/internal/dispatch/api:api_repository_walk_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,12 +168,21 @@ jobs:
       # the Dispatch API's static source guards, the supervise table's two pure pins, and the
       # whole-tree tests the header names.
       - name: Run the reached text checks with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
         uses: ./.github/actions/bazel-test
         with:
           job: text-checks
           changes: ${{ inputs.ci-ok-changes }}
           unit: text-checks
           flags: --test_timeout=900
+      - name: Run the reached envoy text checks with Bazel
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['envoy'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy
+          flags: --config=testhooks --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

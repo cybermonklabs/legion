@@ -161,6 +161,7 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
+          flags: --config=testhooks
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

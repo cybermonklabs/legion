@@ -40,14 +40,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
 	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// connection never touches JetStream. With no NATS, dispatchd-test serves it from an
+	// in-process source the e2e harness publishes into instead (testHookAgentStream, which the
+	// production build answers nil, so there the relay is off).
 	var agentStream agentstream.Source
 	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
+		agentStream = testHookAgentStream()
+		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
@@ -62,18 +61,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	// A person's targeted message to a session that neither the listener's registry nor its
 	// known-session store holds is queued on that session's own subject, published through the
-	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
-	// reads (GET /api/v1/messages/_test/queued) instead, and with neither such a message settles
-	// failed. Only a value that is there is put in the interface: a nil *bus.Client in it would
-	// read as a publisher.
+	// NATS client. With no NATS, dispatchd-test queues it in an in-process recorder the e2e
+	// harness reads (GET /api/v1/messages/_test/queued) instead (testHookAgentPublisher, which the
+	// production build answers nil), and with neither such a message settles failed. Only a value
+	// that is there is put in the interface: a nil *bus.Client in it would read as a publisher.
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient

@@ -94,7 +94,7 @@ jobs:
           job: envoy-go-claim-model
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-claim-model
-          flags: --test_timeout=2400
+          flags: --config=testhooks --test_timeout=2400
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

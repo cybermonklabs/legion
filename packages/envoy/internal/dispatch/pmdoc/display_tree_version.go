@@ -1,7 +1,5 @@
 package pmdoc
 
-import "sync/atomic"
-
 // DisplayTreeVersion numbers what this build makes of a display tree: the read a reader is shown
 // (ReadForDisplay), the wire encoding that read is carried in (toDisplayJSON, display_encode.go)
 // and the dashboard schema whose defaults that encoding leaves out. A stored tree is served in
@@ -28,25 +26,3 @@ import "sync/atomic"
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
 const DisplayTreeVersion = 7
-
-// displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
-// seeded from the constant rather than the constant itself because a test has to stand the
-// server at a version of its own to watch the background pass store the trees again, which a
-// compile-time constant cannot be made to do; no server writes it, so one runs its whole life at
-// DisplayTreeVersion.
-var displayTreeVersionNow = func() *atomic.Int64 {
-	version := &atomic.Int64{}
-	version.Store(DisplayTreeVersion)
-	return version
-}()
-
-func DisplayTreeVersionNow() int { return int(displayTreeVersionNow.Load()) }
-
-// SetDisplayTreeVersionForTest stands this process at version, the way a deploy of a build with a
-// higher constant does, until the function it answers puts the version it found back. It is for
-// tests alone: no server changes the version it runs at, and a caller outside a test would leave
-// readers served trees two builds disagree about.
-func SetDisplayTreeVersionForTest(version int) (restore func()) {
-	previous := displayTreeVersionNow.Swap(int64(version))
-	return func() { displayTreeVersionNow.Store(previous) }
-}

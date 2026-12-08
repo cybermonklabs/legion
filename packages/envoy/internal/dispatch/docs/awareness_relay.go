@@ -226,6 +226,14 @@ type awarenessHost interface {
 	countAwarenessChange(room string, client uint64, change awarenessChange)
 }
 
+type awarenessChange int
+
+const (
+	relayedState awarenessChange = iota
+	relayedRemoval
+	ownRemoval
+)
+
 // awarenessWindows are the moments of the relay's own paths a test runs its work in, each one a
 // moment another goroutine runs in production: the two within a change's own path, the one
 // between the read an answer stands on and the record of it, and the two a flush is split at.

@@ -23,6 +23,7 @@ go_library(
         "kv_refusals.go",
         "kv_stored_keys.go",
         "nats.go",
+        "nohooks.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
@@ -106,8 +107,10 @@ go_test(
         "drain_late_bind_test.go",
         "drain_test.go",
         "duplicate_in_process_test.go",
+        "export_hooks_test.go",
         "export_test.go",
         "flush_window_elapsed_test.go",
+        "fresh_subjects_hooks_test.go",
         "fresh_subjects_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
@@ -166,6 +169,7 @@ go_test(
         "remote_nats_test.go",
         "request_denied_window_test.go",
         "request_lost_disconnect_line_test.go",
+        "request_lost_hooks_test.go",
         "request_lost_test.go",
         "request_not_stored_test.go",
         "restart_test.go",
@@ -227,7 +231,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":bus"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    # Under --config=natslive_testhooks its live tests start NATS containers through testcontainers.
     tags = [
         "no-sandbox",
         "requires-network",

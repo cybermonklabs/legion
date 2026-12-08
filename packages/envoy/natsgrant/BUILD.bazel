@@ -35,7 +35,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    # Under --config=natslive_testhooks its live tests start NATS containers through testcontainers.
     tags = [
         "no-sandbox",
         "requires-network",

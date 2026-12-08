@@ -48,23 +48,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 		boot.ClosePullRequests = true
 	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-	} {
-		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
-	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
 	case "on":
@@ -217,22 +200,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {

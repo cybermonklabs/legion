@@ -95,10 +95,9 @@ type roomState struct {
 	// of the browser updates stored after its own (roomShadow), nil while none is left.
 	shadow *roomShadow
 	settle clock.Timer
-	// settleDue is when settle was armed to fire, on the service's clock (Deps.Clock): the moment
-	// scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest reads it
-	// (settlesBeforeForTest).
-	settleDue  time.Time
+	// settleDue is when settle was armed to fire (roomSettleDue): only the testhooks build keeps
+	// it, for IdleForTest (settlesBeforeForTest).
+	settleDue  roomSettleDue
 	unrecorded map[pmdoc.MarkRef]time.Time
 	// departed is when each user whose browsers have all left this room lost the last of them,
 	// under both spellings a mark's `by` can carry (recordMarkAuthorDeparture). An unrecorded

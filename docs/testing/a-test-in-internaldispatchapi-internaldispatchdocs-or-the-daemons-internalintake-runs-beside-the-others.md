@@ -7,6 +7,9 @@ in intake `testpg.Clone` and a NATS server of `testnats`' pool, one per test tha
 A test stays serial when it, or a helper it calls, changes or measures something the whole test process shares:
 the default logger (`logtest.SetDefault`, `slog.SetDefault`), the environment (`t.Setenv`), a package variable, flags, the GC or `GOMAXPROCS`, heap statistics or goroutine counts, or pmdoc's schema manifest, display tree version or block ID generator (`pmdoc.UseManifestForTest`, `pmdoc.UseStagedBlockForTest`, `pmdoctest.UseBlockSchema`, `pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`), or holds a wall-clock bound that missed under parallel load, or writes through another package's test hook.
 Its first line says which ([the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)).
+Those pmdoc seams but `pmdoc.SetBlockIDGenerator` build only under the Go tag `testhooks`, as the test hooks of `packages/envoy` and the seams its `testhooks` files declare do, so a test file that calls one carries `//go:build testhooks`.
+Pass `-tags testhooks` to this module's test and vet commands.
+CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
 A docs test that reads the document service's lines gives each service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds, the service's ygo server and its duty loops), sets its own in the `logger` field of each store it builds itself, and runs beside the others;
 only a test of the default itself sets the default logger (`TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine`).
 

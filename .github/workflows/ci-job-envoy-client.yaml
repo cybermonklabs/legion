@@ -64,6 +64,7 @@ jobs:
           job: envoy-client
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-client
+          flags: --config=testhooks
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

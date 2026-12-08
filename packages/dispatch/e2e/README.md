@@ -27,8 +27,9 @@ yourself needs `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
-`e2e/run-server.sh` builds the server
-with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
+`e2e/run-server.sh` builds the server, `dispatchd-test`
+(`go build -tags testhooks`, the build that serves the test hooks),
+with the caller's `go` into `packages/envoy/dispatchd-test` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
 server's dev sign-in route (`DISPATCH_DEV_SIGNIN=1`, fenced to a loopback
@@ -300,7 +301,7 @@ The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving `web/dist`, Dispatch B o
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
@@ -328,7 +329,11 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+`build-dispatch-build.sh` builds a commit whose tree holds the `testhooks` tag with that tag.
+A build from before the tag mounts its hooks and takes the `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`, which `run-server.sh` sets for every server it starts.
+`dispatchd-test` takes it and ignores it.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
+That earlier build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 

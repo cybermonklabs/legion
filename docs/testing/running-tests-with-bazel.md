@@ -4,7 +4,7 @@ Every modelled Go test, Bun suite, and shell or Python harness has a Bazel targe
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=testhooks --config=race //packages/envoy/internal/bus:bus_test  # envoy's hooks and the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild, and each <feature>_testhooks config of .bazelrc)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -21,3 +21,10 @@ The worker image carries Bazel:
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+
+Envoy's own test units select `--config=testhooks`.
+Feature-tagged envoy tests use the combined configs `memory_testhooks`, `multiprocess_testhooks`, `natslive_testhooks`, `serverchange_testhooks`, `smoke_testhooks` or `twobuild_testhooks`, since a second rules_go tags value replaces the first.
+`--config=race` combines independently.
+The daemon and envoy/infra are separate modules and keep their existing flags.
+The named production units stay untagged, and the generated Darwin vet keeps every tag set, including the sets without `testhooks` that compile its production twins.
+`.github/ci-notes/ci.md` describes the workflow inventory that enforces these rules.

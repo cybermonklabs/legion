@@ -96,6 +96,7 @@ jobs:
           job: envoy-e2e-local
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-e2e-local
+          flags: --config=testhooks
       # The acceptance run stays a step: the refusal test's target holds every file it reads
       # (e2e-local.sh and the Go and Bun sources it builds and imports), so a change that reaches
       # those starts this job and this step with it.
@@ -169,6 +170,7 @@ jobs:
           job: envoy-refill
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-refill
+          flags: --config=testhooks
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

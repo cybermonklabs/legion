@@ -791,7 +791,9 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.1 and 2.15.3 the duplicate-window
 hooks, which read that version's own fields). It then runs
-`go test -tags odatrace -race -v -run '^TestForcedOrder'` with
+`go test -tags odatrace -race -v -run '^TestForcedOrder'`, with `-tags odatrace,testhooks` in
+`packages/envoy`, whose every go test passes its base tag `testhooks` (another module, such as
+`packages/daemon`, keeps `odatrace` alone), with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`;
@@ -1818,6 +1820,14 @@ worktree or branch, and builds each part as that commit's own image build does:
 commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
 with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+A commit whose tree holds the `testhooks` build tag is built with `-tags testhooks` too, as
+`dispatchd-test`, the build every launcher of the test hooks starts.
+The rule, which every launcher that may build an older commit applies: a tree holds the tag when
+its `packages/envoy/cmd/dispatch` holds a `.go` file whose `//go:build` line names `testhooks`.
+A commit from before the tag is built with no tag, and mounts its hooks only with
+`DISPATCH_TEST_HOOKS=1`, which every launcher still sets for such a build.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting
+from the launchers and remove its row from `dispatchd-test`'s settings table.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1836,8 +1846,9 @@ its servers. `<dir>` must be absent or empty, or already
 hold a complete build of the same commit, which the script leaves as it is. It then holds
 `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
+the commit, `BUILD_TAGS`, the tags `envoy-dispatch` was built with (`testhooks`, or an empty line
+for a commit from before the tag), and `COMMIT`, the full sha, written last.
+Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys

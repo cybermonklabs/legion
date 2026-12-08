@@ -949,7 +949,8 @@ BROWSER_BINARIES_DIR = "packages/envoy"
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
 BROWSER_BINARIES_SCRIPT = """\
 mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+CGO_ENABLED=0 go build -ldflags='-s -w' -tags testhooks -o "$RUNNER_TEMP/dispatch-e2e-bin/dispatchd-test" ./cmd/dispatch
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
 CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
 # The step that reads the stacks' connection limit before a browser step starts its stacks
 # (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
@@ -1250,7 +1251,7 @@ def runs_results_action(steps) -> bool:
 # that needs another command adds its line here, with a row of its own in
 # ci-workflow-rules.test.sh.
 REPORT_FORMS = (
-    'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
+    'go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
     '"$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" '
     '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?',

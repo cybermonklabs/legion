@@ -36,7 +36,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	emptyBody := map[string]bool{}
 	for _, route := range servedAt(apiV1, routes) {
 		name := route.Method + " " + route.Pattern

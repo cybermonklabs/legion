@@ -37,14 +37,12 @@ import (
 // NATS, stored, with no MsgId and no acknowledgement.
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
 	jetStream := c.publishTakesJetStream(ctx, topic)
-	if c != nil && c.afterPublishTransport != nil {
-		c.afterPublishTransport(topic, jetStream)
-	}
+	c.afterPublishTransportForTest(topic, jetStream)
 	return jetStream
 }
 
-// publishTakesJetStream is PublishTakesJetStream's decision, before its test hook
-// (WithAfterPublishTransport) is told of it.
+// publishTakesJetStream is PublishTakesJetStream's decision, before afterPublishTransportForTest
+// tells a test hook of it.
 func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	if !c.UsesCoreTransport(topic) {
 		return true

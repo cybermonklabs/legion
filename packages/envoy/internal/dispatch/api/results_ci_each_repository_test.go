@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // results_ci_each_repository_test.go holds GET /api/v1/issues/{key}/results to R8 where two
 // repositories hold one commit: Dispatch derives one result at the head of each open pull
 // request, from that pull request's own repository, so two linked repositories at one commit give

@@ -39,6 +39,10 @@ cd "$root/$directory"
 # steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
 # fails), so each run keeps its own.
 export PWTEST_CACHE_DIR="$TEST_TMPDIR/playwright-transform-cache"
+# The command runs as the job runs it, where no Bazel target names it. TEST_TARGET names this
+# target, not the program it starts: a go test run that a step starts would otherwise take this
+# target's package for its own (packages/envoy/testcheckout/testcheckout.go, Find).
+unset TEST_TARGET
 
 arguments=()
 for argument in "$@"; do

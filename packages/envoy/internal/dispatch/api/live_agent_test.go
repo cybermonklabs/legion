@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -20,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// plannerSessionID is the session whose conversation the agent views below watch: an agent view
-// names a session uuid.
-const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // reviewerSessionID is a second session, for a page watching two at once.
 const reviewerSessionID = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"

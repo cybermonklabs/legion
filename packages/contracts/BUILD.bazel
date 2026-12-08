@@ -74,6 +74,7 @@ filegroup(
     name = "api_documents",
     srcs = [
         "schemas/dispatch-openapi.json",
+        "schemas/dispatch-openapi-test-hooks.json",
         "schemas/dispatch-openapi-v2.json",
         "scripts/gen-api.ts",
     ],
@@ -366,6 +367,7 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
+        "schemas/dispatch-openapi-test-hooks.json",
         "schemas/dispatch-openapi-v2.json",
         "schemas/dispatch-openapi.json",
     ],

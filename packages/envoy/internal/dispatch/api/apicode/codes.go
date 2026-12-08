@@ -89,7 +89,11 @@ func declare(c Code) Code {
 
 // both is a code both versions answer with one name and one status.
 func both(name string, status int) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status})
+	return declare(bothCode(name, status))
+}
+
+func bothCode(name string, status int) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status}
 }
 
 // renamed is a code /api/v2 answers under another name than /api/v1 does, at one status.
@@ -217,7 +221,6 @@ var (
 	DocumentUnloadable         = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -233,7 +236,6 @@ var (
 	FollowerInput              = both("FOLLOWER_INPUT", http.StatusBadRequest)
 	FollowerNotFound           = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
 	ForeignChildOpen           = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
-	FrameInput                 = both("FRAME_INPUT", http.StatusBadRequest)
 	GitHubAppUnconfigured      = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
 	GitHubUnreadable           = both("GITHUB_UNREADABLE", http.StatusBadGateway)
 	// GoingAskerNamesNobody refuses the POST of a question by a credential that names nobody:
@@ -354,9 +356,6 @@ var (
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
@@ -385,9 +384,6 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
-	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
-	// message to NATS, where the stream holds it (#4088).
-	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput                      = both("RANK_INPUT", http.StatusBadRequest)
@@ -426,13 +422,12 @@ var (
 	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
-	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
-	SnoozeInput     = both("SNOOZE_INPUT", http.StatusBadRequest)
-	SourceAccess    = both("SOURCE_ACCESS", http.StatusConflict)
-	SourceInput     = both("SOURCE_INPUT", http.StatusBadRequest)
-	SourceNotFound  = both("SOURCE_NOT_FOUND", http.StatusNotFound)
+	SessionScope   = both("SESSION_SCOPE", http.StatusForbidden)
+	ShuttingDown   = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	SnoozeInput    = both("SNOOZE_INPUT", http.StatusBadRequest)
+	SourceAccess   = both("SOURCE_ACCESS", http.StatusConflict)
+	SourceInput    = both("SOURCE_INPUT", http.StatusBadRequest)
+	SourceNotFound = both("SOURCE_NOT_FOUND", http.StatusNotFound)
 	// SpecForm is an approval request or an approval whose document breaks the form of The Spec
 	// (spec_form.go), written whole with its findings (writeHandlerError).
 	SpecForm           = both("SPEC_FORM", http.StatusConflict)
@@ -444,8 +439,6 @@ var (
 	TargetAmbiguous    = both("TARGET_AMBIGUOUS", http.StatusConflict)
 	TargetNotFound     = both("TARGET_NOT_FOUND", http.StatusNotFound)
 	TargetSpansBlocks  = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
-	TestHookFailed     = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
-	TestHooksOff       = both("TEST_HOOKS_OFF", http.StatusNotFound)
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
@@ -459,7 +452,6 @@ var (
 	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
 	// same name.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2

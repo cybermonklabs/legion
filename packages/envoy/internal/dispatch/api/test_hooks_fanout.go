@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -30,7 +32,7 @@ import (
 // through an API request that may land on the other; a hook that acted where it landed would
 // disconnect, quiesce or feed frames to the wrong process.
 //
-// Each process with the hooks on (Deps.TestHooksEnabled; production never mounts them) holds one
+// Each process with the hooks on (Deps.TestHooks.Enabled; production never mounts them) holds one
 // listening connection of its own on testHooksChannel and testHookAcksChannel, and on that
 // connection a session-level advisory lock, testHookLockNamespace and the connection's backend
 // pid. The lock dies with the connection, so the granted locks in that namespace are exactly the
@@ -137,6 +139,23 @@ type testHookWait struct {
 	acks map[int32]testHookAck
 	// arrived holds at most one signal: the waiter reads every ack under mu when it wakes.
 	arrived chan struct{}
+}
+
+// startTestHooks starts the test hooks' fan-out on lifetime (startTestHookFanout), for a server
+// with the hooks on and a Store: register calls it before it mounts the table. The production
+// build's twin does nothing.
+func (s *server) startTestHooks(lifetime context.Context) {
+	if s.deps.TestHooks.Enabled && s.deps.Store != nil {
+		s.hooks.fanout = startTestHookFanout(s, lifetime)
+	}
+}
+
+// waitTestHooks waits for the test hooks' listener to end, after lifetime did, on a server that
+// started one (waitBackground). The production build's twin does nothing.
+func (s *server) waitTestHooks() {
+	if s.hooks.fanout != nil {
+		s.hooks.fanout.wait()
+	}
 }
 
 // startTestHookFanout starts s's listening connection on lifetime. It runs from register rather
@@ -463,10 +482,10 @@ type testHookOK struct {
 func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, call testHookCall) {
 	var status int
 	var body []byte
-	if s.testHooks == nil {
+	if s.hooks.fanout == nil {
 		status, body = s.runTestHook(r.Context(), call)
 	} else {
-		status, body = s.testHooks.call(r.Context(), call)
+		status, body = s.hooks.fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})

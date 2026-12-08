@@ -93,6 +93,9 @@ jobs:
       # lightweight and no ruleset protects it, so it can move: the commit is the pin.
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
+      # This build predates the testhooks tag and needs DISPATCH_TEST_HOOKS=1 to turn its hooks on.
+      # When the last pin to a build from before the tag moves to a tagged build, remove the
+      # setting from the launchers and remove its row from dispatchd-test's settings table.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
       BAZEL_UNIT: dispatch-two-builds/dispatch-two-builds
       BAZEL_TARGETS: >-
@@ -261,14 +264,14 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
-          flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
+          flags: --config=testhooks --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       - name: Build the earlier releases for reached two-build tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+        run: bazel test --config=ci --config=testhooks --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -300,7 +303,7 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
-          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
+          flags: --config=twobuild_testhooks --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
       # dispatch-browser.yaml's shard job's step of this name, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's
@@ -320,7 +323,7 @@ jobs:
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
@@ -485,7 +488,7 @@ jobs:
         env:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+        run: bazel test --config=ci --config=testhooks --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -510,7 +513,7 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
-          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
+          flags: --config=twobuild_testhooks --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

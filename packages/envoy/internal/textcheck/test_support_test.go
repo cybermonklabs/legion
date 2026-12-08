@@ -130,12 +130,6 @@ var envoySupportList = []supportListEntry{
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
-	{
-		kind:   entryKeptImport,
-		entry:  "internal/dispatch/docs/testhooks.go",
-		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
-		reason: "That file stays in the untagged build until the test-hook split, cybermonklabs/legion#6852, puts it behind the testhooks build tag.",
-	},
 }
 
 // envoyRequiredTestSupport lists the packages that rule 6 requires to be classified as test

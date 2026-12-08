@@ -83,8 +83,8 @@ type ServiceTokenVerifier interface {
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
 // listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
-// (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
-// has none.
+// (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
+// AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
 	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
 	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
@@ -194,21 +194,24 @@ type Deps struct {
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
-	Files            files.Store
-	TestHooksEnabled bool
+	Files files.Store
+	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
+	// two paths (testHookRoutesOf) and register starts the hooks' fan-out (startTestHooks). It is
+	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
+	TestHooks TestHooks
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
+	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
-	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
+	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in dispatchd-test), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
@@ -217,7 +220,7 @@ type Deps struct {
 	// failed-observation warning and the failed-persist warning (events.Horizon.SetStallWarning).
 	// Zero keeps the horizon's own five and thirty seconds; a deployment leaves both zero, and
 	// only a test process sets another (cmd/dispatch: DISPATCH_TEST_HORIZON_STALL_AFTER and
-	// DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks), so a test whose wait keys on the
+	// DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test), so a test whose wait keys on the
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
@@ -439,8 +442,9 @@ type DepsInput struct {
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
-	Files            files.Store
-	TestHooksEnabled bool
+	Files files.Store
+	// TestHooks is the test hooks' switch; see Deps.TestHooks.
+	TestHooks TestHooks
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -574,7 +578,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
-		TestHooksEnabled:       input.TestHooksEnabled,
+		TestHooks:              input.TestHooks,
 		StreamHeartbeat:        heartbeat,
 		RouteRosterTTL:         input.RouteRosterTTL,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
@@ -707,12 +711,12 @@ type RouteMux interface {
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
-// With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
-// connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler and every delivery a handler detached from its
-// request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
-// subscription it ran), the relay and the test hooks' listener have ended. Call it only after
-// lifetime has been cancelled and before the database pool closes.
+// With Deps.TestHooks on, in the testhooks build, and a Store, the server also holds the test
+// hooks' listening connection (test_hooks_fanout.go), started here, also on lifetime. The returned
+// Background's Wait blocks until every keyed write's handler and every delivery a handler detached
+// from its request (a broadcast's recipients) has settled, and until the hub, every live socket
+// (and every subscription it ran), the relay and the test hooks' listener have ended. Call it only
+// after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -779,9 +783,7 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
-	if s.testHooks != nil {
-		s.testHooks.wait()
-	}
+	s.waitTestHooks()
 }
 
 // backgroundWork counts the work a server runs past its requests' clients, and waits for none to
@@ -966,8 +968,8 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // not dial or read the nil Store: whatever reaches the database or the network starts later, from
 // a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
-// one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// one of those: it needs Deps.TestHooks on and a Store and dials on a goroutine of its own, since a
+// process has to be listening before another process calls a hook (startTestHooks).
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -1001,9 +1003,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
-	if deps.TestHooksEnabled && deps.Store != nil {
-		s.testHooks = startTestHookFanout(s, lifetime)
-	}
+	s.startTestHooks(lifetime)
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
@@ -2462,9 +2462,10 @@ type actorInput struct {
 // release rolls out, and a body a newer build's client sends can reach the older build. A member
 // whose loss would change what a request does therefore ships as a new route, never as a member.
 // The ignored top-level members are logged at debug with the route (logUndeclaredMembers); the
-// test hooks, which no other build calls, refuse them instead (decodeJSONTestHook, and
-// refuseUndeclaredMembers for a hook that reads its body itself). A string the body holds
-// anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
+// test hooks of the testhooks build, which no other build calls, refuse them instead
+// (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that reads its body itself). A
+// string the body holds anywhere that carries U+0000 is refused, naming where it stands
+// (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
@@ -2490,28 +2491,6 @@ func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	}
 	logUndeclaredMembers(r, value, body)
 	return body, nil
-}
-
-// decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
-// under Deps.TestHooksEnabled. No page or command of another build reaches one, so a member the
-// hook does not declare is a mistake in the test that sent it, and is refused by name rather than
-// ignored.
-func decodeJSONTestHook(r *http.Request, value any) error {
-	body, err := readJSONBody(r, value, maxJSONRequestBytes, errJSONTooLarge)
-	if err != nil {
-		return err
-	}
-	return refuseUndeclaredMembers(value, body)
-}
-
-// refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
-// its body itself and decodes it after: it answers the error naming the top-level members of body
-// that value's type does not declare, and nil when it declares them all.
-func refuseUndeclaredMembers(value any, body []byte) error {
-	if undeclared := undeclaredMembers(value, body); len(undeclared) > 0 {
-		return errorf(apicode.InvalidJSON, "the hook does not take: %s", strings.Join(undeclared, ", "))
-	}
-	return nil
 }
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it

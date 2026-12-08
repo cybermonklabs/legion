@@ -176,9 +176,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 			if connectedCB != nil {
 				connectedCB(nc)
 			}
-			if gate := firstConnectGate.Load(); gate != nil {
-				<-*gate
-			}
+			awaitFirstConnectGate()
 			refusals.reset()
 			// Read before the connection is reported, as ReconnectedCB reads it (options).
 			server := natsconn.ServerPosition(urls, nc.ConnectedUrl())

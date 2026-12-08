@@ -15,22 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// apiV1EndRouter is a router with the test hooks mounted, whose /api/v1 ends at end (zero for no
-// end) by a clock that reads *now, so a test moves the time without a restart. It serves over
-// database, which a test that serves a route reading the store passes - GET /api/v1/schema/blocks
-// reads the store's types and the lens catalogue on each request - and with no store where
-// database is nil, for a test whose requests reach none.
+// apiV1EndRouter is a router with the test hooks mounted where the build has them
+// (everyRouteHooks), whose /api/v1 ends at end (zero for no end) by a clock that reads *now, so a
+// test moves the time without a restart. It serves over database, which a test that serves a
+// route reading the store passes - GET /api/v1/schema/blocks reads the store's types and the lens
+// catalogue on each request - and with no store where database is nil, for a test whose requests
+// reach none.
 func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *time.Time) http.Handler {
 	t.Helper()
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey:       testSigningKey,
-		People:           people,
-		Identity:         identity.HeaderIdentity{People: people},
-		Store:            database,
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
-		APIV1End:         end,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Store:      database,
+		Lifetime:   t.Context(),
+		TestHooks:  everyRouteHooks(),
+		APIV1End:   end,
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
@@ -58,12 +59,22 @@ type apiV1Request struct {
 	link               string
 }
 
-// apiV1Requests are a route's, an unknown path's and a test hook's: the kinds of path the
-// end holds, the hook asked with no credential so it answers without reaching a store.
+// apiV1Requests are a route's, an unknown path's and, in the testhooks build, a test hook's
+// (router_hooks_test.go): the kinds of path the end holds.
 var apiV1Requests = []apiV1Request{
 	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusNotFound, `</api/v2>; rel="successor-version"`},
-	{"a test hook", http.MethodPost, "/api/v1/live/_test/disconnect", http.StatusUnauthorized, `</api/v2/_test/live/disconnect>; rel="successor-version"`},
+}
+
+// apiV1EndLoggedRequest is one request TestTheEndOfAPIV1WritesAnAccessLogLine sends after the
+// end, and the route its access-log line names.
+type apiV1EndLoggedRequest struct{ method, path, route string }
+
+// apiV1EndLoggedRequests are a route's, a path no route answers and, in the testhooks build, a
+// test hook's under its own method and under one its route does not serve (router_hooks_test.go).
+var apiV1EndLoggedRequests = []apiV1EndLoggedRequest{
+	{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
+	{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -212,12 +223,7 @@ func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 	// captureAccessLog).
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
-	for _, request := range []struct{ method, path, route string }{
-		{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
-		{http.MethodPost, "/api/v1/live/_test/disconnect", "/api/v1/live/_test/disconnect"},
-		{http.MethodGet, "/api/v1/live/_test/disconnect", unmatchedRoute},
-		{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},
-	} {
+	for _, request := range apiV1EndLoggedRequests {
 		logged := captureAccessLog(t)
 		sent := httptest.NewRequest(request.method, "http://dispatch.test"+request.path, nil)
 		sent.Header.Set("User-Agent", "legacy-client/1.0")

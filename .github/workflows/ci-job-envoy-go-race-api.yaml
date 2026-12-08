@@ -209,7 +209,7 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=4200
+          flags: --config=testhooks --config=race --test_timeout=4200
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to

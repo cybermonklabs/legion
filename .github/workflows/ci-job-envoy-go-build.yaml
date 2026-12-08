@@ -23,7 +23,7 @@ name: CI job envoy-go-build
 # their verdict, with each command's log, exit status and wall and CPU seconds in its log and the
 # job summary (.github/ci-notes/ci.md#the-harness-pool; this job's steps,
 # .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order). Its
-# tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
+# tests, its builds and its vets are targets of its four units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, the architecture-check and
 # spec-check composite actions and their count steps (both run before setup-go and fail the job
 # early on a refused tree, and their count steps read their outputs), setup-bun, bun install,
@@ -83,12 +83,14 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
-    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
-    timeout-minutes: 15
+    # Before the build graph, with the untagged vet, the check of dispatchd-test's OpenAPI
+    # document and nine darwin tag sets under testhooks, runs took 11.5 and 13.6 min, and one
+    # reached the 15-minute bound in the darwin vet; half again on 16 is 25. The graph's four
+    # units run the same work as Bazel targets, and no run of this layout is measured yet, so
+    # the 25 is carried over. It leaves room for the pmdoc differential's 3-minute limit.
+    timeout-minutes: 25
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-build/envoy-go-build
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/architecture/notes:notes_test
@@ -119,6 +121,8 @@ jobs:
         //packages/envoy/internal/dispatch/envoy:envoy
         //packages/envoy/internal/testnats/cmd/refillrig:refillrig
         //packages/envoy/loadtest/listenerclient:listenerclient
+      BAZEL_UNIT_4: envoy-go-build/production-vet
+      BAZEL_TARGETS_4: //packages/envoy:go_vet_production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -278,14 +282,19 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-go-build
-          flags: --test_timeout=600
+          flags: --config=testhooks --test_timeout=600
       - name: Check the OpenAPI document is generated from the route table
         run: |
           bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/cmd/dispatch:dispatch)"
           "$bin" openapi --check
+      - name: Check dispatchd-test's OpenAPI documents are generated from the route table
+        run: |
+          bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch
+          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks --output=files //packages/envoy/cmd/dispatch:dispatch)"
+          "$bin" openapi --check
       - name: Check that no CI file of this repository compares the spec files
-        run: bazel run --config=ci //packages/envoy/cmd/spec-check:spec-check -- guard --root "$GITHUB_WORKSPACE"
+        run: bazel run --config=ci --config=testhooks //packages/envoy/cmd/spec-check:spec-check -- guard --root "$GITHUB_WORKSPACE"
       - name: Build envoy services
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['services'] != null
         uses: ./.github/actions/bazel-test
@@ -300,8 +309,8 @@ jobs:
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
-          bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
-          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
+          bazel build --config=ci --config=testhooks //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
+          bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
@@ -312,6 +321,14 @@ jobs:
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
+          flags: --config=testhooks --test_timeout=1800
+      - name: Vet the production build untagged
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['production-vet'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: production-vet
           flags: --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each

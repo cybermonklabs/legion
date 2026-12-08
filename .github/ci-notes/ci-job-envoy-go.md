@@ -5,6 +5,7 @@ The `# why:` lines that point here name the sections below that hold the derivat
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
+Every test unit selects `testhooks`, joined with a feature tag where needed, except the production unit below.
 
 ## What the unit step counts and skips
 
@@ -83,6 +84,19 @@ Eight minutes is twice the roughly 228 s allowance, rounded up, and `--test_time
 One measurement of the norace-target step took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
 Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
 
+## The production build's untagged tests
+
+`envoy-go/production` runs `//packages/envoy:production_tests`, one target containing the untagged `go test -json` of the 14 names across six packages.
+Keeping the six packages in one target makes every selected run include every name, even when only one package's source changed.
+The names cover setting refusals, the production process's hook-path 404s on this job's Postgres, the hook-free route table and public documents, keyed writes, configured settings, document rollback and compaction, staged-element refusal, the counts loop and the session registry on in-process NATS.
+The ordinary test units compile the packages with `testhooks`, so they cannot exercise those `!testhooks` bodies.
+
+The following step reads this target's `test.log` from the `bazel-test/envoy-go-production-1/testlogs` directory the action keeps beside its BEP file.
+It requires a `pass` event whose `Test` is each of the 14 whole names.
+A subtest's name contains `/` and cannot stand in for its parent's pass.
+A missing file, a renamed test, a test moved under `testhooks` or a `-run` matching nothing therefore fails the check.
+`.github/scripts/ci-bazel-jobs.test.sh#PRODUCTION_UNITS` names this unit and requires it to exist and stay untagged.
+
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
@@ -113,11 +127,11 @@ no holder of another project's role; and the relay socket's rows, most of the st
 time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
 receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
 a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
-Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
-the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
+Each package runs only the tests its tag adds: `-tags natslive,testhooks ./pkg` would re-run
+the package's untagged tests (those the module's base tag builds), which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both -
 so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
+source at run time, a file under `natslive && testhooks` among them, and no test name is spelled here.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.

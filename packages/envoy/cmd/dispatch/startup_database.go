@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,13 +36,10 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 
-	// A test process told to creates the elements its manifest stages for the next version. The
-	// switch is set before the first install and is apart from the manifest, so no reinstall
-	// clears it.
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	// A test process told to creates the elements its manifest stages for the next version
+	// (applyStagedSetting, which the production build answers with nothing). The switch is set
+	// before the first install and is apart from the manifest, so no reinstall clears it.
+	applyStagedSetting(boot)
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
 	// install is here, beside the migration run: a process serving on a schema that is not the
@@ -340,11 +336,6 @@ func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, 
 	return published, nil
 }
 
-// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
-// makes every element its block schema stages for the next version creatable
-// (pmdoc.CreateStagedForTest).
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
-
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
@@ -386,17 +377,10 @@ const (
 	searchFillTableClientMargin    = 4 * time.Second
 )
 
-// searchFillTableLockTimeoutFloor is the shortest lock timeout resolveBootConfig takes from
-// DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT. searchFillTableHoldsRow sends each timeout to Postgres in
-// whole milliseconds, and Postgres reads a lock_timeout of 0 as no lock timeout, so a shorter one
-// would leave a read that waits for a lock to end at the statement timeout, with 57014 and not
-// 55P03.
-const searchFillTableLockTimeoutFloor = time.Millisecond
-
 // searchFillBounds are the read bounds with lock as the lock timeout, and zero is a deployment's,
 // searchFillTableLockTimeout (bootConfig.SearchFillLockTimeout, which only a test process sets,
-// and never below searchFillTableLockTimeoutFloor). The other two bounds keep their margins past
-// it whatever lock is, so no setting can order them otherwise.
+// and never below a millisecond). The other two bounds keep their margins past it whatever lock
+// is, so no setting can order them otherwise.
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {
 		lock = searchFillTableLockTimeout

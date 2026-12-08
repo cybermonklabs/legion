@@ -417,7 +417,7 @@ the fill's `-count=1` records none, and no run of ci.yaml saves a cache.
 
 ## Why the go-envoy-test fill starts each test binary
 
-The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$'
+The fill builds and starts each test binary of the envoy module with `go test -count=1 -tags testhooks -run '^$'
 ./...`. A `go test -c -o /dev/null ./...` would leave out
 one compile per package that a `go test` which runs the binary makes: the compile of the package's
 test main. go test compiles the test main of a binary it runs and then deletes without DWARF, and
@@ -433,9 +433,9 @@ DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under -test.lis
 cannot make fails each test that asks for it, not the binary. So each binary starts and exits;
 the fill has no Postgres, so a TestMain that always opened one at its start would fail the fill
 and say so. The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under
-`--config=natslive`, whose test binaries Bazel's caches hold, and no reader's host go builds
-under that tag (cmdtest's builds in those tests pass none). `-count=1` keeps the fill from saving
-test results, as every reader passes it too.
+`--config=natslive_testhooks`, whose test binaries Bazel's caches hold, and no reader's host go builds
+under that feature tag. The host-Go fill passes `-tags testhooks`, as its test and vet readers do.
+`-count=1` keeps the fill from saving test results, as every reader passes it too.
 
 Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and
 dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host
@@ -444,7 +444,7 @@ cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./c
 `go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
 `go test` of a package of the checkout that no overlay changes, and read that package's test
 binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
-database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
+database-skips.sh (a run of `go test -json -count=1 -tags testhooks`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
 `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
 job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
 check names (none is named today). Three Bazel tests build a counted test binary with the host

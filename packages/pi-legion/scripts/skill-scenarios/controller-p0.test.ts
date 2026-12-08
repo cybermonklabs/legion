@@ -4331,9 +4331,16 @@ function queryFields(api: Api, item: PathItem, operation: Operation) {
   return query;
 }
 
+// openApiWrites reads the write operations of the /api/v1 and /api/v2 contracts: the public
+// documents and dispatchd-test's own document of its hook routes on both
+// (dispatch-openapi-test-hooks.json), since the rig's Dispatch is dispatchd-test and serves them.
 function openApiWrites() {
   const schemas = path.join(import.meta.dir, "../../../contracts/schemas");
-  return ["dispatch-openapi.json", "dispatch-openapi-v2.json"].flatMap((file) => {
+  return [
+    "dispatch-openapi.json",
+    "dispatch-openapi-v2.json",
+    "dispatch-openapi-test-hooks.json",
+  ].flatMap((file) => {
     const api: Api = JSON.parse(readFileSync(path.join(schemas, file), "utf8"));
     const methods = ["post", "put", "patch", "delete"] as const;
     return Object.entries(api.paths).flatMap(([path, item]) =>

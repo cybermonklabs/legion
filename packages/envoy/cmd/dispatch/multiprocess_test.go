@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // Two envoy-dispatch processes serving one Postgres and one NATS, which is what production runs
 // and what INFRA-66 made correct. Every row here starts real binaries and drives the real surface
@@ -102,7 +102,7 @@ func (p *dispatchPair) start(t *testing.T, env map[string]string) {
 
 // startSettling is start with each process's own settle delay (DISPATCH_TEST_SETTLE_DELAY): how
 // long A, then B, waits after a live change before it settles the document. Zero keeps the
-// server's default. Both run with the test hooks (DISPATCH_TEST_HOOKS=1), as every process
+// server's default. Both run dispatchd-test, with its test hooks, as every process
 // startDispatchProcessWith starts does.
 func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
 	t.Helper()
@@ -2737,7 +2737,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// stand-by wait below. A `go build` of envoy-dispatch took 14 s on an idle two-core host and
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := dispatchdTestBinary(t)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
@@ -4894,7 +4894,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	pair := newPair(t)
 	// Every process of the walk runs the same unstamped build, and only its DISPATCH_SIGNING_KEY
 	// differs, so the binary is built once rather than once per start.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := dispatchdTestBinary(t)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5017,8 +5017,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2)
+	c1 := stampedDispatchdTest(t, "dispatchd-test-c1", fleetBuildC1)
+	c2 := stampedDispatchdTest(t, "dispatchd-test-c2", fleetBuildC2)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5175,7 +5175,7 @@ func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess
 // The rows below are pull request #2414's: two people, or a person and an agent, on one
 // document whose readers are on different processes. Each drives real editors (docstest.Peer
 // speaks the dashboard's Hocuspocus framing) and the processes' own API, hooks and logs, and
-// arranges each race it is about with a test hook (DISPATCH_TEST_HOOKS) - a held persistence, a
+// arranges each race it is about with a test hook of dispatchd-test - a held persistence, a
 // parked live write - or a lock of its own, never with a sleep that hopes.
 
 // liveWithin is how soon a change on one process must reach a reader on the other: the spec's
@@ -7910,7 +7910,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := dispatchdTestBinary(t)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {

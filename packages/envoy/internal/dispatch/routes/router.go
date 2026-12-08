@@ -219,8 +219,10 @@ type AppContextOptions struct {
 	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
-	Files            files.Store
-	TestHooksEnabled bool
+	Files files.Store
+	// TestHooks is the API's test hooks' switch, handed to api.DepsInput as it is. See
+	// api.Deps.TestHooks.
+	TestHooks api.TestHooks
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -349,7 +351,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LegionStatusScope:      opts.LegionStatusScope,
 		SearchHedgeAfter:       opts.SearchHedgeAfter,
 		Files:                  opts.Files,
-		TestHooksEnabled:       opts.TestHooksEnabled,
+		TestHooks:              opts.TestHooks,
 		RouteRosterTTL:         opts.RouteRosterTTL,
 		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
 		HorizonStallAfter:      opts.HorizonStallAfter,

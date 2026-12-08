@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
+// openAPIVersions are the versions of the API a public document is emitted for (RenderOpenAPI).
 var openAPIVersions = []apiVersion{apiV1, apiV2}
 
 // openAPIDocumentForTest is as much of a document as these tests read: the operations by path
@@ -47,16 +47,22 @@ var renderedOpenAPI = sync.OnceValues(RenderOpenAPI)
 // renderOpenAPI renders the documents and hands back the bytes of version's.
 func renderOpenAPI(t testing.TB, version apiVersion) []byte {
 	t.Helper()
+	return renderOpenAPIAt(t, openAPIDocumentPathOf(version))
+}
+
+// renderOpenAPIAt renders the documents and hands back the bytes of the one committed at path.
+func renderOpenAPIAt(t testing.TB, path string) []byte {
+	t.Helper()
 	files, err := renderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
 	for _, file := range files {
-		if file.Version == int(version) {
+		if file.Path == path {
 			return file.Bytes
 		}
 	}
-	t.Fatalf("RenderOpenAPI rendered no /api/v%d document", version)
+	t.Fatalf("RenderOpenAPI rendered no %s", path)
 	return nil
 }
 
@@ -71,7 +77,7 @@ func readOpenAPI(t testing.TB, version apiVersion) ([]byte, openAPIDocumentForTe
 	return raw, document
 }
 
-// eachOpenAPIVersion runs check once per document, as a subtest named for its version.
+// eachOpenAPIVersion runs check once per public document, as a subtest named for its version.
 func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersion)) {
 	for _, version := range openAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { check(t, version) })
@@ -80,7 +86,8 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 
 // The documents are committed artifacts and a generator's input, so two runs on one tree must
 // write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
+// could tell a real change from the walk. A run renders one public document per version, and in
+// the testhooks build the test hooks' own after them (openAPIHookDocuments).
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
 	first, err := RenderOpenAPI()
@@ -91,16 +98,17 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	if len(first) != len(openAPIVersions) || len(second) != len(first) {
-		t.Fatalf("two runs rendered %d and %d documents, want one per version, %d", len(first), len(second), len(openAPIVersions))
+	if want := len(openAPIVersions) + openAPIHookDocuments; len(first) != want || len(second) != len(first) {
+		t.Fatalf("two runs rendered %d and %d documents, want one per version and %d of the test hooks, %d",
+			len(first), len(second), openAPIHookDocuments, want)
 	}
 	for index := range first {
 		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for the /api/v%d document: %d and %d bytes",
-				first[index].Version, len(first[index].Bytes), len(second[index].Bytes))
+			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
+				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
 		}
 		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("the /api/v%d document does not end with a newline", first[index].Version)
+			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
 }
@@ -208,37 +216,6 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 	}
 }
 
-// A test hook is a route a deployment may leave out, so each document marks each one and nothing
-// else: a client generated from it keeps the hooks out of the API it offers, and a hook that lost
-// its mark would be offered as an ordinary route. Each version serves each hook testHookNames
-// names, /api/v2 at /api/v2/_test/....
-func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
-	t.Parallel()
-	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		_, document := readOpenAPI(t, version)
-		marked := map[string]bool{}
-		for pattern, item := range document.Paths {
-			for method, operation := range item {
-				if operation.TestHook {
-					marked[strings.ToUpper(method)+" "+pattern] = true
-				}
-			}
-		}
-		hooks := openAPIHookRoutes(version)
-		requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooksEnabled and not without", hooks, testHookNamesAt(version))
-		for name := range hooks {
-			if !marked[name] {
-				t.Errorf("%s is a test hook and its operation carries no x-test-hook", name)
-			}
-		}
-		for name := range marked {
-			if !hooks[name] {
-				t.Errorf("%s carries x-test-hook and is no test hook", name)
-			}
-		}
-	})
-}
-
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
 // body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
 // 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
@@ -254,7 +231,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	}
 	plain := openAPISchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range shape.Refusals {
@@ -331,15 +308,26 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 
 // The committed artifacts are what the clients' types are rendered from, so a tree whose document
 // has moved on fails `go test` as well as `envoy-dispatch openapi --check`: nobody has to remember
-// to run the command.
+// to run the command. Each document this build renders is held to its committed file: the two
+// public ones in both builds, and the test hooks' own in the testhooks build, whose command alone
+// renders it.
 func TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites(t *testing.T) {
 	t.Parallel()
-	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		if !bytes.Equal(committedOpenAPIOf(t, version), renderOpenAPI(t, version)) {
-			t.Fatalf("%s is stale: run `go run ./cmd/dispatch openapi` in packages/envoy and commit the result",
-				openAPIDocumentPathOf(version))
-		}
-	})
+	files, err := renderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	for _, file := range files {
+		t.Run(filepath.Base(file.Path), func(t *testing.T) {
+			command := "go run ./cmd/dispatch openapi"
+			if file.Path == OpenAPITestHooksDocumentPath {
+				command = "go run -tags testhooks ./cmd/dispatch openapi"
+			}
+			if !bytes.Equal(committedOpenAPIAt(t, file.Path), file.Bytes) {
+				t.Fatalf("%s is stale: run `%s` in packages/envoy and commit the result", file.Path, command)
+			}
+		})
+	}
 }
 
 // committedOpenAPI reads the /api/v1 document this repository holds, which is what every
@@ -353,11 +341,16 @@ func committedOpenAPI(t testing.TB) []byte {
 // committedOpenAPIOf reads the committed document of version.
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
-	// From this package to the repository root, which openAPIDocumentPathOf is written from.
-	path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-	committed, err := os.ReadFile(path)
+	return committedOpenAPIAt(t, openAPIDocumentPathOf(version))
+}
+
+// committedOpenAPIAt reads the document committed at path, a path from the repository root.
+func committedOpenAPIAt(t testing.TB, path string) []byte {
+	t.Helper()
+	// From this package to the repository root, which each document's path is written from.
+	committed, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		t.Fatalf("read the committed %s: %v", path, err)
 	}
 	return committed
 }
@@ -369,6 +362,9 @@ func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 // gives each row its kind, so a row that later joins the routes that answer as_of fails here until
 // its query struct declares the parameter. Each such operation's description also holds the
 // sentence its read entry gives the route (readEntry.AtACut), and no row of another kind has one.
+//
+// A test hook's read, which the testhooks build declares, is described in the test hooks' own
+// document at its /api/v1 path, so in that build the walk reads it there.
 //
 // GET /api/v1/search answers as_of and does not declare it, on purpose: searchRouteQuery names
 // only the four members every build has served. A build released before GET /api/v1/search/results
@@ -390,8 +386,15 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 			Get *operation `json:"get"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
+	committed := [][]byte{committedOpenAPI(t)}
+	if openAPIHookDocuments > 0 {
+		committed = append(committed, committedOpenAPIAt(t, OpenAPITestHooksDocumentPath))
+	}
+	for _, raw := range committed {
+		// Each document's paths join the map the one before filled: no pattern is in two.
+		if err := json.Unmarshal(raw, &document); err != nil {
+			t.Fatalf("decode the committed document: %v", err)
+		}
 	}
 	get := func(name string) *operation {
 		return document.Paths[strings.TrimPrefix(name, http.MethodGet+" ")].Get

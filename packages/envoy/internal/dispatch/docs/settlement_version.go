@@ -196,10 +196,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
 			return settleDone, st.abandon(err)
 		}
-		if s.afterSettleVersionWrite != nil {
-			if err := s.afterSettleVersionWrite(room); err != nil {
-				return settleDone, st.abandon(err)
-			}
+		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+			return settleDone, st.abandon(err)
 		}
 		// A person's version opens or moves on the document's edit notice, and a closed issue's
 		// deletes it (settledEditNotice).

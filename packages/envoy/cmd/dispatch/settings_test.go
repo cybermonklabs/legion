@@ -122,6 +122,48 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
+// dispatchdTestSettingNames is every setting only dispatchd-test takes, in its table's order,
+// written out here rather than read from testSettingNames: the production build refuses each
+// (TestTheProductionBuildRefusesEachTestSetting) and dispatchd-test takes each
+// (TestTheTestSettingRowsAreTheRefusedNames), so a name dropped from the list the code reads fails
+// both.
+var dispatchdTestSettingNames = []string{
+	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP", // kept for one release: decisions-step
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_HTTP_DRAIN",
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
+	"DISPATCH_TEST_CI_RECONCILE_AT_START",
+	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
+}
+
 func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
 	t.Parallel()
 	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
@@ -205,73 +247,6 @@ func rumSiteReachesIntake(t *testing.T) {
 	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
 	assertRUMDisabled(t, bootEnvironment(unsupported), unsupported, nil, "DISPATCH_RUM_SITE")
 	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
-}
-
-func rumTestOriginReachesOnlyTheForward(t *testing.T) {
-	const origin = "http://127.0.0.1:7777"
-	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	values := rumFixtureSettings()
-	values[setting] = origin + "/"
-	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
-	for _, fixture := range []struct {
-		name string
-		env  settingValues
-	}{
-		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
-		{"dev_sign_in", devSignInEnvironment(values)},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			boot, err := resolveBootConfig(fixture.env)
-			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
-				t.Fatal("the loopback test origin did not replace the intake origin")
-			}
-			got := rumShellConfig(t, boot)
-			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
-				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
-			}
-			for _, value := range got {
-				if strings.Contains(value, origin) {
-					t.Fatal("the loopback origin reached the browser configuration")
-				}
-			}
-		})
-	}
-	assertRUMRefusal(t, bootEnvironment(values), values, setting)
-	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
-	partial := withOverrides(values, map[string]string{
-		"DISPATCH_RUM_APPLICATION_ID": "",
-		"DISPATCH_RUM_CLIENT_TOKEN":   "",
-		"DISPATCH_RUM_SITE":           "datadog.example",
-	})
-	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
-	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
-		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
-	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
-	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
-		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
-	}
-	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
-	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
-	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
-	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
-	for _, invalid := range []string{
-		"http://example.net:7777",
-		"https://127.0.0.1:7777",
-		"http://user:password@127.0.0.1:7777",
-		"http://127.0.0.1:7777/capture",
-		"http://127.0.0.1:7777/%2F",
-		"http://127.0.0.1:7777?",
-		"http://127.0.0.1:7777?query",
-		"http://127.0.0.1:7777#",
-		"http://127.0.0.1:7777#fragment",
-		"\t",
-	} {
-		wrong := withOverrides(values, map[string]string{setting: invalid})
-		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
-		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
-	}
 }
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
@@ -878,8 +853,9 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's six values, each one distinct, are each
+// found on the dependencies the service is built from. The test hooks' switch is the testhooks
+// build's (TestDocumentDepsTurnTheDocumentTestHooksOn).
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
@@ -889,7 +865,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
 	}
 	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
@@ -902,7 +877,6 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
-		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
 	} {
 		if field.got != field.want {
 			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)
@@ -945,7 +919,7 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 
 // documentCapReachesTheService hands name, one of the document service's caps, to the service
 // main builds (newDocumentService) through the settings read alone, and reads back the cap it
-// sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
+// sets where the build can (requireDocumentCap): unset, the service's own default of 1,000; set,
 // its value; and a value that is not a positive integer refuses startup naming it.
 func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
 	t.Helper()
@@ -957,9 +931,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		if got := capOf(documents.RoomCapsForTest()); got != want {
-			t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
-		}
+		requireDocumentCap(t, documents, capOf, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

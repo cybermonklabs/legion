@@ -16,11 +16,14 @@
 # its command and the writer hold's client, which need BROKER_TEST_DATABASE_URL, less the packages
 # DEFAULT_EXCEPT takes out of them. From packages/envoy it runs one
 #
-#   go test -json -count=1 [-race] [-skip PATTERN] -timeout D PACKAGE...
+#   go test -json -count=1 -tags testhooks [-race] [-skip PATTERN] -timeout D PACKAGE...
 #
-# and reads that report. `--var NAME` names a variable the packages need, and repeats; with none
-# it is BROKER_TEST_DATABASE_URL. When a named variable is unset or empty it prints
-# `database_skips=UNKNOWN` naming it and exits 1, and runs no test. `--race` adds -race.
+# and reads that report. `-tags testhooks` is the module's base tag, which every go test of it in
+# CI passes, so a test file that names a test hook compiles here as it does in the steps around
+# this one; its go list and go test -list read the packages under it too. `--var NAME` names a
+# variable the packages need, and repeats; with none it is BROKER_TEST_DATABASE_URL. When a named
+# variable is unset or empty it prints `database_skips=UNKNOWN` naming it and exits 1, and runs no
+# test. `--race` adds -race.
 # `--timeout D` sets the -timeout, and without it the -timeout is ${GO_TEST_TIMEOUT:-15m}. The
 # -timeout bounds each package's test binary, not the run, since go test runs the packages
 # several at a time, so a caller that must bound the run sets a limit of its own (under Bazel,
@@ -207,6 +210,9 @@ test_names() {
 }
 
 vars=()
+# The module's base tag, under which every go command below builds, as every go test of the envoy
+# module in CI does (.github/scripts/go_build_tags.py's BASE_TAGS).
+build=(-tags testhooks)
 race=()
 skip=()
 selected=""
@@ -275,7 +281,7 @@ fi
 # The default table: the import paths go list prints for DEFAULT_PACKAGES under the run's own
 # flags, less DEFAULT_EXCEPT, which the go list and go test below take as they take a pattern.
 if [ ${#packages[@]} -eq 0 ] || [ -n "$count_table" ]; then
-  go list "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
+  go list "${build[@]}" "${race[@]}" "${DEFAULT_PACKAGES[@]}" >"$work/default" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${DEFAULT_PACKAGES[*]} failed, so no test ran and no skip was counted:" >&2
     cat "$work/list" >&2
@@ -299,7 +305,7 @@ if [ ${#packages[@]} -eq 0 ]; then
   packages=("${DEFAULT_PACKAGES[@]}")
   runs=("${table[@]}")
 elif [ -n "$count_table" ]; then
-  go list "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
+  go list "${build[@]}" "${race[@]}" "${packages[@]}" >"$work/given" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
     cat "$work/list" >&2
@@ -319,13 +325,13 @@ if [ -z "$report" ]; then
   done
 fi
 
-# The packages the patterns name, as go lists them under the run's own flags (GOFLAGS, -race):
-# each by its canonical import path, which is how the report names it whatever spelling the
-# pattern used, with how many test files it has.
+# The packages the patterns name, as go lists them under the run's own flags (GOFLAGS, the base
+# tag, -race): each by its canonical import path, which is how the report names it whatever
+# spelling the pattern used, with how many test files it has.
 if [ -n "$none" ]; then
   : >"$work/listed"
 else
-  go list "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
+  go list "${build[@]}" "${race[@]}" -f '{{.ImportPath}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' "${runs[@]}" >"$work/listed" 2>"$work/list" || {
     echo "database_skips=UNKNOWN"
     echo "database-skips.sh: go list ${packages[*]} failed, so no test ran and no skip was counted:" >&2
     cat "$work/list" >&2
@@ -349,7 +355,7 @@ if [ -z "$report" ]; then
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)
-  go test -json -count=1 "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
+  go test -json -count=1 "${build[@]}" "${race[@]}" "${skip[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |
     tee "${artifacts[@]}" >"$report" || pipeline_status=("${PIPESTATUS[@]}")
   go_test_exit=${pipeline_status[0]}
   [ "${pipeline_status[1]}" -eq 0 ] || unknown "tee could not write the test events"

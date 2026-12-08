@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -221,7 +220,7 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 			binary: baseBuildOf(t, mainCommit, testbaseline.MainVariable)},
 		base: &earlierBuild{name: "cybermonklabs/legion#4173's build (" + baseCommit + ")",
 			binary: baseBuildOf(t, baseCommit, testbaseline.Variable)},
-		head: cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp),
+		head: stampedDispatchdTest(t, "dispatchd-test", headBuildStamp),
 	}
 	roll.startEarlierBuilds(t)
 	roll.current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: roll.head, SigningKey: staleLensSigningKey})

@@ -198,9 +198,9 @@ check "and the CPU reading, with its groups" \
   "$(contains "$out" '^::notice title=shard 1 CPU::the browser step used [0-9][0-9]* CPU-seconds over [0-9][0-9]* samples: browser .*everything else .*$')"
 
 echo "case: the Dispatch server is counted under dispatch, by the program it runs"
-# Stand-ins named as run-server.sh execs the server: the path the browser jobs'
+# Stand-ins named as run-server.sh execs the server, dispatchd-test: the path the browser jobs'
 # DISPATCH_E2E_SERVER_BIN names, which the pattern before this case fell through to `everything
-# else`, and the `./dispatch-e2e` a local run builds. The first is a copy of bash spinning, so the
+# else`, and the `./dispatchd-test` a local run builds. The first is a copy of bash spinning, so the
 # reading has CPU to give it; the broker's `cipherd` beside it in the same directory is not the
 # server and must stay out. The case waits until both servers are in two ticks, the second five
 # seconds after the first, so the spinner's second reading is a difference over a whole tick. It
@@ -209,14 +209,14 @@ echo "case: the Dispatch server is counted under dispatch, by the program it run
 # which the checks then report.
 dir=$(fixture dispatch-server)
 mkdir -p "$dir/out/dispatch-e2e-broker"
-cp "$(command -v bash)" "$dir/out/dispatch-e2e-broker/dispatch"
+cp "$(command -v bash)" "$dir/out/dispatch-e2e-broker/dispatchd-test"
 cp "$(command -v sleep)" "$dir/out/dispatch-e2e-broker/cipherd"
-cp "$(command -v sleep)" "$dir/dispatch-e2e"
-"$dir/out/dispatch-e2e-broker/dispatch" -c 'while :; do :; done' &
+cp "$(command -v sleep)" "$dir/dispatchd-test"
+"$dir/out/dispatch-e2e-broker/dispatchd-test" -c 'while :; do :; done' &
 server=$!
 "$dir/out/dispatch-e2e-broker/cipherd" 60 &
 broker=$!
-(cd "$dir" && exec ./dispatch-e2e 60) &
+(cd "$dir" && exec ./dispatchd-test 60) &
 local_server=$!
 "$samples_script" sample "$dir" &
 sampler=$!

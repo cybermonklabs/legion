@@ -151,13 +151,16 @@ fake Envoy, so restart the command to reseed it. `bun run build:web` while it ru
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
 the container, its anonymous data volume and every database in it.
 
-## Acceptance run against the deployed image
+## Acceptance run against a container built from this tree
 
-The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from this tree and runs
-it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
+The `dispatch.acceptance.compose.yml` Compose file builds `dispatchd-test`, Dispatch built with
+`-tags testhooks`, from this tree and runs it for Playwright with its own Postgres volume and
+database. It builds the `dispatchd-test` stage of `packages/envoy/docker/Dockerfile` by its name
+(`build.target`) as the image `dispatchd-test:local`, never the release image, which ships no test
+binary and serves no hook. It signs `alice` and `bob` in through
 the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
-disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
-`ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
+disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` is its only
+required input: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,
 `e2e:deployed` puts a session in that fake and requires the server's `GET /api/v1/agents` to list
@@ -165,7 +168,7 @@ it, so a server reading another Envoy listener refuses the run instead of answer
 wrong sessions (`e2e/global-setup.ts`). With `PLAYWRIGHT_BASE_URL` set that hook starts only the
 fake Envoy and the plain-HTTP proxy, the latter on a
 port the OS chooses. The fake Envoy makes subscriber, Agents-page, and fixture-hook rows exercise
-the deployed server instead of a real session. Fake GitHub rows still skip because the acceptance
+the server in the container instead of a real session. Fake GitHub rows still skip because the acceptance
 service does not configure that listener. Its Postgres is PostgreSQL 18 on the volume
 `dispatch-acceptance-pg18`; a volume `dispatch-acceptance-pg` left from before holds PostgreSQL 16
 data no longer used, and `docker volume rm <project>_dispatch-acceptance-pg` removes it.
@@ -175,9 +178,8 @@ cd packages/envoy/deploy/compose
 acceptance_envoy_port=19061
 acceptance_dispatch_port=18767
 acceptance_pg_port=55660
-acceptance_image_tag=dispatch-acceptance-local
 acceptance_compose_project=dispatch-acceptance
-compose=(env FAKE_ENVOY_PORT="$acceptance_envoy_port" DISPATCH_ACCEPTANCE_PORT="$acceptance_dispatch_port" DISPATCH_ACCEPTANCE_PG_PORT="$acceptance_pg_port" ENVOY_IMAGE_TAG="$acceptance_image_tag" docker compose -p "$acceptance_compose_project" -f dispatch.acceptance.compose.yml)
+compose=(env FAKE_ENVOY_PORT="$acceptance_envoy_port" DISPATCH_ACCEPTANCE_PORT="$acceptance_dispatch_port" DISPATCH_ACCEPTANCE_PG_PORT="$acceptance_pg_port" docker compose -p "$acceptance_compose_project" -f dispatch.acceptance.compose.yml)
 "${compose[@]}" build dispatch-acceptance
 "${compose[@]}" up -d dispatch-acceptance
 cd ../../../dispatch
@@ -188,7 +190,7 @@ E2E_AGENT_TOKEN=acceptance-token \
 bun run e2e:deployed
 cd ../envoy/deploy/compose
 "${compose[@]}" down -v
-docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
+docker rmi dispatchd-test:local
 ```
 
 `e2e/seed.ts` empties its database before each scenario. Always set

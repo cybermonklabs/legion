@@ -98,7 +98,7 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-multiprocess
-          flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
+          flags: --config=multiprocess_testhooks --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

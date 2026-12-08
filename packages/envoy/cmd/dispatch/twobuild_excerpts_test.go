@@ -34,7 +34,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -964,7 +963,7 @@ func largeListTail(items int) string {
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
-	currBinary := cmdtest.Build(t, "envoy-dispatch")
+	currBinary := dispatchdTestBinary(t)
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
 		"solo previous "+prevBuild.dir, prevBuild.path("envoy-dispatch"), prevBuild.path("web"))

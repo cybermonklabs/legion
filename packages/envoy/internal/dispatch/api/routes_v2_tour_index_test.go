@@ -79,11 +79,11 @@ func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	entries := map[string]routeIndexV2Entry{}
-	for _, entry := range routeIndexV2Entries(servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes())) {
+	for _, entry := range routeIndexV2Entries(servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes())) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	lists := 0
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+	for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 		if !route.v2Bound() {
 			continue
 		}

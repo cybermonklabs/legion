@@ -83,6 +83,9 @@ test:ci --test_env=GOROOT
 # The race detector: the go_test targets of the -race jobs.
 build:race --@rules_go//go/config:race
 
+# Dispatch's test hooks are compiled only in test builds. A production unit passes no tag.
+build:testhooks --@rules_go//go/config:tags=testhooks
+
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
 # the files of that tag into the same go_test targets. A go vet target passes its tags in its own
 # args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
@@ -95,3 +98,20 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# rules_go's tags is a string_list_flag, not repeatable: the last value replaces the earlier
+# list. Each tagged envoy unit therefore selects its feature and testhooks in one value. Of the
+# base configs, natslive alone runs on its own, in envoy/infra, which links the production build;
+# each combined config below names its base config, so .bazelrc keeps no config no unit names.
+build:memory_testhooks --config=memory
+build:memory_testhooks --@rules_go//go/config:tags=memory,testhooks
+build:multiprocess_testhooks --config=multiprocess
+build:multiprocess_testhooks --@rules_go//go/config:tags=multiprocess,testhooks
+build:natslive_testhooks --config=natslive
+build:natslive_testhooks --@rules_go//go/config:tags=natslive,testhooks
+build:serverchange_testhooks --config=serverchange
+build:serverchange_testhooks --@rules_go//go/config:tags=serverchange,testhooks
+build:smoke_testhooks --config=smoke
+build:smoke_testhooks --@rules_go//go/config:tags=smoke,testhooks
+build:twobuild_testhooks --config=twobuild
+build:twobuild_testhooks --@rules_go//go/config:tags=twobuild,testhooks

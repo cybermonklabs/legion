@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package schemanodes
 
 import (
@@ -26,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // serverDir holds the server's source: none of its files may register the schema channel as a
 // notification handler, and together they build one schemanodes.Installer, whose OnSwitch closes

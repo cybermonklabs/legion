@@ -11,7 +11,9 @@
 #      `aws=1 gcp=1 memory=1`;
 #   2. a registry directory that holds no store file (BACKEND_COUNT_REGISTRY) prints
 #      `UNKNOWN: no registry file` and fails; the real registry, beside it, counts aws, gcp and
-#      memory.
+#      memory;
+#   3. the go test the counter runs passes `-tags testhooks`, the envoy module's base tag, which
+#      every go test of the module in CI passes: the stub records the arguments it was given.
 #
 # It prints a PASS: or FAIL: line per property and then `backend-count.test.sh: passed` or
 # `backend-count.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -41,6 +43,7 @@ judge() { # <0 for a pass> <property> <what was seen>
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/go" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${STUB_ARGS:-}" ] || printf '%s\n' "$@" >"$STUB_ARGS"
 cat "$STUB_REPORT"
 EOF
 chmod +x "$WORK/bin/go"
@@ -94,6 +97,13 @@ judge "$([ "$(cat "$WORK/report-missing.exit")" = 1 ] && grep -q 'does not exist
   "control 3: --report fails on a missing report file" "$(seen report-missing)"
 judge "$([ "$(cat "$WORK/report-fail.exit")" = 1 ] && grep -q '^FAIL ' "$WORK/report-fail.err" && echo 0 || echo 1)" \
   "control 3: --report fails when the report holds a failed test" "$(seen report-fail)"
+
+echo "backend-count.test.sh: control 4, the base tag" >&2
+count base-tag STUB_REPORT="$WORK/every.json" STUB_ARGS="$WORK/base-tag.args"
+judge "$([ "$(cat "$WORK/base-tag.exit")" = 0 ] && [ "$(head -1 "$WORK/base-tag.args")" = test ] &&
+  grep -qxF -- '-tags' "$WORK/base-tag.args" && [ "$(grep -A1 -xF -- '-tags' "$WORK/base-tag.args" | tail -1)" = testhooks ] &&
+  echo 0 || echo 1)" \
+  "control 4: the counter's go test passes -tags testhooks" "$(seen base-tag); arguments $(tr '\n' ' ' <"$WORK/base-tag.args")"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "backend-count.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

@@ -7,8 +7,9 @@
 # The stack runs in the pod, every part of it built from a checkout: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
-# Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
-# loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
+# Dispatch sends through), Dispatch (`dispatchd-test`, built with -tags testhooks, the build that
+# takes `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, which the production build refuses) on a database of the
+# run's own in the loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:
 #
 #   pi   Oh My Pi in `--mode rpc --no-extensions -e <the checkout's packed pi-envoy>`
 #   cc   Claude Code under `legion claude-bridge -- claude -p --input-format stream-json
@@ -574,7 +575,7 @@ readonly plugins_tree
 note "listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd and Dispatch from this checkout"
 (cd "$repo_root/packages/envoy" &&
   go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
-  go build -o "$work/bin/envoy-dispatch" ./cmd/dispatch) >"$work/logs/build-head.log" 2>&1 ||
+  go build -tags testhooks -o "$work/bin/dispatchd-test" ./cmd/dispatch) >"$work/logs/build-head.log" 2>&1 ||
   fail "natsd or Dispatch did not build; see $work/logs/build-head.log"
 (cd "$tree/packages/envoy" && go build -o "$work/bin/envoy-listener" ./cmd/listener &&
   cd "$tree/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-tree.log" 2>&1 ||
@@ -768,7 +769,7 @@ start_dispatch() {
       DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
       DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
       ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" -- \
-      python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/envoy-dispatch"
+      python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/dispatchd-test"
   ) \
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!

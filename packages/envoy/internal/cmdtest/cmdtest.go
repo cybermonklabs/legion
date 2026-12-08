@@ -85,14 +85,15 @@ func Build(t testing.TB, name string, tags ...string) string {
 // -ldflags "-X main.buildCommit=<commit>", the variable cmd/dispatch reports on /healthz and
 // registers its process under. A test that needs processes serving different builds builds one
 // binary per commit.
-func BuildStamped(t testing.TB, name, commit string) string {
+// The caller's build flags precede the stamp.
+func BuildStamped(t testing.TB, name, commit string, flags ...string) string {
 	t.Helper()
-	return BuildCommand(t, StampedCommand(name, commit))
+	return BuildCommand(t, StampedCommand(name, commit, flags...))
 }
 
 // StampedCommand returns the command BuildStamped builds, so it can also be started early.
-func StampedCommand(name, commit string) Command {
-	return Command{Name: name, Flags: []string{"-ldflags", "-X main.buildCommit=" + commit}}
+func StampedCommand(name, commit string, flags ...string) Command {
+	return Command{Name: name, Flags: slices.Concat(flags, []string{"-ldflags", "-X main.buildCommit=" + commit})}
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build

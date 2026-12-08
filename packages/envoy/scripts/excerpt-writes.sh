@@ -55,13 +55,17 @@
 #
 # The builds are `go build` of ./cmd/dispatch (envoy-dispatch) of both commits and of
 # ./cmd/dispatch-seed of the base commit, each from packages/envoy of its tree, with
-# GOTOOLCHAIN=auto. The seed is the base commit's, so it migrates the new database to the base
-# schema itself.
+# GOTOOLCHAIN=auto. Each ./cmd/dispatch builds with the tags its tree holds (dispatch_tags): a tree
+# that holds the testhooks tag builds dispatchd-test, with -tags testhooks, the build that takes the
+# DISPATCH_TEST_* settings below, and a tree from before the tag builds with no tag. The seed is the
+# base commit's, so it migrates the new database to the base schema itself.
 #
 # Each server runs with header identity (X-Dispatch-User, trusted), NATS disabled, a fixed agent
 # token that is no credential, DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_HOLD_DECISIONS_STEP=1 (the
 # base seed leaves 80,000 asks and 80,000 ask_followers with node_kind null, whose boot backfill
-# ran past 90 minutes at --scale 1; holding it changes nothing of documents, refs or excerpts),
+# ran past 90 minutes at --scale 1; holding it changes nothing of documents, refs or excerpts; a
+# build from before the testhooks tag takes the hold only with DISPATCH_TEST_HOOKS=1, and
+# dispatchd-test takes that switch and ignores it),
 # its settings in its environment and none on a command line, a home under the scratch disk, and a
 # port on 127.0.0.1 the kernel chose and held until the server serves on it
 # (scripts/e2e/lib/held-port.py), read back from its port file (read_port_file,
@@ -388,15 +392,28 @@ take_tree() {
   git -C "$root" archive --format=tar "$commit" | tar -x -C "$tree"
 }
 
+# dispatch_tags <tree>: the go build flags a tree's ./cmd/dispatch builds with, by the rule every
+# launcher that may build an older commit applies (packages/envoy/scripts/build-dispatch-build.sh):
+# a tree holds the testhooks tag when its packages/envoy/cmd/dispatch holds a .go file whose
+# //go:build line names testhooks, and it then builds dispatchd-test, with -tags testhooks; a tree
+# from before the tag builds with no tag. It prints the flags, one a line, or nothing.
+dispatch_tags() {
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$1"/packages/envoy/cmd/dispatch/*.go; then
+    printf '%s\n' -tags testhooks
+  fi
+}
+
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
-(cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
+mapfile -t base_tags < <(dispatch_tags "$base_tree")
+(cd "$base_tree/packages/envoy" && go build "${base_tags[@]}" -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"
 take_tree "$head_sha" "$head_tree"
-(cd "$head_tree/packages/envoy" && go build -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
+mapfile -t head_tags < <(dispatch_tags "$head_tree")
+(cd "$head_tree/packages/envoy" && go build "${head_tags[@]}" -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
 
 # 3. The database and its seed.
 step "make the database $database and seed it at --scale $scale with the base commit's dispatch-seed"
@@ -434,6 +451,8 @@ start_server() {
       DISPATCH_IDENTITY_HEADER_TRUSTED=1
       DISPATCH_NATS_DISABLED=1
       DISPATCH_LISTEN_HOST=127.0.0.1
+      # A build from before the testhooks tag takes the hold below only with this switch;
+      # dispatchd-test takes it and ignores it.
       DISPATCH_TEST_HOOKS=1
       DISPATCH_TEST_HOLD_DECISIONS_STEP=1
     )

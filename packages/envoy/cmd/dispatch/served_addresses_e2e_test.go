@@ -168,9 +168,9 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
 	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
 	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch")
+		rig.dispatchBin = dispatchdTestBinary(t)
 	}
-	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
+	t.Logf("the Dispatch server: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
 }
 

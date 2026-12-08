@@ -18,6 +18,7 @@ go_library(
         "claim.go",
         "counts.go",
         "coverage.go",
+        "nohooks.go",
         "queue.go",
         "testhooks.go",
     ],
@@ -43,6 +44,7 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "coverage_counts_hooks_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
@@ -51,6 +53,7 @@ go_test(
         "coverage_reads_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",
+        "coverage_sources_hooks_test.go",
         "coverage_sources_test.go",
         "coverage_stale_statistics_test.go",
         "coverage_test.go",

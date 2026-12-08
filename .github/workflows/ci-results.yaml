@@ -119,9 +119,9 @@ jobs:
       # Each package a go check's selector names (`<import path> <TopLevelTestName>`), with the tests
       # of it the checks name. go list gives its directory in the workspace, whichever module holds
       # it, and its go test runs there on `.`, so the package and the test names reach go test as
-      # words rule 19 (j) of check-workflow-files.sh reads against rule 18's list of go test lines: a
-      # -json report with no -v. The report holds every package's stream, and the log its test
-      # output; each package runs after another's failure too, so the report holds every result.
+      # words rule 19 (j) of check-workflow-files.sh reads against rule 18's list of go test lines:
+      # a -json report with no -v. testhooks lets a check name an envoy hook test. Each package
+      # runs after another's failure too, so the report holds every result.
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         run: |
@@ -137,7 +137,7 @@ jobs:
               status=1
               continue
             fi
-            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+            go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
           done
           exit "$status"
       # The report, the one file report.jsonl of artifact

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -27,6 +28,58 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// interruptTestSession is the session the stop route's rows and the route tour ask to stop a
+// turn.
+const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+
+// plannerSessionID is the session whose conversation the agent views and the history route's
+// tests watch: an agent view names a session uuid. Both builds' tests name it (the route tour, the
+// read drive and the no-reach table), so it is declared here and not beside the live view's tests,
+// which only the testhooks build compiles.
+const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
+// tourAgentStream is the agent relay the route tour serves. interruptTestSession answers a stop
+// "nothing_to_stop", and plannerSessionID answers the history cursor tourHistoryCursor with an
+// empty page; every other session, and every other ask, answers as a session nobody listens for
+// does, as agentstream.Memory answers one it holds no answer for. The tour runs in both builds and
+// Memory builds only under testhooks, so the tour has a relay of its own.
+type tourAgentStream struct{}
+
+func (tourAgentStream) Subscribe(string, func(agentstream.Frame)) (func(), error) {
+	return func() {}, nil
+}
+
+func (tourAgentStream) Replay(context.Context, string) (agentstream.Frame, error) {
+	return nil, agentstream.ErrNoResponder
+}
+
+func (tourAgentStream) History(_ context.Context, sessionID, before string) (agentstream.Frame, error) {
+	if sessionID != plannerSessionID || before != tourHistoryCursor {
+		return nil, agentstream.ErrNoResponder
+	}
+	return agentstream.Frame(agentHistoryEmptyPage), nil
+}
+
+// tourHistoryCursor is the cursor the tour's history route step asks for, and
+// agentHistoryEmptyPage the one earlier page, empty, that plannerSessionID answers it with. The
+// agent stream history tests of the testhooks build read the page too.
+const (
+	tourHistoryCursor     = "probe"
+	agentHistoryEmptyPage = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
+)
+
+func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (agentstream.Frame, error) {
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	if sessionID != interruptTestSession {
+		return nil, agentstream.ErrNoResponder
+	}
+	return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+}
+
+func (tourAgentStream) Watch(string) error { return nil }
+
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
 // tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
 // among them), on a database of its own, with the services Dispatch calls faked as the package's
@@ -41,8 +94,7 @@ type routeTour struct {
 	routes map[string]apiRoute
 	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
 	// delivery routes tourDeliveryListener answers for tourRecipient.
-	listener    *fakeListener
-	agentStream *agentstream.Memory
+	listener *fakeListener
 	// github is GitHub, behind an App key Dispatch holds.
 	github *tourGitHub
 	// secrets is the secrets broker the credential pages relay to.
@@ -72,16 +124,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	agentStream := agentstream.NewMemory()
-	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
+		agentStream:     tourAgentStream{},
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		agentStream:     agentStream,
 		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
@@ -93,7 +143,6 @@ func newRouteTour(t *testing.T) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
-		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 	}

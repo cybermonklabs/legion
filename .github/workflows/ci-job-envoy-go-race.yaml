@@ -128,7 +128,7 @@ jobs:
           unit: listener
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          flags: --config=testhooks --config=race --test_timeout=1800
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -245,7 +245,7 @@ jobs:
           unit: packages
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          flags: --config=testhooks --config=race --test_timeout=1800
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -348,7 +348,7 @@ jobs:
           unit: store
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
+          flags: --config=testhooks --config=race --test_timeout=1800
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -425,7 +425,7 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --config=testhooks --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

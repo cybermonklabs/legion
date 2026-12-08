@@ -80,104 +80,104 @@ type bootConfig struct {
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
 	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
 	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
-	NATSReplicas     int
-	StreamMaxBytes   int64
-	TestHooksEnabled bool
+	NATSReplicas   int
+	StreamMaxBytes int64
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
-	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
+	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, in dispatchd-test, sets it.
 	SettleDelay time.Duration
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
-	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
+	// DISPATCH_TEST_MARK_WAIT, in dispatchd-test, sets it.
 	MarkWait time.Duration
 	// UnrecordedMarkTTL is how long a mark no row records is kept before the settlement sweep
 	// expires it, zero for the document service's own minute; only
-	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
+	// DISPATCH_TEST_UNRECORDED_MARK_TTL, in dispatchd-test, sets it.
 	UnrecordedMarkTTL time.Duration
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
-	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
+	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test,
 	// sets it.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
-	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
-	// the test hooks, sets it.
+	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in
+	// dispatchd-test, sets it.
 	ListenerTakeoverWindow time.Duration
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
 	// zero for the horizon's own five and thirty seconds; only DISPATCH_TEST_HORIZON_STALL_AFTER
-	// and DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks, set them, since a test whose
+	// and DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test, set them, since a test whose
 	// wait keys on the stall warning cannot sit out either.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes, zero for the document service's own 30 s; only
-	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
+	// DISPATCH_TEST_EDIT_NOTICE_QUIET, in dispatchd-test, sets it.
 	EditNoticeQuiet time.Duration
 	// CIReconcileInterval is how often the CI reconcile pass runs, zero for cireconcile.Interval's
-	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
+	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, in dispatchd-test, sets it, since
 	// no process-level test can wait five minutes for a pass.
 	CIReconcileInterval time.Duration
 	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
-	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
+	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, in dispatchd-test, sets it.
 	CIReconcileAtStart bool
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
-	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
-	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
+	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, in
+	// dispatchd-test, sets it, since no process-level test can wait two minutes for a sweep.
 	RedeliveryInterval time.Duration
 	// DeliveryReconcileInterval is how often the delivery reconcile pass runs, zero for
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
+	// in dispatchd-test, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only
-	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
+	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, in dispatchd-test, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval's five seconds; only
-	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
+	// DISPATCH_TEST_PROCESS_HEARTBEAT, in dispatchd-test, sets it, and processes.LiveWindow
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
 	ProcessHeartbeat time.Duration
 	// SearchFillReadTimeout is the client's own deadline on each read of the keyword fill's
 	// deferral line (searchFillTableHoldsRow), zero for the one searchFillBounds gives, four seconds
-	// past the statement timeout; only DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT, under the test hooks,
+	// past the statement timeout; only DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT, in dispatchd-test,
 	// sets it, so an end-to-end test can stage it past its run and leave each read to Postgres's own
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
 	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
-	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
-	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
+	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, in
+	// dispatchd-test, sets it, so a test sees a fill reach its timeout without waiting a
+	// deployment's out.
 	CoverageFillTimeout time.Duration
 	// CoverageFillBackoff replaces embedqueue's initial 10 s retry bound so a test can see a
 	// failed fill retried promptly. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF,
-	// under the test hooks, sets it.
+	// in dispatchd-test, sets it.
 	CoverageFillBackoff time.Duration
 	// CoverageStatementTimeout bounds the search coverage route's statement in place of
-	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, under the
-	// test hooks, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
+	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, in
+	// dispatchd-test, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
 	CoverageStatementTimeout time.Duration
 	// CoverageFillFailures is how many fills of the search coverage counts fail before their first
-	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, under the test hooks,
+	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, in dispatchd-test,
 	// sets it, so a test sees a failed fill logged and tried again.
 	CoverageFillFailures int
 	// SearchFillLockTimeout is the lock timeout of each read the keyword fill's deferral line makes
 	// at boot (searchFillTableRows), zero for searchFillTableLockTimeout's five seconds; the
 	// statement timeout and the client's deadline keep their margins past it (searchFillBounds).
-	// Only DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT, under the test hooks, sets it, since a test whose
-	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
-	// searchFillTableLockTimeoutFloor.
+	// Only DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT, in dispatchd-test, sets it, since a test whose
+	// boot meets a locked or a slow table waits each bound out; dispatchd-test refuses one below a
+	// millisecond.
 	SearchFillLockTimeout time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
-	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
-	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
+	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, in
+	// dispatchd-test, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
-	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
+	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, in dispatchd-test, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
 	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
@@ -197,37 +197,37 @@ type bootConfig struct {
 	// release.
 	SearchFillReleaseTimeout time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
-	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
-	// test hooks, sets it.
+	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, in
+	// dispatchd-test, sets it.
 	RateReadingBeforeReset time.Duration
 	// OIDCDiscoveryRetry replaces the first background wait and the spacing between failed
 	// discovery attempts for both issuers. Zero keeps the production defaults. Only
-	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
+	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, in dispatchd-test, sets it.
 	OIDCDiscoveryRetry time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
-	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
-	// the test hooks, sets it.
+	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, in
+	// dispatchd-test, sets it.
 	ListenerRosterUncached bool
 	// EmbedderOff builds no embedder, whatever DISPATCH_EMBEDDER and the AWS SDK's own variables
 	// would have built: meaning search answers keyword-only and the embedding queue does nothing.
-	// Only DISPATCH_TEST_EMBEDDER_OFF=1, under the test hooks, sets it.
+	// Only DISPATCH_TEST_EMBEDDER_OFF=1, in dispatchd-test, sets it.
 	EmbedderOff bool
 	// CreateStaged makes this process create each element its manifest stages for the next
-	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, under the test
-	// hooks, sets it.
+	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, in
+	// dispatchd-test, sets it.
 	CreateStaged bool
 	// ReconcileAtStart makes the delivery reconcile run one pass as it starts rather than only after
-	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
+	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, in dispatchd-test, sets
 	// it.
 	ReconcileAtStart bool
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
-	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
+	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, in dispatchd-test, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
-	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
-	// the test hooks, sets it.
+	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, in
+	// dispatchd-test, sets it.
 	ArchitectureImportAtStart bool
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
@@ -349,18 +349,19 @@ type bootConfig struct {
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
-// A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A variable a release removed (removedSettings) refuses startup before anything else is read, and
+// so, in the production build, does a setting only dispatchd-test takes (refuseTestSettings).
 //
 // It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
-// resolveBootTestSettings, which reads the core's TestHooksEnabled, then resolveBootFeatures,
-// which reads the core's listen, database, signing-key, NATS, test-hook and sign-in settings.
+// resolveTestSettings, dispatchd-test's own settings (settings_testhooks.go), which the production
+// build's twin reads none of, then resolveBootFeatures, which reads the core's listen, database,
+// signing-key, NATS and sign-in settings.
 func resolveBootConfig(env settingValues) (bootConfig, error) {
 	boot, err := resolveBootCore(env)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot, err = resolveBootTestSettings(env, boot)
-	if err != nil {
+	if err := resolveTestSettings(env, &boot); err != nil {
 		return bootConfig{}, err
 	}
 	return resolveBootFeatures(env, boot)

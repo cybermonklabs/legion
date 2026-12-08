@@ -444,9 +444,10 @@ type SessionRegistry struct {
 	changed []string
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
-	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
-	// every StoredByWriter reads the bucket's stream leader; a cmd/listener handler test installs
-	// overrides through SetStoredByWriterSeamForTest (testhooks.go).
+	// (bus.KeyValue.NewestFromLeader). Its zero value overrides nothing, so every StoredByWriter
+	// reads the bucket's stream leader; a cmd/listener handler test installs overrides through
+	// SetStoredByWriterSeamForTest (testhooks.go). The production build's storedByWriterSeam is
+	// empty and its lookup finds nothing (nohooks.go).
 	leaderSeam storedByWriterSeam
 }
 
@@ -1311,8 +1312,8 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 // the write still fences on the bucket and a lost compare-and-swap still reads a fresh revision.
 func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
 	stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
-	if res, ok := r.leaderSeam.lookup(sessionID); ok {
-		return res.entry, revision, res.written, res.err
+	if seamed, written, seamErr, ok := r.leaderSeam.lookup(sessionID); ok {
+		return seamed, revision, written, seamErr
 	}
 	return stored, revision, found, err
 }
@@ -1505,8 +1506,8 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // the same read itself, with the revision it writes at (PutClearingGap, readForClear). Every other
 // reader has no use for its cost, a read the leader alone answers.
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	if res, ok := r.leaderSeam.lookup(sessionID); ok {
-		return res.entry, res.written, res.err
+	if entry, written, err, ok := r.leaderSeam.lookup(sessionID); ok {
+		return entry, written, err
 	}
 	kv, _ := r.watcher.Handle()
 	entry, _, found, err := readEntryFromLeader(ctx, kv, sessionID)

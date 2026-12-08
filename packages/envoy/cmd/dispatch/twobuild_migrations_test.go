@@ -77,7 +77,7 @@ func nextRelease(t *testing.T, names ...string) (string, []editedFile) {
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-next", Flags: []string{"-overlay", overlayFile}}), files
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatchd-test-next", Flags: []string{"-tags=testhooks", "-overlay", overlayFile}}), files
 }
 
 // accepts says whether m accepts the applied text whose sha256 is checksum: its own text, or one a

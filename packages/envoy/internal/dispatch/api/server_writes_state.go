@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -76,19 +74,4 @@ type serverWriteState struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
-	// slowWrites is the slow-write test hook's delay for each keyed method and path it was armed
-	// for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD path"; it
-	// holds nothing on a server without TestHooksEnabled, which mounts no hook.
-	slowWrites sync.Map
-	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
-	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
-	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
-	// hook did before and since.
-	slowWriteRuns sync.Map
-	// newIssueOverride is what the new-issue test hook last set
-	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
-	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
-	// settings Deps carries; nil until a hook call sets one, which is every server without
-	// TestHooksEnabled, since that mounts no hook.
-	newIssueOverride atomic.Pointer[newIssueSettings]
 }

@@ -22,6 +22,9 @@ and toolchain names decide every answer. This script only reads which names a co
 (constraint_names) and which of those are tags (is_tag). The darwin vets (the go_vet_darwin
 targets of packages/daemon, packages/envoy and packages/envoy/infra) loop over the sets it prints,
 so a tag a file is built under is a set they vet.
+
+Envoy's generated sets include testhooks builds and sets without it for !testhooks twins.
+This generated Darwin vet is the exception to the module's testhooks rule.
 """
 
 import itertools
@@ -55,6 +58,36 @@ NAME = re.compile(r"[^\s()!&|,]+")
 # A file whose constraint names more tags than this is refused rather than searched.
 MAX_FILE_TAGS = 6
 LISTED = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles")
+# Envoy's tests compile the hooks; modules that import it test the production build instead.
+BASE_TAGS = {"packages/envoy": "testhooks"}
+
+
+def module_directory(module: Path) -> str:
+    """The module's directory relative to this repository, or empty for an external module."""
+    try:
+        return module.resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
+    except ValueError:
+        return ""
+
+
+def own_constraint(constraint: str, base: str | None) -> str:
+    """Strip the module's base tag alone or joined with one tag or negated tag by &&."""
+    if not base:
+        return constraint
+    if constraint == base:
+        return ""
+    tag = re.escape(base)
+    found = re.fullmatch(rf"(!?[\w.]+)\s*&&\s*{tag}|{tag}\s*&&\s*(!?[\w.]+)", constraint)
+    return (found.group(1) or found.group(2)) if found else constraint
+
+
+def with_base_tag(module: str, tags: str = "") -> str:
+    """Join the module's base tag to the comma-separated tags unless already listed."""
+    listed = [tag for tag in tags.split(",") if tag]
+    base = BASE_TAGS.get(module)
+    if base and base not in listed:
+        listed.append(base)
+    return ",".join(listed)
 
 
 def go(module: Path, args: list, **env) -> str:

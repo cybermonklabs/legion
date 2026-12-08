@@ -26,6 +26,8 @@ go_library(
         "people.go",
         "pool.go",
         "pool_cut.go",
+        "pool_nohooks.go",
+        "pool_testhooks.go",
         "priority_members_fill.go",
         "project_owners.go",
         "refresh_token_seal.go",

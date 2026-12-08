@@ -48,7 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, flag_value  # noqa: E402
-from go_build_tags import compiled_files  # noqa: E402
+from go_build_tags import BASE_TAGS, compiled_files, module_directory, own_constraint  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
@@ -128,7 +128,8 @@ def race_impossible_tests_of(path: Path) -> set:
     helper's, which a later test may be the one caller of), are problems of the file."""
     text = path.read_text(errors="replace")
     found = GO_BUILD_LINE.search(text)
-    constraint = found.group(1) if found else ""
+    written = found.group(1) if found else ""
+    constraint = own_constraint(written, BASE_TAGS.get(module_directory(module_of(path.parent))))
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {constraint}` names race in a form this check does not read; "
                          "teach race_impossible_tests_of() the form, or the plain run loses the file's tests")

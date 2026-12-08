@@ -121,13 +121,72 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+// testSettingNames are the settings only dispatchd-test, the build with -tags testhooks, takes:
+// the end-to-end tests' own, its rows of the table (settings_testhooks.go), in their order. The
+// production build reads each of them (readSettings) only to refuse it (refuseTestSettings). A
+// DISPATCH_TEST_ variable this list does not hold, such as the tests' DISPATCH_TEST_DATABASE_URL
+// or dispatch-ui's DISPATCH_TEST_BUILD, is no setting of either build and is never read.
+var testSettingNames = []string{
+	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP", // kept for one release: decisions-step
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_HTTP_DRAIN",
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
+	"DISPATCH_TEST_CI_RECONCILE_AT_START",
+	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
+}
+
+// refuseTestSettings names the first of dispatchd-test's settings (testSettingNames) env sets, in
+// a build that does not take them (testSettingsTaken false: the production build), so a deployment
+// never starts a production server with a test setting it would silently ignore. In dispatchd-test
+// it refuses none. resolveBootConfig runs it right after refuseRemovedSettings.
+func refuseTestSettings(env settingValues) error {
+	if testSettingsTaken {
+		return nil
+	}
+	for _, name := range testSettingNames {
+		if env.get(name) != "" {
+			return fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name)
+		}
+	}
+	return nil
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
 // settingValues is the environment as the table read it: each row's variable, the _FILE form of a
-// row that has one, and each removed setting, with whether it was set.
+// row that has one, each removed setting, and each of dispatchd-test's settings (testSettingNames),
+// with whether it was set.
 type settingValues map[string]settingValue
 
 type settingValue struct {
@@ -135,10 +194,15 @@ type settingValue struct {
 	set   bool
 }
 
-// readSettings looks up every variable the table lists, and every removed setting, once.
+// readSettings looks up every variable the table lists, every removed setting and each of
+// dispatchd-test's settings, once: in the production build that last read is only for the refusal.
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings))
+	count := len(rows) + len(removedSettings)
+	if !testSettingsTaken {
+		count += len(testSettingNames)
+	}
+	values := make(settingValues, count)
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -151,6 +215,11 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	}
 	for _, removed := range removedSettings {
 		read(removed.Name)
+	}
+	if !testSettingsTaken {
+		for _, name := range testSettingNames {
+			read(name)
+		}
 	}
 	return values
 }

@@ -2,10 +2,10 @@ package api
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -74,7 +75,7 @@ var queryKeysReadThroughAHelper = []string{
 
 func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
 	t.Parallel()
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	namedByFile, namedAnywhere := queryKeysNamedByShapes(t, routes)
 
 	var unresolved []string
@@ -161,7 +162,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	for _, declaration := range routeRegistry {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
 		if declaration.TestHook {
-			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler
+			declared[declaration.Method+" "+hookV2Pattern(declaration.Pattern)] = declaration.Handler
 		}
 	}
 	byFile := map[string]namedKeys{}
@@ -234,19 +235,23 @@ func tagsOf(value any, tag string) []string {
 	return keys
 }
 
+// buildGoFiles lists the non-test Go files that this build compiles, once per test binary.
+// The api package has no cgo files.
+var buildGoFiles = sync.OnceValues(func() ([]string, error) {
+	thisBuild := build.Default
+	thisBuild.BuildTags = strings.Fields(buildTags)
+	pkg, err := thisBuild.ImportDir(".", 0)
+	if err != nil {
+		return nil, err
+	}
+	return pkg.GoFiles, nil
+})
+
 func goFilesOfThisPackage(t *testing.T) []string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	files, err := buildGoFiles()
 	if err != nil {
-		t.Fatalf("read this package's directory: %v", err)
-	}
-	var files []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		files = append(files, name)
+		t.Fatalf("read this package's Go files: %v", err)
 	}
 	return files
 }

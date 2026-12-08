@@ -177,7 +177,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":testnats"],
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
+    # Under --config=natslive_testhooks its tests start NATS containers through testcontainers (image.go).
     tags = [
         "no-sandbox",
         "requires-network",

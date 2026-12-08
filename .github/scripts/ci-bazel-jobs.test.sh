@@ -18,6 +18,16 @@
 #                              so; each pattern of a unit matches at least one test target (a
 #                              target, for a unit no step runs with bazel test), but the job's
 #                              own //.github/ci/jobs:<job>_steps, which holds its step files.
+#                              Envoy units select testhooks, except PRODUCTION_UNITS below, which
+#                              must exist and stay untagged. The same rule holds direct Bazel
+#                              commands, host Go test/vet steps and literal step_test Go commands
+#                              in envoy's BUILD.bazel files. Production step targets must exist
+#                              and stay untagged; production test names agree with their pass
+#                              check and name top-level tests compiled without testhooks.
+#   envoy-build-tags           The envoy tag rule of every-job-has-a-class alone, without Bazel.
+#                              Inline controls refuse missing tags, tagged production entries,
+#                              stale production and hook-launcher entries, production name drift
+#                              and names absent from the untagged packages.
 #   every-step-file-declared   For each such job, each local action its steps use, each tracked
 #                              file its run: steps
 #                              run or read (resolving relative paths against the step's
@@ -113,8 +123,8 @@
 # changes no repository go_deps makes, so a Go test that reads only those repositories is not
 # reached, rightly: under Bazel the go command reads go.sum only in the tests that run it.
 #
-# The cases read the tree they run in and ask Bazel about it, so they need a Bazel server and the
-# graph's external repositories, as ci.yaml's first job does.
+# The graph cases ask Bazel about the tree, so they need a Bazel server and the graph's external
+# repositories, as ci.yaml's first job does. envoy-build-tags reads files alone and needs neither.
 #
 # Usage: .github/scripts/ci-bazel-jobs.test.sh [case...]   (no case: every case)
 # BAZEL names the Bazel command to run (default: bazel).
@@ -130,9 +140,12 @@ export BAZEL=${BAZEL:-bazel}
 
 read -r -d '' PROGRAM <<'PY' || true
 from functools import cache
+import ast
+import copy
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -142,7 +155,9 @@ import yaml
 sys.path[:0] = [".github/scripts", "bazel"]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
+import go_build_tags  # noqa: E402
 from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
+from ci_workflow_rules import script_lines, step_workdir  # noqa: E402
 
 BAZEL = os.environ["BAZEL"]
 out_dir = Path(sys.argv[1])
@@ -242,14 +257,383 @@ def where_units(name):
     return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
 
 
+@cache
+def bazelrc_options():
+    configs = {}
+    for line in Path(".bazelrc").read_text().splitlines():
+        words = shlex.split(line, comments=True)
+        if words:
+            command, _, name = words[0].partition(":")
+            if command in ("build", "test", "common"):
+                configs.setdefault(name, []).extend(words[1:])
+    return configs
+
+
 def bazelrc_configs():
-    names = set()
-    if Path(".bazelrc").is_file():
-        for line in Path(".bazelrc").read_text().splitlines():
-            match = re.match(r"\s*[a-z]+:([A-Za-z0-9_.-]+)\s", line)
-            if match:
-                names.add(match.group(1))
-    return names
+    return set(bazelrc_options()) - {""}
+
+
+def expanded_flags(flags, active=()):
+    """Expand configs in place: rules_go's non-repeatable tags flag takes its last value."""
+    options = bazelrc_options()
+    for flag in flags:
+        yield flag
+        if flag.startswith("--config="):
+            name = flag.split("=", 1)[1]
+            if name in active:
+                raise ValueError(f".bazelrc: recursive config {' -> '.join((*active, name))}")
+            yield from expanded_flags(options.get(name, []), (*active, name))
+
+
+def has_testhooks(flags):
+    tags = []
+    for flag in expanded_flags([*bazelrc_options().get("", []), "--config=ci", *flags]):
+        if re.match(r"--@@?rules_go[^/]*//go/config:tags=", flag):
+            tags = flag.split("=", 1)[1].split(",")
+    return "testhooks" in tags
+
+
+# These units exercise production code that testhooks replaces, or build release services.
+# A stale exemption or one that selects testhooks is refused, not silently kept.
+PRODUCTION_UNITS = frozenset({"envoy-go/production", "envoy-go-build/services", "envoy-go-build/production-vet"})
+PRODUCTION_STEP_TARGETS = frozenset({
+    "//packages/envoy:go_vet_production",
+    "//packages/envoy:production_tests",
+})
+PRODUCTION_BAZEL_STEPS = frozenset({
+    (".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build",
+     "Check the OpenAPI document is generated from the route table"),
+})
+# These targets live beside the envoy harness but run the daemon module, which stays untagged.
+DAEMON_HARNESSES = frozenset({
+    "//packages/envoy/scripts:forced_order_daemon_test",
+    "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
+})
+# Each starts dispatchd-test through packages/dispatch/e2e/run-server.sh or a harness that does.
+HOOK_LAUNCHER_UNITS = frozenset({"docs/docs", "docs/site", "pi-legion/pi-legion"})
+
+
+def envoy_pattern(pattern):
+    return (pattern.startswith("//packages/envoy/") or pattern.startswith("//packages/envoy:")) and not (
+        pattern.startswith("//packages/envoy/infra/") or pattern.startswith("//packages/envoy/infra:")
+        or pattern in DAEMON_HARNESSES)
+
+
+def envoy_unit_problems(units, production=PRODUCTION_UNITS, hook_launchers=HOOK_LAUNCHER_UNITS):
+    found, seen = [], set()
+    for job, entries in units.items():
+        for unit, entry in entries.items():
+            key = f"{job}/{unit}"
+            envoy = any(envoy_pattern(p) for p in entry["patterns"] if not p.startswith("-"))
+            if not envoy and key not in hook_launchers and key not in production:
+                continue
+            for run in entry["runs"]:
+                for number, step in enumerate(run["steps"], 1):
+                    seen.add(key)
+                    where = (f'{run["workflow"]}: unit {key}, job {run["job"]}, '
+                             f'step "{step.get("name", f"bazel-test step {number}")}"')
+                    tagged = has_testhooks(step["flags"])
+                    if key in production and tagged:
+                        found.append(f"{where}: PRODUCTION_UNITS must not select testhooks")
+                    elif key not in production and not tagged:
+                        found.append(f"{where}: envoy tests, vets and test compiles must select testhooks")
+    for key in sorted(production - seen):
+        found.append(f"PRODUCTION_UNITS names {key}, but no workflow step runs that unit")
+    for key in sorted(hook_launchers - seen):
+        found.append(f"HOOK_LAUNCHER_UNITS names {key}, but no workflow step runs that unit")
+    return found
+
+
+GO_TEST_OR_VET = re.compile(r"(?<![\w./-])go\s+(?:-C\s+(\S+)\s+)?(?:test|vet)\b")
+TAGS_FLAG = re.compile(r"""(?<![\w-])-tags(?:=|\s+)("[^"]*"|'[^']*'|[^\s'"]+)""")
+DARWIN_TAG_SETS = re.compile(r"flags=\$\(python3 \S*\.github/scripts/go_build_tags\.py \. darwin arm64\)")
+
+
+def line_tags(line):
+    """The last -tags wins; a shell-expanded value has unknown tags."""
+    command = GO_TEST_OR_VET.search(line)
+    found = TAGS_FLAG.findall(line[command.start():] if command else line)
+    if not found:
+        return frozenset()
+    value = found[-1].strip("'\"")
+    return None if "$" in value else frozenset(filter(None, re.split(r"[,\s]+", value)))
+
+
+def moved(directory, destination):
+    destination = destination.strip("'\"")
+    if directory is None or "$" in destination:
+        return None
+    return os.path.normpath(os.path.join(directory, destination))
+
+
+def go_lines_by_directory(directory, script):
+    """Each command's directory, including cd, go -C and the generated Darwin vet loop."""
+    lines = script_lines(script)
+    generated = set()
+    for start, line in enumerate(lines):
+        if not DARWIN_TAG_SETS.fullmatch(line) or lines[start + 1:start + 2] != ["while IFS= read -r flag; do"]:
+            continue
+        vet = start + 2
+        if lines[vet:vet + 1] == ['echo "Vetting for darwin with $flag"']:
+            vet += 1
+        if lines[vet:vet + 2] == ['GOOS=darwin GOARCH=arm64 go vet "$flag" ./...', 'done <<< "$flags"']:
+            generated.add(vet)
+    for index, line in enumerate(lines):
+        whole = re.fullmatch(r"cd\s+(\S+)", line)
+        if whole:
+            directory = moved(directory, whole.group(1))
+            continue
+        command = GO_TEST_OR_VET.search(line)
+        if not command:
+            continue
+        where = directory
+        prefix = re.match(r"\(?\s*cd\s+(\S+)\s*&&", line)
+        if prefix and prefix.end() <= command.start():
+            where = moved(where, prefix.group(1))
+        if command.group(1):
+            where = moved(where, command.group(1))
+        yield where, line, index in generated
+
+
+def module_dir(directory):
+    here = Path(os.path.normpath(directory))
+    return next((p.as_posix() for p in (here, *here.parents) if (p / "go.mod").is_file()), None)
+
+
+def go_step_commands(path, text):
+    """Literal step_test Go test/vet commands; macro-generated commands are not evaluated."""
+    for node in ast.walk(ast.parse(text, filename=str(path))):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "step_test":
+            continue
+        arguments = {word.arg: word.value for word in node.keywords}
+        try:
+            command = ast.literal_eval(arguments.get("command"))
+            if not isinstance(command, list) or command[:2] not in (["go", "test"], ["go", "vet"]):
+                continue
+            name = ast.literal_eval(arguments.get("name"))
+            directory = ast.literal_eval(arguments["directory"]) if "directory" in arguments else "."
+        except (ValueError, TypeError):
+            continue
+        yield str(path), f"//{Path(path).parent.as_posix()}:{name}", directory, command
+
+
+def envoy_step_problems(steps, production=PRODUCTION_STEP_TARGETS):
+    found, seen = [], set()
+    for path, label, directory, command in steps:
+        base = go_build_tags.BASE_TAGS.get(module_dir(directory))
+        if not base:
+            continue
+        seen.add(label)
+        text = shlex.join(command)
+        tags = line_tags(text)
+        where = f"{path}: target {label}, command {text}"
+        if label in production:
+            if tags is None or base in tags:
+                found.append(f"{where}: PRODUCTION_STEP_TARGETS must not pass -tags {base}")
+        elif tags is None or base not in tags:
+            found.append(f"{where}: envoy go test and go vet must pass -tags {base}")
+    for label in sorted(production - seen):
+        path = f"{label[2:].partition(':')[0]}/BUILD.bazel"
+        found.append(f"{path}: PRODUCTION_STEP_TARGETS names {label}, but no envoy step_test Go command runs it")
+    return found
+
+
+def production_test_names(text, base):
+    """Top-level test declarations, not comments or strings, outside a testhooks-only file."""
+    constraint = re.search(r"^//go:build[ \t]+(.+)$", text, re.M)
+    if constraint:
+        expression = re.sub(r"!\s*", "!", constraint.group(1))
+        if re.search(rf"(?<![!\w.]){re.escape(base)}(?![\w.])", expression):
+            return set()
+    code = re.sub(r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""",
+                  lambda match: re.sub(r"[^\n]", " ", match.group()), text)
+    return set(re.findall(r"^func (Test\w+)\(\s*t\s+\*testing\.T\s*\)\s*\{", code, re.M))
+
+
+def production_name_problems(run_names, passed_names, declared):
+    found = []
+    for name in sorted(run_names - passed_names):
+        found.append(f"production pass-check is missing {name} from production_tests -run")
+    for name in sorted(passed_names - run_names):
+        found.append(f"production pass-check has extra {name}, absent from production_tests -run")
+    for name in sorted((run_names | passed_names) - declared):
+        found.append(f"production_tests: {name} is no top-level func {name}(t *testing.T) "
+                     "in an untagged _test.go file of its listed packages")
+    return found
+
+
+def production_test_problems(steps):
+    label = "//packages/envoy:production_tests"
+    target = next((row for row in steps if row[1] == label), None)
+    if target is None:
+        return [f"{label}: no step_test Go command supplies the production test names"]
+    path, _, directory, command = target
+    pattern = bazel_patterns.flag_value(command, "-run") or ""
+    names = re.fullmatch(r"\^\((Test\w+(?:\|Test\w+)*)\)\$", pattern)
+    if not names:
+        return [f"{path}: target {label}, command {shlex.join(command)}: "
+                "-run must list the production test names as ^(Name|Name|...)$$"]
+    run_names = set(names.group(1).split("|"))
+    workflow = ".github/workflows/ci-job-envoy-go.yaml"
+    step_name = "Check each test of the production build passed untagged"
+    passed_names, seen = set(), False
+    for body in load(workflow)["jobs"].values():
+        for step in body.get("steps", []):
+            if step.get("name") != step_name:
+                continue
+            words = shlex.split(step.get("run", ""))
+            for index in range(len(words) - 2):
+                if words[index:index + 2] == ["--arg", "names"]:
+                    passed_names.update(words[index + 2].split())
+                    seen = True
+    if not seen:
+        return [f'{workflow}: step "{step_name}" has no --arg names list']
+    declared = set()
+    base = go_build_tags.BASE_TAGS[module_dir(directory)]
+    for argument in command:
+        if argument.startswith("./"):
+            for source in sorted(Path(directory, argument).glob("*_test.go")):
+                declared.update(production_test_names(source.read_text(), base))
+    return [f'{path}: target {label}; {workflow}: step "{step_name}": {problem}'
+            for problem in production_name_problems(run_names, passed_names, declared)]
+
+
+def envoy_build_tags():
+    units = copy.deepcopy(ci_units())
+    # Keep the selector's unit reading; add each step's name only for the refusal's location.
+    for job, entries in units.items():
+        for unit, entry in entries.items():
+            for run in entry["runs"]:
+                source = load(run["workflow"])["jobs"][run["job"]]
+                steps = [s for s in source.get("steps", []) if
+                         str(s.get("uses", "")).endswith("/actions/bazel-test")
+                         and str((s.get("with") or {}).get("unit", "")) == unit
+                         and str((s.get("with") or {}).get("list-only", "false")).lower() != "true"]
+                for step, written in zip(run["steps"], steps):
+                    step["name"] = written.get("name") or written.get("id") or written["uses"]
+    problems.extend(envoy_unit_problems(units))
+    steps = []
+    for path in sorted(Path("packages/envoy").rglob("BUILD.bazel")):
+        if not path.is_relative_to("packages/envoy/infra"):
+            steps.extend(go_step_commands(path, path.read_text()))
+    problems.extend(envoy_step_problems(steps))
+    problems.extend(production_test_problems(steps))
+    seen_production = set()
+    for path in sorted(Path(".github/workflows").glob("*.y*ml")):
+        document = load(str(path)) or {}
+        for job, body in (document.get("jobs") or {}).items():
+            for step in body.get("steps") or []:
+                name = str(step.get("name") or step.get("id") or "run")
+                key = (str(path), job, name)
+                script = str(step.get("run", ""))
+                directory = step_workdir(document, body, step)
+                for line in script.splitlines():
+                    if line.lstrip().startswith("#"):
+                        continue
+                    if re.search(r"\bbazel\s+(test|build|run|cquery)\b", line) and re.search(
+                            r"//(?:packages/envoy|docs/site)(?:/|:)", line):
+                        labels = re.findall(r"//(?:packages/envoy|docs/site)[^\s\"'()]*", line)
+                        if not any(envoy_pattern(label) or re.match(r"//docs/site(?:/|:)", label) for label in labels):
+                            continue
+                        flags = re.findall(r"--[^\s\"'()]+", line)
+                        tagged = has_testhooks(flags)
+                        if key in PRODUCTION_BAZEL_STEPS:
+                            seen_production.add(key)
+                            if tagged:
+                                problems.append(f'{path}: unit {job}/production-openapi, step "{name}": '
+                                                "the production build must not select testhooks")
+                        elif not tagged:
+                            problems.append(f'{path}: unit {job}/direct, step "{name}": '
+                                            "envoy tests, vets and test compiles must select testhooks")
+                for where, line, generated in go_lines_by_directory(directory, script):
+                    bases = ({go_build_tags.BASE_TAGS.get(module_dir(where))} if where is not None
+                             else set(go_build_tags.BASE_TAGS.values())) - {None}
+                    tags = line_tags(line)
+                    for base in sorted(bases):
+                        if not generated and (tags is None or base not in tags):
+                            problems.append(f'{path}: unit {job}/host-go, step "{name}": '
+                                            f"envoy go test and go vet must pass -tags {base}: {line}")
+    for key in sorted(PRODUCTION_BAZEL_STEPS - seen_production):
+        problems.append(f"PRODUCTION_BAZEL_STEPS names {key}, but no untagged Bazel step builds it")
+    for model in load("tests/models/manifest.json").get("models", []):
+        for test in model.get("go_tests", []):
+            base = go_build_tags.BASE_TAGS.get(test.get("module"))
+            if base and base not in test.get("tags", []):
+                problems.append(f'tests/models/manifest.json: {model["id"]}/{test["name"]} lacks {base}')
+
+    # Controls exercise the same refusal, without mutating a workflow or querying Bazel.
+    fixture = {"envoy": {"test": {"patterns": ["//packages/envoy/internal/bus:bus_test"], "runs": [{
+        "workflow": "negative-control.yaml", "job": "envoy", "steps": [{
+            "name": "Run envoy", "flags": ["--config=testhooks"]}]}]}}}
+    if envoy_unit_problems(fixture, frozenset(), frozenset()):
+        problems.append("testhooks control: the tagged envoy unit was refused")
+    fixture["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = []
+    missing = envoy_unit_problems(fixture, frozenset(), frozenset())
+    if not any("negative-control.yaml" in p and "envoy/test" in p and "Run envoy" in p for p in missing):
+        problems.append("testhooks negative control: removing the tag did not name the workflow, unit and step")
+    stale = envoy_unit_problems(fixture, frozenset({"envoy/gone"}), frozenset())
+    if not any("PRODUCTION_UNITS names envoy/gone" in p for p in stale):
+        problems.append("testhooks negative control: a stale production unit was accepted")
+    fixture["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = ["--config=testhooks"]
+    if not envoy_unit_problems(fixture, frozenset({"envoy/test"}), frozenset()):
+        problems.append("testhooks negative control: a tagged production unit was accepted")
+    if not any("HOOK_LAUNCHER_UNITS names hooks/gone" in p for p in
+               envoy_unit_problems(fixture, frozenset(), frozenset({"hooks/gone"}))):
+        problems.append("testhooks negative control: a stale hook-launcher unit was accepted")
+    launcher = copy.deepcopy(fixture)
+    launcher["envoy"]["test"]["patterns"] = ["//docs/site:build"]
+    launcher["envoy"]["test"]["runs"][0]["steps"][0]["flags"] = []
+    if not envoy_unit_problems(launcher, frozenset(), frozenset({"envoy/test"})):
+        problems.append("testhooks negative control: an untagged hook-launcher unit was accepted")
+
+    build = 'step_test(name = "tagged", command = ["go", "vet", "-tags", "feature,testhooks", "./..."], directory = "packages/envoy")'
+    tagged = list(go_step_commands("packages/envoy/BUILD.bazel", build))
+    if len(tagged) != 1 or envoy_step_problems(tagged, frozenset()):
+        problems.append("testhooks step control: the tagged step_test was refused or not read")
+    untagged = list(go_step_commands("packages/envoy/BUILD.bazel", build.replace("feature,testhooks", "feature")))
+    if not any("packages/envoy/BUILD.bazel" in p and "//packages/envoy:tagged" in p
+               and "go vet -tags feature ./..." in p for p in envoy_step_problems(untagged, frozenset())):
+        problems.append("testhooks step negative control: the untagged step_test did not name its BUILD, target and command")
+    stale = envoy_step_problems(tagged, frozenset({"//packages/envoy:gone"}))
+    if not any("PRODUCTION_STEP_TARGETS names //packages/envoy:gone" in p for p in stale):
+        problems.append("testhooks step negative control: a stale production step target was accepted")
+    if not envoy_step_problems(tagged, frozenset({"//packages/envoy:tagged"})):
+        problems.append("testhooks step negative control: a tagged production step target was accepted")
+    if envoy_step_problems(untagged, frozenset({"//packages/envoy:tagged"})):
+        problems.append("testhooks step control: an untagged production step_test was refused")
+    for directory in (None, "packages/envoy/infra"):
+        source = build.replace(', directory = "packages/envoy"', "" if directory is None
+                               else f', directory = "{directory}"').replace("feature,testhooks", "feature")
+        if envoy_step_problems(list(go_step_commands("packages/envoy/BUILD.bazel", source)), frozenset()):
+            problems.append(f"testhooks step control: directory {directory or '.'} was treated as the envoy module")
+
+    declaration = "func TestProduction(t *testing.T) {}\n"
+    declared = production_test_names("//go:build !testhooks\n\n" + declaration, "testhooks")
+    if declared != {"TestProduction"} or production_name_problems(declared, declared, declared):
+        problems.append("production names control: a declared !testhooks test was refused")
+    for run, passed, want in [
+        ({"TestProduction"}, set(), "missing TestProduction"),
+        (set(), {"TestProduction"}, "extra TestProduction"),
+        ({"TestGone"}, {"TestGone"}, "TestGone is no top-level"),
+    ]:
+        if not any(want in p for p in production_name_problems(run, passed, declared)):
+            problems.append(f"production names negative control: {want} was accepted")
+    for text in ("//go:build testhooks\n\n" + declaration, f"/*\n{declaration}*/\n",
+                 f"var example = `\n{declaration}`\n"):
+        if production_test_names(text, "testhooks"):
+            problems.append("production names negative control: a hook-only or non-code declaration was accepted")
+    for script, expected in [
+        ("(cd packages/envoy && go test -c ./cmd/dispatch)", "packages/envoy"),
+        ('go -C "$dir" test .', None),
+        ("go -C packages/envoy/infra vet ./...", "packages/envoy/infra"),
+    ]:
+        rows = list(go_lines_by_directory(".", script))
+        if len(rows) != 1 or rows[0][0] != expected:
+            problems.append(f"testhooks directory control: {script} did not resolve to {expected}")
+    if line_tags("go test -tags testhooks -tags other ./...") != frozenset({"other"}):
+        problems.append("testhooks negative control: an earlier Go -tags hid the last value")
+    if line_tags('go test -tags "$tags" ./...') is not None:
+        problems.append("testhooks negative control: shell-expanded tags were treated as known")
 
 
 # --- what a job's steps read ------------------------------------------------------------------
@@ -445,6 +829,7 @@ def step_files(name):
 
 
 def every_job_has_a_class():
+    envoy_build_tags()
     _, ci_classes, modelled = ci_context()
     units_by_job = ci_units()
     configs = bazelrc_configs()
@@ -464,7 +849,7 @@ def every_job_has_a_class():
         for unit, entry in sorted(units.items()):
             steps = [step for run in entry["runs"] for step in run["steps"]]
             for step in steps:
-                for flag in step["flags"]:
+                for flag in expanded_flags(step["flags"]):
                     if flag.startswith("--config="):
                         config = flag.split("=", 1)[1]
                         named.add(config)
@@ -792,12 +1177,17 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
         "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:proof-sdk-offline_steps",
         "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:proof-sdk-offline_steps",
+        "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
@@ -807,12 +1197,17 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
         "packages/contracts/schemas/dispatch-openapi.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:envoy-go-race-api_steps",
         "packages/contracts/schemas/dispatch-openapi-v2.json",
-        "packages/contracts/scripts/gen-api.ts reads both Dispatch OpenAPI documents during postinstall",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
+    ),
+    (
+        "//.github/ci/jobs:envoy-go-race-api_steps",
+        "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
+        "packages/contracts/scripts/gen-api.ts reads each of the three Dispatch OpenAPI documents during postinstall",
     ),
     (
         "//.github/ci/jobs:lint_go_notices_steps",
@@ -1236,6 +1631,7 @@ def ignored_directories_untracked():
 
 CASES = {
     "every-job-has-a-class": every_job_has_a_class,
+    "envoy-build-tags": envoy_build_tags,
     "every-step-file-declared": every_step_file_declared,
     "every-test-target-in-a-unit": every_test_target_in_a_unit,
     "lock-inputs": lock_inputs,
@@ -1315,7 +1711,7 @@ py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
-    step-transitive-reads | ignored-directories-untracked) ;&
+    envoy-build-tags | step-transitive-reads | ignored-directories-untracked) ;&
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
@@ -1341,7 +1737,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
-    step-transitive-reads | ignored-directories-untracked) ;&
+    envoy-build-tags | step-transitive-reads | ignored-directories-untracked) ;&
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then

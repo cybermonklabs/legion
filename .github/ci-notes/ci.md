@@ -119,6 +119,16 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
+Envoy units select `--config=testhooks`, or the combined `<feature>_testhooks` config for a feature-tagged run.
+rules_go's tags flag is not repeatable: its last value replaces the earlier list, so combining `--config=natslive` and `--config=testhooks` alone would lose one tag.
+The combined configs select both in one value; `--config=race` is independent.
+The workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` refuses an envoy unit without the tag and requires each named production unit to exist and stay untagged.
+Its negative controls remove a unit's tag, tag a production unit and name a missing production unit.
+The separate daemon and envoy/infra modules keep their flags and link production code; `text-checks` gives envoy its own unit for that reason.
+The generated Darwin vet preserves every tag set, including sets without `testhooks` that compile the production twins.
+The production build and Linux vet, the production OpenAPI check and `envoy-go/production` stay untagged.
+Every tagged Go file is a source of its Go target, so bazel-diff's hash follows it without a separate CI tag pin.
+
 ## The Claude Envoy job's 12-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
@@ -2467,12 +2477,17 @@ which `merge-references` does not post.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
-compiles it, the check that no migration a database may have run is edited, and the build and pack
-of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
-internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
-cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
-check over this repository's own .dispatch/architecture through the composite action
+generated-code checks (the Go contracts, and the OpenAPI documents of the production build and of
+dispatchd-test, whose `go run -tags testhooks ./cmd/dispatch openapi --check` holds the test
+hooks' own document too), the pmdoc fixture check and differential, the vet of the module as
+darwin compiles it, the untagged vet of the production build (`go vet ./...`, the oracle that
+every file naming a symbol only the `testhooks` build declares carries that tag), the check that
+no migration a database may have run is edited, and the build and pack of the envoy commands. Its
+go tests pass the module's base tag, testhooks. It also runs the tests of
+internal/dispatch/architecture/notes, internal/runnerlog, internal/dispatch/specgraph,
+cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose one run this is (envoy-go's unit
+step leaves them out), the architecture-note check over this repository's own
+.dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -2602,6 +2617,12 @@ package, and the legs' `natscallout_test` runs the auth service's restart storm 
 - the rows of the plain run the race build cannot make that a load on the runner can fail (every
   xid window test, the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth
   service's restart storm), with the documents package running under Go's cleanup detector.
+
+It also runs `envoy-go/production`, one target (`//packages/envoy:production_tests`) that runs the 14 production test names across six packages with no tag.
+Those names cover every `!testhooks` test and the production paths through the twins, including the process test on this job's Postgres.
+The registry's rows use in-process NATS, as the outbox rows above do.
+The following step reads its `test.log` and requires a top-level pass for every name, since a `-run` matching nothing passes.
+`.github/scripts/ci-bazel-jobs.test.sh#PRODUCTION_UNITS` requires the unit to exist and stay untagged.
 
 It pulls no test image ([below](#why-envoy-go-alone-pulls-no-test-image)).
 
@@ -3019,7 +3040,7 @@ Its own filter is the closure of this one package, not packages/envoy/**, so a c
 elsewhere in the module does not start this job. No Bun: no test file here runs it. It runs
 under -race because a read that walks a live document without its lock races the room's
 peers, which no ordinary run shows
-(`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
+(`packages/envoy/internal/dispatch/docs/live_read_race_hooks_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 
 The same run is the package's run under Go's cleanup detector: GODEBUG=checkfinalizers=1 makes
@@ -3046,8 +3067,8 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
 row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
 resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag,
-which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
+which took envoy-go red at 600 s (run 37116639565). They build under `memory && testhooks`,
+which the step selects with `--config=memory_testhooks`, so envoy-go's base-tag unit leaves them out and this job runs them
 with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
 build of the package's test target holds its untagged tests too, which envoy-go's unit has run
 already, so the step's `--test_filter` comes from .github/scripts/go-tagged-tests.sh, which reads
@@ -3076,13 +3097,13 @@ the server's tests use, and run whichever of the two targets the reach put on it
 The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go, INFRA-66): each row
 starts two real envoy-dispatch processes against one Postgres and one NATS - which is what
 production runs - and drives them over HTTP, their own logs and NATS's own consumer and
-stream reads. They build only under the `multiprocess` tag, so envoy-go's unit run leaves
+stream reads. They build under `multiprocess && testhooks`, so envoy-go's unit run leaves
 them out, and they are a job of their own for the reason dispatch-memory is: envoy-go's unit
 step runs under go test's default ten-minute package deadline, which the memory tests
 already took red at 600 s (run 37116639565), and one row here waits out a durable hand-over
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
-the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
+the tests `multiprocess` adds: `-tags multiprocess,testhooks ./cmd/dispatch` would also run the package's regular
 tests a second time, envoy-go's unit step having run them already, so the -run comes from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
@@ -3097,7 +3118,7 @@ The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row s
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+build under `twobuild && testhooks` and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
@@ -3177,7 +3198,7 @@ entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the mod
 included, which the fill deletes.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
 none: it runs no ceiling step and no host go, and its one Go step, the CI store's memory test
-under `--config=memory`, is a Bazel run, whose test binary Bazel's caches hold.
+under `--config=memory_testhooks`, is a Bazel run, whose test binary Bazel's caches hold.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -3222,7 +3243,7 @@ Postgres service and shape this copies, so that each runs only on what it reads:
 closure (broker_multiprocess) shares little with the Dispatch server's
 (dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
 nothing in a container - so neither step is here. The step runs only the tests the tag adds:
-`-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
+`-tags multiprocess,testhooks ./cmd/cipherd` would run the package's base-tag tests a second time,
 envoy-go's unit step having run them already, so the -run comes from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an

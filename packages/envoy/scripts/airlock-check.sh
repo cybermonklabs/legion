@@ -2779,7 +2779,7 @@ k47_field() { # <line> <name>
 # build directory, which no build of cmd/cipherd reads.
 k47_control_tree() { # <directory> <kind-allow|lifetime>
 	mkdir -p "$1"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatchd-test --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
 	k47_control_edit "$1" "$2"
 }
 

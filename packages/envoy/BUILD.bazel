@@ -919,6 +919,34 @@ step_test(
     ],
 )
 
+# The acceptance compose file selects dispatchd-test, not the release image. Build that stage
+# whenever the smoke job builds the release image too. The release remains the last stage and
+# copies no test binary. smoke_image holds the same Dockerfile, context and toolchain inputs.
+# keep
+step_test(
+    name = "dispatchd_test_image",
+    timeout = "eternal",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--load",
+        "--provenance=false",
+        "--target",
+        "dispatchd-test",
+        "--tag",
+        "$${DISPATCHD_TEST_IMAGE}",
+        "--file",
+        "packages/envoy/docker/Dockerfile",
+        ".",
+    ],
+    data = [":smoke_image"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
 # Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
 # agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
 # (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for
@@ -931,7 +959,7 @@ step_test(
         "go",
         "vet",
         "-tags",
-        "modellive",
+        "modellive,testhooks",
         "./agentloop/",
     ],
     data = [
@@ -952,7 +980,7 @@ step_test(
         "go",
         "vet",
         "-tags",
-        "moto",
+        "moto,testhooks",
         "./cmd/cipher/",
     ],
     data = [
@@ -976,7 +1004,7 @@ step_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_kubernetes",
+        "cipher_no_kubernetes,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1001,7 +1029,7 @@ step_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_google",
+        "cipher_no_google,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1026,7 +1054,7 @@ step_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_github",
+        "cipher_no_github,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1049,6 +1077,62 @@ step_test(
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")
+
+# The production build, with its tests, must compile without testhooks on Linux too.
+# go_vet_darwin separately preserves every generated set, including !testhooks twins.
+# keep
+step_test(
+    name = "go_vet_production",
+    timeout = "long",
+    command = [
+        "go",
+        "vet",
+        "./...",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The production unit is one target: selecting it always runs all 14 names, and the workflow
+# requires a top-level pass for each in its test.log. These are the refusals and !testhooks
+# bodies, including the process test against the job's Postgres; no tagged build covers them.
+# keep
+step_test(
+    name = "production_tests",
+    timeout = "long",
+    command = [
+        "go",
+        "test",
+        "-json",
+        "-count=1",
+        "-timeout",
+        "10m",
+        "-run",
+        "^(TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence|TestAMisnamedAbsentRowLogsInTheProductionBuild|TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce|TestARolledBackWriteIsNoAuthorOfTheNextVersion|TestFailedLiveWritesReloadTheDurableDocument|TestPutClearingGapDecidesFromEachPassRecord|TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened|TestTheCountsLoopRecountsAtLeastEveryElevenMinutes|TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured|TestTheProductionBuildRefusesEachTestSetting|TestTheProductionBuildRefusesToCreateAStagedElement|TestTheProductionBuildServesNoHook|TestTheProductionTableMountsNoHook|TestThePublicDocumentsHoldNoTestHook)$$",
+        "./cmd/dispatch/",
+        "./internal/dispatch/api/",
+        "./internal/dispatch/docs/",
+        "./internal/dispatch/pmdoc/",
+        "./internal/dispatch/embedqueue/",
+        "./internal/session/",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
+    directory = "packages/envoy",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the

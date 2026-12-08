@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -36,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
 const otherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
 func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {

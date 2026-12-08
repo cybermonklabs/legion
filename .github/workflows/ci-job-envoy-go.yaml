@@ -235,7 +235,7 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=1200 --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1 --test_env=QUINT --test_env=QUINT_HOME --test_env=QUINT_VERSION --test_env=QUINT_EVALUATOR_VERSION
+          flags: --config=testhooks --test_timeout=1200 --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1 --test_env=QUINT --test_env=QUINT_HOME --test_env=QUINT_VERSION --test_env=QUINT_EVALUATOR_VERSION
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -284,14 +284,15 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
-    # -timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
-    # 170 minutes at most after about 2 of setup, then the CPU record's 3 and the round-trip
-    # probe's 7 (5+2), so 185.
-    timeout-minutes: 185
+    # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
+    # and one for all six production-build packages, whose Bazel bound of 20 minutes also holds
+    # their untagged compile, which runs inside that step_test. Allow 190 minutes for the tests,
+    # eight for setup, reports and the CPU record, and the round-trip probe's 7 (5+2), so 205.
+    timeout-minutes: 205
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -310,7 +311,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 185 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 205 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/alone
@@ -332,6 +333,9 @@ jobs:
         //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         //packages/envoy/internal/dispatch/api:api_alone_test
         //packages/envoy/internal/dispatch/docs:docs_alone_test
+      # One target runs all 14 names, so a reached subset cannot make the pass check partial.
+      BAZEL_UNIT_2: envoy-go/production
+      BAZEL_TARGETS_2: //packages/envoy:production_tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -393,13 +397,36 @@ jobs:
       # Runs the 17 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
         uses: ./.github/actions/bazel-test
         with:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600
+          flags: --config=testhooks --test_timeout=600
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
+      - name: Test the production build untagged
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: production
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+          flags: --test_timeout=1200
+      # A -run matching nothing passes; require the 14 top-level pass events, not subtests.
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
+      - name: Check each test of the production build passed untagged
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
+        run: |
+          log="$RUNNER_TEMP/bazel-test/envoy-go-production-1/testlogs/packages/envoy/production_tests/test.log"
+          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord' '
+            [inputs | fromjson? | select(.Action == "pass") | .Test // empty] as $passed
+            | [$names | splits(" ") | select(IN($passed[]) | not)]
+            | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"
+              else "::error::the untagged run of the production build reported no pass of \(join(", ")): each named test must report a top-level pass of its own\n" | halt_error(1) end
+          ' "$log"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -553,7 +580,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+          flags: --config=testhooks --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -692,7 +719,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: skips
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=900
+          flags: --config=testhooks --test_timeout=900
       # Count each reached backend-count test's passes on every store in the registry via
       # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log.
       - name: Count the store-form rows on each backend
@@ -879,7 +906,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
+          flags: --config=natslive_testhooks --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Integration test envoy and prove the hub behind the NATS auth service
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
         env:
@@ -890,7 +917,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain
           go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=360
+          flags: --config=testhooks --test_timeout=360
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

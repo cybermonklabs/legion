@@ -18,7 +18,10 @@ go_library(
 
 go_test(
     name = "texttrees_test",
-    srcs = ["texttrees_test.go"],
+    srcs = [
+        "texttrees_hooks_test.go",
+        "texttrees_test.go",
+    ],
     deps = [
         ":texttrees",
         "//packages/envoy/internal/dispatch/pmdoc",
