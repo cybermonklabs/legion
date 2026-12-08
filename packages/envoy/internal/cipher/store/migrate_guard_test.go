@@ -72,8 +72,7 @@ func TestTouchedTablesOfEveryMigrationAreTheTablesItLocks(t *testing.T) {
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// The explicit runner must reject duplicate versions before it creates any table.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -83,7 +82,7 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 		"migrations/0002_third.up.sql":  {Data: []byte("create table guard_third (id integer)")},
 	}
 
-	err := s.migrate(ctx, set)
+	err := s.migrateAll(ctx, set)
 	left := existingTables(t, s, "guard_first", "guard_second", "guard_third", "broker_schema_migrations")
 	if err == nil {
 		t.Errorf("migrate accepted two migrations numbered 2 and reported success; the tables it left: %v", left)
@@ -99,24 +98,33 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// Boot applies only the transactional prefix, even if another transactional
-// migration follows a pending non-transactional file. Nothing jumps the gap.
-func TestMigrateLeavesNonTransactionalAndLaterFilesPending(t *testing.T) {
+// Serving refuses the first pending non-transactional file without applying it
+// or a later file. Only the explicit runner completes the fixture.
+func TestServingRefusesNonTransactionalAndLaterPendingMigrations(t *testing.T) {
 	s := emptySchemaStore(t)
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql":           {Data: []byte("create table guard_first (id integer)")},
 		"migrations/20261201000000_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
 		"migrations/20261202000000_later.up.sql": {Data: []byte("create table guard_later (id integer)")},
 	}
-	if err := s.migrate(context.Background(), set); err != nil {
-		t.Fatalf("boot: %v", err)
+	if err := s.migrateAll(context.Background(), fstest.MapFS{"migrations/0001_first.up.sql": set["migrations/0001_first.up.sql"]}); err != nil {
+		t.Fatalf("explicit fixture prefix: %v", err)
+	}
+	if err := checkServingSet(t, s, set); err == nil || !strings.Contains(err.Error(), "missing required migration 20261201000000 (20261201000000_index.up.sql)") {
+		t.Fatalf("serving gate = %v, want the first pending concurrent migration", err)
 	}
 	if left := existingTables(t, s, "guard_first", "guard_index", "guard_later"); len(left) != 1 || left[0] != "guard_first" {
-		t.Fatalf("boot left %v, want only the transactional prefix", left)
+		t.Fatalf("serving left %v, want only the explicitly prepared transactional prefix", left)
 	}
 	var count int
 	if err := s.Pool.QueryRow(context.Background(), "select count(*) from broker_schema_migrations").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("boot recorded %d migrations (%v), want only the first", count, err)
+		t.Fatalf("serving recorded %d migrations (%v), want only the explicit prefix", count, err)
+	}
+	if err := s.migrateAll(context.Background(), set); err != nil {
+		t.Fatalf("explicit runner completes the set: %v", err)
+	}
+	if err := checkServingSet(t, s, set); err != nil {
+		t.Fatalf("serving after explicit migration: %v", err)
 	}
 }
 
@@ -151,7 +159,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 
 	bounded := testwait.Context(t)
-	err = s.migrate(bounded, set)
+	err = s.migrateAll(bounded, set)
 	if bounded.Err() != nil {
 		t.Fatalf("migrate waited for the held lock until the shared wait's own bound cancelled it (%v): nothing bounds a migration's lock wait", err)
 	}
@@ -285,7 +293,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 
 			bounded := testwait.Context(t)
 			migrated := make(chan error, 1)
-			go func() { migrated <- s.migrate(bounded, set) }()
+			go func() { migrated <- s.migrateAll(bounded, set) }()
 			if tc.release {
 				first := awaitWARN(1)
 				if !strings.Contains(first, pinned) {
@@ -400,7 +408,7 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	set := fstest.MapFS{
 		"migrations/0001_lock_timeout_probe.up.sql": {Data: []byte("create table lock_timeout_probe as select current_setting('lock_timeout') as pinned")},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	var pinned string
@@ -512,12 +520,12 @@ type schemaMigration struct {
 	// schema is the schema it migrates, and the application_name of its connections, by which
 	// pg_stat_activity tells them from every other test's.
 	schema string
-	// done receives what Migrate returned.
+	// done receives what MigrateAll returned.
 	done chan error
 }
 
 // migrateAFreshSchema creates a fresh schema in databaseURL's database, opens a store whose
-// search_path is that schema, and starts its Migrate in a goroutine. The store is closed when t
+// search_path is that schema, and starts its MigrateAll in a goroutine. The store is closed when t
 // ends; the close waits for the migration to return. The store's URL is databaseURL with its
 // search_path and application_name pairs set (testdb.DatabaseURL), every other pair kept byte for
 // byte.
@@ -538,7 +546,7 @@ func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
 	}
 	t.Cleanup(s.Close)
 	migration := schemaMigration{databaseURL: databaseURL, schema: schema, done: make(chan error, 1)}
-	go func() { migration.done <- s.Migrate(context.Background()) }()
+	go func() { migration.done <- s.MigrateAll(context.Background()) }()
 	return migration
 }
 
@@ -608,7 +616,7 @@ func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.
 			}
 			set := fstest.MapFS{"migrations/0001_lock_probe.up.sql": {Data: []byte(
 				"create table lock_probe as select count(*) as held from pg_locks where relation = 'broker_schema_migrations'::regclass and mode = 'AccessExclusiveLock' and granted")}}
-			if err := s.migrate(ctx, set); err != nil {
+			if err := s.migrateAll(ctx, set); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 			var held int
@@ -646,7 +654,7 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
 		"migrations/0002_leak.up.sql":   {Data: []byte("set statement_timeout = '77s'; set search_path = " + leaked)},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	const read = "select current_setting('statement_timeout'), current_setting('search_path')"

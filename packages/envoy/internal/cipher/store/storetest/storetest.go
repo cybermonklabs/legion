@@ -8,7 +8,7 @@
 // the server (template), so a test pays one create database, not the broker's whole migration set.
 // A database of its own also gives each test its own copy of the broker's database-wide advisory
 // locks: advisory.Migrate and the serving beat's advisory.Serving class. In
-// one shared database, every test's migration, every broker's boot and every beat waited for those
+// one shared database, every test's migration and every serving beat waited for those
 // of every other test of every package of the run, and the tests of a package could not run at
 // once.
 //
@@ -29,7 +29,7 @@
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
 //     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     alone, so a change to how MigrateAll applies them that leaves the files as they are reuses the
 //     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
@@ -456,10 +456,9 @@ func PerPodLoginSchema(t testing.TB, st *store.Store) {
 
 // DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
 // ends, and returns its DSN. URL gives each test a database of its own too, already migrated;
-// DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test, which reads
-// no table at all, and a test that starts two broker processes against a database neither has
-// migrated yet, which is the race those two processes are there to settle. A caller that wants
-// tables runs store.Migrate on it itself.
+// DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test,
+// a serving-refusal test, or concurrent explicit migration processes on an empty database.
+// A caller that wants tables runs Store.MigrateAll on it itself.
 func DatabaseURL(t testing.TB) string {
 	t.Helper()
 	return adminPool(t).DatabaseOn(t, "", "broker_test")

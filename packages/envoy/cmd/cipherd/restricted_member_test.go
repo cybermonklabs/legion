@@ -74,6 +74,9 @@ const (
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
+	if out, err := migrationCommand(t, buildBroker(t), databaseURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("explicit migrate before either serving process: %v\n%s", err, out)
+	}
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{

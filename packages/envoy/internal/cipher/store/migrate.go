@@ -26,22 +26,8 @@ func widenVersions(columns map[string]string) []string {
 	return nil
 }
 
-// migrateTransactional applies the pending transactional prefix atomically and
-// returns the first pending non-transactional file. The initial ALTER commits in
-// its own short transaction, as in the previous runner, so its ACCESS EXCLUSIVE
-// lock is gone before any pending migration runs. Both transactions use the
-// previous release's transaction-level advisory key, never a session-level one.
-func (s *Store) migrateTransactional(ctx context.Context, migrations []pgmigrate.Migration) (*pgmigrate.Migration, error) {
-	conn, err := s.Pool.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer releaseMigrationConn(ctx, conn)
-	return s.migrateTransactionalOn(ctx, conn.Conn(), migrations)
-}
-
-// migrateTransactionalOn also serves the explicit runner, which already owns
-// its one connection. It must not borrow a second slot from a size-one pool.
+// migrateTransactionalOn applies the pending transactional prefix on the explicit
+// runner's dedicated connection. It must not borrow a second slot from a size-one pool.
 func (s *Store) migrateTransactionalOn(ctx context.Context, conn *pgx.Conn, migrations []pgmigrate.Migration) (*pgmigrate.Migration, error) {
 	beforeConnect := s.Pool.Config().BeforeConnect
 	if err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {

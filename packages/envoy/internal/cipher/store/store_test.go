@@ -46,7 +46,7 @@ func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
 	}
 	defer s.Pool.Close()
 	for range 2 {
-		if err := s.Migrate(ctx); err != nil {
+		if err := s.MigrateAll(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -82,7 +82,7 @@ func TestTerminalEventNamesMatchTheDecisionIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.MigrateAll(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var definition string
@@ -112,7 +112,7 @@ func TestMigrationFiveShapesTheRecordTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.MigrateAll(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -179,7 +179,7 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 	// schema (dropped on rollback, so it can never collide with the shared long-lived database's
 	// own already-migrated public schema), inserts a v8-shaped row against that schema, then
 	// runs 0005 and confirms it both succeeds and clears the table - the exact scenario every
-	// other test misses, since Migrate always starts from an empty database.
+	// other test misses, since MigrateAll always starts from an empty database.
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

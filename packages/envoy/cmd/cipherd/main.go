@@ -362,10 +362,12 @@ func main() {
 	// connections sign in with RDS IAM tokens minted from it.
 	st, err := openStore(ctx, cfg)
 	fatal(err)
-	fatal(st.Migrate(ctx))
+	versions, err := st.CheckVersions(ctx)
+	fatal(err)
+	fatal(store.CheckServingVersions(versions))
 	workPool, err := st.WorkPool(ctx)
 	fatal(err)
-	// The schema those migrations created their tables in, by which the NATS writer hold's routes
+	// The schema the explicit migrations created their tables in, by which the NATS writer hold's routes
 	// and the auth service's read of the hold row name the hold's tables.
 	holdSchema, err := migratedSchema(ctx, st)
 	fatal(err)
@@ -526,7 +528,7 @@ func main() {
 	// the real bound address before anything checks a request's audience against it. Every
 	// audience-consuming construct below (enr.Chain included) is built after this point, so none
 	// ever sees the stale placeholder. refusePortZeroPublicURLInProduction (the dev-vs-production
-	// gate) already refused this above, right after config.Load — before st.Migrate, any AWS
+	// gate) already refused this above, right after config.Load — before the version check, any AWS
 	// call, and the boot's bind — so reaching here means it's safe to apply.
 	if publicURLPortZero(cfg.PublicURL) {
 		cfg.PublicURL = "http://" + listener.Addr().String()
