@@ -1,13 +1,18 @@
 package kvwatch_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -153,6 +158,138 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			}
 			if recorded != test.stopped {
 				t.Fatalf("Err after the end = %q, want %q", recorded, test.stopped)
+			}
+		})
+	}
+}
+
+// A key scan returns its completed listing at the nil entry, even under a live caller, or its
+// caller's cancellation before that entry, without waiting for the watcher's consumer delete.
+// Each row owns a real bucket and stream, a client clock and an abandonKV watch whose Stop is
+// held. The completed listing includes a key only the stream's list and leader read can supply.
+func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		complete bool
+	}{
+		{name: "a nil entry returns the completed keys under a live caller", complete: true},
+		{name: "an ended caller returns cancellation and no partial result"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake, _, kv := requestWaitBucket(t)
+			want := putScanKeys(t, kv, "watched", "listed")
+			ctx := testwait.Context(t)
+			held := len(testConsumers(t, ctx, kv))
+			run, end := context.WithCancel(ctx)
+			abandon := &abandonKV{
+				KeyValue: kv.WatchHandle(),
+				stopping: make(chan struct{}),
+				release:  make(chan struct{}),
+				stopped:  make(chan struct{}),
+				reading:  make(chan uint64, 1),
+				updates:  make(chan jetstream.KeyValueEntry),
+			}
+			var releasing sync.Once
+			release := func() { releasing.Do(func() { close(abandon.release) }) }
+			t.Cleanup(func() {
+				end()
+				release()
+				close(abandon.updates)
+			})
+			handle := bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams())
+			logger, logged := jsonLogger(t)
+			visits := make(scanVisits)
+			type answer struct {
+				scan kvwatch.KeyScan
+				err  error
+			}
+			read := make(chan answer, 1)
+			go func() {
+				scan, err := kvwatch.ScanExistingKeysOn(run, handle, jetstream.AllKeys, "visit held-stop keys",
+					kvwatch.ScanIdleTimeout, fake, logger, visits.visit)
+				read <- answer{scan, err}
+			}()
+			reader := testwait.Receive(t, "the key scan to take its watcher's updates", abandon.reading)
+			// Unbuffered sends deliver each entry to the scan itself, before retirement takes over.
+			for _, entry := range [...]jetstream.KeyValueEntry{
+				revisionEntry{fakeEntry: fakeEntry{key: "watched"}, revision: want["watched"]},
+				nil,
+			} {
+				if entry == nil && !row.complete {
+					break
+				}
+				testwait.Until(t, "the key scan to take each entry of its watch's first delivery", func() (jetstream.KeyValueEntry, bool) {
+					select {
+					case abandon.updates <- entry:
+						return entry, true
+					default:
+						return entry, false
+					}
+				})
+			}
+			if !row.complete {
+				end()
+			}
+			got := testwait.Receive(t, "the key scan to return its result while its watcher's stop is held", read)
+			if row.complete {
+				if err := run.Err(); err != nil {
+					t.Fatalf("the completed scan's caller ended before its result returned: %v", err)
+				}
+				if got.err != nil || got.scan != (kvwatch.KeyScan{Puts: 2}) || !maps.Equal(visits, want) {
+					t.Fatalf("the completed scan returned %+v, %v and visited %v, want 2 puts, 0 markers, no error and %v", got.scan, got.err, visits, want)
+				}
+			} else {
+				if !errors.Is(got.err, context.Canceled) || got.scan != (kvwatch.KeyScan{}) ||
+					len(visits) != 1 || visits["watched"] != want["watched"] {
+					t.Fatalf("the cancelled scan returned %+v, %v and visited %v, want no completed result, context.Canceled and only watched at revision %d", got.scan, got.err, visits, want["watched"])
+				}
+			}
+			testwait.Receive(t, "the key scan's watcher's stop to start", abandon.stopping)
+			select {
+			case <-abandon.stopped:
+				t.Fatal("the key scan's watcher's stop returned before its release")
+			default:
+			}
+			bound := fake.Now().Add(bus.AbandonedWatcherDrain)
+			if slices.ContainsFunc(fake.Armed(), bound.Equal) {
+				t.Fatalf("the drain armed its bound at %v while the key scan's watcher's stop was held, want it armed once the stop returns", bound)
+			}
+			testwait.Until(t, "the key scan's watcher to be read while its stop is held", func() (bool, bool) {
+				select {
+				case abandon.updates <- fakeEntry{key: "after-the-scan"}:
+					return true, true
+				default:
+					return false, false
+				}
+			})
+			release()
+			testwait.Receive(t, "the key scan's watcher's stop to return", abandon.stopped)
+			fake.AwaitArmedAt(t, "the key scan's drain bound, armed once its stop returned", bound)
+			// Nothing closes these updates until cleanup, so only the existing bound ends the drain.
+			fake.Advance(bus.AbandonedWatcherDrain)
+			returned(t, "the key scan's caller goroutine to return", reader)
+			testwait.Until(t, "the key scan's retirement to join its stop and return", func() ([]string, bool) {
+				children := startedIn(reader, "")
+				return children, len(children) == 0
+			})
+			select {
+			case abandon.updates <- fakeEntry{key: "after-retirement"}:
+				t.Fatal("the key scan's watcher was still read once its drain bound passed")
+			default:
+			}
+			select {
+			case again := <-abandon.reading:
+				t.Fatalf("goroutine %d took the key scan's watcher's updates a second time", again)
+			default:
+			}
+			testwait.Until(t, "the key scan's consumer to be gone", func() (int, bool) {
+				got := len(testConsumers(t, ctx, kv))
+				return got, got <= held
+			})
+			if warnings := matching(logged(), "WARN", "could not stop the visit held-stop keys watch of the bucket"); len(warnings) != 0 {
+				t.Fatalf("the key scan logged a stop warning after cleanup: %v", warnings)
 			}
 		})
 	}

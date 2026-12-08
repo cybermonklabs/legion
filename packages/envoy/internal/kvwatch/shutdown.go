@@ -275,7 +275,14 @@ func (s *subscription) drainWithin(after AfterFunc, stopped chan<- struct{}) {
 		defer close(done)
 		_ = s.stop()
 	}()
-	updates, waiting := s.watcher.Updates(), (<-chan struct{})(done)
+	drainAfterStop(s.watcher.Updates(), done, after, stopped)
+}
+
+// drainAfterStop reads updates while done's stop runs, joins that stop even if updates close
+// first, and bounds the tail by bus.AbandonedWatcherDrain through after. When stopped is nonnil,
+// it closes once the stop returns, independently of the tail (retireWithin).
+func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}, after AfterFunc, stopped chan<- struct{}) {
+	waiting := done
 	var expired <-chan struct{}
 	for updates != nil {
 		select {
@@ -284,7 +291,9 @@ func (s *subscription) drainWithin(after AfterFunc, stopped chan<- struct{}) {
 				updates = nil
 			}
 		case <-waiting:
-			close(stopped)
+			if stopped != nil {
+				close(stopped)
+			}
 			waiting = nil
 			signal := make(chan struct{}, 1)
 			timer := after(bus.AbandonedWatcherDrain, notify(signal))
@@ -296,6 +305,8 @@ func (s *subscription) drainWithin(after AfterFunc, stopped chan<- struct{}) {
 	}
 	if waiting != nil {
 		<-done
-		close(stopped)
+		if stopped != nil {
+			close(stopped)
+		}
 	}
 }

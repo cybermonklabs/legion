@@ -102,17 +102,19 @@ func ScanMetaOnly() ScanOption {
 // scan too. what names the caller at the head of each of those errors; a watch that cannot be made
 // is the error nats.go gave.
 //
-// ctx is the caller's: the whole scan ends with it, the consumer the watch creates included, so a
-// read answering a request waits no longer than that request's own bound. A caller that answers
-// none, and holds the watch to its idle bound alone, passes context.Background(), and each read of
-// the stream is then bounded by bus.RequestTimeout (bus.WithBucketReadTimeout's bound where the
-// owning client set one). The watch lives in a context derived from ctx and cancelled on return,
-// so the goroutine nats.go parks on it ends with the scan. A scan that is done with its watcher
-// while it is still subscribed -- its first delivery whole, timed out, ended by ctx, or ended by
-// visitLive -- stops it and has it read until it closes: nats.go's delivery callback blocks holding
-// the watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread would park
-// its subscription's goroutine for good. A stop that fails is logged through log at WARN, except
-// after ctx's end, which unsubscribes the watch through nats.go itself.
+// ctx is the caller's: the whole read ends with it, so a read answering a request waits no longer
+// than that request's own bound. A caller that answers none, and holds the watch to its idle bound
+// alone, passes context.Background(), and each read of the stream is then bounded by
+// bus.RequestTimeout (bus.WithBucketReadTimeout's bound where the owning client set one). The
+// watch lives in a context derived from ctx. Once the scan is done with its watcher -- its first
+// delivery whole, timed out, ended by ctx, or ended by visitLive -- a separate goroutine stops it
+// and cancels its context, releasing the goroutine nats.go parks on it. The scan never waits for
+// that stop's consumer delete. Retirement reads while the stop runs, joins it and keeps reading
+// until the updates close or bus.AbandonedWatcherDrain passes on the idle clock after the stop.
+// nats.go's delivery callback blocks holding the watcher's lock on a full 256-entry buffer, so a
+// watcher stopped and left unread would park its subscription's goroutine for good. A stop that
+// fails is logged through log at WARN, except after the caller's ctx ends, which unsubscribes the
+// watch through nats.go itself. An early close cancels the watch's context without stopping it.
 func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
 	return ScanExistingKeysOn(ctx, kv, keys, what, idle, clock.Real(), log, visitLive, opts...)
 }
@@ -154,19 +156,18 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 //
 // As in ScanExistingKeys, a watch that delivers no entry for idle times out. An early close
 // without a nil entry, ctx ending or a visitLive error also fails the read. The watch uses a
-// context derived from ctx and cancelled on return, with the same stop-and-drain behavior as
-// ScanExistingKeys.
+// context derived from ctx, with the same independent stop-and-drain ownership as ScanExistingKeys.
 func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, keys, jetstream.ResumeFromRevision(from))
+	watchCtx, cancel := context.WithCancel(ctx)
+	watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
 	if err != nil {
+		cancel()
 		return KeyScan{}, err
 	}
-	return scanFirstDelivery(ctx, watcher, what, idle, clock.Real(), log, visitLive, nil)
+	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
 // drainScan is both scans (ScanExistingKeys, ScanFilteredKeys) over patterns: the stream's state;
@@ -215,19 +216,19 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	if options.metaOnly {
 		watchOpts = append(watchOpts, jetstream.MetaOnly())
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	watchCtx, cancel := context.WithCancel(ctx)
 	var watcher jetstream.KeyWatcher
 	if filtered {
-		watcher, err = kv.WatchFilteredKeys(ctx, patterns, watchOpts...)
+		watcher, err = kv.WatchFilteredKeys(watchCtx, patterns, watchOpts...)
 	} else {
-		watcher, err = kv.WatchKeys(ctx, patterns[0], watchOpts...)
+		watcher, err = kv.WatchKeys(watchCtx, patterns[0], watchOpts...)
 	}
 	if err != nil {
+		cancel()
 		return KeyScan{}, err
 	}
 
-	scan, err := scanFirstDelivery(ctx, watcher, what, idle, idleClock, log, visitLive, func(live Entry) {
+	scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
 		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
 	})
 	if err != nil {
@@ -258,35 +259,47 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 // bound's timer runs on idleClock: ScanExistingKeysOn's through drainScan, and the real clock for
 // ScanFilteredKeys and ScanWritesSince. A nil idleClock is the real clock.
 //
-// The caller creates the watch with ctx and cancels ctx on return. The loop stops and drains
-// the watcher on every return except an early close, when the updates channel closes without a
-// nil entry. The loop does not log a failed stop after ctx ends because nats.go unsubscribes
-// the watch when ctx ends.
-func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
-	done := func() {
-		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
-		// so a stop that ran after that one is no fault of the scan's and says nothing worth a line.
-		if err := watcher.Stop(); err != nil && ctx.Err() == nil {
-			log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
-		}
-		go bus.DrainWatcher(watcher)
-	}
+// The caller creates the watch in a context derived from ctx and hands its cancel to this loop.
+// Retirement owns the stop, that cancel and the bounded drain (drainAfterStop), so no return waits
+// for the stop's consumer delete. An early close needs only the cancel. The loop does not log a
+// failed stop after the caller's ctx ends because nats.go unsubscribes the watch when ctx ends.
+func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
 	}
+	updates := watcher.Updates()
+	updatesClosed := false
+	defer func() {
+		if updatesClosed {
+			cancel()
+			return
+		}
+		go func() {
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				defer cancel()
+				// Only the caller's end suppresses a stop warning, not retirement's own cancel.
+				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
+					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
+				}
+			}()
+			drainAfterStop(updates, stopped, func(d time.Duration, f func()) Timer {
+				return idleClock.AfterFunc(d, f)
+			}, nil)
+		}()
+	}()
 	timer := idleClock.NewTimer(idle)
 	defer timer.Stop()
 	var scan KeyScan
-	updates := watcher.Updates()
 	for {
 		select {
 		case entry, open := <-updates:
 			if !open {
+				updatesClosed = true
 				return KeyScan{}, fmt.Errorf("%s: the bucket's watch ended after %d entries, before it had delivered them all", what, scan.Puts+scan.Markers)
 			}
 			if entry == nil {
-				timer.Stop()
-				done()
 				return scan, nil
 			}
 			timer.Reset(idle)
@@ -298,14 +311,11 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, what s
 				continue
 			}
 			if err := visitLive(live); err != nil {
-				done()
 				return KeyScan{}, err
 			}
 		case <-timer.C():
-			done()
 			return KeyScan{}, fmt.Errorf("%s: the bucket's watch delivered nothing for %s after %d entries: %w", what, idle, scan.Puts+scan.Markers, ErrScanTimedOut)
 		case <-ctx.Done():
-			done()
 			return KeyScan{}, fmt.Errorf("%s: the read's context ended after %d entries, before the bucket's watch had delivered them all: %w", what, scan.Puts+scan.Markers, ctx.Err())
 		}
 	}

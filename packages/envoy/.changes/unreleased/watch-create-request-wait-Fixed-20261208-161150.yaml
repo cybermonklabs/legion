@@ -12,6 +12,9 @@ body: |-
   History reads honor caller cancellation even when a discarded watcher's updates never close.
   A completed history read returns its revisions when the caller cancels, even if the watcher's consumer deletion remains blocked.
   Discarded watchers use the existing one-second drain bound after their stop returns.
+  Key and write scans return their result or caller cancellation without waiting for consumer deletion.
+  Retirement drains while deletion runs and cancels the watch context after the stop.
+  The existing post-stop bound and clock remain unchanged.
 time: 2026-12-08T16:11:50Z
 custom:
     Issue: watch-create-request-wait
