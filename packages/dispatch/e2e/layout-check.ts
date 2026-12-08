@@ -368,6 +368,8 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
   for (const width of LAYOUT_WIDTHS) {
+    // This reading starts at a new width. Do not resize under the pointer left by the last click.
+    await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
     await loadSettled(page, route, address, requests);
     const plain = { route: route.name, width };
