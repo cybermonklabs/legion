@@ -537,10 +537,10 @@ Each item below names a script, then what it proves.
   its implementer, in the middle of the phase, gets one message on its own role topic naming the child and saying the phase ended, and keeps its turn, and its architect gets one `awaiting-children` notice;
   the implementer's completion of the ended phase is refused `409 HANDOFF_NOT_CURRENT_PHASE`, and the root stays in `awaiting_children`;
   and once the child's pull request has merged and the child is done, the root stands in `implementing` with a slot, and its implementer is started with a task that names the child that merged and asks for no merge of the default branch.
-  A second run seeds the child's unchanged lifecycle at `merging`, drives GitHub's merge to `verifying`, and closes the child on the daemon's checks while the mirror still shows `testing`.
+  A second run seeds the child at `merging`, drives GitHub's merge to `verifying`, and closes the child on the daemon's checks while the mirror still shows `testing`.
   Repeated real admission passes keep the parent's phase, phase entry, slot and confirmed worker task unchanged before and after the close echo, with no retirement or children-wait effect in the durable outbox history.
   A newer reopen already in the mirror holds the parent before and after the issue event reaches the child record, and a filed child that was never released holds it too.
-  The negative controls make `record.ChildOpen` answer false for every child, restore its old close judgement, or ignore every recorded done child despite a newer mirrored reopen.
+  Its negative controls change `record.ChildOpen`: answering false for every child fails step 2, removing the branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails step 5, and replacing that branch's return expression with `false` fails step 6.
   No GitHub, no cluster, no agent
 
 - `approved-version-news.sh`
@@ -3959,7 +3959,7 @@ the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 Each of the two runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](#child-adoptionsh).
 The script builds one `-tags e2e` test binary and hands it to both runs through `live_daemon_proof`'s `DRIVER` argument.
-`TestParentWaitsLive` preserves the original four-step release case.
+`TestParentWaitsLive` runs the four-step released-child case.
 `TestParentWaitsCloseEchoLive` boots a separate daemon for the committed-close interval and its controls.
 Before either run, the script's `prerequisites` check validates the DSN and tools and finds or installs the broker, and its `driver` check builds that shared binary.
 The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s, made separately for each run.
@@ -3973,9 +3973,9 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 
 Each test boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and its own broker, and seeds one root R implementing on an open pull request at `pw1` with base `main`, holding its tree's slot, its design gate approved, its implementer's claim mid-launch, serving run 1, and its architect's claim mid-launch, both of which the boot relaunches.
 R's implementer has no phases row, so its implementing phase stands under way with no start written and not delivered: the case where the admission pass stops a worker in the middle of its phase.
-In the original four-step case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
+In the released-child case, child C is on the Dispatch stand-in alone, unlabelled in backlog under R, as an architect files a child it has not released;
 the stand-in lists no issue at boot, so the daemon has no record and no mirror row of C until its release.
-The close-echo case instead seeds C's unchanged lifecycle at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
+The close-echo case instead seeds C at `merging`, with its merger's phase row, an open pull request at `pw-child` into `main`, and its slot.
 It drives GitHub's merge from that phase to `verifying`, rather than assuming a merge moves a still-planning child there.
 Facts enter only as production's do:
 C's moves as `notifications.dispatch.issue.…` envelopes on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of C's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
@@ -3990,7 +3990,7 @@ Each step prints `GET /legion/v1/state`'s `admission` member as the route served
 | `step3-the-implementers-completion-of-the-ended-phase-is-refused` | from that turn, the implementer's own implement record and its `POST /legion/v1/handoff/complete` naming it at `pw1`; then its `agent_end` | `409 HANDOFF_NOT_CURRENT_PHASE` in the engine's words; over three seconds R stays in `awaiting_children` with no slot |
 | `step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child` | GitHub's events of the opening of C's pull request and of its merge into `main`, then Dispatch's event of a person's move of C to done | C's pull request recorded open, then merged; C at `done`; R in `implementing` with a slot, out of `admission.blocked`, its implementer given the phase entry the return raised; the implementer's connection is sent its start, the task R held, ending with `These Dispatch children of R merged during the wait: C (pull request #<n>).` and asking for no merge of the default branch, printed in full |
 | `close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task` | the second test registers R's architect and implementer, the implementer acknowledges and starts the phase task its ready is given, and a real controller observation of seeded C in retro is applied; after R waits, the implementer ends its turn and GitHub's merge envelope arrives; Dispatch echoes testing | R first waits on C alone without a slot; C then reaches `verifying` with its pull request merged, R returns to `implementing` with its slot and new phase entry, and its implementer acknowledges and works the next prompt, which is the confirmed delivery the store holds for that entry |
-| `step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo` | the close read is released only after C is observed verifying and R has taken its returned task; the done write then waits at the existing outbox hook after the close commits | C recorded done on its checks while its mirror still shows testing; three real admission passes at each boundary, before the done write, after Dispatch accepts it but before its echo, and after the echo; R keeps its phase, entry, slot index and admission time, and its persisted confirmed delivery and task; the durable outbox history contains no parent phase, slot or wait transition, replacement worker start, task retirement or awaiting-children effect |
+| `step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo` | the close read is released only after C is observed verifying and R has taken its returned task; the done write then waits at the outbox hook after the close commits | C recorded done on its checks while its mirror still shows testing; three real admission passes at each boundary, before the done write, after Dispatch accepts it but before its echo, and after the echo; R keeps its phase, entry, slot index and admission time, and its persisted confirmed delivery and task; the durable outbox history contains no parent phase, slot or wait transition, replacement worker start, task retirement or awaiting-children effect |
 | `step6-a-newer-mirrored-reopen-holds-before-and-after-the-record-applies-it` | a real controller tick first observes C at todo at a newer sequence, then C's issue envelope arrives at that same sequence | the mirror already shows the reopen while C's record still says done at its older applied sequence; R waits in awaiting_children with no slot on C alone, both before and after C's record applies the reopen |
 | `step7-a-filed-never-released-child-still-holds-the-parent` | the tick observes a new backlog child filed under R and C closed, then C's close event arrives | R waits on the filed child alone over further real admission passes; no record or worker start of that child exists |
 
@@ -4000,8 +4000,8 @@ every claim is launched by the package's fake runtime, which provisions its own 
 R, its pull request, its slot, its design gate and the two claims the boot relaunches are seeded through the store, as every daemon test seeds its fixture;
 C is recorded by the daemon from its release and envelope in the first test, and seeded at merging with its open pull request, merger's row and slot in the second.
 No checks result or close is seeded: GitHub's merge enters verifying through the real workflow, and the outbox reads the real close handler's external stand-ins.
-In the second run, the existing `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
-The existing `supervising` hook applies controller ticks through the daemon's real mirror, workflow and admission handlers.
+In the second run, the `holdOutbox` and `beforeOutboxStatusWrite` hooks hold C's close read and done write, not any admission handler.
+The `supervising` hook applies controller ticks through the daemon's real mirror, workflow and admission handlers.
 The mirror-before-record case uses a controller observation followed by the issue event at the same sequence, not a pause between handlers of one uncommitted transaction.
 `recordOutboxWrites` retains every committed outbox insert in the test's own database, including the state changes that record phase and slot transitions and effects a lane has already run and deleted.
 Those records cover the whole close interval, while the persisted phase row, slot and confirmed delivery are compared after each admission pass.
@@ -4010,10 +4010,10 @@ The configuration, the store and its migrations, the HTTP API, the claim supervi
 Each subdirectory holds that run's transcript, `nats.log`, `daemon.log` and `proof.log`.
 The script prints `parent waits e2e: PASS` only after both fresh-broker runs pass, and removes the shared driver on any exit.
 
-The original negative control makes `record.ChildOpen` (`internal/record/children_first.go`) answer false for every child.
-It fails at step 2 because no phase-ended message reaches R's implementer after C's release.
-Restoring the old `ChildOpen` at the same head fails step 5: C's committed done is misread as open while the mirror still shows testing, so the parent loses its work or queues a wait or retirement effect.
-Making every recorded done child closed, even with a newer mirrored reopen, fails step 6 before the issue event reaches C's record.
+Three negative controls each change `record.ChildOpen` (`internal/record/children_first.go`) and run the whole script.
+Making `ChildOpen` answer false for every child fails step 2, because no phase-ended message reaches R's implementer after C's release.
+Removing the `ChildOpen` branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails step 5: C's committed done is read as open while the mirror still shows testing, so the parent loses its work or queues a wait or retirement effect.
+Replacing that branch's return expression with `false` fails step 6 before the issue event reaches C's record.
 Each failed control must exit nonzero at its named assertion, not at setup.
 
 ## approved-version-news.sh

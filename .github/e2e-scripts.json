@@ -205,7 +205,7 @@
       "omp": false,
       "evidence_variable": "PARENT_WAITS_EVIDENCE_DIR",
       "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/parent-waits.sh; CI's service is the PostgreSQL it needs, the lib installs the nats-server it needs with go install, and it starts no container and reaches no outside service; a measured run in a pod took 64 seconds, most of it building the driver",
+      "why_hosted": "A Linux runner with go, awk, python3 and a loopback PostgreSQL server runs this proof. LEGION_TEST_PG_DSN names that server, and CI's PostgreSQL service is one. The script builds one driver binary and gives each of its two tests a fresh native nats-server. It installs the pinned nats-server with go install when LEGION_E2E_NATS_BIN names none. It starts no container and reaches no outside service.",
       "jj": true
     },
     {

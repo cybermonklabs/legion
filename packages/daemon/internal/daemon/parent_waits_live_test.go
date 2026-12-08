@@ -28,8 +28,8 @@
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
 // routes for each role's registration, readiness, grants, the architect's release_children and the
 // implementer's completion; and the daemon's worker stream for the implementer's turns.
-// The second run also applies controller observations through the existing supervision hook,
-// with the daemon's own mirror, workflow and admission handlers.
+// The second run also applies controller observations through the supervising hook, with the
+// daemon's own mirror, workflow and admission handlers.
 // Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
 // connection; the close interval also reads persisted work and the complete committed outbox
 // history, including state changes whose effects have already run.
@@ -44,9 +44,10 @@
 // the package's fake runtime, which provisions each workspace in the claim's own pod, and each
 // role the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root,
 // its pull request, its slot, its approved design gate and its implementer's and architect's
-// claims are seeded through the store, as every daemon test seeds its fixture. The original run
-// records the child from its release and envelope. The second seeds the child's unchanged lifecycle
-// at merging, then drives GitHub's merge through the daemon to verifying and its real checks close.
+// claims are seeded through the store, as every daemon test seeds its fixture. In the
+// released-child case, the daemon records the child from its release and envelope. The second run
+// seeds the child at merging, then drives GitHub's merge through the daemon to verifying and its
+// real checks close.
 package daemon
 
 import (
@@ -101,7 +102,7 @@ type parentWaitsLive struct {
 	seq     int64
 }
 
-// TestParentWaitsLive drives the original four-step released-child wait and return.
+// TestParentWaitsLive drives the released-child case's four steps, from the wait to the return.
 func TestParentWaitsLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
@@ -113,16 +114,19 @@ func TestParentWaitsLive(t *testing.T) {
 	r.step("step4-the-childs-merge-and-done-take-the-root-back-to-implementing-naming-the-child", r.rootComesBack)
 }
 
-// newParentWaitsLive boots the daemon over the script's broker with the root recorded as
-// seedImplementing records it, its design gate approved and its architect's claim mid-launch too,
-// and the child filed beneath it on the Dispatch stand-in alone, in backlog, as an architect files
-// a child it has not released.
+// newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
+// seedImplementing records it, with its design gate approved and its architect's claim mid-launch
+// too. Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog
+// under the root, as an architect files a child it has not released: the board lists nothing at
+// boot, so the daemon has neither a record nor a mirror row of the child until its release.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveParentWaitsGitHub()
 	r.seed()
+	r.board.place(r.child, "backlog", r.key, false)
+	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
 }
@@ -151,9 +155,8 @@ func (r *parentWaitsLive) serveParentWaitsGitHub() {
 // with no start written and not delivered: the case where the admission pass stops the worker in
 // the middle of its phase. Its design gate is approved, so a child released under it starts its
 // first phase, and its architect's claim is a launch a previous daemon began and never recorded,
-// which the boot relaunches. The child is on the Dispatch stand-in alone, unlabelled in backlog
-// under the root: the board lists nothing at boot, so the daemon has neither a record nor a
-// mirror row of it until its release.
+// which the boot relaunches. seed places no child: each run's constructor seeds the child its
+// case needs.
 func (r *parentWaitsLive) seed() {
 	t := r.t
 	t.Helper()
@@ -174,10 +177,8 @@ func (r *parentWaitsLive) seed() {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
 	writePrompt(t, r.cfg, architect)
-	r.board.place(r.child, "backlog", r.key, false)
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer mid-launch serving run 1 and its architect mid-launch",
 		r.key, r.number, parentWaitsHead, parentWaitsBase)
-	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
 }
 
 // publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which

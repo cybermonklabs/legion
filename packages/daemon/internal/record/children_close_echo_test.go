@@ -58,14 +58,15 @@ func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
 }
 
 // A fresh close read lists children without sequences. It cannot prove a reopen older than the
-// committed close, so ordinary members keep the status rules, and roots keep their own record's
-// authority, just as before the sequenced mirror's close-echo judgement.
+// committed close, so the sequenced mirror's close-echo judgement does not apply: ordinary members
+// keep the status rules, and roots keep their own record's authority.
 func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
 	const parent, child = "LEGION-760", "LEGION-761"
 	for _, tc := range []struct {
 		name, tree, handedOver string
+		statusRules            bool
 	}{
-		{name: "member", tree: parent},
+		{name: "member", tree: parent, statusRules: true},
 		{name: "root", tree: child},
 		{name: "handed over", tree: parent, handedOver: parent},
 	} {
@@ -74,7 +75,7 @@ func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
 				recorded := Issue{Key: child, Tree: tc.tree, Parent: ParentOf(parent), Phase: phase.Done,
 					Status: DoneStatus, DispatchStatus: DoneStatus, LastDispatchSeq: 41, HandedOverFrom: tc.handedOver}
 				row := DispatchIssueRow{Key: child, Parent: parent, Status: status}
-				want := tc.name == "member" && status != "backlog" && status != "triage" && status != "done" && status != "icebox"
+				want := tc.statusRules && status != "backlog" && status != "triage" && status != "done" && status != "icebox"
 				if got := ChildOpen(row, &recorded); got != want {
 					t.Fatalf("ChildOpen(%+v, %+v) = %t, want %t without a sequence", row, recorded, got, want)
 				}
