@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "going-bakeoff_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/going-bakeoff",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/dispatch/api",
+    ],
+)
+
+go_binary(
+    name = "going-bakeoff",
+    embed = [":going-bakeoff_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "going-bakeoff_test",
+    srcs = ["main_test.go"],
+    embed = [":going-bakeoff_lib"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/going",
+    ],
+)

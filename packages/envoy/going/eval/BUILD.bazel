@@ -1,0 +1,65 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "eval",
+    srcs = [
+        "answer.go",
+        "check.go",
+        "floors.go",
+        "grade.go",
+        "labels.go",
+        "render.go",
+        "write.go",
+    ],
+    embedsrcs = [
+        "labels.json",
+        "seed.json",
+        "tasks.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/eval",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/going/chips",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "eval_test",
+    srcs = [
+        "grade_test.go",
+        "render_test.go",
+        "tasks_test.go",
+        "write_lock_steps_test.go",
+        "write_test.go",
+    ],
+    embed = [":eval"],
+    deps = [
+        "//packages/envoy/going/chips",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

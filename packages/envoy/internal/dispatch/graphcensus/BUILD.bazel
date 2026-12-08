@@ -13,6 +13,7 @@ go_library(
         "backfill_marks.go",
         "backfill_roles.go",
         "backfill_sessions.go",
+        "backfill_turns.go",
         "census.go",
         "census_authors.go",
         "census_decisions.go",
@@ -67,6 +68,7 @@ go_test(
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
+        "backfill_turns_test.go",
         "backfill_walk_plan_test.go",
         "census_decisions_test.go",
         "census_node_side_plan_test.go",
@@ -114,6 +116,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
@@ -149,6 +152,7 @@ go_test(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_reearth_ygo//crdt",

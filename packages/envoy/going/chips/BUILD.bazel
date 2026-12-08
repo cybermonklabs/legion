@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "chips",
+    srcs = [
+        "bare.go",
+        "chips.go",
+        "keep.go",
+        "links.go",
+        "render.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/chips",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/texttrees",
+    ],
+)
+
+go_test(
+    name = "chips_test",
+    srcs = [
+        "bare_test.go",
+        "keep_test.go",
+        "render_test.go",
+    ],
+    embed = [":chips"],
+)
