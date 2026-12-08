@@ -90,5 +90,54 @@ func TestTheStoreTestHelpersRecordASpanForTheirDatabaseWork(t *testing.T) {
 				t.Errorf("%s span of %s for %s: %s = %v, want %v", want.kind, want.key, database, name, attrs[name], value)
 			}
 		}
+		if want.kind == "create" || want.kind == "drop" {
+			requireStatementOutcome(t, line, want.kind, true)
+		}
+	}
+}
+
+func requireStatementOutcome(t *testing.T, line map[string]any, kind string, success bool) {
+	t.Helper()
+	attrs, _ := line["attrs"].(map[string]any)
+	raw, ok := attrs["statements"].([]any)
+	if !ok || len(raw) == 0 {
+		t.Fatalf("%s span has no statement array: %v", kind, line)
+	}
+	if attrs["statement"] != "ran" {
+		t.Errorf("statement = %v, want ran", attrs["statement"])
+	}
+	outcome := "created"
+	if kind == "drop" {
+		outcome = "dropped"
+	}
+	for i, item := range raw {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("statement %d is not an object: %v", i, item)
+		}
+		start, hasStart := entry["stmt_start"].(float64)
+		seconds, hasSeconds := entry["stmt_seconds"].(float64)
+		begin, _ := line["start"].(float64)
+		duration, _ := line["seconds"].(float64)
+		if !hasStart || !hasSeconds || seconds < 0 || start < begin-0.000002 || start+seconds > begin+duration+0.000002 {
+			t.Errorf("statement interval is outside its helper: %v", line)
+		}
+		if i == len(raw)-1 {
+			if entry[outcome] != success {
+				t.Errorf("%s = %v, want %t", outcome, entry[outcome], success)
+			}
+			if success {
+				for _, key := range []string{"sqlstate", "pg_file", "pg_line", "pg_routine"} {
+					if _, exists := entry[key]; exists {
+						t.Errorf("successful statement retained %s: %v", key, entry)
+					}
+				}
+			}
+		}
+	}
+	for _, key := range []string{"created", "dropped", "sqlstate", "pg_file", "pg_line", "pg_routine", "stmt_start", "stmt_seconds"} {
+		if _, exists := attrs[key]; exists {
+			t.Errorf("%s is duplicated on the helper envelope", key)
+		}
 	}
 }

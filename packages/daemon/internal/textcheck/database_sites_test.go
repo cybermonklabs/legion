@@ -59,3 +59,10 @@ func requireRecorded(t *testing.T, kind string) {
 			len(offences), kind, strings.Join(offences, "\n\t"), kind)
 	}
 }
+
+func (w *workWalk) statementExempt(f *funcFacts) bool {
+	_, exempt := w.exempt.sites[f.key()]
+	return exempt && !f.testCode
+}
+
+func (w *workWalk) statementDelegate(f *funcFacts) string { return "" }

@@ -1,6 +1,6 @@
 package textcheck
 
-//ci:reads packages/daemon/**/*.go databaseWork walks every .go file under packages/daemon (../..) for TestEveryCreatedDatabaseIsRecorded, TestEveryDroppedDatabaseIsRecorded, TestEveryRenamedDatabaseIsRecorded, TestEveryShippedMigrationATestRunsIsTimed and TestEveryServerATestStartsIsRead
+//ci:reads packages/daemon/**/*.go databaseWork walks every .go file under packages/daemon (../..) for TestEveryCreatedDatabaseIsRecorded, TestEveryDroppedDatabaseIsRecorded, TestEveryRenamedDatabaseIsRecorded, TestEveryDatabaseStatementRecordsItsOutcome, TestEveryShippedMigrationATestRunsIsTimed and TestEveryServerATestStartsIsRead
 
 import (
 	"fmt"
@@ -33,12 +33,11 @@ import (
 //     counters after the start and before the stop (testdb.ServerReading).
 //
 // They are the envoy module's inventories (packages/envoy/internal/textcheck/database_work_test.go)
-// over this module: one walk reads every Go file under packages/daemon for all three
-// (databaseWork), one directory at a time; a file is parsed, what each of its functions does is
-// kept as a few facts (funcFacts) and the syntax tree is let go, and the facts of one directory, a
-// package and its tests, are judged together, since a builder and a reader that returns a
-// migration's text are each found by the name its callers call it by in that package. The
-// daemon's Report point is its store's apply (internal/store/store.go), the servers its tests start
+// over this module: one walk reads every Go file under packages/daemon (databaseWork),
+// one directory at a time. The statement inventory keeps that directory's syntax for carrier
+// and span bindings; the older inventories use funcFacts. Builders and migration-text readers
+// are resolved with the functions of the same directory.
+// The daemon's Report point is its store's apply (internal/store/store.go), the servers its tests start
 // themselves are legion-testpg's and PostgreSQL 16's container (Postgres16Image), and a function
 // of the daemon's own code, which links no testdbcost, is listed where it does such work.
 
@@ -103,9 +102,12 @@ type workExemptions struct {
 // workInventory is what the walk found: each inventory's offences, as "<path>:<line> <function>:
 // <what>".
 type workInventory struct {
-	unrecorded       map[string][]string
-	untimedMigration []string
-	unreadServers    []string
+	unrecorded        map[string][]string
+	untimedMigration  []string
+	unreadServers     []string
+	statementOffences []string
+	statementUses     []statementDelegateUse
+	statementDefs     map[string]*statementSource
 }
 
 // databaseWork is the walk of every Go file under packages/daemon, made once for the test binary:
@@ -149,6 +151,7 @@ func readDatabaseWork(root string, exempt workExemptions) (*workInventory, error
 		}
 	}
 	walk.finish()
+	walk.finishStatements()
 	return walk.inventory, nil
 }
 
@@ -162,6 +165,7 @@ type workWalk struct {
 	usedReaders map[string]bool
 	usedServers map[string]bool
 	reported    map[string]bool
+	statementRoots map[string]string
 }
 
 // funcFacts is what one function does that the inventories judge, read from its body.
@@ -173,6 +177,7 @@ type funcFacts struct {
 	file, relative, name, plain string
 	line                        int
 	testCode                    bool
+	statement                   *statementSource
 
 	// sites are the lines of the database sites the body holds, by kind (M2). builder is the
 	// kind of the one site of a function whose body is one return statement: it builds the
@@ -254,6 +259,7 @@ func (w *workWalk) directory(dir string) error {
 			fileSet: fileSet, at: filepath.ToSlash(at), relative: relative, pkg: file.Name.Name,
 			testCode: helper || strings.HasSuffix(entry.Name(), "_test.go"),
 			dbcost:   importNames(file, testdbcostImport),
+			root: w.root, syntax: file,
 		}
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
@@ -272,6 +278,7 @@ func (w *workWalk) directory(dir string) error {
 		}
 	}
 	w.judgeSites(facts)
+	w.judgeStatements(facts)
 	w.judgeMigrations(facts, migrationConstants(constants))
 	w.judgeServers(facts)
 	return nil
@@ -286,6 +293,12 @@ func (w *workWalk) packageLevel(read fileReader, decl *ast.GenDecl, constants ma
 	for _, kind := range siteKinds {
 		for _, line := range outside.sites[kind] {
 			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf("%s:%d: a %s site outside every function, which no span can time", read.at, line, kind))
+		}
+	}
+	for _, kind := range []string{"create", "drop"} {
+		for _, line := range outside.sites[kind] {
+			w.inventory.statementOffences = append(w.inventory.statementOffences,
+				fmt.Sprintf("%s:%d: %s statement outside every function", read.at, line, kind))
 		}
 	}
 	if decl.Tok != token.CONST && decl.Tok != token.VAR {
@@ -344,6 +357,8 @@ type fileReader struct {
 	pkg          string
 	testCode     bool
 	dbcost       map[string]bool
+	root string
+	syntax *ast.File
 }
 
 // function reads decl's facts.
@@ -352,6 +367,7 @@ func (r fileReader) function(decl *ast.FuncDecl) *funcFacts {
 		file: r.at, relative: r.relative, plain: decl.Name.Name, name: decl.Name.Name,
 		line: r.fileSet.Position(decl.Pos()).Line, testCode: r.testCode,
 		sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, readIdents: map[string]int{}, aliases: map[string]string{},
+		statement: newStatementSource(r, decl),
 	}
 	if decl.Recv != nil && len(decl.Recv.List) > 0 {
 		f.name = receiverName(decl.Recv.List[0].Type) + "." + decl.Name.Name
@@ -405,6 +421,7 @@ type factWalk struct {
 	read                          fileReader
 	f                             *funcFacts
 	inText, inConcat, inMigration bool
+	statementText                 bool
 }
 
 func (w factWalk) Visit(node ast.Node) ast.Visitor {
@@ -419,6 +436,9 @@ func (w factWalk) Visit(node ast.Node) ast.Visitor {
 		for kind, opening := range siteOpenings {
 			if opens(text, opening) {
 				w.f.sites[kind] = append(w.f.sites[kind], w.line(node))
+				if !w.statementText {
+					w.f.keepStatementSite(node, kind)
+				}
 			}
 		}
 		if !w.inConcat && opens(text, alterOpening) && strings.Contains(text, "rename") {
@@ -472,6 +492,9 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 		return w
 	}
 	f := w.f
+	if !w.inText && !w.statementText {
+		f.keepStatementCall(call, name)
+	}
 	f.calls[name]++
 	switch {
 	case w.read.dbcost[qualifier] && name == "Start":
@@ -525,6 +548,15 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 	}
 	if textReaders[qualifier+"."+name] {
 		w.inText = true
+	}
+	if statementSenders[name] && len(call.Args) > 2 {
+		ast.Walk(w, call.Fun)
+		for i, arg := range call.Args {
+			child := w
+			child.statementText = w.statementText || i >= 2
+			ast.Walk(child, arg)
+		}
+		return nil
 	}
 	return w
 }

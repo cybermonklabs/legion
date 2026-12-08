@@ -313,3 +313,76 @@ func offender(root, offence string) string {
 	}
 	return strings.TrimPrefix(place, filepath.ToSlash(root)+"/") + " " + function
 }
+
+// The same M2 delegate fixture also proves the statement rule. The SQL carrier passes
+// through a same-directory sender; both retry paths must record through the caller's span.
+func TestStatementInventoryFollowsADelegateCarrierAndEveryRetry(t *testing.T) {
+	t.Parallel()
+	const delegateFile = "internal/testpg/testdb/testdb.go"
+	for _, defect := range []string{"carrier records every retry", "plain retry moved out", "caller passes another span"} {
+		t.Run(defect, func(t *testing.T) {
+			t.Parallel()
+			files := maps.Clone(delegateFixture)
+			files[delegateFile] = strings.Replace(files[delegateFile], "err = Drop(ctx, conn, name)", "err = Drop(ctx, conn, name, drop)", 1)
+			files[delegateFile] = strings.Replace(files[delegateFile],
+				"func Drop(ctx context.Context, conn *pgx.Conn, name string) error {\n\t_, err := conn.Exec(ctx, dropStatement(name))\n\treturn err\n}",
+				`func Drop(ctx context.Context, conn *pgx.Conn, name string, span *testdbcost.Span) error {
+	statement := dropStatement(name)
+	for {
+		err := span.Statement(func() error { return send(ctx, conn, statement) })
+		if err == nil { return nil }
+		break
+	}
+	return span.Statement(func() error { return send(ctx, conn, statement+" with (force)") })
+}
+
+func send(ctx context.Context, conn *pgx.Conn, statement string) error {
+	_, err := conn.Exec(ctx, statement)
+	return err
+}`, 1)
+			files["internal/cipher/store/storetest/storetest.go"] = strings.Replace(files["internal/cipher/store/storetest/storetest.go"],
+				"testdb.Drop(ctx, conn, leftover)", "testdb.Drop(ctx, conn, leftover, span)", 1)
+			files["internal/caller/caller.go"] = strings.Replace(files["internal/caller/caller.go"],
+				"pgtest.Drop(ctx, conn, name)", "pgtest.Drop(ctx, conn, name, span)", 1)
+			var want []string
+			switch defect {
+			case "plain retry moved out":
+				files[delegateFile] = strings.Replace(files[delegateFile],
+					"err := span.Statement(func() error { return send(ctx, conn, statement) })",
+					"err := send(ctx, conn, statement)", 1)
+				want = []string{delegateFile+" send"}
+			case "caller passes another span":
+				file := "internal/caller/caller.go"
+				files[file] = strings.Replace(files[file], "err = pgtest.Drop(ctx, conn, name, span)",
+					"other := testdbcost.Start(nil, \"drop\", \"other\")\n\t\terr = pgtest.Drop(ctx, conn, name, other)\n\t\tother.End(err)", 1)
+				want = []string{"internal/caller/caller.go dropLeftover"}
+			}
+			root := t.TempDir()
+			for name, text := range files {
+				at := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(at, []byte(strings.ReplaceAll(text, "DROP_DATABASE", siteOpenings["drop"])), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inventory, err := readDatabaseWork(root, workExemptions{delegates: delegateFixtureListing})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, offence := range inventory.statementOffences {
+				who := offender(root, offence)
+				if !slices.Contains(got, who) { got = append(got, who) }
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) { t.Fatalf("offending locations = %v, want %v:\n%s", got, want, strings.Join(inventory.statementOffences, "\n")) }
+			for _, kind := range siteKinds {
+				if len(inventory.unrecorded[kind]) != 0 {
+					t.Errorf("statement control changed M2's %s verdict: %v", kind, inventory.unrecorded[kind])
+				}
+			}
+		})
+	}
+}

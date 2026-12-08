@@ -11,12 +11,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/migrationtime"
 )
@@ -187,7 +191,7 @@ func TestASpanIsOneWholeLineWithEveryField(t *testing.T) {
 		t.Errorf("the line's fields are %v, want %v", fields, lineFields)
 	}
 	expectHeader(t, create, t.Name(), "create", "storetest.Open")
-	if got, want := attrsJSON(t, create), `{"attempts":1,"bytes":8000000000,"database":"test","db":"dispatch_test_0f3a","from":"template","reused":true,"share":0.5}`; got != want {
+	if got, want := attrsJSON(t, create), `{"attempts":1,"bytes":8000000000,"database":"test","db":"dispatch_test_0f3a","from":"template","reused":true,"share":0.5,"statement":"not run","statements":[]}`; got != want {
 		t.Errorf("attrs = %s, want %s", got, want)
 	}
 	start := int64(math.Round(fraction(t, "start", create["start"]) * 1e6))
@@ -401,10 +405,10 @@ func TestAnAddressIsRefused(t *testing.T) {
 	if lines[0]["key"] != "refused" || lines[1]["key"] != "refused" {
 		t.Errorf("keys holding :// and @ were recorded as %#v and %#v, want refused", lines[0]["key"], lines[1]["key"])
 	}
-	if got, want := attrsJSON(t, lines[0]), `{"db":"dispatch_test_0f3a"}`; got != want {
+	if got, want := attrsJSON(t, lines[0]), `{"db":"dispatch_test_0f3a","statement":"not run","statements":[]}`; got != want {
 		t.Errorf("the attributes of a span whose key was refused are %s, want %s", got, want)
 	}
-	if got, want := attrsJSON(t, lines[2]), `{"attempts":2,"db":"refused","from":"template","note":"refused","refused":"named"}`; got != want {
+	if got, want := attrsJSON(t, lines[2]), `{"attempts":2,"db":"refused","from":"template","note":"refused","refused":"named","statement":"not run","statements":[]}`; got != want {
 		t.Errorf("attrs = %s, want %s", got, want)
 	}
 	attrs, _ := lines[3]["attrs"].(map[string]any)
@@ -726,4 +730,204 @@ func TestInstanceIDTellsApartServersThatShareAnIdentifier(t *testing.T) {
 	if InstanceID(systemID, servers[0].start, servers[0].dir) != InstanceID(systemID, servers[0].start, servers[0].dir) {
 		t.Error("InstanceID of one server differs between two calls")
 	}
+}
+
+// statementEntries reads the new wire shape, including an explicitly empty array.
+// Outcome fields belong to entries, never to the helper envelope.
+func statementEntries(t *testing.T, line map[string]any, count int) []map[string]any {
+	t.Helper()
+	attrs, ok := line["attrs"].(map[string]any)
+	if !ok {
+		t.Fatalf("no attrs object: %v", line)
+	}
+	raw, ok := attrs["statements"].([]any)
+	if !ok || len(raw) != count {
+		t.Fatalf("statements = %#v, want an array of %d entries", attrs["statements"], count)
+	}
+	want := "not run"
+	if count > 0 {
+		want = "ran"
+	}
+	if attrs["statement"] != want {
+		t.Errorf("statement = %v, want %s", attrs["statement"], want)
+	}
+	for _, key := range []string{"created", "dropped", "sqlstate", "pg_file", "pg_line", "pg_routine", "stmt_start", "stmt_seconds"} {
+		if _, exists := attrs[key]; exists {
+			t.Errorf("%s leaked onto the helper envelope: %v", key, attrs)
+		}
+	}
+	entries := make([]map[string]any, len(raw))
+	for i, entry := range raw {
+		entries[i], ok = entry.(map[string]any)
+		if !ok {
+			t.Fatalf("statement %d is not an object: %#v", i, entry)
+		}
+	}
+	return entries
+}
+
+// The virtual clock puts the helper work and three statement intervals at distinct,
+// exact times. A last-wins map, stale SQLSTATE, or a whole-helper timer fails this test.
+func TestStatementKeepsEveryRetryOutcomeAndItsOwnInterval(t *testing.T) {
+	// Not parallel: recordIn changes the process environment.
+	synctest.Test(t, func(t *testing.T) {
+		_, file := recordIn(t)
+		first := &pgconn.PgError{Code: "55006", File: "outcome_fixture.c", Line: 17, Routine: "first_refusal", Message: "private first error"}
+		second := &pgconn.PgError{Code: "55006", File: "outcome_fixture.c", Line: 29, Routine: "second_refusal", Message: "private second error"}
+		outcomes := []error{fmt.Errorf("first: %w", first), fmt.Errorf("second: %w", second), nil}
+		span := Start(t, "drop", "retry", DB("fixture_database"), Int("attempts", 99))
+		start := time.Now()
+		var starts []time.Time
+		for i, outcome := range outcomes {
+			time.Sleep(5 * time.Second)
+			starts = append(starts, time.Now())
+			calls := 0
+			got := span.Statement(func() error {
+				calls++
+				time.Sleep(time.Duration(i+1) * time.Second)
+				return outcome
+			})
+			if got != outcome || calls != 1 {
+				t.Fatalf("attempt %d returned %v after %d calls, want the identical error %v and one call", i, got, calls, outcome)
+			}
+		}
+		time.Sleep(7 * time.Second)
+		span.End(nil)
+		lines := readLines(t, file)
+		if len(lines) != 1 {
+			t.Fatalf("got %d spans, want all attempts in one span", len(lines))
+		}
+		line := lines[0]
+		entries := statementEntries(t, line, 3)
+		if line["error"] != false || fraction(t, "start", line["start"]) != unixSeconds(start) || fraction(t, "seconds", line["seconds"]) != 28 {
+			t.Errorf("helper envelope changed: %v", line)
+		}
+		for i, entry := range entries {
+			if entry["dropped"] != (i == 2) {
+				t.Errorf("attempt %d outcome = %v", i, entry)
+			}
+			if _, exists := entry["created"]; exists {
+				t.Errorf("DROP attempt %d has a CREATE outcome", i)
+			}
+			if got := fraction(t, "stmt_start", entry["stmt_start"]); got != unixSeconds(starts[i]) {
+				t.Errorf("attempt %d starts at %v, want %v", i, got, unixSeconds(starts[i]))
+			}
+			if got := fraction(t, "stmt_seconds", entry["stmt_seconds"]); got != float64(i+1) {
+				t.Errorf("attempt %d took %v, want %d", i, got, i+1)
+			}
+			if i < 2 {
+				pg := []*pgconn.PgError{first, second}[i]
+				if entry["sqlstate"] != pg.Code || entry["pg_file"] != pg.File || integer(t, "pg_line", entry["pg_line"]) != int64(pg.Line) || entry["pg_routine"] != pg.Routine {
+					t.Errorf("attempt %d lost its typed error fields: %v", i, entry)
+				}
+			} else {
+				for _, key := range []string{"sqlstate", "pg_file", "pg_line", "pg_routine"} {
+					if _, exists := entry[key]; exists {
+						t.Errorf("success retained %s: %v", key, entry)
+					}
+				}
+			}
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "private") {
+			t.Errorf("recorded error text: %s", data)
+		}
+	})
+}
+
+func TestStatementOutcomeIsIndependentOfTheLaterHelperResult(t *testing.T) {
+	// Not parallel: recordIn changes the process environment.
+	synctest.Test(t, func(t *testing.T) {
+		_, file := recordIn(t)
+		later := errors.New("later migration failed")
+		pg := &pgconn.PgError{Code: "3D000", File: "outcome_fixture.c", Line: 41, Routine: "missing_template", Message: "private template error"}
+		refused := fmt.Errorf("clone: %w", pg)
+		for _, outcome := range []error{nil, refused} {
+			span := Start(t, "create", "clone", DB("fixture_database"))
+			time.Sleep(2 * time.Second)
+			start := time.Now()
+			calls := 0
+			if got := span.Statement(func() error { calls++; time.Sleep(3 * time.Second); return outcome }); got != outcome || calls != 1 {
+				t.Fatalf("Statement returned %v after %d calls, want %v once", got, calls, outcome)
+			}
+			time.Sleep(5 * time.Second)
+			span.End(later)
+			lines := readLines(t, file)
+			line := lines[len(lines)-1]
+			entry := statementEntries(t, line, 1)[0]
+			if line["error"] != true || entry["created"] != (outcome == nil) {
+				t.Errorf("helper and statement outcomes were merged: %v", line)
+			}
+			if fraction(t, "stmt_start", entry["stmt_start"]) != unixSeconds(start) || fraction(t, "stmt_seconds", entry["stmt_seconds"]) != 3 || fraction(t, "seconds", line["seconds"]) != 10 {
+				t.Errorf("statement and helper intervals were merged: %v", line)
+			}
+			if outcome != nil {
+				if entry["sqlstate"] != pg.Code || entry["pg_file"] != pg.File || integer(t, "pg_line", entry["pg_line"]) != int64(pg.Line) || entry["pg_routine"] != pg.Routine {
+					t.Errorf("missing-template outcome lost fields: %v", entry)
+				}
+			} else if _, exists := entry["sqlstate"]; exists {
+				t.Errorf("successful CREATE acquired the later failure: %v", entry)
+			}
+		}
+	})
+}
+
+func TestAStatementThatDoesNotReturnHasNoEstablishedOutcome(t *testing.T) {
+	// Not parallel: recordIn changes the process environment.
+	_, file := recordIn(t)
+	span := Start(t, "create", "unfinished")
+	done := make(chan struct{})
+	calls := 0
+	go func() {
+		defer close(done)
+		defer span.End(errors.New("helper stopped"))
+		_ = span.Statement(func() error { calls++; runtime.Goexit(); return nil })
+	}()
+	<-done
+	if calls != 1 {
+		t.Fatalf("callback ran %d times, want once", calls)
+	}
+	lines := readLines(t, file)
+	if len(lines) != 1 {
+		t.Fatalf("got %d spans, want one", len(lines))
+	}
+	entry := statementEntries(t, lines[0], 1)[0]
+	fraction(t, "stmt_start", entry["stmt_start"])
+	for _, key := range []string{"created", "dropped", "sqlstate", "pg_file", "pg_line", "pg_routine"} {
+		if _, exists := entry[key]; exists {
+			t.Errorf("callback never returned, but %s has an outcome: %v", key, entry)
+		}
+	}
+}
+
+func TestANilOrEndedSpanRunsStatementOnceWithoutRecordingOrAllocating(t *testing.T) {
+	// Not parallel: recordIn changes the process environment.
+	_, file := recordIn(t)
+	ended := Start(t, "drop", "already ended")
+	ended.End(nil)
+	failed := errors.New("same callback error")
+	for _, span := range []*Span{nil, ended} {
+		calls := 0
+		run := func() error { calls++; return failed }
+		if got := span.Statement(run); got != failed || calls != 1 {
+			t.Fatalf("Statement returned %v after %d calls", got, calls)
+		}
+		wrong := false
+		allocs := testing.AllocsPerRun(100, func() {
+			if span.Statement(run) != failed {
+				wrong = true
+			}
+		})
+		if wrong || allocs != 0 {
+			t.Errorf("disabled Statement: changed result %t, allocations %v", wrong, allocs)
+		}
+	}
+	lines := readLines(t, file)
+	if len(lines) != 1 {
+		t.Fatalf("disabled Statement wrote %d lines, want only the original End", len(lines))
+	}
+	statementEntries(t, lines[0], 0)
 }
