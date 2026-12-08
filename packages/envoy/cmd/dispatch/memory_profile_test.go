@@ -109,19 +109,15 @@ func writeProfile(path, name string) {
 	}
 }
 
-// coldEditDocument is a document the profile edits: the heaviest the element limit admits of a
-// shape, or one of the repository's own.
-type coldEditDocument struct {
-	name, markdown, artifactID string
-}
-
-// TestProfileTheColdEditOfTheHeaviestDocuments stores the heaviest documents of every shape the
-// element limit admits, and some of the repository's own, then makes a same-length one-word edit
-// of each on servers that have not loaded it: repeats of the edit and of the settlement after it,
-// each peak logged above idle, then one run that samples the server's live heap.
+// TestProfileTheColdEditOfTheHeaviestDocuments clones the stored copies of the heaviest
+// documents the element limit admits and uploads the repository's documents on separate clones.
+// Each row makes a same-length one-word edit on servers that have not loaded its document:
+// repeats of the edit and its settlement, each peak logged above idle, then one run that samples
+// the server's live heap.
 // DISPATCH_EDIT_PROFILE_REPEATS sets the repeats (3), and DISPATCH_EDIT_PROFILE_SHAPES, a comma-
 // separated list of names, keeps only those documents.
 func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
+	t.Parallel()
 	out := os.Getenv(editProfileOutEnv)
 	if out == "" {
 		t.Skip(editProfileOutEnv + " names where the profiles go")
@@ -140,56 +136,28 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 			only[name] = true
 		}
 	}
-	var documents []coldEditDocument
-	for _, shape := range heaviestAdmittedShapes(t) {
-		documents = append(documents, coldEditDocument{name: shape.name, markdown: withSentinelWord(t, shape.markdown)})
-	}
-	for _, path := range []string{"docs/superpowers/plans/2026-09-05-dispatch-conversations.md", "scripts/e2e/README.md", "packages/envoy/README.md"} {
-		text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", path))
-		if err != nil {
-			t.Fatal(err)
+	profile := func(t *testing.T, memory *memoryHarness, name, artifactID string) {
+		words := [2]string{sentinelWord, "wird"}
+		edits := 0
+		edit := func(server *memoryServer) time.Duration {
+			find, with := words[edits%2], words[(edits+1)%2]
+			edits++
+			started := time.Now()
+			answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": find, "with": with})
+			if answer.status != http.StatusOK {
+				t.Fatalf("%s: the edit answered %d %.300s", name, answer.status, answer.body)
+			}
+			return time.Since(started).Round(time.Millisecond)
 		}
-		documents = append(documents, coldEditDocument{name: path, markdown: string(text) + "\n\nThe " + sentinelWord + " ends it.\n"})
-	}
-	memory := newMemoryHarness(t)
-	writer := memory.start(t)
-	var stored []coldEditDocument
-	for _, document := range documents {
-		if len(only) > 0 && !only[document.name] {
-			continue
-		}
-		upload := writer.upload(t, "json", memory.issue, document.markdown)
-		if upload.status != http.StatusCreated {
-			t.Logf("%s: upload answered %d %.300s; not profiled", document.name, upload.status, upload.body)
-			continue
-		}
-		memory.waitForSettlement(t, upload)
-		document.artifactID = upload.artifactID
-		stored = append(stored, document)
-	}
-	writer.stop(t)
-	words := [2]string{sentinelWord, "wird"}
-	edits := map[string]int{}
-	edit := func(server *memoryServer, document coldEditDocument) time.Duration {
-		find, with := words[edits[document.name]%2], words[(edits[document.name]+1)%2]
-		edits[document.name]++
-		started := time.Now()
-		answer := server.edit(t, document.artifactID, map[string]any{"op": "replace", "find": find, "with": with})
-		if answer.status != http.StatusOK {
-			t.Fatalf("%s: the edit answered %d %.300s", document.name, answer.status, answer.body)
-		}
-		return time.Since(started).Round(time.Millisecond)
-	}
-	for _, document := range stored {
 		for run := range repeats {
 			server := memory.start(t)
 			var elapsed time.Duration
-			editPeak := server.peakAboveIdle(t, func() { elapsed = edit(server, document) })
-			settlePeak := server.peakAboveIdle(t, func() { memory.waitForSettled(t, document.artifactID) })
+			editPeak := server.peakAboveIdle(t, func() { elapsed = edit(server) })
+			settlePeak := server.peakAboveIdle(t, func() { memory.waitForSettled(t, artifactID) })
 			server.stop(t)
-			t.Logf("RESULT\t%s\trun %d\tedit %d MiB in %s\tsettlement %d MiB", document.name, run, editPeak>>20, elapsed, settlePeak>>20)
+			t.Logf("RESULT\t%s\trun %d\tedit %d MiB in %s\tsettlement %d MiB", name, run, editPeak>>20, elapsed, settlePeak>>20)
 		}
-		dir := filepath.Join(out, strings.NewReplacer("/", "_", " ", "_").Replace(document.name))
+		dir := filepath.Join(out, strings.NewReplacer("/", "_", " ", "_").Replace(name))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -205,14 +173,47 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 		memory.env = nil
 		time.Sleep(500 * time.Millisecond)
 		setPhase("edit")
-		elapsed := edit(server, document)
+		elapsed := edit(server)
 		setPhase("settle")
-		memory.waitForSettled(t, document.artifactID)
+		memory.waitForSettled(t, artifactID)
 		setPhase("done")
 		time.Sleep(2 * time.Second)
 		setPhase("final")
 		time.Sleep(time.Second)
-		server.stop(t)
-		t.Logf("PROFILED\t%s\tedit in %s\t%s", document.name, elapsed, dir)
+		server.kill(t)
+		t.Logf("PROFILED\t%s\tedit in %s\t%s", name, elapsed, dir)
+	}
+	for _, shape := range heaviestAdmittedShapes(t) {
+		if len(only) > 0 && !only[shape.name] {
+			continue
+		}
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
+			profile(t, memory, shape.name, artifactID)
+		})
+	}
+	for _, path := range []string{"docs/superpowers/plans/2026-09-05-dispatch-conversations.md", "scripts/e2e/README.md", "packages/envoy/README.md"} {
+		if len(only) > 0 && !only[path] {
+			continue
+		}
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown := string(text) + "\n\nThe " + sentinelWord + " ends it.\n"
+			memory := newMemoryHarness(t)
+			writer := memory.start(t)
+			upload := writer.upload(t, "json", memory.issue, markdown)
+			if upload.status != http.StatusCreated {
+				t.Logf("%s: upload answered %d %.300s; not profiled", path, upload.status, upload.body)
+				return
+			}
+			memory.waitForSettlement(t, upload)
+			writer.stop(t)
+			profile(t, memory, path, upload.artifactID)
+		})
 	}
 }
