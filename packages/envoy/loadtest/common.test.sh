@@ -64,7 +64,9 @@
 # the server list; auto without the server list is refused; (t) Linux's default ephemeral range
 # and a gVisor pod's (16000-65535) keep the blocks at 10000, a range that covers that block (one
 # from 11000, or from 10500) moves every default port below it, and a range with no room for 2000
-# ports above 1023 is refused naming both ranges unless every port variable is set.
+# ports above 1023 is refused naming both ranges unless every port variable is set; (u) an old
+# Postgres data directory is refused unchanged, and stop never signals another root's real process
+# that uses the same executable.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -488,6 +490,42 @@ case_prepare_stack_migration_set() {
   ((rc == 0)) || { fail "(i) prepare_stack refused a build holding the seed's whole set: $out"; return; }
   out=""
   printf 'PASS: prepare_stack compares the seed'"'"'s set of migrations with the built Dispatch'"'"'s set\n'
+}
+
+# Old data must remain unchanged, and a shared native executable must not make another root's
+# process eligible for this root's cleanup.
+case_pg_root_safety() {
+  local dir="${temporary_dir}/native-pg" bin rc before
+  bin=$dir/install/bin
+  mkdir -p "$bin" "$dir/root/pg/data"
+  printf '16\n' >"$dir/root/pg/data/PG_VERSION"
+  jq -n --arg b "$bin" '{pg_bindir: $b, postgres_version: "postgres (PostgreSQL) 18.1", ports: {postgres: 15432}}' \
+    >"$dir/root/stack.json"
+  before=$(sha256sum "$dir/root/pg/data/PG_VERSION" "$dir/root/stack.json")
+  out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$dir/root" \
+    bash "$here/stack.sh" start 2>&1) && rc=0 || rc=$?
+  ((rc != 0 && rc != 124)) && [[ $out == *"holds PostgreSQL 16 data"* && $out == *"fresh LOADTEST_ROOT"* ]] &&
+    [ "$before" = "$(sha256sum "$dir/root/pg/data/PG_VERSION" "$dir/root/stack.json")" ] ||
+    { fail "(u) a mismatched root was not refused unchanged: $out"; return; }
+  # A native executable can serve several roots. A stale pidfile must not signal another root,
+  # even when its executable matches. Bash stands in for postgres without starting a database.
+  local foreign_pid alive_exe
+  ln -s "$(type -P bash)" "$bin/postgres"
+  mkfifo "$dir/hold"
+  "$bin/postgres" -c 'read -r _ <"$1"' _ "$dir/hold" -D "$dir/other-data" &
+  foreign_pid=$!
+  pids+=("$foreign_pid")
+  mkdir -p "$dir/root/run"
+  printf '%s\n' "$foreign_pid" >"$dir/root/run/postgres.pid"
+  out=$(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$dir/root" \
+    bash "$here/stack.sh" stop postgres 2>&1) && rc=0 || rc=$?
+  alive_exe=$(readlink "/proc/$foreign_pid/exe" 2>/dev/null || true)
+  kill -TERM "$foreign_pid" 2>/dev/null || true
+  wait "$foreign_pid" 2>/dev/null || true
+  ((rc == 0)) && [ "$alive_exe" = "$(readlink -f "$bin/postgres")" ] ||
+    { fail "(u) stop touched another root's process with the same native executable: $out"; return; }
+  out=""
+  printf 'PASS: old Postgres data is refused unchanged, and stop does not signal another root using the same native executable\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that
@@ -1201,7 +1239,8 @@ case_quiet_box || failed=$((failed + 1))
 case_cpu_quota || failed=$((failed + 1))
 case_generator_cpus || failed=$((failed + 1))
 case_ports_below_ephemeral_range || failed=$((failed + 1))
+case_pg_root_safety || failed=$((failed + 1))
 if ((failed > 0)); then
-  printf 'FAIL: %d of 21 cases failed\n' "$failed" >&2
+  printf 'FAIL: %d of 22 cases failed\n' "$failed" >&2
   exit 1
 fi

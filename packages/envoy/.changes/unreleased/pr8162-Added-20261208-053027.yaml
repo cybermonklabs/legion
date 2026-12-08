@@ -7,6 +7,8 @@ body: |-
   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` does this, and setting it restarts the instance.
   A server without it fails the migration, and the boot names what the server needs.
   Release the extension before the indexes because a pending extension change removes the census's size exemptions from later migrations.
+  The Docker-free local load-test stack uses native PostgreSQL 18 with pg_textsearch 1.5.1 instead of the PostgreSQL 16 wheel.
+  Existing PostgreSQL 16 roots are kept unchanged and need a separate PostgreSQL 18 root and reseed or logical upgrade.
 time: 2026-12-08T05:30:27Z
 custom:
     Issue: pr8162

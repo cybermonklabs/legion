@@ -7,7 +7,7 @@
 # the bundle, the restored seed template), replay-prepare and its prepared templates, and the
 # `reset --replay` that resets database dispatch from one (cmd_reset_replay). Its functions call
 # stack.sh's own helpers (sql, spawn, start_dispatch, build_dispatch_at, loadgen) and common.sh's
-# (die, note, sha256_of, joined_sha256, and the part download and bundle verify that cluster.sh
+# (die, note, sha256_of, joined_sha256, pg_tool, and the part download and bundle verify that cluster.sh
 # shares with it: replay_fetch_parts, replay_get_bundle), which bash resolves when called, so stack.sh
 # sources it before it defines them; its top-level constants read $here and $ROOT, which stack.sh
 # sets before the source line. $here, $ROOT, $BIN, $LOGS, $PGBIN, base_env and BUILT_TREE (set by
@@ -131,17 +131,6 @@ wait_quiet() {
   note "Dispatch is quiet after $QUIET_SECONDS s"
 }
 
-# pg_tool NAME: the Postgres client NAME of the stack's own Postgres (pgserver), else the system's.
-pg_tool() {
-  if [ -x "$PGBIN/$1" ]; then
-    printf '%s\n' "$PGBIN/$1"
-  elif [ -x "/usr/bin/$1" ]; then
-    printf '%s\n' "/usr/bin/$1"
-  else
-    die "no $1: neither $PGBIN/$1 nor /usr/bin/$1 exists"
-  fi
-}
-
 cmd_replay_seed() {
   local usage="usage: stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- LOADGEN_ARGS]"
   local bundle="" keys="" stock=false resume=false out=$ROOT/replay-seed extra=()
@@ -232,12 +221,12 @@ cmd_replay_seed() {
   cp -- "$check_file" "$out/seed-check.json"
   note "replay-check-seed passed: $(jq -c '{documents, anchor_rules, sign_flipped}' "$check_file")"
 
-  # pg_dump's custom format under each compression; pgserver's 16.2 is built without zstd and
-  # refuses those, which is logged and skipped. The smallest is kept.
+  # Try pg_dump's custom format under each compression. Unsupported compression is logged and
+  # skipped. Keep the smallest result from the selected installation's client.
   local name dump_log=$LOGS/replay-seed-dump.log candidates=() spec file best="" best_bytes=0 best_spec="" i=0
   name=linux-replay-seed-$(printf '%04d' "$REPLAY_MIGRATION")
   local pg_dump compression='[]'
-  pg_dump=$(pg_tool pg_dump)
+  pg_dump=$(pg_tool pg_dump) || return 1
   : >"$dump_log"
   for spec in gzip:9 zstd:19 zstd:level=19,long; do
     file=$ROOT/tmp/$name.dump.$i
@@ -374,6 +363,8 @@ restore_replay_seed() {
     note "seed dump $want is already restored into $REPLAY_SEED_DB; kept"
     return 0
   fi
+  local pg_restore
+  pg_restore=$(pg_tool pg_restore) || return 1
   if [ -f "$restored" ] || db_exists "$REPLAY_SEED_DB"; then
     note "$REPLAY_SEED_DB holds another seed dump or an unfinished restore: dropping it and every prepared template"
     drop_prepared_templates
@@ -385,7 +376,7 @@ restore_replay_seed() {
   mkdir -p -- "$ROOT/tmp"
   cat -- "$@" >"$dump"
   note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
-  env -i "${base_env[@]}" "$(pg_tool pg_restore)" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
+  env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
     rm -f -- "$dump"
     tail -n 20 -- "$log" >&2 || true

@@ -19,8 +19,8 @@
 #
 # sql_dispatch PSQL_ARGS... runs psql with PSQL_ARGS on database dispatch of ROOT's stack, at
 # ROOT/stack.json's .ports.postgres, with no ~/.psqlrc and none of this shell's environment, as
-# polls-check.sh and polls-limits.sh read it. Its psql is the stack's own (pgserver's, under
-# ROOT/pg), else /usr/bin/psql.
+# polls-check.sh and polls-limits.sh read it. pg_bindir selects LOADTEST_PG_BINDIR, else the native
+# installation stack.json records, else /usr/lib/postgresql/18/bin. pg_tool never uses system wrappers.
 #
 # stack_ports ROOT: the stack's ports for ROOT, "KEY PORT" a line. The defaults follow the root's
 # physical path (port_block, default_port): a root always gets the same block of 10 ports, and two
@@ -140,16 +140,66 @@ resolve_paths() {
   DISPATCH_SRC=${LOADTEST_DISPATCH_SRC:-$SRC}
 }
 
+# pg_bindir: the native installation setup selects and records, reused with the override unset.
+# Resolve a directory's physical path so /proc/<pid>/exe and the persisted path agree.
+pg_bindir() {
+  local bin=${LOADTEST_PG_BINDIR:-}
+  if [ -z "$bin" ] && [ -f "$ROOT/stack.json" ]; then
+    bin=$(jq -r '.pg_bindir // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
+  fi
+  bin=${bin:-/usr/lib/postgresql/18/bin}
+  if [ -d "$bin" ]; then
+    (cd -- "$bin" && pwd -P)
+  else
+    printf '%s\n' "$bin"
+  fi
+}
+
+# check_pg_data BINDIR: refuse an old major or another installation before setup or a database
+# command changes anything. A patch upgrade within PostgreSQL 18 at the recorded path is allowed.
+# stop/status do not call this: they must still identify and stop an old stack by its pid.
+check_pg_data() {
+  local bin=$1 data=$ROOT/pg/data recorded="" version="" major
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
+  if [ -f "$data/PG_VERSION" ]; then
+    major=$(cat -- "$data/PG_VERSION")
+    [ "$major" = 18 ] ||
+      die "$data holds PostgreSQL $major data, but this stack requires PostgreSQL 18. $transition"
+  fi
+  [ -f "$ROOT/stack.json" ] || return 0
+  recorded=$(jq -r '.pg_bindir // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
+  version=$(jq -r '.postgres_version // empty' "$ROOT/stack.json") || die "cannot read $ROOT/stack.json"
+  if [ -n "$version" ] && ! [[ $version =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]]; then
+    die "$ROOT/stack.json records $version, not PostgreSQL 18. $transition"
+  fi
+  if [ -z "$recorded" ]; then
+    [ ! -f "$data/PG_VERSION" ] ||
+      die "$ROOT/stack.json records no native Postgres installation for $data. $transition"
+    return 0
+  fi
+  if [ -d "$recorded" ]; then recorded=$(cd -- "$recorded" && pwd -P); fi
+  [ "$recorded" = "$bin" ] ||
+    die "$ROOT/stack.json records pg_bindir=$recorded, but LOADTEST_PG_BINDIR selects $bin. Unset the override to use the recorded installation. $transition"
+}
+
+# pg_tool NAME: only this stack's PostgreSQL 18 executable, never a client from PATH or /usr/bin.
+# Check each client's major too: a copied client or a wrapper must not select a different major.
+pg_tool() {
+  local bin version
+  bin=$(pg_bindir) || return 1
+  check_pg_data "$bin"
+  [ -x "$bin/$1" ] ||
+    die "no executable $bin/$1. Install native PostgreSQL 18 with its clients, vector, btree_gin and pg_textsearch 1.5.1, or set LOADTEST_PG_BINDIR before setup. No system-client fallback is used."
+  version=$("$bin/$1" --version) || die "cannot read the version of $bin/$1"
+  [[ $version =~ PostgreSQL\)?[[:space:]]+18([.[:space:]]|$) ]] ||
+    die "$bin/$1 reports '$version', not PostgreSQL 18. Select one PostgreSQL 18 installation for the server and all clients."
+  printf '%s\n' "$bin/$1"
+}
+
 # sql_dispatch PSQL_ARGS...: psql on database dispatch of ROOT's stack (the header says how).
 sql_dispatch() {
-  local bin=$ROOT/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin psql port
-  if [ -x "$bin/psql" ]; then
-    psql=$bin/psql
-  elif [ -x /usr/bin/psql ]; then
-    psql=/usr/bin/psql
-  else
-    die "no psql: neither $bin/psql nor /usr/bin/psql exists"
-  fi
+  local psql port
+  psql=$(pg_tool psql) || return 1
   port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
     "$psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"

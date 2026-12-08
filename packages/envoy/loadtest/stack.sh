@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# stack.sh: the load test's local stack (README.md): Postgres with pgvector from the pgserver wheel,
-# the 1 ms latency proxy toward it, nats-server with JetStream, the Envoy listener and Dispatch, all
-# built from this checkout and kept under LOADTEST_ROOT.
+# stack.sh: the load test's local stack (README.md): owned native PostgreSQL 18 with vector,
+# btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
+# the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
 #   stack.sh setup          build envoy-dispatch, envoy-listener and loadgen into $LOADTEST_ROOT/bin,
-#                           install nats-server (the version packages/envoy/go.mod pins) and Postgres,
-#                           initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
+#                           install nats-server (the version packages/envoy/go.mod pins), select an
+#                           installed PostgreSQL 18, initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
@@ -15,8 +15,8 @@
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
 #   stack.sh seed [--force] [--min-events N] [--polls]
-#                           seed through Dispatch, then its production-shaped references (37 to 50 min
-#                           on 2 vCPU in all), optionally the poll fixtures (--polls), drain the
+#                           seed through Dispatch, then its production-shaped references (historically
+#                           37 to 50 min on 2 vCPU with PG16), optionally the poll fixtures (--polls), drain the
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
 #                           keep the result as the template database dispatch_seed. --force drops an
 #                           existing seed first.
@@ -104,6 +104,10 @@
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
 # LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).
+# setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
+# with the override unset and refuse a conflicting override. It must supply the server, clients,
+# vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -141,25 +145,10 @@ RUN=$ROOT/run
 LOGS=$ROOT/logs
 PGDIR=$ROOT/pg
 PGDATA=$PGDIR/data
-PGBIN=$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
 STACK=$ROOT/stack.json
+PGBIN=$(pg_bindir)
 SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
-PGSERVER_VERSION=0.1.4
-# btree_gin is a contrib extension Dispatch's migrations create (20261125125703_btree_gin.up.sql),
-# and the pgserver wheel builds its Postgres with pgvector and no contrib. So setup builds it from
-# PostgreSQL's own source of the wheel's version (16.2, tag REL_16_2), each file checked against
-# the sha256 below, with the wheel's compiler, flags and server headers (install_btree_gin).
-PGSERVER_POSTGRES='postgres (PostgreSQL) 16.2'
-BTREE_GIN_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib/btree_gin
-BTREE_GIN_FILES=(
-  "btree_gin.c 658f37a03f5cfafec49b8989deead8596a0decf95d9517592352502168373469"
-  "btree_gin.control ba6ceeda8de05adc0145a152178fc96a84ef7d21b4347af36f8c644542c94bcd"
-  "btree_gin--1.0.sql 0c5440a89f33c953fd0217d273a3ad6816ae32eeea8bcadbc8951ea6688756e3"
-  "btree_gin--1.0--1.1.sql c81798c7433e3286af13d5b876c0640e0f6cbe7fae25275b86511500ba5d8879"
-  "btree_gin--1.1--1.2.sql 6a3c43f4d8e91802f205b1c0ee330eadbb23372b1ff86e2954bb1ea3dd412f42"
-  "btree_gin--1.2--1.3.sql 7a159af1a74eb2202be19c5a6383720a08e65ded58d4b2393cca56fe8c34cd35"
-)
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 # The binaries a dispatch process may run: the stack's own and the replay seed's two builds.
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
@@ -220,9 +209,10 @@ loadgen() {
 
 # psql_db DB ARGS...: a psql client on the stack's Postgres, no ~/.psqlrc, no PG* from this shell.
 psql_db() {
-  local db=$1
+  local db=$1 psql
   shift
-  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$(pg_tool psql)" -X -q -v ON_ERROR_STOP=1 \
+  psql=$(pg_tool psql) || return 1
+  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$psql" -X -q -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
 
@@ -324,7 +314,18 @@ pidfile() { printf '%s/%s.pid\n' "$RUN" "$1"; }
 # envoy-dispatch or one of the replay seed's builds.
 binary_of() {
   case $1 in
-    postgres) printf '%s\n' "$PGBIN/postgres" ;;
+    postgres)
+      # The recorded binary identifies a running server even with a conflicting override.
+      # The old wheel path is only for stop/status on roots made before pg_bindir was recorded.
+      local bin=""
+      [ ! -f "$STACK" ] || bin=$(jq -r '.pg_bindir // empty' "$STACK")
+      if [ -z "$bin" ] && [ -f "$STACK" ]; then
+        bin=$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
+      fi
+      bin=${bin:-$PGBIN}
+      # A native installation can expose the executable through a symlink.
+      readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
+      ;;
     proxy | envoy_proxy) printf '%s\n' "$BIN/loadgen" ;;
     nats) printf '%s\n' "$BIN/nats-server" ;;
     listener) printf '%s\n' "$BIN/envoy-listener" ;;
@@ -344,6 +345,16 @@ pid_of() {
   # A binary rebuilt while its process runs shows as "<path> (deleted)".
   exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
   binary_of "$1" | grep -qxF -- "${exe% (deleted)}" || return 1
+  if [ "$1" = postgres ]; then
+    # Native binaries are shared across roots. A reused pid running the same postgres executable
+    # is ours only when its command line still names this root's data directory.
+    local args=() i owned=false
+    mapfile -d '' -t args <"/proc/$pid/cmdline" 2>/dev/null || return 1
+    for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+      if [ "${args[i]}" = -D ] && [ "${args[i + 1]}" = "$PGDATA" ]; then owned=true; break; fi
+    done
+    "$owned" || return 1
+  fi
   printf '%s\n' "$pid"
 }
 
@@ -513,11 +524,19 @@ ports_of() {
 }
 
 start_postgres() {
-  running postgres && return 0
+  if running postgres; then
+    local preloads
+    preloads=$(sql postgres 'show shared_preload_libraries') || return 1
+    [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
+      die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
+    return 0
+  fi
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)"
+  # Set the preload here for every owned start, regardless of the installation's sample config.
+  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
+    -c shared_preload_libraries=pg_textsearch
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -787,31 +806,24 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
-# install_btree_gin builds btree_gin into the pgserver install where it is not there yet (the
-# comment on BTREE_GIN_FILES says why), and refuses a Postgres of another version, whose
-# headers the pinned source does not match.
-install_btree_gin() {
-  local share lib cc src entry name sum
+# check_pg_bindir: inspect the selected native installation without installing or changing files.
+# Its own pg_config locates the extensions. A system pg_config can name another major's files.
+check_pg_bindir() {
+  local tool share lib ext
+  for tool in postgres initdb pg_config psql pg_dump pg_restore; do
+    pg_tool "$tool" >/dev/null
+  done
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  [ -f "$share/btree_gin.control" ] && [ -f "$lib/btree_gin.so" ] && return 0
-  [ "$("$PGBIN/postgres" --version)" = "$PGSERVER_POSTGRES" ] ||
-    die "btree_gin's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
-  cc=$("$PGBIN/pg_config" --cc)
-  command -v "$cc" >/dev/null || die "$cc is required (btree_gin is built from PostgreSQL's source)"
-  src=$PGDIR/btree_gin-16.2
-  mkdir -p -- "$src"
-  for entry in "${BTREE_GIN_FILES[@]}"; do
-    read -r name sum <<<"$entry"
-    curl -fsSL --max-time 60 -o "$src/$name" "$BTREE_GIN_SOURCE/$name" || die "fetch $BTREE_GIN_SOURCE/$name"
-    printf '%s  %s\n' "$sum" "$src/$name" | sha256sum -c --quiet - || die "$src/$name does not match its pinned sha256"
+  for ext in vector btree_gin pg_textsearch; do
+    if [ ! -f "$share/$ext.control" ] || [ ! -f "$lib/$ext.so" ]; then
+      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
+    fi
   done
-  note "building btree_gin from PostgreSQL 16.2's source into $lib"
-  # shellcheck disable=SC2046 # pg_config prints the wheel's flags as one list of words.
-  "$cc" $("$PGBIN/pg_config" --cflags) $("$PGBIN/pg_config" --cflags_sl) -I"$("$PGBIN/pg_config" --includedir-server)" \
-    -shared -o "$lib/btree_gin.so" "$src/btree_gin.c" >"$LOGS/btree_gin.out" 2>&1 ||
-    die "building btree_gin failed; see $LOGS/btree_gin.out"
-  cp -- "$src/btree_gin.control" "$src"/btree_gin--*.sql "$share/"
+  if ! grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*(#.*)?$" \
+    "$share/pg_textsearch.control" || [ ! -f "$share/pg_textsearch--1.5.1.sql" ]; then
+    die "the native Postgres in $PGBIN must supply pg_textsearch 1.5.1 as its default version and $share/pg_textsearch--1.5.1.sql. This stack does not install or update extensions."
+  fi
 }
 
 # ---- commands ----------------------------------------------------------------------------------------
@@ -822,7 +834,6 @@ cmd_setup() {
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
   command -v go >/dev/null || die "go is required"
-  command -v uv >/dev/null || die "uv is required (Postgres comes from the pgserver wheel)"
   command -v jq >/dev/null || die "jq is required"
   [ -d "$ENVOY_SRC/cmd/dispatch" ] || die "LOADTEST_SRC=$SRC holds no packages/envoy/cmd/dispatch"
   [ -d "$DISPATCH_SRC/packages/envoy/cmd/dispatch" ] || die "LOADTEST_DISPATCH_SRC=$DISPATCH_SRC holds no packages/envoy/cmd/dispatch"
@@ -863,14 +874,7 @@ cmd_setup() {
   [ -x "$BIN/nats-server" ] || die "no executable nats-server in $BIN after go install"
   note "$("$BIN/nats-server" --version)"
 
-  if [ ! -x "$PGBIN/postgres" ]; then
-    note "installing Postgres with pgvector (pgserver $PGSERVER_VERSION) into $PGDIR/venv"
-    export UV_CACHE_DIR=$ROOT/uv/cache UV_PYTHON_INSTALL_DIR=$ROOT/uv/python
-    uv venv -q --python 3.12 "$PGDIR/venv"
-    uv pip install -q --python "$PGDIR/venv/bin/python" "pgserver==$PGSERVER_VERSION"
-    [ -x "$PGBIN/postgres" ] || die "pgserver $PGSERVER_VERSION installed no $PGBIN/postgres"
-  fi
-  install_btree_gin
+  check_pg_bindir
   note "$("$PGBIN/postgres" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
@@ -896,12 +900,15 @@ log_line_prefix = '%m [%p] %a '
 EOF
   fi
   write_stack_json
+  # shellcheck disable=SC2016 # $b and $v belong to jq.
+  stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$("$PGBIN/postgres" --version)"
   check_ephemeral_ports "$(recorded_ports)"
 }
 
 cmd_start() {
   need_stack
   [ -f "$PGDATA/PG_VERSION" ] || die "no Postgres data directory at $PGDATA; run stack.sh setup first"
+  check_pg_bindir
   # Every port a stopped process needs is checked before anything starts (check_port): free here,
   # and outside the range the kernel gives to outbound connections (a stack.json from before the
   # port base moved below that range still records one inside it, until a setup moves it).
@@ -1007,7 +1014,7 @@ cmd_seed() {
     return 0
   fi
   # This drops the template, seed.meta.json and seed.json below, and reaches seed-refs only after
-  # the 14 to 27 minutes of loadgen seed. A loadgen built from a checkout older than the references
+  # loadgen seed (historically 14 to 27 minutes on PG16). A loadgen older than the references
   # (README.md, "Before and after across commits") knows no seed-refs and would exit 2 there, with
   # the old seed already gone, so it is asked first.
   loadgen seed-refs -h >/dev/null 2>&1 ||
@@ -1025,10 +1032,10 @@ cmd_seed() {
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
 
-  note "seeding through Dispatch (14 to 27 min on 2 vCPU); log $LOGS/seed.log"
+  note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
   loadgen seed -out "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed.log" >&2
 
-  note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
+  note "writing production-shaped references (historical PG16 timing: about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
   if [ "$polls" = true ]; then
     note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"
@@ -1166,6 +1173,13 @@ cmd_status() {
 
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+esac
+# Refuse a different installation or data major before a build, a stop or a database change.
+# stop/status remain available without PostgreSQL installed and on legacy roots.
+case ${1:-} in
+  setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
+    check_pg_data "$PGBIN"
+    ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;

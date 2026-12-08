@@ -2,7 +2,7 @@
 # packages/envoy/loadtest/run-step.test.sh
 #
 # Proves that one LOADTEST_ROOT runs one step or series at a time, without a real stack: fakes `go`
-# and `uv` on PATH. The fake `go` records each call with the name of the run that made it, and the
+# on PATH. The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
 #
@@ -78,11 +78,7 @@ if [[ "$LOADTEST_TEST_RUN" == first ]]; then
 fi
 exit 1
 EOF
-cat >"${fake_bin_dir}/uv" <<'EOF'
-#!/usr/bin/env bash
-exit 1
-EOF
-chmod +x "${fake_bin_dir}/go" "${fake_bin_dir}/uv"
+chmod +x "${fake_bin_dir}/go"
 
 # A checkout that holds what run-step.sh and stack.sh look for before the build.
 readonly src="${temporary_dir}/src"
