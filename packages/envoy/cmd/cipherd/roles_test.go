@@ -235,6 +235,186 @@ func TestOperatorWritesUseServingRights(t *testing.T) {
 	}
 }
 
+// Every row runs the compiled command. PostgreSQL records the migration startup role and the
+// serving writes' actual identities; RLS makes versions succeed only with its read-only session.
+func TestEveryDatabaseCommandHasAnAuthorityClass(t *testing.T) {
+	t.Parallel()
+	f := newCommandAuthorityFixture(t)
+	binary := buildBroker(t)
+	ctx := testwait.Context(t)
+	if _, err := f.admin.Exec(ctx, `
+		create schema command_observer;
+		create table command_observer.ddl(login text, selected_role text, tag text);
+		create function command_observer.record_ddl() returns event_trigger
+		language plpgsql security definer set search_path=pg_catalog as $$
+		begin
+			insert into command_observer.ddl values(session_user::text,current_setting('role'),tg_tag);
+		end $$;
+		revoke all on function command_observer.record_ddl() from public;
+		create event trigger command_authority_ddl on ddl_command_start
+			execute function command_observer.record_ddl()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("migrate uses the prepared migration LOGIN and owner", func(t *testing.T) {
+		out, err := migrationCommand(t, binary, f.migrateURL, migrateCommand).CombinedOutput()
+		if exitCodeOf(t, err) != 0 || !strings.Contains(string(out), "migrate: all migrations applied") || strings.Contains(string(out), "listening") {
+			t.Fatalf("migration command: %v\n%s", err, out)
+		}
+		var observed, wrongRole int
+		if err := f.admin.QueryRow(ctx, `select count(*),count(*) filter(where selected_role<>'cipher_migrate')
+			from command_observer.ddl where login='command_migration'`).Scan(&observed, &wrongRole); err != nil || observed == 0 || wrongRole != 0 {
+			t.Fatalf("actual migration DDL: observations=%d wrong startup role=%d error=%v", observed, wrongRole, err)
+		}
+		if err := store.CheckDatabaseRights(ctx, f.admin, "public"); err != nil {
+			t.Fatalf("the command did not create migration-owned objects with the exact policy rights: %v", err)
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	// These invoker triggers use only serving's existing audit INSERT/sequence rights. They
+	// observe the command's identities, not the administrator's or a SECURITY DEFINER's.
+	if _, err := f.admin.Exec(ctx, seedDispatchSignIns+`
+		insert into public.browser_sessions(secret_hash,login,issuer,subject,expires_at)
+		values(decode(repeat('ab',32),'hex'),'ada@example.com','https://signin.example','authority-proof',now()+interval '1 hour');
+		create function public.observe_command_authority() returns trigger language plpgsql as $$
+		begin
+			insert into public.audit(kind,actor,detail) values('test.command-authority','command-observer',
+				jsonb_build_object('session',session_user::text,'current',current_user::text,
+					'readonly',current_setting('transaction_read_only'),'table',tg_table_name,'operation',tg_op));
+			return null;
+		end $$;
+		revoke all on function public.observe_command_authority() from public;
+		create trigger observe_serving_authority after insert or update on public.broker_serving
+			for each row execute function public.observe_command_authority();
+		create trigger observe_end_sessions_authority after delete on public.browser_sessions
+			for each row execute function public.observe_command_authority();
+		create trigger observe_revoke_authority after update on public.launcher_credentials
+			for each row execute function public.observe_command_authority()`); err != nil {
+		t.Fatal(err)
+	}
+	ddlCount := func() int {
+		t.Helper()
+		var n int
+		if err := f.admin.QueryRow(ctx, `select count(*) from command_observer.ddl`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	requireIdentity := func(t *testing.T, table string) {
+		t.Helper()
+		var observed, wrongIdentity int
+		if err := f.admin.QueryRow(ctx, `select count(*),count(*) filter(where
+			detail->>'session'<>'command_serving' or detail->>'current'<>'command_serving' or detail->>'readonly'<>'off')
+			from public.audit where kind='test.command-authority' and detail->>'table'=$1`, table).Scan(&observed, &wrongIdentity); err != nil || observed == 0 || wrongIdentity != 0 {
+			t.Fatalf("%s command writes: observations=%d wrong identity/transaction=%d error=%v", table, observed, wrongIdentity, err)
+		}
+	}
+	before, ddlBefore := applicationCatalog(t, f.admin), ddlCount()
+	t.Run("serve listens and writes as restricted serving", func(t *testing.T) {
+		p := serveUntilExitOrListening(t, binary, f.servingURL)
+		p.AwaitListening(t)
+		requireHealthy(t, p.Addr)
+		// Listening and health may precede the asynchronous first serving beat's commit.
+		testwait.Eventually(t, "a committed broker_serving authority witness", func() bool {
+			var committed bool
+			if err := f.admin.QueryRow(ctx, `select exists(select from public.audit
+				where kind='test.command-authority' and detail->>'table'='broker_serving')`).Scan(&committed); err != nil {
+				t.Fatal(err)
+			}
+			return committed
+		})
+		requireIdentity(t, "broker_serving")
+		p.Terminate(t)
+		if err := p.AwaitExit(t); err != nil {
+			t.Fatalf("restricted serving stop: %v\n%s", err, p.Log())
+		}
+	})
+	t.Run("end-sessions writes as restricted serving", func(t *testing.T) {
+		out := runBrokerCommand(t, binary, f.servingURL, "http://127.0.0.1:9", 0, endSessionsCommand, "ada@example.com")
+		if !strings.Contains(out, "ended 1 session") || strings.Contains(out, "listening") {
+			t.Fatalf("end-sessions: %s", out)
+		}
+		var sessions int
+		if err := f.admin.QueryRow(ctx, `select count(*) from public.browser_sessions where login='ada@example.com'`).Scan(&sessions); err != nil || sessions != 0 {
+			t.Fatalf("end-sessions left %d sessions: %v", sessions, err)
+		}
+		requireIdentity(t, "browser_sessions")
+	})
+	t.Run("revoke-dispatch-signins writes as restricted serving", func(t *testing.T) {
+		out := runRevokeDispatchSignIns(t, binary, f.servingURL, 0)
+		if !strings.Contains(out, "revoked 3 Dispatch sign-ins") || strings.Contains(out, "listening") {
+			t.Fatalf("revoke-dispatch-signins: %s", out)
+		}
+		var revoked, liveMachine, audited int
+		if err := f.admin.QueryRow(ctx, `select
+			(select count(*) from public.launcher_credentials where dispatch_scopes is not null and revoked_at is not null),
+			(select count(*) from public.launcher_credentials where dispatch_scopes is null and revoked_at is null),
+			(select count(*) from public.audit where kind='launcher_credential.revoked')`).Scan(&revoked, &liveMachine, &audited); err != nil || revoked != 3 || liveMachine != 1 || audited != 3 {
+			t.Fatalf("revocation effects: revoked=%d live machine=%d audit=%d error=%v", revoked, liveMachine, audited, err)
+		}
+		requireIdentity(t, "launcher_credentials")
+	})
+	if after := applicationCatalog(t, f.admin); after != before || ddlCount() != ddlBefore {
+		t.Fatal("serving or an operator command changed application catalogs or attempted DDL")
+	}
+	t.Run("versions retains read-only PGOPTIONS and the configured non-owner", func(t *testing.T) {
+		// A successful report must read every row through this policy. It observes both
+		// identities, the transaction mode and the session default supplied by PGOPTIONS.
+		if _, err := f.admin.Exec(ctx, `alter table public.broker_schema_migrations enable row level security;
+			create policy observe_versions_authority on public.broker_schema_migrations for select to cipher_serving
+			using(session_user='command_serving' and current_user='command_serving'
+				and current_setting('transaction_read_only')='on'
+				and current_setting('default_transaction_read_only')='on')`); err != nil {
+			t.Fatal(err)
+		}
+		before, ddlBefore := applicationCatalog(t, f.admin), ddlCount()
+		out := runBrokerCommand(t, binary, f.servingURL, "http://127.0.0.1:9", 0, versionsCommand)
+		if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") || strings.Contains(out, "listening") {
+			t.Fatalf("non-owner read-only versions: %s", out)
+		}
+		// An authority guard on versions would reject this administrator. The command
+		// remains a read-only observer, not a serving or migration authority gate.
+		out = runBrokerCommand(t, binary, f.adminURL, "http://127.0.0.1:9", 0, versionsCommand)
+		if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
+			t.Fatalf("versions incorrectly guarded its observer: %s", out)
+		}
+		if after := applicationCatalog(t, f.admin); after != before || ddlCount() != ddlBefore {
+			t.Fatal("versions changed catalogs or attempted DDL")
+		}
+	})
+	emptyProfiles := profilesFile(t, `{"profiles":[]}`)
+	for _, row := range []struct {
+		name string
+		args []string
+		exit int
+		want string
+	}{
+		{"database-rights is offline", []string{databaseRightsCommand}, 0, ""},
+		{"profiles check is offline", []string{profilesCommand, profilesCheckCommand, emptyProfiles}, 0, "is valid: 0 profiles and 0 kinds"},
+		{"removed command refuses usage", []string{removedAirlockCheckCommand}, 2, "profiles check"},
+		{"unknown command refuses usage", []string{"unknown-authority-command"}, 2, `unknown subcommand "unknown-authority-command"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before, ddlBefore := applicationCatalog(t, f.admin), ddlCount()
+			cmd := migrationCommand(t, binary, "not-a-postgres-dsn", row.args...)
+			out, err := cmd.CombinedOutput()
+			if exitCodeOf(t, err) != row.exit || !strings.Contains(string(out), row.want) || strings.Contains(string(out), "database sign-in") || strings.Contains(string(out), "listening") {
+				t.Fatalf("offline/usage command %v: %v\n%s", row.args, err, out)
+			}
+			if row.args[0] == databaseRightsCommand {
+				want, err := store.DatabaseRightsJSON()
+				if err != nil || !bytes.Equal(out, want) {
+					t.Fatalf("offline policy differs from the embedded contract: %v", err)
+				}
+			}
+			if after := applicationCatalog(t, f.admin); after != before || ddlCount() != ddlBefore {
+				t.Fatal("offline/usage command changed catalogs or attempted DDL")
+			}
+		})
+	}
+}
+
 // TestServeRefusesARoleThatMayChangeTheSchema starts the real broker as the serving login on a
 // fully migrated schema, each row on a cluster of its own, since a row changes cluster-wide roles.
 // Each unsafe row gives that login one path to authority over the schema. Its broker must exit
@@ -294,16 +474,22 @@ func TestServeRefusesARoleThatMayChangeTheSchema(t *testing.T) {
 			}
 		})
 	}
-	// This row asserts only that the authority check refuses the restricted serving login nothing:
-	// its broker logs its database sign-in, opens its database, and logs no authority refusal
-	// before it exits or listens.
+	// A safe login must finish startup and answer health, not merely pass the authority check
+	// before failing elsewhere in boot. Serving must leave the application catalogs unchanged.
 	t.Run("restricted serving login", func(t *testing.T) {
 		t.Parallel()
 		f := newCommandAuthorityFixture(t)
 		f.migrate(t)
-		log := serveUntilExitOrListening(t, binary, f.servingURL).Log()
-		if len(recordsWith(log, "database sign-in", nil)) == 0 || strings.Contains(log, "open the database") || strings.Contains(log, "cipher serving authority refused") {
-			t.Fatalf("the restricted serving login did not pass the authority check:\n%s", log)
+		before := applicationCatalog(t, f.admin)
+		broker := serveUntilExitOrListening(t, binary, f.servingURL)
+		broker.AwaitListening(t)
+		requireHealthy(t, broker.Addr)
+		broker.Terminate(t)
+		if err := broker.AwaitExit(t); err != nil {
+			t.Fatalf("the restricted serving broker did not stop cleanly: %v\n%s", err, broker.Log())
+		}
+		if after := applicationCatalog(t, f.admin); after != before {
+			t.Fatalf("the safe broker changed the application catalogs:\nbefore %s\nafter  %s", before, after)
 		}
 	})
 }

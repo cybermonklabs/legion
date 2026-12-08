@@ -865,7 +865,7 @@ done < "$RUNNER_TEMP/audit-build.env"
 export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
 {gotestsum_prefix('broker-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/cipherd
-jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
+jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestThePreviousReleaseServesOnTheExpandedSchema","TestAuditRuntimeStartup"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
 """.rstrip()
 SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\

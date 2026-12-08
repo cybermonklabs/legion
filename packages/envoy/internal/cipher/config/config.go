@@ -62,8 +62,9 @@ type Config struct {
 	// drained with the API's, and a pod that cannot bind it refuses to start.
 	MetricsListenAddr string
 	// BROKER_DATABASE_URL: the Postgres connection URL, the one variable that says which database
-	// the broker uses and how it signs in. Required. The broker applies its own migrations at
-	// startup. A URL that names a user and no password (neither in the URL nor from PGPASSWORD or a
+	// the broker uses and how it signs in. Required. Serving runs no migration: envoy-broker migrate
+	// applies them, and a serving broker refuses to start while one it embeds is missing. A URL
+	// that names a user and no password (neither in the URL nor from PGPASSWORD or a
 	// passfile) and whose host is an Amazon RDS endpoint (one ending in .rds.amazonaws.com) signs in
 	// by RDS IAM authentication: each new connection signs in with an auth token the broker mints
 	// for that user and host from the AWS SDK's default credentials, in the region AWS_REGION,

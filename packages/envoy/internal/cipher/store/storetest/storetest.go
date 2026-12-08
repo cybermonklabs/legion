@@ -8,7 +8,7 @@
 // the server (template), so a test pays one create database, not the broker's whole migration set.
 // A database of its own also gives each test its own copy of the broker's database-wide advisory
 // locks: advisory.Migrate and the serving beat's advisory.Serving class. In
-// one shared database, every test's migration, every broker's boot and every beat waited for those
+// one shared database, every test's migration and every serving beat waited for those
 // of every other test of every package of the run, and the tests of a package could not run at
 // once.
 //
@@ -29,8 +29,8 @@
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
 //     The name includes the embedded migration set, rights registry and fixture bootstrap
-//     contract. A change to migration-runner behavior alone still requires removing an old
-//     template when a test must exercise that runner again.
+//     contract. A change to MigrateAll alone still requires removing an old template when a
+//     test must exercise that runner again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.

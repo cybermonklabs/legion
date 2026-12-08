@@ -177,7 +177,7 @@ func TestMigrateLockWatchSignsInWithAFreshToken(t *testing.T) {
 		t.Fatalf("the minter minted %d tokens before the migration, want the preflight and execution sign-ins: the migration must reuse the execution connection signed in before the token rotated", got)
 	}
 
-	err = s.migrate(ctx, fstest.MapFS{
+	err = s.migrateAll(ctx, fstest.MapFS{
 		"migrations/0001_widen_held.up.sql": {Data: []byte("alter table guard_held add column wider integer")},
 	})
 	if err == nil {

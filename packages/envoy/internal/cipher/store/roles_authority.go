@@ -44,9 +44,13 @@ func checkServingAuthority(ctx context.Context, db rightsQuerier) error {
 		return refuse("PostgreSQL 16 or later is required for role-option inspection")
 	}
 	var schema string
-	if err := db.QueryRow(ctx, `select n.nspname from pg_catalog.pg_class c
+	// An empty prepared schema has no history yet. Only that absence may use the current
+	// schema; a present wrong-kind history object or any catalog error must still refuse.
+	if err := db.QueryRow(ctx, `select case when history.oid is null then current_schema() else (
+		select n.nspname from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid=c.relnamespace
-		where c.oid=pg_catalog.to_regclass('broker_schema_migrations') and c.relkind in ('r','p')`).Scan(&schema); err != nil || (schema != "public" && schema != "broker_test") {
+		where c.oid=history.oid and c.relkind in ('r','p')) end
+		from (select pg_catalog.to_regclass('broker_schema_migrations') oid) history`).Scan(&schema); err != nil || (schema != "public" && schema != "broker_test") {
 		return refuse("unbound Cipher schema: broker_schema_migrations must resolve in public or broker_test")
 	}
 	if replication == "replica" {

@@ -2,6 +2,7 @@
 
 package main
 
+//ci:reads packages/envoy/cmd/cipherd/main.go baselineBootMigrates reads whether the archived release's serving main still migrates at boot
 //ci:reads packages/envoy/internal/cipher/enroll/serving.go legacyLockSQL checks the deployed serving lock statement in the archived release
 //ci:reads packages/envoy/internal/cipher/oauthstore/store.go legacyLockSQL checks the deployed launcher lock statement in the archived release
 //ci:reads packages/envoy/internal/cipher/requests/machine_state.go legacyLockSQL checks the deployed pending-names statement in the archived release
@@ -47,7 +48,7 @@ type deployedLock struct {
 // Every row names the actual HTTP/boot/helper flow, not just a call of the new
 // lock helper. The literal statements are checked against the archived source.
 var deployedLocks = []deployedLock{
-	{"migrate", "explicit broker migrate", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"migrate", "head's explicit migrate command; the baseline's real migrating serving boot, or its explicit command once serving runs no migrations", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"serving", "first serving beat after an outage", "internal/cipher/enroll/serving.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"launcher-key", "POST /v1/launcher-credentials/token", "internal/cipher/oauthstore/store.go", "select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))", "hashtextextended('launcher-key ' || $1, 0)"},
 	{"pending-names", "POST /v1/requests requiring a person", "internal/cipher/requests/machine_state.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
@@ -283,31 +284,24 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatal(err)
 		}
 	}
+	servingURL := dsn
+	if build.Name == builds.Base.Name && baselineBootMigrates(t, build.Module) {
+		servingURL = storetest.AdminURL(t, dsn)
+		site.flow += " (historical administrator: immutable baseline boot DDL)"
+	}
+	t.Logf("%s serving authority: restricted=%t; historical boot authority is not restricted-role compatibility proof", build.Name, servingURL == dsn)
 	start := func() *brokerProcess {
-		return f.start(t, dsn, "http://127.0.0.1:0", append(f.signInEnv(), extra...)...)
+		return f.start(t, servingURL, "http://127.0.0.1:0", append(f.signInEnv(), extra...)...)
 	}
 	if site.name == "migrate" {
-		migrationURL := storetest.MigrationURL(t, dsn)
-		if build.Name == builds.Base.Name {
-			// The baseline migrate command opens this login directly, without a role selector.
-			parsed, err := url.Parse(migrationURL)
-			if err != nil {
-				t.Fatal("test migration URL does not parse")
-			}
-			migrationURL = testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "role=cipher_migrate")
-		}
-		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Migrate(), []any{int64(8330001)}, func() {
-			if out, err := migrationCommand(t, build.Broker, migrationURL, migrateCommand).CombinedOutput(); err != nil {
-				t.Fatalf("%s explicit migrate: %v\n%s", build.Name, err, out)
-			}
-		})
+		excludeMigrationLock(t, builds, build, site, dsn, f)
 		return
 	}
 	if site.name == "serving" {
 		if _, err := db.Exec(ctx, `delete from broker_serving; insert into broker_serving(process,last_serving_at,not_serving_after) values ('00000000-0000-4000-8000-000000000001', clock_timestamp()-interval '2 minutes', interval '15 seconds')`); err != nil {
 			t.Fatal(err)
 		}
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.Serving(), []any{int64(8330019)}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Serving(), []any{int64(8330019)}, func() {
 			process := start()
 			process.AwaitRecord(t, "broker: gave back the time no broker was serving to every lease still running when the last broker served", nil)
 		})
@@ -327,7 +321,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatal(err)
 		}
 		body := map[string]any{"token": f.issuer.Mint(t, f.podKey, f.issuer.Claims(approvalLauncherAccount, approvalPodAudience)), "request": request}
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.LauncherKey(thumbprint), []any{thumbprint}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.LauncherKey(thumbprint), []any{thumbprint}, func() {
 			status, reply := pods.post("/v1/launcher-credentials/token", nil, body)
 			if status != http.StatusOK {
 				t.Fatalf("launcher login = %d %s", status, reply)
@@ -344,14 +338,14 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatalf("old session carry %q, %v", carry, err)
 		}
 		data, _ := json.Marshal([]string{"session", name, carry})
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.Session(name, carry), []any{string(data)}, func() { pods.enroll(launcher, "registry-new-pod", approvalPodAccount, name) })
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Session(name, carry), []any{string(data)}, func() { pods.enroll(launcher, "registry-new-pod", approvalPodAccount, name) })
 		return
 	}
 	pod := pods.enroll(launcher, "registry-pod", approvalPodAccount, "")
 	switch site.name {
 	case "pending-names":
 		data, _ := json.Marshal([]string{pod.enrollmentID, approvalSecretName})
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.PendingNames(pod.enrollmentID, approvalSecretName), []any{string(data)}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.PendingNames(pod.enrollmentID, approvalSecretName), []any{string(data)}, func() {
 			if reply := pods.ask(pod, approvalSecretName); reply.State != "pending" {
 				t.Fatalf("request = %+v, want pending", reply)
 			}
@@ -367,14 +361,14 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 		if form == nil {
 			t.Fatal("approval setup offered no decision form")
 		}
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.PersonSubject(ada), []any{ada}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.PersonSubject(ada), []any{ada}, func() {
 			response := browser.FromPage(t, "/approve", ciphertest.Decision(form, "approve"))
 			if response.Status != http.StatusSeeOther || strings.Contains(response.Header.Get("Location"), "refused=") {
 				t.Fatalf("approval decision = %d %s", response.Status, response.Body)
 			}
 		})
 	case "project-standing":
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
+		withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
 			if reply := pods.ask(pod, approvalSecretName); reply.State != "denied" {
 				t.Fatalf("request for a secret of a project Dispatch answers missing = %+v, want denied", reply)
 			}
@@ -382,6 +376,130 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 	default:
 		t.Fatalf("missing executable production flow for %s", site.name)
 	}
+}
+
+// excludeMigrationLock preserves each release's real migration flow. Head and no-DDL baselines
+// use their explicit command; an immutable boot-migrating baseline runs its actual serving boot
+// as the migration LOGIN with startup cipher_migrate, including releases with no migrate command.
+// Head's prepared opener selects its owner, and head serving stays S beside the held key.
+func excludeMigrationLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock, dsn string, f approvalFixture) {
+	t.Helper()
+	migrationURL := storetest.MigrationURL(t, dsn)
+	if build.Name == builds.Base.Name {
+		migrationURL = baselineMigrationURL(t, dsn)
+	}
+	site.flow = build.Name + " explicit migrate command"
+	flow := func() {
+		if out, err := migrationCommand(t, build.Broker, migrationURL, migrateCommand).CombinedOutput(); err != nil {
+			t.Fatalf("%s explicit migrate: %v\n%s", build.Name, err, out)
+		}
+	}
+	if build.Name == builds.Base.Name && baselineBootMigrates(t, build.Module) {
+		site.flow = build.Name + " migrating serving boot (migration LOGIN with startup cipher_migrate)"
+		flow = func() {
+			f.start(t, migrationURL, "http://127.0.0.1:0", f.signInEnv()...)
+		}
+	}
+	t.Logf("migrate class: %s waits on the other release's key", site.flow)
+	if build.Name == builds.Head.Name {
+		headServesWhileMigrationHeld(t, builds, site, dsn, f)
+	}
+	withOtherReleaseLock(t, builds, build, site, storetest.AdminURL(t, dsn), advisory.Migrate(), []any{int64(8330001)}, flow)
+}
+
+// baselineMigrationURL supplies the startup owner only to a historical command which predates
+// the prepared opener. Head commands always receive storetest.MigrationURL unchanged.
+func baselineMigrationURL(t *testing.T, dsn string) string {
+	t.Helper()
+	raw := storetest.MigrationURL(t, dsn)
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal("test migration URL does not parse")
+	}
+	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "role=cipher_migrate")
+}
+
+// headServesWhileMigrationHeld holds the merge base's migration key, as that release's boot or
+// explicit command holds it, and requires head's real serving startup on the migrated database dsn
+// to listen and answer health while the key stays held: head serving takes no migration lock.
+func headServesWhileMigrationHeld(t *testing.T, builds releasePair, site deployedLock, dsn string, f approvalFixture) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	args := []any{int64(8330001)}
+	if !strings.Contains(site.expression, "$1") {
+		args = nil
+	}
+	var number int64
+	if err := holder.QueryRow(ctx, "select ("+site.expression+")::bigint", args...).Scan(&number); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", number); err != nil {
+		t.Fatal(err)
+	}
+	head := startBroker(t, brokerOptions{Binary: builds.Head.Broker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
+	holderPID := int32(holder.PgConn().PID())
+	waited := false
+	listened := testwait.Until(t, "head serving to listen, exit or wait on the merge base's held migration key", func() (bool, bool) {
+		if addr, boot, ok := listeningIn(head.Log()); ok {
+			head.Addr, head.Boot = addr, boot
+			return true, true
+		}
+		select {
+		case <-head.Exited:
+			return false, true
+		default:
+		}
+		if err := holder.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and not granted and $1=any(pg_blocking_pids(pid)))`, holderPID).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
+		return false, waited
+	})
+	health := 0
+	if listened {
+		health = healthStatus(ctx, head.Addr)
+	}
+	var held bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", number).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	stopProbeServing(t, head)
+	runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", listened && health == http.StatusOK && held && !waited,
+		"head serving listens and answers health while the merge base's migration key stays held: it takes no migration lock",
+		map[string]any{"class": site.name, "release": builds.Head.Name, "flow": "head serving startup", "listened_while_held": listened, "health": health, "key_held_throughout": held, "waited_on_key": waited})
+}
+
+// baselineBootMigrates identifies a historical serving build which still needs DDL authority.
+// Those compatibility-only processes use an explicit administrator fixture, never head's
+// serving LOGIN. Their behavior is not restricted-role or no-DDL compatibility evidence.
+func baselineBootMigrates(t *testing.T, module string) bool {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(module, "cmd/cipherd/main.go"), nil, 0)
+	if err != nil {
+		t.Fatalf("read the archived release's serving main: %v", err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+			continue
+		}
+		migrates := false
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Migrate" {
+					migrates = true
+				}
+			}
+			return !migrates
+		})
+		return migrates
+	}
+	t.Fatal("the archived release's cmd/cipherd/main.go declares no func main")
+	return false
 }
 
 func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
@@ -474,7 +592,11 @@ func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {
 	}
 	f := newApprovalFixture(t)
 	f.binary = builds.Base.Broker
-	process := f.start(t, fixture.ServingURL, "http://127.0.0.1:0", f.signInEnv()...)
+	servingURL, authority := fixture.ServingURL, "restricted serving LOGIN"
+	if baselineBootMigrates(t, builds.Base.Module) {
+		servingURL, authority = fixture.AdminURL, "historical administrator: immutable baseline boot DDL"
+	}
+	process := f.start(t, servingURL, "http://127.0.0.1:0", f.signInEnv()...)
 	base := "http://" + process.Addr
 	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	if status, body := mustRequest(t, process.Addr, "/healthz"); status != http.StatusOK {
@@ -488,6 +610,6 @@ func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {
 	if status, body := pods.signed(pod, "/v1/enrollments/"+pod.enrollmentID+"/renew", nil); status != http.StatusOK {
 		t.Fatalf("base renewal on head schema = %d %s", status, body)
 	}
-	e.record("merge-base-serves-head-schema", "actual-base-broker", auditPass, "merge-base broker serves health, enrollment, request and renewal on the head schema", map[string]any{"base_commit": builds.Base.Commit, "head_commit": builds.Head.Commit})
+	e.record("merge-base-serves-head-schema", "actual-base-broker", auditPass, "merge-base broker serves health, enrollment, request and renewal on the head schema", map[string]any{"base_commit": builds.Base.Commit, "head_commit": builds.Head.Commit, "authority": authority})
 	e.record("", "scenario-complete", auditPass, "all schema compatibility observations finished", "complete")
 }

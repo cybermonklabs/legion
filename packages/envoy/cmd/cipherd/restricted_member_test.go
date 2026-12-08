@@ -73,7 +73,11 @@ const (
 //     the same release and the same enrollment go through (the control).
 func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.URL(t)
+	fixture := storetest.Empty(t)
+	if out, err := migrationCommand(t, buildBroker(t), fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("explicit migrate before either serving process: %v\n%s", err, out)
+	}
+	databaseURL := fixture.ServingURL
 	cluster := oidctest.New(t)
 	uiToken := accountToken(t, cluster, cluster.PublishKey(t, "cluster-key"), apiAccount)
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{

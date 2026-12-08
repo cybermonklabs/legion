@@ -58,7 +58,8 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
-`envoy-broker migrate` applies every pending database migration, in version order.
+`envoy-broker migrate` applies every pending database migration, in version order, and fills
+the identity of each version row that records no name.
 It reads only `BROKER_DATABASE_URL` and its existing database sign-in inputs, binds no listener,
 and reads no serving settings.
 Exit codes are 0 for success (including nothing pending), 1 for connection or migration failure,
@@ -86,14 +87,18 @@ It survives runner pinning, session resets, lock-watch redials and version recor
 These execution connections never supply serving requests, LISTEN or background work.
 The existing password/passfile and per-connection RDS token hooks remain in use.
 
-Serving, `end-sessions` and `revoke-dispatch-signins` run the same authority check immediately after opening their data Store, before listeners or writes.
+Serving opens its data Store, checks authority, then reads and judges the recorded migration subset before opening its work pool, any listener or performing any serving write.
+`end-sessions` and `revoke-dispatch-signins` run that same authority check immediately after opening their data Store and before writes.
 The check uses both `session_user` and `current_user`, SET/INHERIT paths, usable inherited or transitive ADMIN recovery, and the implicit database-owner role.
 It refuses reachable administrator attributes, migration/provider/builtin bypass roles, ownership, schema/database CREATE or recoverable grant options, and delegated `session_replication_role` bypass.
 Inert no-option memberships and authentication-only `rds_iam` membership are not authority by themselves.
 An unbound Cipher schema, PostgreSQL older than 16 or a failed inspection refuses the command.
+When migration history is absent, the authority check binds only the current `public` or `broker_test` schema and still inspects every unsafe authority before the missing-migration gate refuses serving.
+A present wrong-kind history object, an unsupported schema or a catalog error never takes that fallback.
 
 `versions` keeps its existing read-only transaction and incoming `PGOPTIONS`; it neither selects the migration role nor runs the serving authority check.
 `profiles check` and `database-rights` open no database.
+The staged prepare-to-activate order, including the no-DDL compatible release and the candidate migration before the coordinated image/LOGIN switch, is in `docs/site/src/content/docs/broker/operate.md`, "Database authority and rollout".
 
 
 ### Offline database-rights inventory
@@ -148,12 +153,21 @@ New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDH
 the 57 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
-Serving boot still applies transactional migrations, but stops at the first pending file marked
-`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
-It logs the first pending file rather than executing later files ahead of it.
-Run `migrate` before rolling out a release with such files.
+Serving runs no migration and no DDL, and takes no migration lock.
+Before it binds any listener, it reads every embedded migration's recorded state in one
+read-only transaction that it rolls back (`Store.CheckVersions`), and judges it
+(`store.CheckServingVersions`).
+It refuses to start, exiting 1 before it listens, while an embedded migration is missing, naming
+the first missing id in migration order, an interior hole included, or while a recorded identity
+or applied text is incompatible with this build's file.
+So an empty database is refused, never initialized.
+It accepts versions that no embedded file has and rows that record no name, and writes neither:
+the next `migrate` fills those names.
+`envoy-broker migrate` applies every pending migration, transactional and non-transactional, so
+run it before rolling out a release that brings migrations.
 The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
-dedicated connection; it holds no boot key `8330001` across the build.
+dedicated connection; across the build it does not hold the migration key `8330001`, which a
+serving boot of an earlier release takes.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.

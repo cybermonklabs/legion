@@ -1,0 +1,31 @@
+# check: c-process-startup
+# must fail: serve-takes-no-migration-lock
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -72,6 +72,7 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+ 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+ 	"github.com/sjawhar/envoy/internal/cipher/store"
++	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
+ 	"github.com/sjawhar/envoy/internal/cipher/wake"
+ 	"github.com/sjawhar/envoy/internal/cipher/wire"
+ 	"github.com/sjawhar/envoy/internal/ciphertoken"
+@@ -362,6 +363,18 @@
+ 	// connections sign in with RDS IAM tokens minted from it.
+ 	st, err := openStore(ctx, cfg)
+ 	fatal(err)
++	// Scratch causal control, never shipped: serving takes the explicit runner's session class and
++	// the migration key again before its read-only check, and runs no DDL.
++	migrationLocks, err := st.Pool.Acquire(ctx)
++	fatal(err)
++	releaseRunner, err := advisory.Hold(ctx, migrationLocks.Conn(), advisory.MigrationRunner())
++	fatal(err)
++	migrateKey, err := migrationLocks.Begin(ctx)
++	fatal(err)
++	fatal(advisory.Xact(ctx, migrateKey, advisory.Migrate()))
++	fatal(migrateKey.Commit(ctx))
++	fatal(releaseRunner(ctx))
++	migrationLocks.Release()
+ 	versions, err := st.CheckVersions(ctx)
+ 	fatal(err)
+ 	fatal(store.CheckServingVersions(versions))

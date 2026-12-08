@@ -13,15 +13,14 @@ import (
 func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
 	pgmigratetest.RunIdentityChecks(t, versionTable, func(t *testing.T) (pgmigratetest.Database, pgmigratetest.Migrate) {
 		s := emptySchemaStore(t)
-		return s.Pool, s.migrate
+		return s.Pool, s.migrateAll
 	})
 }
 
-// The table main's runner from before identities leaves, as every production row is today,
-// records a version for every file of the shipped set and no name: the first boot of this runner
-// fills every row and refuses none (pgmigratetest.CheckVersionsOfAnEarlierRunner, which simulates
-// that table's shape with this runner and does not run main's). The check is the one
-// `envoy-broker versions` runs, on the store's own pool.
+// The table a runner from before identities leaves records a version for every file
+// of the shipped set and no name. Explicit migration fills every row and refuses
+// none (pgmigratetest.CheckVersionsOfAnEarlierRunner, which simulates that table).
+// The read-only check is `envoy-broker versions`, on the store's own pool.
 func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 	migration := preparedMigrationStore(t)
 	s := migration.store

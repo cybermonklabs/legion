@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,24 +47,36 @@ type maintenanceBuild struct {
 	}
 }
 
+// maintenanceProbe names one probe build of a tested source. Each copies the source and adds the
+// same transactional source file; prefix adds nothing else, so its explicit migrate applies only
+// the transactional prefix every runner scenario starts from. short and long add the
+// concurrent-index file after it, whose expression is id or the 305-second slow one.
+type maintenanceProbe string
+
+const (
+	maintenancePrefixProbe maintenanceProbe = "prefix"
+	maintenanceShortProbe  maintenanceProbe = "short"
+	maintenanceLongProbe   maintenanceProbe = "long"
+)
+
 // maintenanceBrokerFrom adds migrations to a private source copy. The executable's
 // migrate command, runner and pool are unmodified production code. The long
 // fixture spends 305 seconds evaluating an index expression, not waiting on a
 // lock_timeout (whose 300-second bound would otherwise end the held build).
-func maintenanceBrokerFrom(t *testing.T, module string, long bool) string {
+func maintenanceBrokerFrom(t *testing.T, module string, probe maintenanceProbe) string {
 	t.Helper()
-	return maintenanceBuildFrom(t, module, long).binary
+	return maintenanceBuildFrom(t, module, probe).binary
 }
 
-func maintenanceBuildFrom(t *testing.T, module string, long bool) *maintenanceBuild {
+func maintenanceBuildFrom(t *testing.T, module string, probe maintenanceProbe) *maintenanceBuild {
 	t.Helper()
-	entry, _ := maintenanceBuilds.LoadOrStore(fmt.Sprintf("%s:%t", module, long), &maintenanceBuild{})
+	entry, _ := maintenanceBuilds.LoadOrStore(fmt.Sprintf("%s:%s", module, probe), &maintenanceBuild{})
 	build := entry.(*maintenanceBuild)
 	build.Do(func() {
 		source := cmdtest.TempDir(t, "broker-maintenance-source-")
 		copyRuntimeModule(t, module, source)
 		expression := "id"
-		if long {
+		if probe == maintenanceLongProbe {
 			expression = "maintenance_probe_slow(id)"
 		}
 		sql := fmt.Sprintf(`create table maintenance_probe_source(id integer);
@@ -86,16 +96,16 @@ begin
   return new;
 end $probe$;
 create trigger maintenance_probe_record before insert on broker_schema_migrations for each row execute function maintenance_probe_record();`, runnerIndexVersion)
-		files := map[string]string{
-			fmt.Sprintf("%d_probe_source.up.sql", runnerSourceVersion): sql,
-			fmt.Sprintf("%d_probe_index.up.sql", runnerIndexVersion):   "-- pgmigrate:non-transactional\ncreate index concurrently if not exists maintenance_probe_index on maintenance_probe_source (" + expression + ")",
+		files := map[string]string{fmt.Sprintf("%d_probe_source.up.sql", runnerSourceVersion): sql}
+		if probe != maintenancePrefixProbe {
+			files[fmt.Sprintf("%d_probe_index.up.sql", runnerIndexVersion)] = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists maintenance_probe_index on maintenance_probe_source (" + expression + ")"
 		}
 		for name, data := range files {
 			if err := os.WriteFile(filepath.Join(source, "internal/cipher/store/migrations", name), []byte(data), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: fmt.Sprintf("broker-maintenance-long-%t", long), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off"), Flags: []string{"-trimpath"}})
+		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker-maintenance-" + string(probe), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off"), Flags: []string{"-trimpath"}})
 		build.source = source
 	})
 	if build.binary == "" {
@@ -109,7 +119,7 @@ create trigger maintenance_probe_record before insert on broker_schema_migration
 // whose result writer holds the process at its first output, before deferred Store.Close.
 func maintenanceTargetFrom(t *testing.T, module string) string {
 	t.Helper()
-	build := maintenanceBuildFrom(t, module, false)
+	build := maintenanceBuildFrom(t, module, maintenanceShortProbe)
 	build.target.Do(func() {
 		path := filepath.Join(cmdtest.TempDir(t, "broker-maintenance-target-"), "cipherd-target.test")
 		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
@@ -125,76 +135,97 @@ func maintenanceTargetFrom(t *testing.T, module string) string {
 	return build.target.path
 }
 
-func runnerDSN(t *testing.T, dsn, app string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("test database URL does not parse")
-	}
-	return testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "application_name="+app)
-}
-
-// servingBoot is what one serving boot of a probe build migrated, with its two probe files
-// pending: the transactional source file, and the concurrent-index file after it.
-type servingBoot struct {
-	Listened        bool `json:"listened"`
-	CleanStop       bool `json:"clean_stop"`
-	SourceRecords   int  `json:"source_version_records"`
-	IndexRecords    int  `json:"index_version_records"`
-	IndexExists     bool `json:"index_relation_exists"`
-	PendingWarnings int  `json:"pending_file_warnings"`
-}
-
-// skipped is the serving boot's contract: it serves after applying the transactional prefix, and
-// neither executes nor records the pending concurrent-index file.
-func (b servingBoot) skipped() bool {
-	return b.Listened && b.SourceRecords == 1 && b.IndexRecords == 0 && !b.IndexExists
-}
-
-// bootServingPrefix boots binary's serving process on a fresh database, stops it, and reads what
-// that boot migrated. A boot that exits without serving is part of the observation.
-func bootServingPrefix(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn, servingBoot) {
+// prepareMaintenance is the database every runner scenario starts from: a clone of the migrated
+// template on which the probe source's transactional-only build (maintenancePrefixProbe) ran its
+// actual explicit migrate command. The source file is then recorded once, and the
+// concurrent-index file, which only the full probe builds embed, is neither built nor recorded.
+// Any other state fails the setup, so a scenario that never reached its observations is UNKNOWN,
+// never a caught control.
+func prepareMaintenance(t *testing.T, module string) (string, approvalFixture, *pgx.Conn) {
 	t.Helper()
 	dsn := storetest.URL(t)
-	f := newApprovalFixture(t)
-	f.binary = binary
-	boot := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
-	var got servingBoot
-	got.Listened = testwait.Until(t, "the serving boot to listen or exit", func() (bool, bool) {
-		if _, _, ok := listeningIn(boot.Log()); ok {
-			return true, true
-		}
-		select {
-		case <-boot.Exited:
-			_, _, ok := listeningIn(boot.Log())
-			return ok, true
-		default:
-			return false, false
-		}
-	})
-	select {
-	case <-boot.Exited:
-	default:
-		boot.Terminate(t)
+	prefix := maintenanceBrokerFrom(t, module, maintenancePrefixProbe)
+	if out, err := migrationCommand(t, prefix, storetest.MigrationURL(t, dsn), migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("explicit migrate of the probe source's transactional prefix: %v\n%s", err, out)
 	}
-	got.CleanStop = boot.AwaitExit(t) == nil
-	got.PendingWarnings = len(recordsWith(boot.Log(), "broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied", nil))
 	db := connectToBroker(t, storetest.AdminURL(t, dsn))
-	if err := db.QueryRow(testwait.Context(t), `select count(*) filter(where version=$1), count(*) filter(where version=$2), to_regclass('maintenance_probe_index') is not null
-		from broker_schema_migrations`, int64(runnerSourceVersion), int64(runnerIndexVersion)).Scan(&got.SourceRecords, &got.IndexRecords, &got.IndexExists); err != nil {
-		t.Fatalf("read what the serving boot migrated: %v", err)
+	var source int
+	if err := db.QueryRow(testwait.Context(t), "select count(*) from broker_schema_migrations where version=$1", int64(runnerSourceVersion)).Scan(&source); err != nil {
+		t.Fatalf("read the prepared prefix: %v", err)
 	}
-	return dsn, f, db, got
+	if exists, _, index := readProbeIndex(t, db); source != 1 || index != 0 || exists {
+		t.Fatalf("the prepared prefix records the source file %d times and the concurrent index %d times, index relation %t; want 1, 0 and none", source, index, exists)
+	}
+	return dsn, newApprovalFixture(t), db
 }
 
-// prepareMaintenance is the serving prefix every runner scenario starts from.
-func prepareMaintenance(t *testing.T, binary string) (string, approvalFixture, *pgx.Conn) {
+// servingGate is what the full probe build's real serving startup did on prepareMaintenance's
+// prefix, where its concurrent-index file is pending, and again once that build's explicit
+// migrate command applied the file.
+type servingGate struct {
+	RefusedBeforeListening bool `json:"refused_before_listening"`
+	NamedPendingFile       bool `json:"named_pending_index_file"`
+	IndexAtRefusal         bool `json:"index_relation_at_refusal"`
+	IndexRecordsAtRefusal  int  `json:"index_version_records_at_refusal"`
+	MigrateExit            int  `json:"migrate_exit"`
+	ValidAfterMigrate      bool `json:"index_valid_after_migrate"`
+	IndexRecordsAfter      int  `json:"index_version_records_after_migrate"`
+	ListenedAfterMigrate   bool `json:"listened_after_migrate"`
+	HealthAfterMigrate     int  `json:"health_after_migrate"`
+	CleanStopAfterMigrate  bool `json:"clean_stop_after_migrate"`
+}
+
+// refusedUntilMigrated is the serving startup's contract: while the concurrent-index file is
+// pending it exits nonzero before any listener, naming that file, which it neither builds nor
+// records; once the explicit migrate command has built and recorded it, the same build serves.
+func (g servingGate) refusedUntilMigrated() bool {
+	return g.RefusedBeforeListening && g.NamedPendingFile && !g.IndexAtRefusal && g.IndexRecordsAtRefusal == 0 &&
+		g.MigrateExit == 0 && g.ValidAfterMigrate && g.IndexRecordsAfter == 1 &&
+		g.ListenedAfterMigrate && g.HealthAfterMigrate == http.StatusOK && g.CleanStopAfterMigrate
+}
+
+// startProbeServing starts binary's real serving process on dsn and waits until it listens or
+// exits, answering whether it listened. Either is an observation, never a fatal stop.
+func startProbeServing(t *testing.T, f approvalFixture, binary, dsn string) (*brokerProcess, bool) {
 	t.Helper()
-	dsn, f, db, boot := bootServingPrefix(t, binary)
-	if !boot.skipped() || !boot.CleanStop {
-		t.Fatalf("serving prefix %+v", boot)
+	p := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
+	return p, listenedWithin(testwait.Context(t), p)
+}
+
+// stopProbeServing stops p with SIGTERM unless it already exited, and answers whether it exited 0.
+func stopProbeServing(t *testing.T, p *brokerProcess) bool {
+	t.Helper()
+	select {
+	case <-p.Exited:
+	default:
+		p.Terminate(t)
 	}
-	return dsn, f, db
+	return p.AwaitExit(t) == nil
+}
+
+// observeServingGate starts the full probe build's serving process on the prepared prefix, then
+// runs that build's explicit migrate command and starts the same serving process again. Every
+// outcome a mutant can cause is an observation, so the scenario completes.
+func observeServingGate(t *testing.T, module, binary string) servingGate {
+	t.Helper()
+	dsn, f, db := prepareMaintenance(t, module)
+	var got servingGate
+	refused, listened := startProbeServing(t, f, binary, dsn)
+	stopProbeServing(t, refused)
+	got.RefusedBeforeListening = !listened && !refused.Cmd.ProcessState.Success()
+	log := refused.Log()
+	got.NamedPendingFile = strings.Contains(log, fmt.Sprintf("missing required migration %d", runnerIndexVersion)) &&
+		strings.Contains(log, fmt.Sprintf("%d_probe_index.up.sql", runnerIndexVersion))
+	got.IndexAtRefusal, _, got.IndexRecordsAtRefusal = readProbeIndex(t, db)
+	got.MigrateExit = runnerExit(t, startExplicitRunner(t, binary, dsn, "maintenance-serving-gate"), "applying the pending concurrent index")
+	_, got.ValidAfterMigrate, got.IndexRecordsAfter = readProbeIndex(t, db)
+	served, listened := startProbeServing(t, f, binary, dsn)
+	got.ListenedAfterMigrate = listened
+	if listened {
+		got.HealthAfterMigrate = healthStatus(testwait.Context(t), served.Addr)
+	}
+	got.CleanStopAfterMigrate = stopProbeServing(t, served)
+	return got
 }
 
 func startExplicitRunner(t *testing.T, binary, dsn, app string) *cmdtest.Process {
@@ -346,10 +377,10 @@ func observeExplicitUnlock(t *testing.T, db *pgx.Conn, a *cmdtest.Process, held 
 }
 
 // runTwoMigrationCommands runs runner A from target, held at its result writer after its unlock,
-// and runners B from binary, both compiled from one probe source.
-func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEvidence) {
+// and runners B from binary, both compiled from module's one probe source.
+func runTwoMigrationCommands(t *testing.T, module, binary, target string, e *auditEvidence) {
 	t.Helper()
-	dsn, _, db := prepareMaintenance(t, binary)
+	dsn, _, db := prepareMaintenance(t, module)
 	ctx := testwait.Context(t)
 	writer, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
 	if err != nil {
@@ -611,10 +642,10 @@ func judgeObservation(e *auditEvidence, property auditProperty, caseName, expect
 // route, its login and enrollment included, within one 300-second bound of that start. At the end
 // the index is valid, its version applied, migrate exited 0 and the old broker still serves. Every
 // outcome a mutant can cause is an observation, so the scenario completes.
-func runLongConcurrentBuild(t *testing.T, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
+func runLongConcurrentBuild(t *testing.T, module, binary, oldBroker string, oldIdentity map[string]any, e *auditEvidence, selected map[string]bool) {
 	t.Helper()
 	const app = "maintenance-long-runner"
-	dsn, f, db := prepareMaintenance(t, binary)
+	dsn, f, db := prepareMaintenance(t, module)
 	ctx := testwait.Context(t)
 	monitor := connectToBroker(t, storetest.AdminURL(t, dsn))
 	own := []int32{int32(db.PgConn().PID()), int32(monitor.PgConn().PID())}
@@ -898,11 +929,12 @@ func (b interruptedBuild) failedBuild() bool {
 	return b.InterruptedExit == 1 && b.IndexAfterFailure && !b.ValidAfterFailure
 }
 
-// runInterruptedBuildRepair interrupts a real build that waits behind a writer, then lets the next
-// real command repair it. Each record and validity is an observation, never a fatal stop.
-func runInterruptedBuildRepair(t *testing.T, binary string) interruptedBuild {
+// runInterruptedBuildRepair interrupts a real build from module's probe source that waits behind a
+// writer, then lets the next real command repair it. Each record and validity is an observation,
+// never a fatal stop.
+func runInterruptedBuildRepair(t *testing.T, module, binary string) interruptedBuild {
 	t.Helper()
-	dsn, _, db := prepareMaintenance(t, binary)
+	dsn, _, db := prepareMaintenance(t, module)
 	ctx := testwait.Context(t)
 	writer, err := pgx.Connect(ctx, storetest.AdminURL(t, dsn))
 	if err != nil {

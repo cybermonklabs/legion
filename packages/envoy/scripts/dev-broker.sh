@@ -767,6 +767,15 @@ fi
 # group (Ctrl-C, or a kill of the group) reaches the broker and tee together,
 # and a tee that died first would leave the broker writing its shutdown into a closed pipe and
 # dying of SIGPIPE before it drained. tee ends once the broker exits and closes the pipe. ---
+# Serving only checks the schema. Run this selected binary's migration command first, keeping
+# the database URL in its environment and diagnostics in this run's work directory.
+echo "dev-broker: migrating the broker database..." >&2
+if ! BROKER_DATABASE_URL="$POSTGRES_URL" \
+  "$BROKER_BIN" migrate >"$WORK_DIR/migrate.log" 2>&1; then
+  echo "dev-broker: migration failed; no broker started (see $WORK_DIR/migrate.log)" >&2
+  exit 1
+fi
+
 echo "dev-broker: starting broker..." >&2
 : >"$BROKER_LOG"
 # BROKER_MACHINE_LOGIN_URL is a placeholder: no Dispatch runs here, and devrelay stands in for it

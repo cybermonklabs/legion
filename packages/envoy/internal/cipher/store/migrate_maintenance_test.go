@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -110,7 +111,7 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 			t.Fatalf("base history version %d = %d", i+1, row.Version)
 		}
 	}
-	if err := s.migrate(ctx, numbered); err != nil {
+	if err := s.migrateAll(ctx, numbered); err != nil {
 		t.Fatal(err)
 	}
 	var dataType string
@@ -142,13 +143,13 @@ func TestMigrateAppliesLateTimestampFilesOnceInPendingOrder(t *testing.T) {
 		"migrations/0001_order.up.sql":           {Data: []byte("create table maintenance_order (id serial, label text); insert into maintenance_order (label) values ('numbered')")},
 		"migrations/20261202000000_newer.up.sql": {Data: []byte("insert into maintenance_order (label) values ('newer')")},
 	}
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, set); err != nil {
 		t.Fatal(err)
 	}
 	set["migrations/20261201000000_late.up.sql"] = &fstest.MapFile{Data: []byte("insert into maintenance_order (label) values ('late')")}
 	set["migrations/20261203000000_latest.up.sql"] = &fstest.MapFile{Data: []byte("insert into maintenance_order (label) values ('latest')")}
 	for range 2 {
-		if err := s.migrate(ctx, set); err != nil {
+		if err := s.migrateAll(ctx, set); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -170,12 +171,12 @@ func concurrentSet(expression string) fstest.MapFS {
 	}
 }
 
-func TestMigrateAllBuildsOutsideTheBootLockAndLeavesBootFree(t *testing.T) {
+func TestMigrateAllBuildsOutsideTheMigrationLockAndServingRefusesUntilComplete(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	s := emptySchemaStore(t)
 	set := concurrentSet("id")
-	if err := s.migrate(ctx, set); err != nil {
+	if err := s.migrateAll(ctx, fstest.MapFS{"migrations/0001_source.up.sql": set["migrations/0001_source.up.sql"]}); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
@@ -220,10 +221,8 @@ func TestMigrateAllBuildsOutsideTheBootLockAndLeavesBootFree(t *testing.T) {
 	if err := control.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	bootCtx, cancelBoot := context.WithTimeout(ctx, 2*time.Second)
-	defer cancelBoot()
-	if err := s.migrate(bootCtx, set); err != nil {
-		t.Fatalf("boot while the concurrent build is still held: %v", err)
+	if err := checkServingSet(t, s, set); err == nil || !strings.Contains(err.Error(), "missing required migration 20261201000000 (20261201000000_index.up.sql)") {
+		t.Fatalf("serving gate while the concurrent build is still held = %v; want its pending migration", err)
 	}
 	var recorded int
 	if err := s.Pool.QueryRow(ctx, "select count(*) from broker_schema_migrations").Scan(&recorded); err != nil || recorded != 1 {
@@ -232,11 +231,14 @@ func TestMigrateAllBuildsOutsideTheBootLockAndLeavesBootFree(t *testing.T) {
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the explicit runner after releasing its held build", done); err != nil {
 		t.Fatalf("explicit migrate: %v", err)
 	}
-	if err := s.migrate(ctx, set); err != nil {
-		t.Fatalf("boot after build: %v", err)
+	if err := checkServingSet(t, s, set); err != nil {
+		t.Fatalf("serving gate after explicit migration: %v", err)
+	}
+	if err := s.Pool.QueryRow(ctx, "select count(*) from broker_schema_migrations").Scan(&recorded); err != nil || recorded != 3 {
+		t.Fatalf("completed build recorded %d versions, %v; want all three", recorded, err)
 	}
 	var valid bool
 	if err := s.Pool.QueryRow(ctx, "select valid from maintenance_after").Scan(&valid); err != nil || !valid {

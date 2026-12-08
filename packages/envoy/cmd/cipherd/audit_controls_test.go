@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// Maintenance and advisory-registry controls have a complete literal inventory,
-// with no placeholder or seeded no-op rows. Each lists every property it must fail.
+// Maintenance, advisory-registry, previous-release and serving-startup controls have a complete
+// literal inventory, with no placeholder or seeded no-op rows. Each lists every property it must fail.
 var requiredMaintenanceControls = map[string]struct {
 	check string
 	fail  []string
@@ -28,6 +28,10 @@ var requiredMaintenanceControls = map[string]struct {
 	"maintenance-return-uncertain-backend.patch":       {"c-maintenance-prerequisite", []string{"migration-runner-backend-disposal"}},
 	"registry-change-serving-key.patch":                {"c-ci-multiprocess", []string{"cross-release-lock-exclusion"}},
 	"registry-blocking-try-hold.patch":                 {"c-ci-multiprocess", []string{"advisory-try-hold-bounded"}},
+	"previous-release-rewrite-legacy-lifetime.patch":   {"c-migration-runtime", []string{"previous-release-legacy-lifetime"}},
+	"startup-restore-boot-migrate.patch":               {"c-process-startup", []string{"serve-runs-no-ddl"}},
+	"startup-restore-migration-lock.patch":             {"c-process-startup", []string{"serve-takes-no-migration-lock"}},
+	"startup-drop-subset-guard.patch":                  {"c-process-startup", []string{"serve-version-gate"}},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {

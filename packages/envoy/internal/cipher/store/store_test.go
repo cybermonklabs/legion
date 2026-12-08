@@ -196,7 +196,7 @@ func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {
 	// schema (dropped on rollback, so it can never collide with the shared long-lived database's
 	// own already-migrated public schema), inserts a v8-shaped row against that schema, then
 	// runs 0005 and confirms it both succeeds and clears the table - the exact scenario every
-	// other test misses, since Migrate always starts from an empty database.
+	// other test misses, since MigrateAll always starts from an empty database.
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

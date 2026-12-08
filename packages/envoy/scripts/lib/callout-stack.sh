@@ -86,11 +86,11 @@ callout_after_natsd() {
   )
 }
 
-# callout_after_first_broker, with --callout, starts the second replica once the first has
-# migrated the database they share, and sets BROKER2_PID; it returns once both answer the hub, so
-# the listener and Dispatch, which start next, never wait out an authorization timeout. It then
-# sets callout_exports, the lines the banner prints after its first block of exports: what a
-# second shell needs to drive the hub behind the auth service, as this file's header lists them.
+# callout_after_first_broker, with --callout, starts the second replica on the database that
+# start_broker explicitly migrated before either replica, and sets BROKER2_PID. It returns once
+# both answer the hub, so the listener and Dispatch, which start next, never wait out an
+# authorization timeout. It then sets callout_exports, the lines the banner prints after its
+# first block of exports: what a second shell needs to drive the hub behind the auth service.
 callout_answering_in() { grep -q 'the NATS auth service is answering' "$1" && echo answering; }
 callout_after_first_broker() {
   [ "$CALLOUT" = true ] || return 0

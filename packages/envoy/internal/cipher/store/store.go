@@ -1,8 +1,7 @@
 // Package store owns the broker's Postgres pools and schema migrations.
-// Serving boot applies pending transactional migrations up to the first pending
-// non-transactional file. MigrateAll also builds concurrent indexes, outside a
-// transaction and without holding the serving boot's version-table lock.
-// Both paths preserve pgmigrate's recorded identities and late-migration rules.
+// Serving reads recorded migration compatibility without changing the database.
+// Only MigrateAll applies migrations, preserving pgmigrate's recorded identities
+// and late-migration rules.
 package store
 
 import (
@@ -33,6 +32,12 @@ import (
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+// The embedded set is immutable. TestMigrationSetTakesNumbersThenTimestamps holds
+// it to the full Load check, so startup need not compile the SQL parser.
+var builtMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+})
+
 type Store struct {
 	Pool *pgxpool.Pool
 
@@ -61,7 +66,7 @@ type Option func(*pgxpool.Config)
 // pool's BeforeConnect, so a connection the pool opens an hour after startup brings a token as
 // fresh as the first one's: an RDS IAM token is good for 15 minutes from its mint and is checked
 // only at sign-in, so a connection outlives the token it signed in with but a new one cannot
-// reuse it. The migration lock watch's own connection signs in the same way (Migrate).
+// reuse it. The migration lock watch's own connection signs in the same way (MigrateAll).
 func WithTokenMinter(mint TokenMinter) Option {
 	return func(config *pgxpool.Config) {
 		config.BeforeConnect = func(ctx context.Context, cc *pgx.ConnConfig) error {
@@ -229,12 +234,8 @@ func (s *Store) Close() {
 	s.Pool.Close()
 }
 
-func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrate(ctx, migrationFiles)
-}
-
 // MigrateAll applies every pending migration, including non-transactional index
-// builds. It is the explicit migrate command's runner, not the serving boot's.
+// builds. It is the only runner; serving only reads versions (CheckVersions).
 func (s *Store) MigrateAll(ctx context.Context) error {
 	return s.migrateAll(ctx, migrationFiles)
 }
@@ -265,31 +266,15 @@ func MigrationsDigest() (string, error) {
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "broker_schema_migrations"
 
-// migrate is the serving boot: it never starts a non-transactional file and never
-// applies a later file ahead of one that remains pending.
-func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
-	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
-	}
-	pending, err := s.migrateTransactional(ctx, migrations)
-	if err == nil && pending != nil {
-		slog.Warn("broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied",
-			"migration", pending.Name)
-	}
-	return err
-}
-
-// lockAndPin takes the broker's migration lock in tx, a transaction-level advisory lock every
-// broker boot takes, so concurrent boots serialize instead of racing on the version table, and
-// then pins tx (locking.Pin): lock_timeout at locking's Timeout (pgmigrate.LockTimeout in
+// lockAndPin takes the explicit runner's transaction-level migration lock before
+// pinning tx (locking.Pin): lock_timeout at locking's Timeout (pgmigrate.LockTimeout in
 // production), the text settings, and session_authorization, role and search_path at the values
 // that RESET gives them, so every later statement of tx is bounded by that Timeout and resolves
 // broker_schema_migrations under those values, whatever session the pooled connection brings.
 // Exec pins the transaction again after each migration's statements, so each later insert runs
 // pinned too. The pin comes after the advisory lock and not before it, because lock_timeout bounds
-// the wait for an advisory lock too: a pin before the lock would make a second broker process that
-// starts while another one migrates give up after that Timeout, where it must wait its turn.
+// the wait for an advisory lock too: a pin before the lock would make a second migrate command
+// that starts while another one migrates give up after that Timeout, where it must wait its turn.
 func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
 	if err := advisory.Xact(ctx, tx, advisory.Migrate()); err != nil {
 		return fmt.Errorf("lock migrations: %w", err)
@@ -300,16 +285,21 @@ func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error
 	return nil
 }
 
-// CheckVersions reads what broker_schema_migrations records of each version against the
-// migrations this binary embeds, and what the runner's next boot would do with each row
-// (pgmigrate.CheckVersions), on one connection of the store's pool, which signs in as every pool
-// connection does (an RDS IAM token from WithTokenMinter included). It reads in a read-only
-// transaction it rolls back, and writes nothing.
+// CheckVersions reads every embedded migration's recorded state on one pool connection,
+// which signs in as every pool connection does (an RDS IAM token from WithTokenMinter
+// included). It uses a read-only transaction that it rolls back, with no migration lock,
+// schema changes or identity fills. Serving and the versions command judge this same
+// classification by their own rules.
 func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	migrations, err := builtMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
+	return s.checkVersions(ctx, migrations)
+}
+
+// checkVersions is CheckVersions of the set migrations rather than the embedded one.
+func (s *Store) checkVersions(ctx context.Context, migrations []pgmigrate.Migration) (*pgmigrate.VersionCheck, error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
@@ -323,9 +313,8 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 // the reset. A migration's own text can run a SET without LOCAL, and its stored code can call
 // set_config(…, false). Either one stays on the session past the commit, so without the reset the
 // pool's next caller would meet it. The reset runs DISCARD ALL, which also releases the session's
-// advisory locks. Serving boot's transaction class has already ended with its
-// transaction. The explicit runner acknowledges its session-class unlock before
-// calling this reset; an uncertain unlock instead discards the backend.
+// advisory locks. The runner acknowledges its session-class unlock before calling
+// this reset; an uncertain unlock instead discards the backend.
 // Connection options such as the database URL's search_path are reset too.
 //
 // The reset and the close run on a context that a cancelled ctx does not cancel, bounded by

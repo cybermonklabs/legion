@@ -38,8 +38,6 @@
 
 package main
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/* countMigrations globs ../../internal/cipher/store/migrations/*.up.sql
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -66,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -237,34 +236,36 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 	return startBrokerFleet(t, binary, make([]time.Duration, 2))
 }
 
+// newBrokerFleet prepares an empty restricted fixture and the shared fleet settings, but starts
+// no broker. The ordinary launcher migrates it once; the migration race starts two commands.
+func newBrokerFleet(t *testing.T, binary string, env ...string) *brokerFleet {
+	t.Helper()
+	fixture := storetest.Empty(t)
+	fleet := &brokerFleet{
+		DatabaseURL:       fixture.ServingURL,
+		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
+		binary:            binary,
+		// Every pod trusts the one cluster's issuer and lists the one Dispatch.
+		caller: newListedCaller(t),
+		env:    env,
+	}
+	writeMemorySecrets(t, fleet.MemorySecretsFile, multiprocessPerson)
+	return fleet
+}
+
 // startBrokerFleet starts one broker per entry of drains, each with that entry as its
 // BROKER_DRAIN_SECONDS and all of them with env besides whatever every process of this file
 // gets, on one database of this test's own, and returns once every one has logged the address
 // it bound.
 //
-// Migration runs explicitly under its own login before any serving child starts.
+// Every serving process follows the completed explicit migration. The separate migration row
+// keeps its database empty until it starts both explicit migration commands.
 func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env ...string) *brokerFleet {
 	t.Helper()
-	fixture := storetest.Empty(t)
-	if out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
-		t.Fatalf("migrate the fleet's database: %v\n%s", err, out)
+	fleet := newBrokerFleet(t, binary, env...)
+	if out, err := migrationCommand(t, binary, storetest.MigrationURL(t, fleet.DatabaseURL), migrateCommand).CombinedOutput(); err != nil {
+		t.Fatalf("explicit migrate before the fleet serves: %v\n%s", err, out)
 	}
-	return startBrokerFleetOn(t, binary, fixture.ServingURL, drains, env...)
-}
-
-// startBrokerFleetOn launches serving children on an already-migrated fixture.
-func startBrokerFleetOn(t *testing.T, binary, databaseURL string, drains []time.Duration, env ...string) *brokerFleet {
-	t.Helper()
-	fleet := &brokerFleet{
-		DatabaseURL:       databaseURL,
-		MemorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json"),
-		binary:            binary,
-		// One issuer and one listed caller for every process, as every pod of a Deployment
-		// trusts the one cluster's issuer and lists the one Dispatch.
-		caller: newListedCaller(t),
-		env:    env,
-	}
-	writeMemorySecrets(t, fleet.MemorySecretsFile, multiprocessPerson)
 	for _, drain := range drains {
 		fleet.Processes = append(fleet.Processes, fleet.launch(t, drain))
 	}
@@ -503,19 +504,6 @@ func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	return n
 }
 
-// countMigrations is how many migrations the binary embeds, counted from the directory it embeds
-// (internal/cipher/store's `//go:embed all:migrations`) rather than written down here, so a
-// migration added without touching this file still has to show up in the table a row reads.
-func countMigrations(t *testing.T) int {
-	t.Helper()
-	const dir = "../../internal/cipher/store/migrations"
-	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("count the migrations under %s: %d files, %v", dir, len(files), err)
-	}
-	return len(files)
-}
-
 // soloBroker is one cmd/cipherd process on a database of its own, with a client pinned to it. The
 // row about what a pod does between its SIGTERM and its exit takes one of these rather than the
 // shared pair: there is no second process in what it checks, and a row that stops a process must
@@ -538,7 +526,7 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 	t.Helper()
 	fixture := storetest.Empty(t)
 	if out, err := migrationCommand(t, binary, fixture.MigrationURL, migrateCommand).CombinedOutput(); err != nil {
-		t.Fatalf("migrate the solo broker's database: %v\n%s", err, out)
+		t.Fatalf("explicit migrate before the solo broker serves: %v\n%s", err, out)
 	}
 	solo := &soloBroker{DatabaseURL: fixture.ServingURL}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -814,38 +802,87 @@ func TestTwoBrokers(t *testing.T) {
 		}
 	})
 
-	// Two explicit migration processes start on one prepared, unmigrated database.
-	// Both must finish before restricted serving processes start on that same database.
-	// Neither the winner nor the duration of the loser's wait is prescribed.
-	//
-	// What it reads there is the COMPLETE set: as many rows as the binary embeds migrations.
-	// Asserting that each version appears once would assert nothing at all — version is that
-	// table's primary key — and a count of its own would pass on a half-applied schema, which is
-	// the outcome a race between two migrators could actually leave and the one a broker would
-	// then serve requests against.
+	// Two explicit migration processes share one prepared empty database. Hold the transactional
+	// lock until one waits on it and the other retries the runner's session lock, so neither
+	// can finish before the other starts. Both must succeed before either server starts.
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fixture := storetest.Empty(t)
-		runners := make([]*cmdtest.Process, 2)
-		for i := range runners {
-			runners[i] = cmdtest.Start(t, fmt.Sprintf("concurrent migrate %d", i), migrationCommand(t, binary, fixture.MigrationURL, migrateCommand))
+		ctx := testwait.Context(t)
+		fresh := newBrokerFleet(t, binary)
+		freshConn := connectToBroker(t, storetest.AdminURL(t, fresh.DatabaseURL))
+		var table *string
+		if err := freshConn.QueryRow(ctx, "select to_regclass('broker_schema_migrations')::text").Scan(&table); err != nil || table != nil {
+			t.Fatalf("the migration race needs an empty database: version table=%v, %v", table, err)
 		}
-		for _, runner := range runners {
-			requireRunnerExit(t, runner, 0)
+		holder, err := connectToBroker(t, storetest.AdminURL(t, fresh.DatabaseURL)).Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		fresh := startBrokerFleetOn(t, binary, fixture.ServingURL, make([]time.Duration, 2))
+		defer holder.Rollback(context.Background())
+		if err := advisory.Xact(ctx, holder, advisory.Migrate()); err != nil {
+			t.Fatal(err)
+		}
+		names := []string{"two-migrators-a", "two-migrators-b"}
+		runners := make([]*cmdtest.Process, 0, len(names))
+		for _, name := range names {
+			command := migrationCommand(t, binary, storetest.MigrationURL(t, fresh.DatabaseURL), migrateCommand)
+			command.Env = append(command.Env, "PGAPPNAME="+name)
+			runners = append(runners, cmdtest.Start(t, name, command))
+		}
+		testwait.Until(t, "one migrator blocked on the held lock and the other retrying the runner lock", func() (string, bool) {
+			waiting := countRows(t, freshConn, `select count(*) from pg_stat_activity
+				where datname = current_database() and application_name = any($1)
+				and $2 = any(pg_blocking_pids(pid))`, names, int32(holder.Conn().PgConn().PID()))
+			retrying := slices.ContainsFunc(runners, func(runner *cmdtest.Process) bool {
+				return strings.Contains(runner.Output.String(), "another explicit migration runner holds the session class; waiting")
+			})
+			return fmt.Sprintf("%d blocked, runner retry=%t", waiting, retrying), waiting == 1 && retrying
+		})
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for i, runner := range runners {
+			runner.WaitExit(t, "the migration lock was released")
+			if code := runner.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("explicit migrator %s exited %d:\n%s", names[i], code, runner.Output.String())
+			}
+			if strings.Contains(runner.Output.String(), "broker listening") {
+				t.Fatalf("explicit migrator %s started serving:\n%s", names[i], runner.Output.String())
+			}
+		}
+
+		embedded := servingMigrations(t)
+		if versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`); versions != len(embedded) {
+			t.Fatalf("two explicit migrators left %d version rows, want all %d embedded migrations", versions, len(embedded))
+		}
+		for _, migration := range embedded {
+			identity := migration.RecordedIdentity()
+			recorded := countRows(t, freshConn, `select count(*) from broker_schema_migrations
+				where version = $1::bigint and name = $2 and checksum = $3 and applied_checksum = $4`,
+				migration.Version, identity.Name, identity.Checksum, migration.Checksum)
+			if recorded != 1 {
+				t.Errorf("version %d has %d records with identity %s and applied checksum %s, want exactly 1",
+					migration.Version, recorded, identity.String(), migration.Checksum)
+			}
+		}
+		if t.Failed() {
+			return
+		}
+		for range 2 {
+			fresh.Start(t)
+		}
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
 			}
 			requireHealthy(t, process.Addr)
 		}
-
-		freshConn := fresh.database(t)
-		embedded := countMigrations(t)
-		versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
-		if versions != embedded {
-			t.Fatalf("two explicit migrations ran together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
-				versions, embedded)
+		machineKey := ciphertest.NewSigningKey(t)
+		login := fresh.Clients[0].DeviceLogin(t, machineKey, multiprocessPerson, "two-migrators")
+		credential := fresh.Clients[0].ApproveMachineLogin(t, multiprocessPerson, login.UserCode)
+		enrollment, sessionKey := fresh.Clients[1].EnrollSession(t, machineKey, credential, "two-migrators-session")
+		grant := fresh.Clients[0].RequestAgentSecret(t, sessionKey, enrollment, "after two explicit migrations", multiprocessSecret)
+		if values := fresh.Clients[1].GrantValues(t, sessionKey, enrollment, grant); values[multiprocessSecret] != multiprocessSecretValue {
+			t.Fatalf("the migrated pair released %v, want %s=%s", values, multiprocessSecret, multiprocessSecretValue)
 		}
 	})
 

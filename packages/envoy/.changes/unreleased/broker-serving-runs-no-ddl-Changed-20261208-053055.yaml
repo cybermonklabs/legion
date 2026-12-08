@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+    A serving broker now runs no migration and no DDL, and takes no migration lock. Before it
+    binds any listener, it reads every embedded migration's recorded state in a read-only
+    transaction and refuses to start, exiting 1, while one is missing, naming the first missing
+    id in migration order (`missing required migration <id> (<file>): run envoy-broker migrate
+    before serving`), or while a recorded identity or applied text is incompatible. An empty
+    database is refused, not created. Versions this build has no file of, and rows that record
+    no name, are accepted and left unwritten; the next `envoy-broker migrate` fills those names.
+    Run `envoy-broker migrate` with the new image before each rollout that brings migrations,
+    while the previous release still serves. `Store.Migrate`, the serving boot's runner, is
+    removed: `Store.MigrateAll`, the explicit command's runner, is the one that applies
+    migrations. Every local and test harness that creates a broker database (`dev-broker.sh`,
+    `dev-airlock.sh`, `dev-stack.sh`, the Dispatch e2e broker, the CI-results stack, the docs
+    rig and the two-process tests) runs that build's `migrate` before its first broker serves,
+    and a failed migration starts no broker.
+time: 2026-12-08T05:30:55Z
+custom:
+    Issue: broker-serving-runs-no-ddl

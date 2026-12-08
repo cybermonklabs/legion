@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"net/url"
 	"strings"
@@ -73,7 +74,7 @@ func testServingAuthorityMatrix(t *testing.T) {
 		{name: "PUBLIC delegated parameter", setup: `grant set on parameter session_replication_role to public`, diagnostic: "session_replication_role"},
 		{name: "SET-only delegated parameter", setup: `create role protection_bypass; grant set on parameter session_replication_role to protection_bypass; grant protection_bypass to serving_login with inherit false,set true`, diagnostic: "protection_bypass"},
 		{name: "effective replica setting", setup: `grant set on parameter session_replication_role to serving_login`, startupOptions: "-c session_replication_role=replica", diagnostic: "session_replication_role=replica"},
-		{name: "unbound schema", setup: `drop table public.broker_schema_migrations`, diagnostic: "unbound Cipher schema"},
+		{name: "unbound schema", setup: `drop table public.broker_schema_migrations; create schema unsupported; grant usage on schema unsupported to cipher_serving`, startupOptions: "-c search_path=unsupported", diagnostic: "unbound Cipher schema"},
 		{name: "catalog query failure is closed", setup: `revoke select on pg_catalog.pg_auth_members from public`, diagnostic: "cannot inspect SET/INHERIT/ADMIN"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -153,6 +154,62 @@ func testServingAuthorityMatrix(t *testing.T) {
 			t.Fatalf("unsupported server version accepted: %v", err)
 		}
 	})
+}
+
+func TestServingAuthorityChecksTheSchemaWhenMigrationHistoryIsAbsent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, setup, schema, diagnostic string
+	}{
+		{name: "safe empty public", schema: "public"},
+		{name: "safe empty broker_test", schema: "broker_test", setup: `create schema broker_test; grant usage,create on schema broker_test to cipher_migrate; grant usage on schema broker_test to cipher_serving`},
+		{name: "PUBLIC CREATE without history", schema: "public", setup: `grant create on schema public to public`, diagnostic: "CREATE on schema public"},
+		{name: "object owner without history", schema: "public", setup: `create table public.authority_probe(id integer); alter table public.authority_probe owner to serving_login`, diagnostic: "public.authority_probe"},
+		{name: "SET owner without history", schema: "public", setup: `grant cipher_migrate to serving_login with inherit false,set true`, diagnostic: "cipher_migrate"},
+		{name: "administrator without history", schema: "public", setup: `alter role serving_login superuser`, diagnostic: "SUPERUSER"},
+		{name: "unsupported current schema", schema: "unsupported", setup: `create schema unsupported; grant usage on schema unsupported to cipher_serving`, diagnostic: "unbound Cipher schema"},
+		{name: "no current schema", schema: "absent", diagnostic: "unbound Cipher schema"},
+		{name: "present wrong-kind history", schema: "public", setup: `create view public.broker_schema_migrations as select 1::bigint version,timestamptz '2026-01-01 00:00:00+00' applied_at; grant select on public.broker_schema_migrations to cipher_serving`, diagnostic: "unbound Cipher schema"},
+		{name: "history catalog query failure", schema: "public", setup: `revoke select on pg_catalog.pg_class from public`, diagnostic: "unbound Cipher schema"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := preparedFixture(t)
+			if row.setup != "" {
+				f.exec(t, row.setup)
+			}
+			parsed, err := url.Parse(f.login(t, "serving_login"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := parsed.Query()
+			q.Set("search_path", row.schema)
+			parsed.RawQuery = q.Encode()
+			st, err := Open(t.Context(), parsed.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			before := completeRoleCatalogSnapshot(t, f.admin)
+			err = st.CheckServingAuthority(t.Context())
+			if row.diagnostic == "" {
+				if err != nil {
+					t.Fatalf("safe empty schema refused authority inspection: %v", err)
+				}
+				check, err := st.CheckVersions(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := CheckServingVersions(check); err == nil || !strings.Contains(err.Error(), "missing required migration 1") {
+					t.Fatalf("the empty schema must reach the read-only missing-migration gate: %v", err)
+				}
+			} else if err == nil || !strings.HasPrefix(err.Error(), "cipher serving authority refused:") || !strings.Contains(err.Error(), row.diagnostic) {
+				t.Fatalf("unsafe or unbound schema authority=%v, want %q", err, row.diagnostic)
+			}
+			if after := completeRoleCatalogSnapshot(t, f.admin); !bytes.Equal(before, after) {
+				t.Fatal("authority/version inspection changed catalogs without migration history")
+			}
+		})
+	}
 }
 
 // Execute the recovery steps as the authenticated LOGIN too. A MEMBER/ADMIN

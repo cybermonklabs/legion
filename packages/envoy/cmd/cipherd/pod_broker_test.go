@@ -146,9 +146,16 @@ func (b podBroker) askRaw(p pod, secretName string) (int, []byte) {
 // secretRequest is p's request for the agent secret secretName: the body POST /v1/requests takes.
 func (b podBroker) secretRequest(p pod, secretName string) map[string]any {
 	b.t.Helper()
+	return b.secretRequestWithLifetime(p, secretName, nil)
+}
+
+// secretRequestWithLifetime is secretRequest signing lifetime seconds into the request, nil for
+// none.
+func (b podBroker) secretRequestWithLifetime(p pod, secretName string, lifetime *int) map[string]any {
+	b.t.Helper()
 	request, err := record.Sign(p.key, b.base, []record.AuthorizationDetail{
 		{Type: record.KindAgentSecret, Identifier: secretName, Actions: []string{"inject"}},
-	}, p.runtimeID+" needs "+secretName, "", nil, time.Now())
+	}, p.runtimeID+" needs "+secretName, "", lifetime, time.Now())
 	if err != nil {
 		b.t.Fatal(err)
 	}
