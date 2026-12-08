@@ -26,9 +26,8 @@
 -- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
 -- cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
--- before 20261203030347_outbox_kinds, which drops outbox_kinds. The prerequisites above run first
--- because their releases reached main later, not because of their stamps. It deletes the queued
--- cap_prompt rows first, since the
+-- before 20261203030347_outbox_kinds, which drops outbox_kinds. Follow the guide's release order
+-- rather than sorting migration stamps. It deletes the queued cap_prompt rows first, since the
 -- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
 -- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the
 -- kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each
