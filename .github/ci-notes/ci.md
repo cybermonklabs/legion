@@ -2518,15 +2518,23 @@ message asks for a `RendererVersion` increase.
 It hashes no other rendering: not Go's rendering of the engine's tree, and not
 `testdata/corpus-display`.
 
-## envoy-go-checks: envoy's script tests, in the merge queue only
+## envoy-go-checks: envoy's script tests and Dispatch's acceptance-driver tests
 
-envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. They are a slow suite the merge queue runs, and envoy-go-build's
-build and checks run on the pull request.
-The job sets up what they read (Bun, the workspace install, Go and the go-envoy restore), so no
-harness lacks a tool it reads. Each harness is a Bazel target of the job's one unit
-(`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
-Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
+The job runs the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/ and
+infra/scripts/) and the ten Dispatch acceptance-driver Bun test files, over fakes.
+It also typechecks every TypeScript file in the acceptance directory.
+The merge queue runs this slow suite by default; a pull request runs it with
+`lane:envoy_go_checks`.
+envoy-go-build's build and checks run on the pull request.
+The job sets up what the tests read, including Bun, the workspace install, Go, Helm and zsh.
+Each harness, acceptance test file and the acceptance typecheck is a Bazel target of the job's
+one unit (`envoy-go-checks/envoy-go-checks`).
+Its step "Run the reached envoy script harnesses with Bazel" runs the reached targets beside
+each other and is their verdict.
+The acceptance targets are declared in `packages/envoy/scripts/BUILD.bazel`; they use their
+file-specific outer deadlines and write Bun's per-file JUnit report as the target's `test.xml`.
+Only their typecheck generates the Dispatch API types.
+The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
 of which runs its share of the row files the harness's own list names (`--parts`), one after
 another. Each part runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time,

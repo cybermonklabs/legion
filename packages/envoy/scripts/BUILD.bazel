@@ -20,8 +20,8 @@ filegroup(
         exclude = [
             "BUILD.bazel",
             "*.test.sh",
-            # The Dispatch acceptance drivers, which a later move puts in this directory, are the
-            # inputs of the acceptance targets below alone, never of these harnesses.
+            # The acceptance directory is input to the acceptance targets below, not these
+            # shell harnesses.
             "dispatch-acceptance/**",
         ],
     ),
@@ -662,15 +662,13 @@ go_srcs(
     ],
 )
 
-# The Dispatch acceptance drivers' tests and typecheck. Their files stay in
-# packages/dispatch/e2e/acceptance, which holds no BUILD file, so until the directory moves they
-# are files of //packages/dispatch, named here by their labels. The move puts the directory in this
-# package as dispatch-acceptance/: its map rewrites each label and the directory below, and no
-# Bazel package or aggregate changes. Each target runs from that directory with file arguments
-# relative to it, and reads the drivers, helpers and fixtures beside the tests and the workspace
-# packages their imports name (@legion/test-fixtures, @legion/envoy-client, which holds
-# @legion/cipher-client, and @legion/contracts). Only the typecheck reads the Dispatch API
-# documents, from which GEN_API writes @legion/contracts' generated types in the copy.
+# The Dispatch acceptance drivers' tests and typecheck. The acceptance directory
+# (packages/dispatch/e2e/acceptance) holds no BUILD file. Each target names its files by source
+# label and runs from that directory with file arguments relative to it. It reads the drivers,
+# helpers and fixtures beside the tests and the workspace packages their imports name
+# (@legion/test-fixtures, @legion/envoy-client, which holds @legion/cipher-client, and
+# @legion/contracts). Only the typecheck reads the Dispatch API documents, from which GEN_API
+# writes @legion/contracts' generated types in the copy.
 
 # The files of the acceptance directory that are no test file: its drivers, the helpers and
 # stand-ins its tests import or run, its fixtures, the documents that name the drivers' rows, and
@@ -707,18 +705,19 @@ _ACCEPTANCE_SUPPORT = [
     "//packages/dispatch:e2e/acceptance/tsconfig.json",
 ]
 
-# The acceptance directory's test files.
+# Each acceptance test's target name, explicit file label, relative path and outer deadline.
+# Runtime targets and the typecheck use this same list.
 _ACCEPTANCE_TESTS = [
-    "//packages/dispatch:e2e/acceptance/lib.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts",
-    "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts",
-    "//packages/dispatch:e2e/acceptance/priorities-production.test.ts",
-    "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts",
+    ("acceptance_lib_test", "//packages/dispatch:e2e/acceptance/lib.test.ts", "lib.test.ts", 240),
+    ("acceptance_outside_agent_acceptance_test", "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts", "outside-agent-acceptance.test.ts", 360),
+    ("acceptance_outside_agent_codex_test", "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts", "outside-agent-codex.test.ts", 360),
+    ("acceptance_outside_agent_probe_test", "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts", "outside-agent-probe.test.ts", 240),
+    ("acceptance_outside_agent_public_test", "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts", "outside-agent-public.test.ts", 360),
+    ("acceptance_outside_edge_refusals_input_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts", "outside-edge-refusals-input.test.ts", 240),
+    ("acceptance_outside_edge_refusals_signal_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts", "outside-edge-refusals-signal.test.ts", 720),
+    ("acceptance_outside_edge_refusals_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts", "outside-edge-refusals.test.ts", 720),
+    ("acceptance_priorities_production_test", "//packages/dispatch:e2e/acceptance/priorities-production.test.ts", "priorities-production.test.ts", 240),
+    ("acceptance_priority_list_production_test", "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts", "priority-list-production.test.ts", 240),
 ]
 
 _ACCEPTANCE_SHARED = [
@@ -735,6 +734,8 @@ _ACCEPTANCE_SHARED = [
 # other file. Each bound is at least twice its file's time in this job's run 47317057003 (121.5 s
 # public, 89.7 s Codex, 69.5 s agent acceptance, 41.2 s edge refusals, under 8 s each other file).
 # Each sits below the unit's --test_timeout=900, so the file's own bound ends a stalled run.
+# Bazel splits command words at spaces: quote the bash script as one word.
+# $$ is Bazel's escape for the run-time $, including XML_OUTPUT_FILE.
 [
     bun_script_test(
         name = name,
@@ -747,18 +748,7 @@ _ACCEPTANCE_SHARED = [
         data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_SHARED + [label],
         directory = "packages/dispatch/e2e/acceptance",
     )
-    for name, label, test, seconds in [
-        ("acceptance_lib_test", "//packages/dispatch:e2e/acceptance/lib.test.ts", "lib.test.ts", 240),
-        ("acceptance_outside_agent_acceptance_test", "//packages/dispatch:e2e/acceptance/outside-agent-acceptance.test.ts", "outside-agent-acceptance.test.ts", 360),
-        ("acceptance_outside_agent_codex_test", "//packages/dispatch:e2e/acceptance/outside-agent-codex.test.ts", "outside-agent-codex.test.ts", 360),
-        ("acceptance_outside_agent_probe_test", "//packages/dispatch:e2e/acceptance/outside-agent-probe.test.ts", "outside-agent-probe.test.ts", 240),
-        ("acceptance_outside_agent_public_test", "//packages/dispatch:e2e/acceptance/outside-agent-public.test.ts", "outside-agent-public.test.ts", 360),
-        ("acceptance_outside_edge_refusals_input_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-input.test.ts", "outside-edge-refusals-input.test.ts", 240),
-        ("acceptance_outside_edge_refusals_signal_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals-signal.test.ts", "outside-edge-refusals-signal.test.ts", 720),
-        ("acceptance_outside_edge_refusals_test", "//packages/dispatch:e2e/acceptance/outside-edge-refusals.test.ts", "outside-edge-refusals.test.ts", 720),
-        ("acceptance_priorities_production_test", "//packages/dispatch:e2e/acceptance/priorities-production.test.ts", "priorities-production.test.ts", 240),
-        ("acceptance_priority_list_production_test", "//packages/dispatch:e2e/acceptance/priority-list-production.test.ts", "priority-list-production.test.ts", 240),
-    ]
+    for name, label, test, seconds in _ACCEPTANCE_TESTS
 ]
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the acceptance directory's typecheck
@@ -775,7 +765,7 @@ bun_script_test(
         "-p",
         ".",
     ],
-    data = _ACCEPTANCE_SUPPORT + _ACCEPTANCE_TESTS + _ACCEPTANCE_SHARED + ["//packages/contracts:api_documents"],
+    data = _ACCEPTANCE_SUPPORT + [label for name, label, test, seconds in _ACCEPTANCE_TESTS] + _ACCEPTANCE_SHARED + ["//packages/contracts:api_documents"],
     directory = "packages/dispatch/e2e/acceptance",
 )
 
