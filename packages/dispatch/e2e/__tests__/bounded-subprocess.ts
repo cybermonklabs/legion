@@ -128,6 +128,13 @@
  *   on 2026-11-26. Each run used the file's parallel P6 row and its browser row; the starts read
  *   6.018 s minimum, 9.1415 s median and 9.905 s maximum. Three times the maximum is 29.715 s,
  *   rounded up to 30 s.
+ * - `imagePull`, against 40 s: the slowest of five `docker pull` runs of the visual review's
+ *   pinned Playwright image (`e2e/visual-run.sh` names it), the "Pull the pinned Playwright copy"
+ *   step of `dispatch-browser / visual` in the merge-group runs 47840110216, 47840107028,
+ *   47840101084, 47817128301 and 47817125749 of 2026-12-07, on `ubuntu-24.04`: 37 s, 27 s, 27 s,
+ *   38 s and 40 s. Three times 40 s is 120 s. The network row of `visual-run.test.ts` pulls the
+ *   image so in `dispatch-ui-harness`, whose runner is `ubuntu-24.04-arm`, where no pull is read
+ *   yet.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
@@ -184,6 +191,8 @@ export const bounds = Object.freeze({
   publicT5Diagnostic: 30_000,
   /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
   publicRun: 240_000,
+  /** One `docker pull` of the visual review's pinned Playwright image. */
+  imagePull: 120_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */

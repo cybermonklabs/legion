@@ -161,6 +161,21 @@ for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_
   forward="$forward -e $name"
 done
 
+# What the container runs: Playwright's own CLI on the two visual projects, with this script's
+# arguments. `VISUAL_RUN_PROBE` is the seam e2e/__tests__/visual-run.test.ts's network row starts
+# the container through: it names a node script of this tree, which runs there in Playwright's
+# place with the same arguments, in the container a review run starts with every `docker run`
+# argument a review run takes. No Playwright runs then, so the script exits with the probe's
+# status and names no shots directory. The words Playwright's CLI takes ahead of this script's
+# arguments hold no `--output` and no `--` (`--config` takes its file), so the loop below that
+# reads them names the directory it named before.
+if [ -n "${VISUAL_RUN_PROBE:-}" ]; then
+  set -- "$VISUAL_RUN_PROBE" "$@"
+else
+  set -- node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+    --project=visual --project=visual-phone "$@"
+fi
+
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
 # The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
 # run` takes `--cpus` and `--memory` before the image"), sized to this work: one worker per
@@ -180,8 +195,8 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   $forward \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
-  node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
-  --project=visual --project=visual-phone "$@" || status=$?
+  node "$@" || status=$?
+[ -z "${VISUAL_RUN_PROBE:-}" ] || exit "$status"
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
 # script cannot tell that a row ran.
