@@ -1299,7 +1299,7 @@ pass
 
 begin admission
 issue=$(new_issue "Claude Code implementer proof")
-check=smoke-correction
+smoke_check=smoke-correction
 check_writer="$work/check-writer"
 mkdir -p "$check_writer/home"
 timeout 60 env -i PATH="$realbin:$rig_path" HOME="$check_writer/home" TMPDIR="$check_writer" \
@@ -1307,7 +1307,7 @@ timeout 60 env -i PATH="$realbin:$rig_path" HOME="$check_writer/home" TMPDIR="$c
   ENVOY_CONFIG_FILE="$check_writer/envoy.json" DISPATCH_STATE_DIR="$check_writer/dispatch-state" DISPATCH_HOST=omp \
   DISPATCH_SESSION_ID="ses_check_writer_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
   bun "$root/packages/envoy-client/bin/dispatch.ts" artifact --issue "$issue" --name verification.md --content-file - <<EOF
-:::check{#$check when="before_merge" surface="cli" run="Read the last line of the smoke file at the pull request head."}
+:::check{#$smoke_check when="before_merge" surface="cli" run="Read the last line of the smoke file at the pull request head."}
 The smoke file ends with the correction this proof requests.
 :::
 EOF
@@ -1484,7 +1484,7 @@ correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
 task_offset=$(stat -c %s "$transcript")
 observed=$(single_quoted "$smoke_file needs the final line $correction. Append it below the existing lines and change nothing else.")
 test_run=$(single_quoted "Read the last line of $smoke_file at $tested_head on $repo#$pr_number.")
-send_agent "$issue" tester "Inspect the last line of $smoke_file at $tested_head on pull request #$pr_number. Record the failed before_merge check with: dispatch result --issue $issue --check $check --role tester --verdict fail --commit $tested_head --surface cli --run $test_run --observed $observed --negative-control 'A different final line does not pass.' Then write the test handoff with head $tested_head. Include the one correction in its note. Call handoff_complete with a summary and no verdict or returnTo. Change no file and start no other role."
+send_agent "$issue" tester "Inspect the last line of $smoke_file at $tested_head on pull request #$pr_number. Record the failed before_merge check with: dispatch result --issue $issue --check $smoke_check --role tester --verdict fail --commit $tested_head --surface cli --run $test_run --observed $observed --negative-control 'A different final line does not pass.' Then write the test handoff with head $tested_head. Include the one correction in its note. Call handoff_complete with a summary and no verdict or returnTo. Change no file and start no other role."
 wait_for_phase "$issue" implementing 1200
 assert_handoff_record "$issue" tester testing 0
 [ "$(role_handoff "$issue" tester)" = "$tested_head" ] ||
@@ -1495,8 +1495,8 @@ until_true 120 "the daemon's read of the implementer's calls at its second step'
 start_read=$(implementer_start_read)
 # The step's task reaches the implementer, which answers it with one line and no tool
 # (instructions.md); the correction is sent once that turn has ended.
-until_true 120 "the second step's task naming $check and $tested_head to reach the implementer's Claude Code session" \
-  phase_task_reached "$task_offset" "$tested_head" "$check"
+until_true 120 "the second step's task naming $smoke_check and $tested_head to reach the implementer's Claude Code session" \
+  phase_task_reached "$task_offset" "$tested_head" "$smoke_check"
 until_true 300 "the implementer's answer to that task to end" implementer_at_rest
 # The completion ends the step, and the daemon reads the implementer's calls then (the end read).
 # Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
@@ -1523,7 +1523,7 @@ last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "the failed check $check at $tested_head sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
+note "the failed check $smoke_check at $tested_head sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 
 begin every-launch-endpoint-checked
