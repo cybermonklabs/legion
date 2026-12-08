@@ -109,7 +109,7 @@ fail() { echo "fail: $*" >&2; exit 1; }
 . ${JSON.stringify(rig)}
 until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 ${guards}
-work=$WORK claude_bin=$CLAUDE claude_exe=$(realpath -e -- "$CLAUDE") port_dispatch=1 port_listener=2 port_nats=3 state=/rig
+work=$WORK claude_bin=$CLAUDE claude_exe=$(realpath -e -- "$CLAUDE") port_dispatch=1 port_listener=2 port_nats=3 nats_host=127.9.9.9 state=/rig
 scratch=$(mktemp -d "$SCRATCH/run.XXXXXX")
 started=()
 # The shell's own notice of each job the trap stops goes nowhere: it is no output of a row.
@@ -317,7 +317,7 @@ host.describe("endpoint_mismatch", () => {
     "DISPATCH_URL=http://127.0.0.1:1",
     "DISPATCH_TOKEN_FILE=/rig/secrets/dispatch-token",
     "ENVOY_URL=http://127.0.0.1:2",
-    "ENVOY_NATS_URL=nats://127.0.0.1:3",
+    "ENVOY_NATS_URL=nats://127.9.9.9:3",
   ];
   // agent ENV… starts an agent stand-in, sleep under env -i with exactly ENV, and checks it once its
   // environment is the one it was given, failing the run when it never is.

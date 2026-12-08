@@ -365,6 +365,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
@@ -734,6 +735,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:context_files",
         "//packages/envoy/internal/testnats:context_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:context_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:context_files",
         "//packages/envoy/internal/testnats/cmd/natsd:context_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:context_files",
         "//packages/envoy/internal/testnats/hooktest:context_files",
@@ -1071,6 +1073,7 @@ step_test(
         "./clitest/",
         "./cmd/spec-check/",
         "./internal/cipher/secretstore/memory/",
+        "./internal/testport/",
         "./listenfd/",
     ],
     data = [
@@ -1206,7 +1209,8 @@ filegroup(
 # visible inside this module alone, so the go_srcs live here.
 
 # natsd and the listener, the two commands packages/daemon/internal/daemon's daemon_test builds
-# through testbuild.EnvoyBinary besides cmd/dispatch.
+# through testbuild.EnvoyBinary besides cmd/dispatch; its daemon_step_models_chain_test builds natsd
+# the same way (TestSessionsNATSURLNamesNatsdsOwnAddress).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
@@ -1292,6 +1296,15 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
+# natsd alone (scripts/e2e/lib/envoy-session-states-restart.test.ts, which builds it with the host
+# go).
+# keep
+go_srcs(
+    name = "natsd_go_srcs",
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+    deps = ["//packages/envoy/internal/testnats/cmd/natsd"],
+)
+
 # The Dispatch server and the listener (packages/daemon/internal/intake and
 # packages/envoy/infra/core, which build both with the go of the Go SDK they hold).
 # keep
@@ -1316,7 +1329,9 @@ go_srcs(
 )
 
 # What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections
-# reader, and, through packages/dispatch/e2e/run-server.sh, the Dispatch server.
+# reader, through packages/dispatch/e2e/run-server.sh, the Dispatch server, and, through
+# packages/envoy/scripts/lib/nats-host.sh's claim_nats_host, loopbackhost, which claims the
+# loopback address its NATS container listens on.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -1325,6 +1340,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
 )
 
@@ -1625,6 +1641,7 @@ go_srcs(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testnats/cmd/calloutd",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
         "//packages/envoy/internal/testnats/hooktest",
@@ -1973,6 +1990,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:go_files",
         "//packages/envoy/internal/testnats:go_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:go_files",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost:go_files",
         "//packages/envoy/internal/testnats/cmd/natsd:go_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:go_files",
         "//packages/envoy/internal/testnats/hooktest:go_files",

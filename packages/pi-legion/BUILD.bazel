@@ -55,8 +55,10 @@ _COMPILED = [
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
-# rig.sh's builds of the listener, the connections reader and, through
-# packages/dispatch/e2e/run-server.sh, the Dispatch server (//packages/envoy:pi_legion_go_srcs).
+# rig.sh's builds of the listener, the connections reader, through
+# packages/dispatch/e2e/run-server.sh, the Dispatch server, and, through
+# packages/envoy/scripts/lib/nats-host.sh's claim_nats_host, loopbackhost
+# (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",
@@ -101,6 +103,9 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     # pi-envoy bundles it.
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    # rig.sh sources lib/pg-url.sh and lib/nats-host.sh of packages/envoy/scripts,
+    # controller-p0-run.test.ts sources nats-host.sh as rig.sh does, and rig.test.ts and
+    # rig-isolation.test.ts copy nats-host.sh into their scratch checkouts beside rig.sh.
     "//packages/envoy/scripts:reads_pi_legion",
     # rig.sh packs pi-envoy as the release does (scripts/e2e/lib/pack-plugin.sh), and the pack
     # reads that manifest whole: its scripts (the prepack), files and omp fields.

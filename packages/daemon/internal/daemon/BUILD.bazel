@@ -205,6 +205,7 @@ go_test(
         "approved_version_news_prompt_file_test.go",
         "approved_version_news_seed_live_test.go",
         "approved_version_news_sessions_live_test.go",
+        "approved_version_news_sessions_nats_live_test.go",
         "approved_version_news_sessions_setup_live_test.go",
         "approved_version_news_steps_live_test.go",
         "approved_version_news_transcript_test.go",
@@ -1051,9 +1052,11 @@ go_test_part(
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
-# It also holds the pinned Claude Code its tester panes run (LEGION_TEST_CLAUDE), and the Go SDK
-# that builds the two commands of :commands_go_srcs.
+# and `live_agent_proof_test.go`'s `installProofPlugins`, and
+# `approved_version_news_sessions_nats_live_test.go`'s TestSessionsNATSURLNamesNatsdsOwnAddress,
+# which builds natsd through testbuild.EnvoyBinary from //packages/envoy:envoy_stack_go_srcs).
+# Kept off daemon_test for the same reason. It also holds the pinned Claude Code its tester panes
+# run (LEGION_TEST_CLAUDE), and the Go SDK that builds its commands.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -1066,6 +1069,7 @@ go_test_part(
     data = _PLUGIN_PACK_DATA + [
         ":commands_go_srcs",
         "//packages/claude-envoy:tree",
+        "//packages/envoy:envoy_stack_go_srcs",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
