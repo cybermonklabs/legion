@@ -54,12 +54,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// supertag_check.go), and the Send writes its request key to a table of its own
 	// (message_send_request_keys). The answer, by the person it records as answering, also
 	// dismisses that person's own reply thread (ownReplyDismissal).
-	// Each bounded read or lock-only wait adds three set_config statements to its existing batch:
-	// save statement_timeout in dispatch.statement_timeout_before, set statement_timeout to the
-	// bound or default-only lift, then restore it from dispatch.statement_timeout_before.
-	// Each ask GET bounds its backlink count. Each post has three lock waits and one bounded
-	// graph append; Send has one lock wait and one bounded graph append. These add no client call
-	// or round trip, so keep main's work counts and count only that exact bookkeeping beside them.
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11 + timeoutBookkeepingStatements,
