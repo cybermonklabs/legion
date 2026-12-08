@@ -8283,15 +8283,16 @@ Each item below names a path with its method and identity, then its purpose.
   `{method, path, status, error_code, statements, relations, reasons}`.
   `method` is `GET`, and `path` is a path on this server with its query.
   For `GET /ws/live` the hook opens a live socket on a loopback listener of its own, sends `frames`, each a subscribe frame's JSON text, and waits for each subscription's first answer.
-  Socket replay supports only `events` subscriptions, whose first SQL reads finish before `events_start`.
-  The hook refuses every other view kind with `400 INVALID_BODY` before opening a socket.
+  The socket replay uses the same GET route matching as the real mount: a redirect or a missing route is not an upgrade.
+  Socket replay supports only `events` subscribe frames with distinct, nonempty `sub` identifiers, whose first SQL reads finish before `events_start`.
+  Before opening a socket, the hook refuses malformed frame JSON, frames other than `subscribe`, other view kinds, and missing or duplicate `sub` identifiers with `400 INVALID_BODY`.
   Delivery snapshots have a terminal frame, but their SQL runs on the shared hub's lifetime, outside the replay's recorder.
   The hook therefore refuses these views rather than report an incomplete set of reads as complete.
   This restriction applies only to the test hook: the real `/ws/live` still serves all its normal views.
   `statements` holds the text of each statement, with no argument values, those of work the request left running after its answer included, and none of the server's own work.
   `status` and `error_code` are the replayed request's own answer.
   `relations` is every relation the statements read, write or lock, with their views, functions, triggers and foreign keys, as `internal/pgmigrate` resolves them, and a statement it cannot resolve selects every table, with the reason in `reasons`.
-  Another method or path, and this hook's own path, is `400 INVALID_BODY`, and an `Idempotency-Key` keeps nothing.
+  A method other than `GET`, a nonlocal path or this hook's own path is `400 INVALID_BODY`, and an `Idempotency-Key` keeps nothing.
   The browser suite's test of the tables that every page reads asks it for the relations of each request (Database migrations, above).
   Not mounted otherwise.
 

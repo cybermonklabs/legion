@@ -164,7 +164,9 @@ func (s *server) readRequestStatements(w http.ResponseWriter, r *http.Request) {
 // statementsReplayTarget judges the request input names: a GET of a path on this server with its
 // query, never a URL, a scheme-relative //host, a fragment or this hook itself at either of its
 // paths; GET /ws/live is a socket the frames are sent on, and no other path takes frames. It
-// answers whether the target is the live socket, or the refusal's message.
+// selects the replay's transport, not a route: the socket replay's mux still matches the original
+// escaped path before entering the socket's chain. It answers whether to use that transport, or
+// the refusal's message.
 func statementsReplayTarget(input statementsHookInput) (socket bool, refusal string) {
 	if input.Method != http.MethodGet {
 		return false, "method must be GET: the hook replays reads alone"
@@ -343,12 +345,12 @@ func liveReplayFrames(frames []string) ([]liveReplayFrame, string) {
 const liveReplayWait = 30 * time.Second
 
 // replayLiveSocket opens GET target as a live socket on a loopback listener of its own, served by
-// the live socket's own chain (liveSocketHandler(serveLiveSocket)) with the replay's recorder and
-// follow-ups put on the request the listener receives: a Go context does not cross a connection,
-// so the receiving side is where they go. The dial carries the hook's own credentials, its Origin
-// and its Host (replayedHeader), so the upgrade admits the caller and holds the page's origin as
-// it holds the page's. It sends each of frames, waits for each subscription's first answer, then
-// closes the socket, waits for the socket's handler to return, and closes the listener.
+// the same GET mount and chain as register (liveSocketHandler(serveLiveSocket)), with the replay's
+// recorder and follow-ups put on the request the listener receives: a Go context does not cross a
+// connection, so the receiving side is where they go. The dial carries the hook's own credentials,
+// its Origin and its Host (replayedHeader), so the upgrade admits the caller and holds the page's
+// origin as it holds the page's. It sends each of frames, waits for each subscription's first
+// answer, then closes the socket, waits for the socket's handler to return, and closes the listener.
 //
 // It answers the upgrade's status (101 once it opened) and the code of a refusal: the upgrade's
 // JSON error body's, or the error frame a subscription was answered, which ends the wait. A socket
@@ -360,7 +362,10 @@ func (s *server) replayLiveSocket(base context.Context, replay statementsReplay,
 		return 0, "", fmt.Errorf("listen for the live socket's replay: %w", err)
 	}
 	serving := &replaySocketServing{}
-	chain := s.liveSocketHandler(s.serveLiveSocket)
+	mux := http.NewServeMux()
+	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
+	// An unmatched path keeps the real router's refusal, including its JSON error code.
+	mux.Handle("/", s.replayRouter.Load().handler)
 	listening := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !serving.enter() {
@@ -368,7 +373,7 @@ func (s *server) replayLiveSocket(base context.Context, replay statementsReplay,
 				return
 			}
 			defer serving.leave()
-			chain.ServeHTTP(w, r.WithContext(replay.context(r.Context())))
+			mux.ServeHTTP(w, r.WithContext(replay.context(r.Context())))
 		}),
 		BaseContext:       func(net.Listener) context.Context { return base },
 		ReadHeaderTimeout: liveReplayWait,
