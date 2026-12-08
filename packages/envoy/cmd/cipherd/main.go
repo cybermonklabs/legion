@@ -643,7 +643,7 @@ func main() {
 	oauthStore.SetSessionHandovers(cfg.SessionHandovers)
 	if len(cfg.SessionHandovers) == 0 {
 		slog.Info("session handovers", "state", "off",
-			"detail", "BROKER_SESSION_HANDOVERS is unset, so the token exchange hands no session name from its holder to another principal")
+			"detail", "BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged")
 	} else {
 		sessions := make([]string, len(cfg.SessionHandovers))
 		for i, handover := range cfg.SessionHandovers {
