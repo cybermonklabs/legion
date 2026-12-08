@@ -381,7 +381,7 @@ create table census_keyed (id integer primary key, flag integer);
 // graphTuplesTriggersSQL makes graph_tuples' three question triggers with the events and guards
 // 20261203165025 gives them, each running guard_body, which raises, where the store's run
 // graph_tuples_question_revisions: so a statement the census admits and the test then runs shows
-// that no unread body ran.
+// that no unreviewed trigger's body ran.
 const graphTuplesTriggersSQL = `
 create or replace trigger graph_tuples_question_revisions_inserted after insert on graph_tuples
   for each row when (new.kind = 'copied_from' and new.to_kind = 'ask') execute function guard_body();
@@ -414,6 +414,9 @@ const (
 	copiedFromAskRow = `('block', 'b1', 'copied_from', 'ask', '5eed0000-0000-4000-8000-000000000001', now(), '{"kind": "system", "id": "census-proof"}'::jsonb, 1, null, true)`
 	// safeTupleInsert is an insert into graph_tuples of safeTupleRow alone.
 	safeTupleInsert = graphTupleInsert + safeTupleRow
+	// firingTupleInsert is an insert into graph_tuples of copiedFromAskRow alone, which
+	// graph_tuples_question_revisions_inserted runs for.
+	firingTupleInsert = graphTupleInsert + copiedFromAskRow
 	// tuplesUpdateByKey is an update of one graph_tuples row by its primary key that sets a column
 	// no key holds or references: a bounded write by the bounded-write rule (boundedUpdate).
 	tuplesUpdateByKey = "update graph_tuples set asserted = false where seq = 1"
@@ -422,6 +425,13 @@ const (
 	graphTuplesChanged  = "graph_tuples_question_revisions_changed"
 	graphTuplesDeleted  = "graph_tuples_question_revisions_deleted"
 )
+
+// censusFunctionsSQL creates census_noop, a trigger function that returns NEW, and census_flag,
+// a function that runs firingTupleInsert and returns 1, which a test gives a relation as its
+// trigger, default, check or policy.
+const censusFunctionsSQL = `create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$;
+create function census_flag() returns integer language plpgsql as $$ begin ` + firingTupleInsert + `; return 1; end $$;
+`
 
 // graphTuplesNonFiring are the question triggers that a census which admits an insert into
 // graph_tuples shows cannot run, in name order, each with its reason.
@@ -468,9 +478,22 @@ func refusesTuples(t *testing.T, entry MigrationCensus, table TableCensus, says 
 	}
 }
 
+// refusesTuplesAfter takes the census of a safe insert into graph_tuples, followed by sql where it
+// is not "", as one migration after the earlier pending migration earlier, and fails t unless it
+// refused graph_tuples saying each of says (refusesTuples).
+func refusesTuplesAfter(t *testing.T, ctx context.Context, conn *pgx.Conn, earlier, sql string, says ...string) {
+	t.Helper()
+	migration := safeTupleInsert
+	if sql != "" {
+		migration += ";\n" + sql
+	}
+	entry, table := tuplesCensus(t, ctx, conn, earlier, migration)
+	refusesTuples(t, entry, table, says...)
+}
+
 // An update of graph_tuples by its primary key, alone or beside a safe insert, is refused beside
 // its question triggers, though it is a bounded write by the bounded-write rule: the proof that
-// an unread trigger cannot run covers an INSERT VALUES alone, and the refusal names the update's
+// an unreviewed trigger cannot run covers an INSERT VALUES alone, and the refusal names the update's
 // statement and graph_tuples_question_revisions_changed, which runs for an update by the rows it
 // meets. A delete by key beside a safe insert is refused as no bounded write, naming the delete's
 // statement and the enabled triggers, graph_tuples_question_revisions_deleted among them. A
@@ -649,12 +672,13 @@ func TestCensusJudgesAChangedOrAddedTupleTriggerByItsInstalledGuard(t *testing.T
 // A safe insert into graph_tuples beside a statement the proof does not read whole is refused
 // beside its question triggers, and the refusal names the statement after the safe insert the
 // proof read first: a $$ function that inserts a copied_from tuple to an ask, and a select that
-// calls it; a view; a select; a select of graph_tuples; and a write of census_keyed, an ordinary
-// table, that is no bounded write of it, whose refusal says why: an update whose WHERE calls
-// census_probe, a function outside pg_catalog that the setup creates, compares the key by ===, an
-// operator the setup creates over census_eq, another such function, or casts the key to
-// census_dom, a domain whose check calls census_probe; an update by flag, a column outside the
-// primary key; an update that sets flag to an expression; and an insert whose rows a query gives.
+// calls it; a procedure that inserts one; a view; a select; a select of graph_tuples; and a write
+// of census_keyed, an ordinary table, that is no bounded write of it, whose refusal says why: an
+// update whose WHERE calls census_probe, a function outside pg_catalog that the setup creates,
+// compares the key by ===, an operator the setup creates over census_eq, another such function,
+// or casts the key to census_dom, a domain whose check calls census_probe; an update by flag, a
+// column outside the primary key; an update that sets flag to an expression; and an insert whose
+// rows a query gives.
 // A new table, a trigger function that inserts such a tuple, a trigger on the table and an insert
 // into it are refused at the trigger, whose table the census's snapshot does not hold, and a drop
 // of graph_tuples and a drop of its deleted trigger, each spelled public . graph_tuples, are
@@ -671,7 +695,6 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 		create domain census_dom as integer check (census_probe(value))`); err != nil {
 		t.Fatal(err)
 	}
-	firing := graphTupleInsert + copiedFromAskRow
 	notReadWhole := func(kind string) []string {
 		return []string{"statement 2 of the migration (" + kind + ") is " + wholeStatementsRule}
 	}
@@ -687,10 +710,12 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 		says      []string
 	}{
 		{"a $$ function that inserts a firing tuple, and a select that calls it",
-			"create function census_fires() returns void language plpgsql as $$ begin " + firing + "; end $$;\nselect census_fires();",
+			"create function census_fires() returns void language plpgsql as $$ begin " + firingTupleInsert + "; end $$;\nselect census_fires();",
 			notReadWhole("create function")},
+		{"a procedure that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firingTupleInsert + "; end $$;",
+			notReadWhole("create procedure")},
 		{"a new table, a trigger function that inserts a firing tuple, a trigger on the table and an insert into it",
-			"create table census_new (id integer);\ncreate function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$;\n" +
+			"create table census_new (id integer);\ncreate function census_fires() returns trigger language plpgsql as $$ begin " + firingTupleInsert + "; return new; end $$;\n" +
 				"create trigger census_new_fires after insert on census_new for each row execute function census_fires();\ninsert into census_new (id) values (1);",
 			[]string{"a statement whose write target is unread is not one", "statement 4 of the migration"}},
 		{"a view", "create view census_view as select * from census_notes;", notReadWhole("create view")},
@@ -712,8 +737,8 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 		{"an insert into an ordinary table whose rows a query gives", "insert into census_keyed (id, flag) select 1, 1;",
 			keyedWrite("an insert whose rows come from a query, not from a VALUES list, is not one")},
 		{"a call of a procedure", "call census_procedure();", voided("calls a procedure")},
-		{"a DO block that inserts a firing tuple", "do $$ begin " + firing + "; end $$;", voided("runs a DO block")},
-		{"a prepare of a firing insert", "prepare census_fires as " + firing + ";", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
+		{"a DO block that inserts a firing tuple", "do $$ begin " + firingTupleInsert + "; end $$;", voided("runs a DO block")},
+		{"a prepare of a firing insert", "prepare census_fires as " + firingTupleInsert + ";", voided("holds a statement that is off the list of statements that keep the catalog reads on")},
 		{"a reset of every setting", "reset all;", []string{"and a statement of the migration can change what its names resolve to"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -728,7 +753,7 @@ func TestCensusRefusesASafeTupleInsertBesideAStatementTheProofDoesNotReadWhole(t
 // census_keyed, an ordinary table the database already holds, and an update of it by its primary
 // key that sets a literal. census_keyed is above the one-byte limit, and the census admits it for
 // its two bounded writes, so the migration has no refusal at all. Each migration then runs on the
-// database, in a transaction the test rolls back, with no unread body running.
+// database, in a transaction the test rolls back, with no unreviewed trigger's body running.
 func TestCensusAdmitsASafeTupleInsertBesideTimeoutsAndLiteralWritesOfAnOrdinaryTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -773,7 +798,6 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingChangeOfGraphTuples(t
 	if _, err := conn.Exec(ctx, "create table census_keys (id text primary key, code integer unique)"); err != nil {
 		t.Fatal(err)
 	}
-	firing := graphTupleInsert + copiedFromAskRow
 	qualified := func(sql string) string { return strings.Replace(sql, "graph_tuples", "public . graph_tuples", 1) }
 	unreadWrite := []string{"statement 2 of the migration", "a statement whose write target is unread is not one"}
 	changed := []string{"and the earlier pending migration 0002_row.up.sql touches graph_tuples with more than bounded writes"}
@@ -783,7 +807,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingChangeOfGraphTuples(t
 		says               []string
 	}{
 		{"a view over graph_tuples, then an insert of a firing tuple into it", "create view census_tuples as select * from graph_tuples",
-			strings.Replace(firing, "graph_tuples", "census_tuples", 1), unreadWrite},
+			strings.Replace(firingTupleInsert, "graph_tuples", "census_tuples", 1), unreadWrite},
 		{"a view over graph_tuples, then an update of it that makes a tuple fire", "create view census_tuples as select * from graph_tuples",
 			"update census_tuples set kind = 'copied_from', to_kind = 'ask' where seq = 1", unreadWrite},
 		{"kind and to_kind swapped by renames of public . graph_tuples",
@@ -794,18 +818,13 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingChangeOfGraphTuples(t
 			"update census_keys set id = 'b' where id = 'a'", changed},
 		{"a foreign key on update cascade from graph_tuples, then an update of the key it references", cascade,
 			"update census_keys set id = 'b' where id = 'a'", changed},
-		{"an insert of a firing tuple into public . graph_tuples", qualified(firing), "", changed},
+		{"an insert of a firing tuple into public . graph_tuples", qualified(firingTupleInsert), "", changed},
 		{"an insert of a value that is no literal into public . graph_tuples",
 			qualified(graphTupleInsert) + `('supertag', 'callout', 'waits_on_person', 'value', 'false', now(), jsonb_build_object('kind', 'system'), 0, null, true)`, "", changed},
-		{"an insert of a firing tuple into graph_tuples", firing, "", changed},
+		{"an insert of a firing tuple into graph_tuples", firingTupleInsert, "", changed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sql := safeTupleInsert
-			if row.sql != "" {
-				sql += ";\n" + row.sql
-			}
-			entry, table := tuplesCensus(t, ctx, conn, row.earlier, sql)
-			refusesTuples(t, entry, table, row.says...)
+			refusesTuplesAfter(t, ctx, conn, row.earlier, row.sql, row.says...)
 		})
 	}
 }
@@ -839,11 +858,9 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 	if _, err := conn.Exec(ctx, `create table census_keys (id text primary key, code integer unique);
 		create table census_refs (id integer primary key, key_id text references census_keys (id) on update cascade, key_code integer references census_keys (code) on update cascade);
 		create table census_other (id integer, note_id integer);
-		create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$;
-		create function census_flag() returns integer language plpgsql as $$ begin `+graphTupleInsert+copiedFromAskRow+`; return 1; end $$`); err != nil {
+		`+censusFunctionsSQL); err != nil {
 		t.Fatal(err)
 	}
-	firing := graphTupleInsert + copiedFromAskRow
 	const at = "statement 1 of the earlier pending migration 0002_row.up.sql, which applies before 0003_row.up.sql,"
 	code := func(does string) []string {
 		return []string{at + " " + does + ", whose code a write of the migration can run while the census does not read it"}
@@ -858,9 +875,9 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		name, earlier, sql string
 		says               []string
 	}{
-		{"a function that inserts a firing tuple", "create function census_fires() returns trigger language plpgsql as $$ begin " + firing + "; return new; end $$", "",
+		{"a function that inserts a firing tuple", "create function census_fires() returns trigger language plpgsql as $$ begin " + firingTupleInsert + "; return new; end $$", "",
 			code("creates or replaces a function")},
-		{"a procedure that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firing + "; end $$", "",
+		{"a procedure that inserts a firing tuple", "create procedure census_fires() language plpgsql as $$ begin " + firingTupleInsert + "; end $$", "",
 			code("creates or replaces a procedure")},
 		{"a trigger of an ordinary table", "create trigger census_notes_noop after insert on census_notes for each row execute function census_noop()", "",
 			code("creates or replaces a trigger")},
@@ -888,12 +905,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingRouteAroundTheProof(t
 		{"a view over an ordinary table", "create view census_view as select * from census_notes", "", code("creates or replaces a view")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sql := safeTupleInsert
-			if row.sql != "" {
-				sql += ";\n" + row.sql
-			}
-			entry, table := tuplesCensus(t, ctx, conn, row.earlier, sql)
-			refusesTuples(t, entry, table, row.says...)
+			refusesTuplesAfter(t, ctx, conn, row.earlier, row.sql, row.says...)
 		})
 	}
 }
@@ -909,9 +921,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingStatementOffTheKeepOn
 	t.Parallel()
 	ctx := context.Background()
 	conn := graphTuplesDatabase(t, ctx)
-	if _, err := conn.Exec(ctx, `create function census_noop() returns trigger language plpgsql as $$ begin return new; end $$;
-		create function census_flag() returns integer language plpgsql as $$ begin `+graphTupleInsert+copiedFromAskRow+`; return 1; end $$;
-		create domain census_flags as integer;
+	if _, err := conn.Exec(ctx, censusFunctionsSQL+`create domain census_flags as integer;
 		create table census_domained (id integer, flag census_flags)`); err != nil {
 		t.Fatal(err)
 	}
@@ -923,7 +933,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingStatementOffTheKeepOn
 		name, earlier, sql string
 		says               []string
 	}{
-		{"a rule that inserts a firing tuple, then an insert into its table", "create rule census_notes_fires as on insert to census_notes do also " + graphTupleInsert + copiedFromAskRow,
+		{"a rule that inserts a firing tuple, then an insert into its table", "create rule census_notes_fires as on insert to census_notes do also " + firingTupleInsert,
 			"insert into census_notes (id, flag) values (1, 1)", voided(offTheList)},
 		{"an event trigger", "create event trigger census_ddl on ddl_command_start execute function census_noop()", "", voided("creates or alters an event trigger")},
 		{"a policy of an ordinary table, then an update of it", "create policy census_notes_fires on census_notes using (census_flag() = 1)",
@@ -932,12 +942,7 @@ func TestCensusRefusesASafeTupleInsertAfterAnEarlierPendingStatementOffTheKeepOn
 			"insert into census_domained (id, flag) values (1, 1)", voided(offTheList)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sql := safeTupleInsert
-			if row.sql != "" {
-				sql += ";\n" + row.sql
-			}
-			entry, table := tuplesCensus(t, ctx, conn, row.earlier, sql)
-			refusesTuples(t, entry, table, row.says...)
+			refusesTuplesAfter(t, ctx, conn, row.earlier, row.sql, row.says...)
 		})
 	}
 }

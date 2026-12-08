@@ -51,10 +51,22 @@ type writeReading struct {
 	// (CensusOptions.reviewedTriggers).
 	reviewed []reviewedTrigger
 	// migration is the migration's file name, and earlier each pending migration that applies
-	// before it, in order, whose statements the proof beside an unread trigger reads
+	// before it, in order, whose statements the proof beside an unreviewed trigger reads
 	// (unjudgedRoutes).
 	migration string
 	earlier   []pendingMigration
+	// earlierWrites and boundedTables keep answers that every writeReading of one Census call
+	// shares, which Census makes once: the census reads in one repeatable-read snapshot, so a read
+	// of one oid answers the same for every migration. earlierWrites holds wholeWrite's answer of
+	// an earlier pending migration's insert or update beside the table judged
+	// (earlierWholeWrite), keyed by that table's name and oid, which reads, besides that snapshot,
+	// the guards and reviewed entries readInstalledGuards read by that name and oid, and the
+	// migration's catalog, the census's transaction for every migration that reaches the proof: a
+	// migration with none has every write target unread, so boundedWrites refuses it first.
+	// boundedTables holds Catalog read 8's answer by oid (boundedTableOf). An error is not kept. A
+	// writeReading made without them makes each on first use, for itself.
+	earlierWrites map[earlierWrite]string
+	boundedTables map[uint32]boundedTableAnswer
 }
 
 // boundedVerdict is what boundedWrites answers for one table: where it admits the table, the
@@ -146,10 +158,10 @@ const (
 // before another guard sees it: each must be non-firing too, unless its reviewedTriggers entry
 // claims that its body leaves NEW as it found it (preservesNew). The proof covers only the
 // statements that write the table, while the census reads no function's, trigger's or default's
-// body, so it holds only where no other statement of the migration, and no earlier pending one,
-// can write the table unjudged (unjudgedRoutes). The verdict of an admission names each
-// unreviewed row trigger the proof showed cannot run (nonFiringTriggers), which the report prints
-// with its reason.
+// body, so unjudgedRoutes judges too the migration's other statements and the earlier pending
+// ones that name its relations or make code. The verdict of an admission names each unreviewed
+// row trigger the proof showed cannot run (nonFiringTriggers), which the report prints with its
+// reason.
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -219,7 +231,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		s := w.statements[number]
 		var why string
 		if w.writeTargets[number].unread {
-			why = "a statement whose write target is unread is not one: " + w.writeTargets[number].reason.explanation()
+			why = w.writeTargets[number].unreadWhy()
 		} else {
 			switch s.node {
 			case "InsertStmt":
@@ -227,7 +239,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			case "UpdateStmt":
 				why, err = w.boundedUpdate(s.tree.GetUpdateStmt(), w.writeTargets[number], table, oid, facts)
 			default:
-				why = statementKind(s.node) + " is not one"
+				why = statementKindOf(s) + " is not one"
 			}
 		}
 		if err != nil || why != "" {
@@ -263,7 +275,7 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 				return boundedVerdict{why: fmt.Sprintf("%s; statement %d of the migration: %s", unreviewed, number+1, why)}, err
 			}
 		}
-		if why, err := w.unjudgedRoutes(oid, touching, guards); err != nil || why != "" {
+		if why, err := w.unjudgedRoutes(table, oid, touching, guards); err != nil || why != "" {
 			return boundedVerdict{why: unreviewed + "; " + why}, err
 		}
 		// Every touching statement is an insert that nonFiringInsert passed, so each trigger
@@ -372,7 +384,7 @@ func reviewedEntry(reviewed []reviewedTrigger, table, trigger string) (reviewedT
 }
 
 // statementKinds name, for a refusal, the kinds of statement that touch a table and are no bounded
-// write, and those the proof beside an unread trigger does not read whole (unjudgedRoutes), by
+// write, and those the proof beside an unreviewed trigger does not read whole (unjudgedRoutes), by
 // their parse node; statementKind names any other by its node.
 var statementKinds = map[string]string{
 	"AlterTableStmt":     "alter table",
@@ -399,9 +411,18 @@ func statementKind(node string) string {
 	return "a statement Postgres parses as " + node
 }
 
+// statementKindOf names s for a refusal as statementKind names its node, but a CREATE PROCEDURE,
+// which Postgres parses as a CreateFunctionStmt too, as "create procedure".
+func statementKindOf(s statement) string {
+	if s.tree.GetCreateFunctionStmt().GetIsProcedure() {
+		return "create procedure"
+	}
+	return statementKind(s.node)
+}
+
 // boundedTable is what Catalog read 8 finds of a table, by oid: a table above the limit, by the oid
-// the census found it by (boundedWrites), or another table a statement beside an unread trigger
-// writes, by the oid its write target resolved to (unjudgedRoutes).
+// the census found it by (boundedWrites), or another table a statement beside an unreviewed
+// trigger writes, by the oid its write target resolved to (unjudgedRoutes).
 type boundedTable struct {
 	// primaryKey names the columns of its primary key, in the key's order, and keyTypes the type of
 	// each; both empty where it has none, or where the key's index is not valid, since Postgres
@@ -442,11 +463,32 @@ const boundedTableQuery = `with key as (
 			where t.tgrelid = r.oid and not t.tgisinternal and t.tgenabled <> 'D'), '{}')
 	from pg_class r where r.oid = $1::oid`
 
+// boundedTableAnswer is Catalog read 8's answer for one oid: the table's facts, and found false
+// where the read found no table.
+type boundedTableAnswer struct {
+	facts boundedTable
+	found bool
+}
+
 // boundedTableOf reads the boundedTable of the table of oid in the census's transaction (Catalog
-// read 8), found false where the read finds none.
-func (w *writeReading) boundedTableOf(oid uint32) (facts boundedTable, found bool, err error) {
-	found, err = w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children, &facts.triggers)
-	return facts, found, err
+// read 8), found false where the read finds none. It keeps each answer in boundedTables, so one
+// Census call reads each oid once.
+func (w *writeReading) boundedTableOf(oid uint32) (boundedTable, bool, error) {
+	if answer, read := w.boundedTables[oid]; read {
+		return answer.facts, answer.found, nil
+	}
+	var answer boundedTableAnswer
+	facts := &answer.facts
+	found, err := w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children, &facts.triggers)
+	if err != nil {
+		return boundedTable{}, false, err
+	}
+	answer.found = found
+	if w.boundedTables == nil {
+		w.boundedTables = make(map[uint32]boundedTableAnswer)
+	}
+	w.boundedTables[oid] = answer
+	return answer.facts, found, nil
 }
 
 // primaryKeyQuery, Catalog read 9, names the columns of the primary key of the table the name $1

@@ -421,6 +421,11 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	changedBy := map[string]string{}
 	changedByOID := map[uint32]string{}
 	unreadChangedBy := ""
+	// earlierWrites and boundedTables keep, for every writeReading this call builds, wholeWrite's
+	// answers for the statements of earlier pending migrations and the answers of Catalog read 8
+	// (writeReading says why each answers the same for every migration).
+	earlierWrites := map[earlierWrite]string{}
+	boundedTables := map[uint32]boundedTableAnswer{}
 	for at, p := range pending {
 		migration := p.migration
 		entry := MigrationCensus{Migration: *migration}
@@ -466,7 +471,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		// migration or of an earlier pending one, can change the table before the writes run, or
 		// where a statement of the migration can make its names resolve to another table than the
 		// one the census read. earlier are the pending migrations that apply before it, whose
-		// statements the proof beside an unread trigger reads (unjudgedRoutes).
+		// statements the proof beside an unreviewed trigger reads (unjudgedRoutes).
 		writes := &writeReading{
 			c:               &classifier{ctx: ctx, census: tx, catalog: catalog},
 			statements:      classified.statements,
@@ -476,6 +481,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 			reviewed:        options.reviewedTriggers,
 			migration:       migration.Name,
 			earlier:         pending[:at],
+			earlierWrites:   earlierWrites,
+			boundedTables:   boundedTables,
 		}
 		switch {
 		case classified.statements == nil:
@@ -598,7 +605,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 
 // pendingMigration is a pending migration with its statements as parseStatements read them,
 // parsed false where they do not parse, so Census classifies it without parsing again, and the
-// proof beside an unread trigger reads an earlier one's statements (unjudgedRoutes).
+// proof beside an unreviewed trigger reads an earlier one's statements (unjudgedRoutes).
 type pendingMigration struct {
 	migration  *Migration
 	statements []statement
