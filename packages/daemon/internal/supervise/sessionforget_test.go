@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // suspendTool is the stop a forget's refusal names for the controller (mayForget), beside the

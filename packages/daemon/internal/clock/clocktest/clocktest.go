@@ -50,8 +50,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // Fake is a clock.Clock that moves only by Advance and Set. Its zero value is not ready; New makes

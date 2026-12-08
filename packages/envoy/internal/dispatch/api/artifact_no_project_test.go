@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // conversationSession is the Envoy session the conversation-owned artifact belongs to.

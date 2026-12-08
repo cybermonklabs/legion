@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 )
 
 // holdingBroker is POST /v1/oauth/exchange/pod-sessions as a server serves it, with the pod

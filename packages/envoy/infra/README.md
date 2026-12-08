@@ -83,7 +83,7 @@ packages:
 
 It also generates an SDK for the project's language under `sdks/` and prints how to import it. A
 TypeScript program imports `@sjawhar/envoy-infra`, which `package add` adds to `package.json`. A Go
-program imports `github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws` and
+program imports `github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws` and
 `.../envoyinfra/gcp`. A Python program imports `sjawhar_envoy_infra`, the generated
 `sjawhar-envoy-infra` package.
 

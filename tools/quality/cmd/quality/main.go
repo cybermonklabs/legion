@@ -16,9 +16,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
-	"github.com/sjawhar/legion/tools/quality/internal/textout"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/textout"
 )
 
 func main() {

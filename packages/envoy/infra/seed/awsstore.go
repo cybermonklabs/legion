@@ -22,8 +22,8 @@ import (
 	smithyendpoints "github.com/aws/smithy-go/endpoints"
 	"github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/awsbody"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // AWSSecretsManager is the --store value of AWS Secrets Manager.

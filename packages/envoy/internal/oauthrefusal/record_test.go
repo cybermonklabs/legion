@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 )
 
 // TestRecorderKeepsTheBodyOfAnAnswerThatIsNoSuccessAlone pins what a Recorder keeps of an answer's

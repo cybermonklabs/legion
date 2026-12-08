@@ -6,7 +6,7 @@ go_library(
         "message_envelope.go",
         "normalize.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/normalize",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/normalize",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
