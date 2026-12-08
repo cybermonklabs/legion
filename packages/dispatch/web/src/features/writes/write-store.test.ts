@@ -1347,6 +1347,85 @@ test("a retried write's landing reads again as the person's past a budget that a
   });
 });
 
+/** A landing whose refresh returns completion, as an Inbox composer's read-back does. */
+const readBackWrite = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  landed: (client) => client.invalidateQueries({ queryKey: ["whoami"] }),
+  name: "test-read-back",
+  resume: () => attemptOf(patch, async () => ({ key: "CORE-1" })),
+});
+
+test("an async landing shares its read-back while a resumed write waits for background admission and a Retry reads interactively", async () => {
+  await onFakeClock(async () => {
+    const retried = budgetlessPage();
+    const reloaded = budgetlessPage();
+    const tab = keptTab();
+    keptEntry(tab, "kept-read-back", { status: "sending" }, patch, {
+      detail: null,
+      kind: readBackWrite.name,
+    });
+    const writes = new Writes(retried.client, keptTab().page(), memoryFiles());
+    const resumed = new Writes(reloaded.client, tab.page(), memoryFiles());
+    const completion = {
+      reloaded: { present: false, settled: false },
+      retried: { present: false, settled: false },
+    };
+    for (const [store, result] of [
+      [writes, completion.retried],
+      [resumed, completion.reloaded],
+    ] as const) {
+      store.onOutcome((outcome) => {
+        if (outcome.kind !== "landed") return;
+        result.present = outcome.readBack !== undefined;
+        void outcome.readBack?.then(() => {
+          result.settled = true;
+        });
+      });
+    }
+    try {
+      let refuse = true;
+      void writes
+        .run({
+          detail: null,
+          kind: readBackWrite,
+          label: "CORE-1 with read-back",
+          method: "PATCH",
+          presentation: "indicator",
+          write: attemptOf(patch, () =>
+            refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
+          ),
+        })
+        .catch(() => {});
+      await settle();
+      expect(row(writes)?.status).toBe("refused");
+      refuse = false;
+      writes.retry(row(writes)?.id ?? 0);
+      resumed.resume("alice");
+      await tick(1_000);
+      expect({ completion, reloaded: reloaded.named, retried: retried.named }).toEqual({
+        completion: {
+          reloaded: { present: true, settled: false },
+          retried: { present: true, settled: true },
+        },
+        reloaded: [],
+        retried: ["interactive"],
+      });
+      expect({ reloaded: reloaded.waited(), retried: retried.waited() }).toEqual({
+        reloaded: 1,
+        retried: 0,
+      });
+    } finally {
+      retried.stop();
+      reloaded.stop();
+      retried.client.clear();
+      reloaded.client.clear();
+      writes.clear();
+      resumed.clear();
+      tab.close();
+    }
+  });
+});
+
 // W32, W50. A sign-out still out when the session lapses has done what it was for: it lands, with
 // no answer, rather than waiting to sign the person out again the moment they sign back in, or
 // being refused and leaving its surface to keep what the person chose to discard.

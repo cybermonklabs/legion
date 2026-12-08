@@ -57,9 +57,16 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
 		}
 		Walk(doc, func(node *Node) bool {
-			switch node.Type {
-			case "bullet_list", "ordered_list", "list_item":
-				node.Attrs["spread"] = false
+			switch core := node.Attrs.Core.(type) {
+			case BulletListAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
+			case OrderedListAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
+			case ListItemAttrs:
+				core.Spread = Some(false)
+				node.Attrs.Core = core
 			}
 			return true
 		})
@@ -135,10 +142,13 @@ func itemTreeOf(node *Node) itemTree {
 	tree := itemTree{kind: node.Type, text: node.Text}
 	switch node.Type {
 	case "list_item":
-		tree.checked = node.Attrs["checked"]
+		item, _ := node.Attrs.Core.(ListItemAttrs)
+		if checked, held := item.Checked.Get(); held {
+			tree.checked = checked
+		}
 	case "ordered_list":
-		// Go's reader holds the start as an int, the engine's JSON as a float64.
-		tree.order = int(num(node.Attrs["order"], 1))
+		list, _ := node.Attrs.Core.(OrderedListAttrs)
+		tree.order = IntOr(list.Order, 1)
 	}
 	for _, child := range node.Children {
 		tree.children = append(tree.children, itemTreeOf(child))

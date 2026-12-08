@@ -483,15 +483,15 @@ or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 
 one first download of the binaries reached its two-minute limit (run 47495844252, job
 145600978524) and its second attempt took 24 s.
 
-The rows behind those seconds were the suite of the head those runs measured. Listed
-again at this change's head, the suite holds 1,427 rows in 194 files, which is two
-listings rather than one: the three `-alone` projects are out of the default selection
-since dispatch://INFRA-1280, so a command that names no project lists 1,373 rows in 191
-files and one that names those three lists the other 54, in 3 files. The ten projects
-this job's shard command (.github/scripts/dispatch-browser-shard-suite.sh) names hold 1,353 rows in 190 files; the four of those the
-pull-request lane names hold 1,252, of which that lane's `@pr` grep selects 282. The two
-`visual` projects hold 20, which the visual job runs one row at a time, and the 54
-wall-clock rows are the alone job's.
+The rows behind those seconds were the suite of the head those runs measured.
+The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
+191 files; a listing that named the three `-alone` projects counted 54 rows in three files.
+The ten projects the shard command named (.github/scripts/dispatch-browser-shard-suite.sh)
+counted 1,353 rows in 190 files. Four of those projects were in the pull-request lane, which
+counted 1,252 rows before filtering by `@pr` and 282 after. The two visual projects held 20
+rows, which the visual job ran one at a time.
+The clock projects list 53 rows across five files besides `e2e/background-read-budget.e2e.ts`'s seven;
+that spec and the Dismissed timing run only in Chromium.
 
 ## Where the leg count is written, and how it was chosen
 
@@ -1097,8 +1097,9 @@ A later whole-step maximum was 251 s in run 47635989948.
 The current maximum is chromium-alone's successful 261 s whole browser step in run
 47650410195 (job 146094873897). All four alone legs succeeded, but other jobs failed, so the
 run as a whole did not pass. The rule gives 261 x 1.15 = 300.15 s, which must round up to
-6 minutes. The measurement includes every clock spec of the leg, background-read-budget
+6 minutes. The measurement includes every clock spec that leg ran, background-read-budget
 among them, so it replaces the 141 s maximum above rather than adding to it.
+That leg did not run `inbox-dismissed-timing`, and no reading here includes it.
 
 The job's budget is the rule's sum, each step without a budget counted at the larger of its
 maximum over run 47604994284's four legs and the maximum the 408 s above counts it at. Four steps
@@ -1230,10 +1231,11 @@ pgvector; the binaries directory is set on the command line, not in this step's
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-chromium-alone runs every wall-clock spec (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
-agent-workspace-budget, agent-workspace-timing, background-read-budget, heavy-bodies and
-nested-directive, the list `clockSpecPattern` is built from, which is that project's
-`testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.
+`chromium-alone` runs all six wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`background-read-budget`, `heavy-bodies`, `inbox-dismissed-timing` and `nested-directive`
+(`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`firefox-alone` and `webkit-alone` run `heavy-bodies` only.
+The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
 answers `undefined` on `count === 1`. A store serving nothing would be charged
 to the very reading these rows exist for, which is why the `weed` the image carries is
@@ -1252,8 +1254,8 @@ this step wrote into the checkout would leave it dirty afterwards. The blob repo
 goes beside the list reporter's output, so a green run reports what it ran too.
 
 The step's budget, `timeout-minutes: 6`, follows the whole-step maximum of 261 s from
-chromium-alone in run 47650410195 (job 146094873897), which includes every clock spec of the
-leg, e2e/background-read-budget.e2e.ts among them.
+chromium-alone in run 47650410195 (job 146094873897), which includes every clock spec that leg
+ran, e2e/background-read-budget.e2e.ts among them, and not e2e/inbox-dismissed-timing.e2e.ts.
 [The job's budget](#the-alone-jobs-measured-steps-and-its-budget) derives the limit and records
 the earlier readings.
 
