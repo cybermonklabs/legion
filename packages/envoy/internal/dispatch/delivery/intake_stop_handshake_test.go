@@ -674,7 +674,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 				keyed <- struct{}{}
 				<-keyHeld
 			}
-			return intakeKey(msg, nil)
+			return intakeKeyWithoutWindow(msg)
 		}, func(*intakeDelivery, intakeMessage) {
 			select {
 			case handling <- struct{}{}:
@@ -976,7 +976,7 @@ func startBufferedDrainRow(t *testing.T) (*stopRow, func()) {
 		default:
 		}
 		<-hold
-		return intakeKey(msg, nil)
+		return intakeKeyWithoutWindow(msg)
 	}, func(*intakeDelivery, intakeMessage) {}, true)
 	row.publishPullRequestSeven(t)
 	testwait.Receive(t, "the first message to reach the subscription's callback (control)", keyed)
