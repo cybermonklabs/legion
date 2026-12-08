@@ -8,6 +8,8 @@ import (
 	"io"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 // The projector of audit-evidence project (R13): ProjectEvidence reads the evidence of judged
@@ -968,7 +970,7 @@ func (p *projection) checkCall(e *EvidenceEntry) {
 		if c.Allow == nil {
 			p.find(finding(RuleNoAllowRow))
 		}
-		if name != nil && name.TargetKind != "" && !call.OnTarget {
+		if name != nil && name.TargetKind != "" && !confinedToTarget(name, c) {
 			off := finding(RuleOffTarget)
 			off.Resource = c.ResolvedResource
 			p.find(off)
@@ -980,6 +982,22 @@ func (p *projection) checkCall(e *EvidenceEntry) {
 		}
 	}
 	p.report.Calls = append(p.report.Calls, call)
+}
+
+// confinedToTarget reports whether R12 admits the call under its name's target: a route its
+// target kind confines, naming a resource among the target_resources, or one of the kind's
+// routes that reaches no resource, naming none. RuleOffTarget is its negation; the report's
+// on_target stays R13's membership of resolved_resource in target_resources alone.
+func confinedToTarget(name *NameEvidence, call *CallEvidence) bool {
+	reachesNone, known := proxyrules.ConfinedRouteReachesNone(name.TargetKind, call.ConfinedRoute)
+	switch {
+	case !known:
+		return false
+	case reachesNone:
+		return call.ResolvedResource == ""
+	default:
+		return call.ResolvedResource != "" && name.TargetResources.Holds(call.ResolvedResource)
+	}
 }
 
 // mayHaveEffect reports whether a call of outcome may have had an effect: forwarded, unknown or

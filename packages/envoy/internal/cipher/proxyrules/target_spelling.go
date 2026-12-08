@@ -31,6 +31,27 @@ func ConfinedRouteSpellings(kind string) []string {
 	return spellings
 }
 
+// A spelling's resource rule is indexed once from the same table that Admit reads,
+// so an evidence reader allocates no route strings for each call it checks.
+var confinedRouteResources = func() map[string]map[string]bool {
+	kinds := make(map[string]map[string]bool, len(confinedRoutes))
+	for kind, routes := range confinedRoutes {
+		spellings := make(map[string]bool, len(routes))
+		for _, rt := range routes {
+			spellings[rt.spelling()] = rt.NoResource
+		}
+		kinds[kind] = spellings
+	}
+	return kinds
+}()
+
+// ConfinedRouteReachesNone reports whether a known spelling reaches no resource.
+// Unknown kinds and spellings return known=false.
+func ConfinedRouteReachesNone(kind, spelling string) (reachesNone, known bool) {
+	reachesNone, known = confinedRouteResources[kind][spelling]
+	return reachesNone, known
+}
+
 // TargetEvidence reads the resource and confined route by the target decision's own extraction
 // and route tables. A path naming none or two has no resolved resource; no second table spells
 // the matched route.

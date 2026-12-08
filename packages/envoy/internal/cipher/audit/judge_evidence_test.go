@@ -1086,13 +1086,40 @@ func TestTheProjectorClassifiesByTheAllowRow(t *testing.T) {
 				Permissions: []classPermission{{Name: "reader", Class: ClassNone, Link: worldLink}}})
 			w.call(at, func(c *CallEvidence) {
 				c.Name, c.TargetKind, c.TargetResources, c.ResolvedResource = "ACME_AZURE_READ", "azure-resource-group", group, ""
-				c.Method, c.Host, c.ConfinedRoute = MethodPost, "login.microsoftonline.com", "login.microsoftonline.com/{}/oauth2/v2.0/token"
+				c.Method, c.Host, c.ConfinedRoute = MethodPost, "login.microsoftonline.com", ""
 				c.Allow = &AllowRow{Method: "POST", Host: "login.microsoftonline.com", PathPrefix: "/"}
 				callOutcome(c, OutcomeAnswered)
 			})
 		}, check: func(t *testing.T, _ *world, r EvidenceReport) {
 			wantFinding(t, r, RuleOffTarget, func(f EvidenceFinding) bool { return f.Name == "ACME_AZURE_READ" && f.Resource == "" })
 		}},
+		{name: "the Azure token exchange by its kind's resource-free confined route is no finding, and names no target resource", exit: 0, change: func(w *world) {
+			group := TargetResources{worldSubscribe + "/rg-a"}
+			name := &w.grantRecord(worldGeneration, 101).Names[0]
+			name.TargetKind, name.TargetResources = "azure-resource-group", group
+			w.scope(name.Name).Allow = []classRow{{Method: "POST", Host: "login.microsoftonline.com", PathPrefix: "/", Class: ClassNone, Link: worldLink}}
+			w.calls = nil
+			w.call(at, func(c *CallEvidence) {
+				c.TargetKind, c.TargetResources, c.ResolvedResource = name.TargetKind, group, ""
+				c.Method, c.Host, c.ConfinedRoute = MethodPost, "login.microsoftonline.com", "login.microsoftonline.com/{}/oauth2/v2.0/token"
+				c.Allow = &AllowRow{Method: "POST", Host: c.Host, PathPrefix: "/"}
+				callOutcome(c, OutcomeAnswered)
+			})
+		}, check: func(t *testing.T, _ *world, r EvidenceReport) {
+			wantNoFinding(t, r)
+			if len(r.Calls) != 1 || r.Calls[0].OnTarget || r.Calls[0].Outcome != OutcomeAnswered || r.Calls[0].ResolvedResource != "" {
+				t.Errorf("calls %+v; want the confined token exchange with on_target false, since it resolves no resource", r.Calls)
+			}
+		}},
+		{name: "a forwarded call on its target's resource by a route no confined route holds", exit: 1,
+			change: func(w *world) { w.calls[0].call.ConfinedRoute = "" }, check: func(t *testing.T, _ *world, r EvidenceReport) {
+				wantFinding(t, r, RuleOffTarget, func(f EvidenceFinding) bool {
+					return f.GrantID == fixtureGrant && f.Resource == "acme/app" && f.Name == "ACME_GITHUB_READ" && f.DecidedBy == DecidedByJudge
+				})
+				if len(r.Calls) != 1 || !r.Calls[0].OnTarget {
+					t.Errorf("calls %+v; want on_target true, since acme/app is among the target's resources", r.Calls)
+				}
+			}},
 		{name: "a row the classification does not hold", exit: 1,
 			change: func(w *world) { w.calls[0].call.Allow.PathPrefix = "/repos/acme/" }, check: finding(RuleRowNotClassified)},
 		{name: "a forwarded call with no allow row", exit: 1, change: func(w *world) { w.calls[0].call.Allow = nil }, check: finding(RuleNoAllowRow)},
