@@ -98,6 +98,39 @@ func TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions(t *testin
 	}
 }
 
+// TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale holds each profile's sizes to the
+// history newLegionPlan can lay out: Legion works no hub, and every filing names an issue of the
+// big project. The expert-press profile sets the big project after newSizes sizes the history,
+// and at --scale 0.0002 that big project holds one issue, its hub.
+func TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale(t *testing.T) {
+	t.Parallel()
+	for _, profile := range []struct {
+		name  string
+		sizes func(float64) sizes
+	}{
+		{"default", newSizes},
+		{expertPressProfile, newExpertPressSizes},
+	} {
+		for _, scale := range []float64{0.0002, 0.001, 0.01, 1} {
+			s := profile.sizes(scale)
+			l := newLegionPlan(s)
+			if s.LegionIssues > 0 && l.first < 1 {
+				t.Errorf("%s at --scale %v: Legion works plan issue %d, the big project's hub", profile.name, scale, l.first)
+			}
+			for index, filing := range l.filings {
+				if index < 0 || index >= s.BigProjectIssues {
+					t.Errorf("%s at --scale %v: a filing names plan issue %d, outside the big project's %d issues",
+						profile.name, scale, index, s.BigProjectIssues)
+				}
+				if filing.filer < 0 || filing.filer >= len(l.issues) {
+					t.Errorf("%s at --scale %v: plan issue %d's filer is worked issue %d of %d",
+						profile.name, scale, index, filing.filer, len(l.issues))
+				}
+			}
+		}
+	}
+}
+
 // legionTables are the tables the Legion history fills, beside the two the events' triggers fill
 // from the sessions it gives the log (issue_sessions, session_titles).
 var legionTables = []string{

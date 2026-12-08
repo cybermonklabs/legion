@@ -237,11 +237,17 @@ func newSizes(scale float64) sizes {
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}
-	// Legion works the tail of the big project and never its hub, whose children are all the rest
-	// of it at a small scale. A page holds at most the worked issues, and each of its trees holds
-	// an open row, its root's, so the open rows are at least the page's trees and at most its
-	// issues. A stray filing files an issue of the big project Legion did not work, one each, and
-	// its filer is an open row.
+	s.fitLegionHistory()
+	return s
+}
+
+// fitLegionHistory holds the Legion history to the big project: Legion works the tail of the big
+// project and never its hub, whose children are all the rest of it at a small scale. A page holds
+// at most the worked issues, and each of its trees holds an open row, its root's, so the open rows
+// are at least the page's trees and at most its issues. A stray filing files an issue of the big
+// project Legion did not work, one each, and its filer is an open row. Each constructor calls it
+// after it has set BigProjectIssues.
+func (s *sizes) fitLegionHistory() {
 	s.LegionIssues = max(0, min(s.LegionIssues, s.BigProjectIssues-1))
 	s.LegionPageIssues = min(s.LegionPageIssues, s.LegionIssues)
 	s.LegionLargeTree = min(s.LegionLargeTree, s.LegionPageIssues)
@@ -250,7 +256,6 @@ func newSizes(scale float64) sizes {
 	if s.LegionOpenRows == 0 {
 		s.LegionStrayFilings = 0
 	}
-	return s
 }
 
 const expertPressProfile = "expert-press"
@@ -287,6 +292,7 @@ func newExpertPressSizes(scale float64) sizes {
 	s.DocumentBlockRefs = at(1_303_188)
 	s.DocumentBlocks = max(at(expertPressBlocksCensus), s.Documents*blocksPerLatestVersion+s.DocumentBlockRefs)
 	s.TotalEvents = at(1_671_455)
+	s.fitLegionHistory()
 	return s
 }
 
