@@ -146,14 +146,13 @@ func restoredLog(t *testing.T, logs *capturedLogs) string {
 	return strings.Join(fields, ", ")
 }
 
-// Two programs start against an R1 stream whose subject list is old, so both update it: one with
-// three copies and a byte limit, one with the defaults, one copy and no limit. JetStream's stream
-// update has no compare-and-swap, and the test forces the order that loses the raise: the default
-// program's start reads the stream, the setting program's start raises it, and only then does the
-// default program's start write what it built from its read, one copy and no limit. The setting
-// program's keeper keeps its period on a fake clock of its own (keptOnFake), which the row moves to
-// each period that keeper arms until it has put the three copies and the byte limit back
-// (awaitKeptBy); it logs both, and the stream keeps its id, on every run.
+// Two programs start against an R1 stream whose subject list is old: one with three copies and a
+// byte limit, one with the defaults, one copy and no limit. The test saves a real server snapshot
+// before the setting program starts, then gives that snapshot to the default start after the
+// setting start has raised the stream. It reads the server at one copy, no byte limit and the
+// same id after the default start's stale write, before moving the setting program's fake keeper
+// clock (keptOnFake). Only then does it drive the keeper (awaitKeptBy), requiring three copies,
+// the byte limit, the same id and the restore lines.
 func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -167,73 +166,47 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 		t.Fatalf("deploy the R1 stream with the old subjects: %v", err)
 	}
 
-	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	// The hook runs on the goroutine the default program's update is bounded on (Bounded), not on
-	// the test's, so it ends no test there: it closes hookBegan as it begins and hands what the
-	// setting program's start answered, and the stream that start left, over setting. A start
-	// whose step's guard passed returns with the hook still running, so once the default program's
-	// start has returned the row, if the hook began, waits for its answer, closes the client it
-	// made, and fails on it.
-	type settingStart struct {
-		client *Client
-		err    error
-		left   infoRead
-	}
-	hookBegan := make(chan struct{})
-	setting := make(chan settingStart, 1)
-	// The default program's start sends through a connection of its own (setUpJetStream), whose
-	// requests wait to the test's give-up; each send of its update waits resentWriteWait. The row's
-	// count of the start's update sends is one whatever the wait: the read after a lost send finds
-	// the setting program's three copies and byte limit, which a start never lowers, or the stale
-	// write itself once it landed, and either holds what the start asks for.
-	_, defaultJS := setUpJetStream(t, cluster.URL())
-	defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, beforeUpdate: func() {
-		close(hookBegan)
-		var started settingStart
-		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
-		if started.err == nil {
-			started.left = readOf(js, Stream)
-		}
-		setting <- started
-	}}
-	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
-	var settingClient *Client
-	select {
-	case <-hookBegan:
-		started := testwait.Receive(t, "the setting program's start, made inside the default program's update, to return", setting)
-		if settingClient = started.client; settingClient != nil {
-			t.Cleanup(func() { closeClient(t, settingClient) })
-		}
-		if started.err != nil {
-			t.Fatalf("the setting program's start: %v", started.err)
-		}
-		if started.left.err != nil || !keptAtSettings(id)(started.left.info) {
-			t.Fatalf("the setting program's start left the stream at %v, want three copies, the byte limit and the id", started.left)
-		}
-	default:
-	}
-	if err != nil {
-		t.Fatalf("the default program's start: %v", err)
-	}
-	if n := defaultStart.updates.Load(); n != 1 {
-		t.Fatalf("the default program's start sent %d stream updates, want its one stale write", n)
+	stale := readStream(t, js, Stream)
+	if stale.Config.Replicas != 1 || stale.Config.MaxBytes != -1 || stale.Config.Metadata[StreamIDMetadataKey] != id || !slices.Equal(stale.Config.Subjects, deployed.Subjects) {
+		t.Fatalf("the deployed snapshot = %+v, want one copy, no byte limit, the id and the old subjects", stale.Config)
 	}
 
-	awaitKeptBy(t, []*Client{settingClient}, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
-	// Under load nats-server can leave a replica change unanswered (unanswered); the default
-	// program's start then reads the stream again, finds three copies, and counts its write as
-	// done. That write may never land, or land later: the keeper only has something to restore
-	// once it lands. So the restore line is required only when the server answered the stale write,
-	// and an unanswered one must still end at the settings a few keeper passes later.
-	if stale := *defaultStart.updateErr.Load(); stale != nil {
-		if !unanswered(stale) {
-			t.Fatalf("the default program's stale write: %v", stale)
-		}
-		t.Logf("the server left the stale write unanswered (%v): checking the end state only", stale)
-		keeperPasses(t, []*Client{settingClient}, 4)
-		awaitKeptBy(t, []*Client{settingClient}, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
-		return
+	// This start runs on the test goroutine, outside the default start's per-send wait. Its keeper
+	// cannot run until the test moves its own fake clock, which stays held through the stale write.
+	settingClient, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
+	if settingClient != nil {
+		t.Cleanup(func() { closeClient(t, settingClient) })
 	}
+	if err != nil {
+		t.Fatalf("the setting program's start: %v", err)
+	}
+	if left := answeredRead(t, js, Stream); left.err != nil || !keptAtSettings(id)(left.info) {
+		t.Fatalf("the setting program's start left the stream at %v, want three copies, the byte limit and the id", left)
+	}
+
+	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+	_, defaultJS := setUpJetStream(t, cluster.URL())
+	ctx := testwait.Context(t)
+	// An unanswered update may not have applied, and the default start's next read can find the
+	// setting program's settings sufficient. Replay the same snapshot through a fresh wrapper on
+	// each try until a real server read witnesses the stale state. No try moves the keeper clock,
+	// and the shared give-up bounds both the wait and each default start.
+	testwait.Until(t, "the default program's stale write applied at one copy, no byte limit and the id", func() (infoRead, bool) {
+		defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, firstRead: stale}
+		if _, err := ensureStreamWithConfig(ctx, logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart); err != nil {
+			t.Fatalf("the default program's start: %v", err)
+		}
+		if n := defaultStart.updates.Load(); n != 1 {
+			t.Fatalf("the default program's start sent %d stream updates, want its one stale write", n)
+		}
+		left := readOf(js, Stream, pollWait(js)...)
+		if left.err != nil && !unanswered(left.err) {
+			t.Fatalf("read the stream after the default program's stale write: %v", left.err)
+		}
+		return left, left.err == nil && left.info.Config.Replicas == 1 && left.info.Config.MaxBytes == -1 && left.info.Config.Metadata[StreamIDMetadataKey] == id
+	})
+
+	awaitKeptBy(t, []*Client{settingClient}, js, Stream, "three copies, the byte limit and the id", keptAtSettings(id))
 	awaitRestoredLog(t, logs, "replicas 1 -> 3", fmt.Sprintf("max_bytes -1 -> %d", keeperByteLimit))
 }
 

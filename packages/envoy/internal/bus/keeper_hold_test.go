@@ -128,9 +128,6 @@ type interleavedJetStream struct {
 	beforeUpdate         func()
 	readOnce, updateOnce sync.Once
 	updates              atomic.Int32
-	// updateErr is the server's answer to the last update sent through the wrapper: nil when the
-	// update was applied, an unanswered wait when nats-server never answered it.
-	updateErr atomic.Pointer[error]
 }
 
 func (js *interleavedJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -147,7 +144,5 @@ func (js *interleavedJetStream) UpdateStream(cfg *nats.StreamConfig, opts ...nat
 		js.updateOnce.Do(js.beforeUpdate)
 	}
 	js.updates.Add(1)
-	info, err := js.JetStreamContext.UpdateStream(cfg, opts...)
-	js.updateErr.Store(&err)
-	return info, err
+	return js.JetStreamContext.UpdateStream(cfg, opts...)
 }
