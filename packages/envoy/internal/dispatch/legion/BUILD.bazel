@@ -1,0 +1,88 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legion",
+    srcs = [
+        "apply.go",
+        "board_rules.go",
+        "client.go",
+        "crowded.go",
+        "cursor.go",
+        "intake.go",
+        "issue.go",
+        "phase_work.go",
+        "session_title.go",
+        "state.go",
+        "state_message.go",
+        "store.go",
+        "tree.go",
+        "waiting_line.go",
+        "whole_read.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/legionclaim",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "legion_test",
+    timeout = "eternal",  # keep
+    srcs = [
+        "board_rules_test.go",
+        "client_test.go",
+        "crowded_test.go",
+        "golden_state_test.go",
+        "hold_takeover_test.go",
+        "intake_starting_point_test.go",
+        "intake_test.go",
+        "issue_test.go",
+        "observations_lock_test.go",
+        "phase_work_test.go",
+        "read_rule_model_test.go",
+        "released_hold_test.go",
+        "session_title_test.go",
+        "setting_write_test.go",
+        "state_message_rank_test.go",
+        "state_message_step_role_test.go",
+        "tree_test.go",
+        "waiting_line_test.go",
+        "whole_read_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/daemon-api/observed-state.json",  # keep
+        "//packages/contracts:fixtures/daemon-api/state.json",  # keep
+        "//packages/contracts:fixtures/daemon-api/state-events.json",  # keep
+        "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
+    ],
+    embed = [":legion"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

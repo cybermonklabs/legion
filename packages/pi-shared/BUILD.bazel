@@ -1,0 +1,126 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+
+# The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
+# (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
+# those two, so a command the script gains fails here rather than running in no target.
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/pi-shared",
+    "bun run test:main && bun run test:jj",
+)
+
+# What both lanes read, the same for both: the whole package (the test file a lane does not run
+# stays in its copy) and, outside it, what daemon-client.test.ts walks (the sources of the packages
+# that read the daemon's answers) and what skills-partition.test.ts reads (it stages the skills
+# with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
+_LANE_DATA = glob(["**"]) + [
+    "//:reads_pi_shared",
+    "//packages/claude-envoy:reads_pi_shared",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:reads_pi_shared",
+    "//packages/daemon/internal/workspace:reads_pi_shared",
+    "//packages/envoy-client:test_support",
+    "//packages/pi-legion:reads_pi_shared",
+    "//packages/test-fixtures:srcs",
+    "//scripts:pi-plugin-prepack.sh",
+    "//skills:tree",
+]
+
+# Job pi-shared: the test script's first command (`bun run test:main`:
+# every test file but src/jj-attribution.test.ts).
+bun_test(
+    name = "bun_test",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["src/jj-attribution.test.ts"],
+    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _LANE_DATA,
+    script = "test:main",
+)
+
+# Job pi-shared: the test script's second command (`bun run test:jj`:
+# src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
+# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
+# above that guard, so a hung row ends at the guard the note sizes.
+bun_test(
+    name = "bun_test_jj_attribution",
+    timeout = "long",
+    srcs = ["src/jj-attribution.test.ts"],
+    before = _SAME_TEST_SCRIPT,
+    data = _LANE_DATA,
+    script = "test:jj",
+)
+
+# Job pi-shared: the typecheck (`bun run typecheck`: contracts'
+# gen-api.ts, then tsc).
+bun_script_test(
+    name = "typecheck",
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/pi-shared reads: its modules, the manifest and
+# tsconfig.json, and the workspace packages they import.
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The test helpers the exports map names (@legion/pi-shared/test/*), which the suites and
+# typechecks of the plugins import, beside what they import in turn.
+filegroup(
+    name = "test_support",
+    srcs = glob(
+        ["test/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        ":srcs",
+        "//packages/envoy-client:test_support",
+        "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# The notice packages/daemon/internal/daemon/idle_release_decline_test.go compares with the wake
+# task's text (so daemon_test does not hold all of //packages/pi-shared:tree).
+exports_files(
+    ["src/workspace-recreated.ts"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
