@@ -4188,6 +4188,19 @@ type Store interface {
 	// StepStarts is the count of starts of place on issue with the agent, the moment, the run and
 	// the start totals of the latest, unchanged: the zero StepStart where the place has no row.
 	StepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, error)
+	// MarkSignedOff records the owner's sign-off of issue at generation on the row of its
+	// acceptance's place, in the sign-off's transaction: the obligation the task's first move into
+	// merging at that generation takes (TakeSignOff). It ends a sign-off the backfill could not
+	// prove there. The place's next start clears both.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, generation uint64) error
+	// TakeSignOff consumes what place holds of a sign-off, in the transaction of the move into
+	// merging, and answers what it held of generation (SignOffTaken): a sign-off owed, one the
+	// backfill could not prove, or nothing. One of another generation is cleared and answers
+	// nothing.
+	TakeSignOff(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, generation uint64) (SignOffTaken, error)
+	// UnprovedSignOffs is how many issues of project stand at their generation on a sign-off the
+	// backfill could not prove (SignOffTaken.Unproved).
+	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
