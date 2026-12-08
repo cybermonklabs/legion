@@ -46,7 +46,8 @@ func (q Queue) String() string {
 //
 // A First place is let out within k+2+floor(k/3) turns of the moment it entered First — its Join,
 // a later Mark, or the return of a kept place (KeptPlace.Rejoin) — while it stays in First until
-// its let-out, where k counts the First places let out in that interval, returned kept places
+// its let-out, where k counts the First places let out ahead of it in that interval, strictly before
+// its own release, returned kept places
 // included, whatever Second holds. A place given up by Keep returns at its old position: ahead of
 // every place that joined its queue after its original join, so a returned kept place can delay a
 // newer one. A Let's JoinedAt and Turns always count from the place's original join, whatever
