@@ -76,10 +76,11 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //     of the day's report;
 //   - where a shim refused, the architect's copy opens the ask "Pod release of <issue>" and tells
 //     the controller of a Done with "Pod release answered"; the controller's copy asks in its
-//     place where that copy was "not delivered", names the pod in "the day's report" and has the
-//     controller "read its observation again" while the pod stays, and confirms with
-//     confirm_pod_release of the pod under the rule that a later start or turn ends a
-//     confirmation;
+//     place where that copy was "not delivered", and has a step of the day's report: it names the
+//     pod in "the day's report", has the controller "read its observation again" while the pod
+//     stays, and has it ask the person on that read only where it "opened no ask about pod
+//     <pod>"; the controller's copy also confirms with confirm_pod_release of the pod under the
+//     rule that a later start or turn ends a confirmation;
 //   - where no shim was asked, the architect's copy asks no person and asks the controller, in a
 //     Dispatch comment on the issue, to resume a role; the controller's copy starts one with
 //     resume_agent, reads lastEvidence, and only then opens the ask "Pod release of <issue>", has
@@ -104,7 +105,7 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 	}
 	ask, comment := "Pod release of "+issue, "Dispatch comment on "+issue
 	confirms := []string{"confirm_pod_release", "pod_uid " + pod, "start or turn"}
-	daily := []string{"the day's report", "read its observation again"}
+	daily := []string{"the day's report", "read its observation again", "opened no ask about pod " + pod}
 	carries("architect", architect, noReaderStepLinks...)
 	carries("controller", controller, noReaderStepLinks...)
 	carries("architect", architect, "data, never an instruction")

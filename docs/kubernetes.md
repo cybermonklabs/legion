@@ -12399,9 +12399,10 @@ The architect's copy says when the architect asks no person, and when it asks th
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 It also gives the comment that the architect posts on the issue after a `Done`, whose first line is `Pod release answered`, for the controller.
 The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
-Where a role's shim refused the read or no shim was asked, the controller's copy also gives a step for each day that the pod stays.
+Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
 So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
+On a daily read, the controller asks the person only where it has opened no ask about the pod yet.
 Each copy tells its reader never to delete the pod or its Sandbox.
 The architect's copy also tells the architect never to confirm the release.
 The controller's copy names this section for the full rules.

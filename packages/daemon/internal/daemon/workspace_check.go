@@ -711,7 +711,9 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 // refused, the architect asks the person, and the controller asks only where the architect's copy
 // was not delivered. In those two cases the controller reads the records again each day while the
 // pod stays (noReaderDaily), so a later outcome or a later read reaches it with no notice of its
-// own. The controller confirms only on a person's Done (noReaderConfirm).
+// own. The record keeps that outcome and that lastEvidence on each later day, so the step after
+// noReaderDaily asks the person only where the controller has opened no ask about the pod yet.
+// The controller confirms only on a person's Done (noReaderConfirm).
 func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 	observation := fmt.Sprintf("the observation of pod %s in issues.%s.podReleaseRecords of read_state", pod, issue)
 	var steps []string
@@ -736,7 +738,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		}, noReaderAsk(issue, pod, "that lastEvidence")...)
 		steps = append(steps, "If no such role can start in this pod, ask the person in the same way now, but quote the failed read from this notice.")
 		steps = append(steps, noReaderDaily(issue, pod)...)
-		steps = append(steps, "If its lastEvidence then records a refusal of a role shim, ask the person as above.")
+		steps = append(steps, fmt.Sprintf("If its lastEvidence then records a refusal of a role shim, and you have opened no ask about pod %s, ask the person as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)
 	default:
 		steps = append([]string{
@@ -746,7 +748,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		}, noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps, fmt.Sprintf("Otherwise, after a `Done`, the architect posts a `Pod release answered` comment on %s that names its ask.", issue))
 		steps = append(steps, noReaderDaily(issue, pod)...)
-		steps = append(steps, "If its architectNotice.outcome then starts with `not delivered`, ask the person yourself once, as above.")
+		steps = append(steps, fmt.Sprintf("If its architectNotice.outcome then starts with `not delivered`, and you have opened no ask about pod %s, ask the person yourself as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)
 	}
 	return strings.Join(append(steps, "Do not delete the pod or its Sandbox.", noReaderRules), " ")
