@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -24,7 +25,10 @@ func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredenti
 		principal, reached = verifiedPrincipal(r), true
 		w.WriteHeader(http.StatusNoContent)
 	})
-	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
+	// identityBudget is armed on a clock nothing moves (clocktest.Held), so an identity token's check
+	// against its stand-in issuer ends at the verifier's verdict, never at a budget a loaded machine
+	// outlasted, which would answer the 503 of an issuer that could not be read in place of a 204.
+	closed := apiAuth(listenerAPIAuth{token: "expected-token", verifier: cluster.verifier, google: google.identities, logger: logging.NewWithWriter("test-machine", &bytes.Buffer{}), clock: clocktest.Held()}, recording)
 	open := apiAuth(listenerAPIAuth{logger: logging.NewWithWriter("test-machine", &bytes.Buffer{})}, recording)
 	for _, tc := range []struct {
 		name      string

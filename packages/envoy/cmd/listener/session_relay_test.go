@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -105,16 +106,16 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 	return newRelayRigUnownedOnAs(t, relayRigClient(t, url, options...), url, first, max, edge)
 }
 
-// relayRigClient is a relay rig's listener client of the server at url, closed with t, with
-// options on it: its JetStream requests wait to the shared give-up and its own bounds are held
-// (heldClient), unless options set their own clocks or waits.
+// relayRigClient is a relay rig's listener client of the server at url, closed when t ends through
+// the shared wait (bustest.Close), with options on it: its JetStream requests wait to the shared
+// give-up and its own bounds are held (heldClient), unless options set their own clocks or waits.
 func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
 

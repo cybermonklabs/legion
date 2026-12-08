@@ -61,7 +61,7 @@ func TestAnEdgeSessionStaysRegisteredThroughARepositoryOutage(t *testing.T) {
 	rig.clock.advance(edgeRepositoryAnswerLife + time.Second)
 	rig.storeGithubEvent(t, "acme/pub", "pr.outage")
 	agent, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	frames := standIn.collect(t, 1, 10*time.Second)
+	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID != agent.EventID {
 		t.Fatalf("the session's next frame is %s on %s, want the agent message: a GitHub event was delivered with no fresh repository answer",
 			frames[0].item.EventID, frames[0].item.Topic)
