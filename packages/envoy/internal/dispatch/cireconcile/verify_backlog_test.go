@@ -2,12 +2,15 @@ package cireconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -58,10 +61,7 @@ func (r *fakeGitHubLatency) RoundTrip(request *http.Request) (*http.Response, er
 		r.mu.Unlock()
 	}()
 	if r.paths[request.URL.Path] {
-		wait, cancel := r.clock.WithDeadline(request.Context(), r.clock.Now().Add(gitHubLatency))
-		<-wait.Done()
-		cancel()
-		if err := request.Context().Err(); err != nil {
+		if err := r.clock.Sleep(request.Context(), gitHubLatency); err != nil {
 			return nil, err
 		}
 	}
@@ -199,6 +199,25 @@ func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, re
 	}
 }
 
+// waitForBacklogRequest drives the listener only until its request is durable, then waits for the
+// process's watch to deliver that revision without moving listener time. Watch lag is not another
+// debounce: driving through it can age older observations past the harness's one-hour TTL.
+func (h *harness) waitForBacklogRequest(pull fakePull) contracts.CIVerifyRequest {
+	h.t.Helper()
+	head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: fmt.Sprint(pull.number), SHA: pull.sha}
+	revision := drivenUntil(h, "the listener's durable verify request", func() (uint64, bool) {
+		entry, err := h.ci.GetFromLeader(h.giveUp, verifyRequestKey(head))
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return 0, false
+		}
+		if err != nil {
+			h.t.Fatalf("read the listener's verify request: %v", err)
+		}
+		return entry.Revision(), true
+	})
+	return h.waitListed(head, revision)
+}
+
 // A verify request the listener writes while a long verify pass answers the requests it listed
 // is answered within ten minutes of its write, at its own revision, and every older request is
 // answered too. The 719 older requests are a chosen stress input, not a measured queue. Each head
@@ -231,11 +250,16 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 		run := runAt(pull, int64(20000+i), "ci-ok", "completed", "success", "2026-11-22T00:05:00Z")
 		h.github.setCheckRuns(gitHubRepository, pull.sha, run)
 		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("backlog-%d", i))
-		requests[i] = h.waitForRequestOf(pull.sha, 0)
 	}
+	// Write the backlog before driving the summary loop: one debounce per head would consume
+	// almost the harness's one-hour TTL before Verify even starts.
 	for i := range backlogHeads {
 		writeRequest(i)
 	}
+	for i := range backlogHeads {
+		requests[i] = h.waitForBacklogRequest(pulls[i])
+	}
+	t.Logf("seeding the %d backlog heads advanced simulated listener time by %v", backlogHeads, h.ciClock.Now().Sub(harnessStart))
 
 	paced := clocktest.New(time.Now())
 	// The client's transport is its own, so no other test's server's Close reaches its
@@ -292,6 +316,7 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 				t.Fatal("the first verify pass sent a head read before it listed the verify requests")
 			}
 			writeRequest(x)
+			requests[x] = h.waitForBacklogRequest(pulls[x])
 			writtenAt = paced.Now()
 			if first.holdsHead(requests[x].Head) {
 				t.Fatal("the first verify pass's listing holds X, so X's request was written before the listing")
@@ -322,7 +347,15 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 			break
 		}
 		if len(answered) == before {
-			t.Fatalf("verify pass %d answered no head; %d of %d heads are answered; logs:\n%s", number, len(answered), len(requests), h.logs.String())
+			for i, request := range requests {
+				if _, held := answered[request.Head]; held {
+					continue
+				}
+				state := h.stateAt(gitHubRepository, pulls[i].number, pulls[i].sha)
+				failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]
+				t.Fatalf("verify pass %d answered no head; %d of %d heads are answered; first unanswered head %+v at request %d; record: %+v; backoff: %+v at simulated listener time %v; logs:\n%s",
+					number, len(answered), len(requests), request.Head, request.Revision, state, failed, h.ciClock.Now(), h.logs.String())
+			}
 		}
 		// The loop's next pass starts VerifyInterval after this one started (duty.WokenLoop's
 		// MinGap), at once after a pass longer than that.
@@ -347,5 +380,64 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	if wait > verifyAnswerBound {
 		t.Fatalf("X's request waited %v on the pace clock from its write to its answer, past %v: the first verify pass lasted %v over %d backlog heads at a VerifyPace of %v",
 			wait, verifyAnswerBound, firstLength, backlogHeads, VerifyRequestPace)
+	}
+}
+
+// laggingBacklogListing presents one listing made before a request's delivery, then the watch's
+// current copy. A watch that follows its bucket may still be behind its latest writes.
+type laggingBacklogListing struct {
+	Writer
+	lagged bool
+}
+
+func (w *laggingBacklogListing) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+	if !w.lagged {
+		w.lagged = true
+		return nil, nil
+	}
+	return w.Writer.VerifyRequests(ctx)
+}
+
+// A request already durable but not yet delivered by the process's watch must not move listener
+// time. Another webhook arms a real summary-loop tick, so using the clock-driving wait for that
+// stale listing would run the tick deterministically, not just when the machine is slow.
+func TestTheBacklogWaitDoesNotAgeRequestsWhileTheVerifyWatchCatchesUp(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pulls := []fakePull{head(11000), head(11001)}
+	h.listHeads(pulls...)
+	write := func(i int) {
+		pull := pulls[i]
+		run := runAt(pull, int64(21000+i), "ci-ok", "completed", "success", "2026-11-22T00:05:00Z")
+		h.github.setCheckRuns(gitHubRepository, pull.sha, run)
+		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("watch-lag-%d", i))
+	}
+	write(0)
+	first := h.waitForBacklogRequest(pulls[0])
+	write(1)
+	before := h.ciClock.Now()
+	h.ciClock.AwaitArmedAt(t, "the summary-loop tick for the other webhook", before.Add(listenerTick))
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("open the writer: %v", err)
+	}
+	lagging := &laggingBacklogListing{Writer: writer}
+	open := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) { return lagging, nil }
+	got := h.waitForBacklogRequest(pulls[0])
+	h.reconciler.Open = open
+	if got != first {
+		t.Fatalf("the request after watch lag is %+v, want its original %+v", got, first)
+	}
+	if after := h.ciClock.Now(); !after.Equal(before) {
+		t.Fatalf("waiting for watch delivery aged listener time by %v", after.Sub(before))
+	}
+	t.Log("one stale verify listing with a summary-loop tick armed advanced listener time by 0s")
+	second := h.waitForBacklogRequest(pulls[1])
+	h.verifyPass()
+	for i, request := range []contracts.CIVerifyRequest{first, second} {
+		if state := h.stateAt(gitHubRepository, pulls[i].number, pulls[i].sha); state == nil || state.VerifiedRev != request.Revision {
+			t.Fatalf("the record of #%d is %+v, want VerifiedRev at its original request's %d", pulls[i].number, state, request.Revision)
+		}
 	}
 }

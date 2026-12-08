@@ -2667,7 +2667,7 @@ A process that finds it held tries again
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
   Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune and the close step, if enabled, run.
 
-- The two workflow steps read the jobs of each completed run they list, except a run whose jobs GitHub answered gone (`jobs_unfetchable_at`) or whose stored row is of the listed attempt and has a final-listing proof for it (`jobs_final_attempt`, with a stored job row).
+- Each workflow step reads the jobs of each completed run it lists, except a run whose jobs GitHub answered gone (`jobs_unfetchable_at`) or whose stored row is of the listed attempt and has a final-listing proof for it (`jobs_final_attempt`, with a stored job row).
   The proof records the attempt for which a listing made after the attempt ended stored the jobs, with every listed job finished.
   `delivery.ListRunIDsSkippingJobs` reads the skip in one query for each window of runs, so a completed run's jobs are read once, not on each pass of the hour each step looks back over.
   `jobs_complete` cannot prove a final listing because the previous release writes it from a listing made while the run ran.
