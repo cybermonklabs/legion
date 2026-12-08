@@ -250,65 +250,69 @@ export async function pressRow(
   drawing: Drawing,
   options: { readonly another?: boolean; readonly within?: string } = {}
 ): Promise<Drawing | null> {
-  const point = await page.evaluate(
-    ({ another, outside, wanted, within }) => {
-      const edge =
-        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
-          .bottom ?? 0;
-      const box = document.querySelector("[data-issue-composer]");
-      const foot =
-        box?.checkVisibility() === true
-          ? Math.min(window.innerHeight, box.getBoundingClientRect().top)
-          : window.innerHeight;
-      const all = document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]");
-      const rows = [...all].filter((row) => row.closest(outside) === null);
-      const drawingOf = (row: HTMLElement) => ({
-        group: row.closest("[data-group]")?.getAttribute("data-group") ?? null,
-        id: row.getAttribute("data-node-id") ?? "",
-      });
-      const pointIn = (row: HTMLElement) => {
-        const scopes = within === null ? [row] : [...row.querySelectorAll<HTMLElement>(within)];
-        for (const scope of scopes) {
-          const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-          for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-            const owner = text.parentElement;
-            if (owner === null || (text.textContent ?? "").trim().length < 3) continue;
-            if (owner.closest("a, button") !== null || owner.closest("[data-node-row]") !== row)
-              continue;
-            const range = document.createRange();
-            range.selectNodeContents(text);
-            for (const line of range.getClientRects()) {
-              if (line.width < 8 || line.top < edge + 40 || line.bottom > foot - 8) continue;
-              const x = line.left + 4;
-              const y = line.top + line.height / 2;
-              if (row.contains(document.elementFromPoint(x, y))) return { x, y };
+  // The point is read once two reads agree (`settledValue`): a row still being laid out answers
+  // another point, or none, from one read to the next, and the press would miss its words.
+  const point = await settledValue("where the row's words stand to be pressed", () =>
+    page.evaluate(
+      ({ another, outside, wanted, within }) => {
+        const edge =
+          document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+            .bottom ?? 0;
+        const box = document.querySelector("[data-issue-composer]");
+        const foot =
+          box?.checkVisibility() === true
+            ? Math.min(window.innerHeight, box.getBoundingClientRect().top)
+            : window.innerHeight;
+        const all = document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]");
+        const rows = [...all].filter((row) => row.closest(outside) === null);
+        const drawingOf = (row: HTMLElement) => ({
+          group: row.closest("[data-group]")?.getAttribute("data-group") ?? null,
+          id: row.getAttribute("data-node-id") ?? "",
+        });
+        const pointIn = (row: HTMLElement) => {
+          const scopes = within === null ? [row] : [...row.querySelectorAll<HTMLElement>(within)];
+          for (const scope of scopes) {
+            const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+            for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+              const owner = text.parentElement;
+              if (owner === null || (text.textContent ?? "").trim().length < 3) continue;
+              if (owner.closest("a, button") !== null || owner.closest("[data-node-row]") !== row)
+                continue;
+              const range = document.createRange();
+              range.selectNodeContents(text);
+              for (const line of range.getClientRects()) {
+                if (line.width < 8 || line.top < edge + 40 || line.bottom > foot - 8) continue;
+                const x = line.left + 4;
+                const y = line.top + line.height / 2;
+                if (row.contains(document.elementFromPoint(x, y))) return { x, y };
+              }
             }
           }
+          return null;
+        };
+        const at = rows.findIndex((row) => {
+          const one = drawingOf(row);
+          return one.id === wanted.id && one.group === wanted.group;
+        });
+        const own = rows[at];
+        if (own === undefined) return null;
+        const leaf = (row: HTMLElement) =>
+          !row.contains(own) && !own.contains(row) && row.querySelector("[data-node-row]") === null;
+        const around = [...rows.slice(at + 1), ...rows.slice(0, at).reverse()];
+        const candidates = another ? around.filter(leaf) : [own];
+        for (const row of candidates) {
+          const found = pointIn(row);
+          if (found !== null) return { ...drawingOf(row), ...found };
         }
         return null;
-      };
-      const at = rows.findIndex((row) => {
-        const one = drawingOf(row);
-        return one.id === wanted.id && one.group === wanted.group;
-      });
-      const own = rows[at];
-      if (own === undefined) return null;
-      const leaf = (row: HTMLElement) =>
-        !row.contains(own) && !own.contains(row) && row.querySelector("[data-node-row]") === null;
-      const around = [...rows.slice(at + 1), ...rows.slice(0, at).reverse()];
-      const candidates = another ? around.filter(leaf) : [own];
-      for (const row of candidates) {
-        const found = pointIn(row);
-        if (found !== null) return { ...drawingOf(row), ...found };
+      },
+      {
+        another: options.another === true,
+        outside: OUTSIDE_THE_COLUMN,
+        wanted: drawing,
+        within: options.within ?? null,
       }
-      return null;
-    },
-    {
-      another: options.another === true,
-      outside: OUTSIDE_THE_COLUMN,
-      wanted: drawing,
-      within: options.within ?? null,
-    }
+    )
   );
   if (point === null) return null;
   await settleAfter(page, async () => {
@@ -325,7 +329,9 @@ export async function pressRow(
  * page stops drawing the row or no gesture takes it off the screen.
  */
 export async function scrollPast(page: Page, size: ViewSize, drawing: Drawing): Promise<void> {
-  const column = await page.getByTestId("issue-column").boundingBox();
+  const column = await settledValue("where the column stands", () =>
+    page.getByTestId("issue-column").boundingBox()
+  );
   const x = column === null ? size.width / 2 : column.x + column.width / 2;
   for (let gesture = 0; gesture < 8; gesture += 1) {
     const reading = await readRows(page, drawing);

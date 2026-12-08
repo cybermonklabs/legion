@@ -3016,7 +3016,7 @@ export function threadsHeaderCounts(page: Page): Promise<number[]> {
 // ---------------------------------------------------------------------------------------------
 // The first screen at a cold load and the acts, with the processor slowed (rows A29 and A30).
 //
-// The two rows read the same load record (`coldLoad`) and hold different things, as this issue's
+// The two rows read the same load record (`loadCold`) and hold different things, as this issue's
 // architect ruled (dispatch://INFRA-6968, plan version 60):
 // - A29 holds what the part is designed to meet, whatever `main` does: the load's layout shifts
 //   sum to at most `LAYOUT_SHIFT_SUM`, no row of the first drawing moves or goes, the landing row
@@ -3036,7 +3036,7 @@ export const PROCESSOR_SLOWED = 4;
 export const LAYOUT_SHIFT_SUM = 0.1;
 export const ROW_STILL_PX = 1;
 
-/** The load's own bound, in ms: `coldLoad` waits this long for the load to end, with every row of
+/** The load's own bound, in ms: `loadCold` waits this long for the load to end, with every row of
  *  the view in the document and the rows' count and the page's height unchanged for a second.
  *  A29 holds the load to it: a load still changing at the bound fails, naming what kept changing. */
 export const LOAD_BOUND_MS = 120_000;
@@ -3044,13 +3044,13 @@ export const LOAD_BOUND_MS = 120_000;
 /** A30's (check `c-acts`) load-end wait, in ms (INFRA-1196's architect, through this issue's
  *  architect, 2026-12-04): slowed four times, Conversation's 24-row chunks still drew past
  *  `LOAD_BOUND_MS` (A30 at cbe49f5b reached 2,244 rows at 123.3 s and ended around 125 s), so
- *  `takeActs` passes this bound to `coldLoad` while A29 keeps `LOAD_BOUND_MS`. It is also the
+ *  `takeActs` passes this bound to `loadCold` while A29 keeps `LOAD_BOUND_MS`. It is also the
  *  bound of each step of `takeActs` before an act's press (Verification version 26, as this
  *  issue's architect read it): the presses of `z` (`unfoldMainOutline`) and the wait for the page
  *  to settle (`settleBeforeAct`) take what is left of it since the step began (`boundLeft`). */
 export const ACTS_LOAD_BOUND_MS = 300_000;
 
-/** Thrown by `coldLoad` when the load does not end within its bound (`LOAD_BOUND_MS` or
+/** Thrown by `loadCold` when the load does not end within its bound (`LOAD_BOUND_MS` or
  *  `ACTS_LOAD_BOUND_MS`), so `takeActs` can tell a load-end timeout apart from any other error. */
 export class LoadTimeout extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -3102,7 +3102,7 @@ export interface RowsChange {
   readonly rows: number;
 }
 
-/** What the recorder says of a load that has not ended (`coldLoad`): the time of the read, the
+/** What the recorder says of a load that has not ended (`loadCold`): the time of the read, the
  *  view's rows and the document's height as the observers last had them (neither is asked of the
  *  document at the read), whether an outline still carries `ROWS_PENDING`, and the last changes
  *  of the rows' count and the height. */
@@ -3727,7 +3727,7 @@ function recordActsInPage(pendingAttribute: string): void {
     },
     // The load's record is read once it is stopped, so its performance observers are taken out
     // with what they hold: on a page that stays busy, a long task after the load's end still came
-    // in, and two reads a poll apart never agreed (`coldLoad`). The observers of the rows' count
+    // in, and two reads a poll apart never agreed (`loadCold`). The observers of the rows' count
     // and the height stay, and so does the main thread's own, since `still` reads them after the
     // load.
     stop: () => {
@@ -3852,7 +3852,7 @@ export async function settleBeforeAct(
  * outline still carries `ROWS_PENDING`, and the last changes of the rows' count and the height
  * (`trail`).
  */
-export async function coldLoad(
+export async function loadCold(
   page: Page,
   path: string,
   boundMs = LOAD_BOUND_MS
@@ -3906,8 +3906,8 @@ export async function coldLoad(
 }
 
 /** `window.find` of the last row's last word, searched backwards from the document's end. It is
- *  read once the load has ended (`coldLoad`: every row drawn and the rows' count and the page's
- *  height unchanged for a second), so one read is the reading, as `coldLoad`'s record is. */
+ *  read once the load has ended (`loadCold`: every row drawn and the rows' count and the page's
+ *  height unchanged for a second), so one read is the reading, as `loadCold`'s record is. */
 export function findLastWord(page: Page): Promise<FindReading> {
   return page.evaluate(() => {
     if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
@@ -3945,7 +3945,7 @@ export async function actReading(page: Page, what: string): Promise<ActRecord> {
     )
     .toBe(true);
   // An act's record is frozen once the page has answered it: each of its times is set once. So
-  // one read is the record, as `coldLoad`'s is.
+  // one read is the record, as `loadCold`'s is.
   return page.evaluate(() => {
     const act = window.__acts?.act();
     if (act === undefined || act === null) throw new Error("no act was armed");
@@ -4164,7 +4164,7 @@ async function outlineRowsBefore(
   return outline.locator("[data-node-row]").count();
 }
 
-/** If `error` is a wait of a sample that reached its bound (`coldLoad`'s load-end wait,
+/** If `error` is a wait of a sample that reached its bound (`loadCold`'s load-end wait,
  *  `settleBeforeAct`'s wait or a Playwright `TimeoutError`), returns its timeout value with the
  *  error's first line; otherwise returns undefined so any other error fails the row. */
 function sampleTimeout(error: unknown): ActTimeout | undefined {
@@ -4199,7 +4199,7 @@ export interface TakenActs {
  * reads it from the run's commits.
  *
  * - A view's cold load and its longest task after the view row come from one cold load of the
- *   view (`coldLoad`). Their time starts at the load itself, so nothing comes before it.
+ *   view (`loadCold`). Their time starts at the load itself, so nothing comes before it.
  * - Enter is read on the statement of 12,000 words, as A12 and A24 press it: a cold load of the
  *   view, the row focused, then the key, read from the key's `keydown` to the editor's `focusin`.
  * - A press is read in a chain of legs, each from a fresh load, in which each view control is
@@ -4210,7 +4210,7 @@ export interface TakenActs {
  *   Conversation; the chain goes on from Spec to Verification, Plan, Decisions and Threads.
  *
  * At 390×844, before each act that starts in Conversation (Enter in it and the press of Spec,
- * `everyLevelActs`), the sample loads plain Conversation (`coldLoad` of the address with no node
+ * `everyLevelActs`), the sample loads plain Conversation (`loadCold` of the address with no node
  * in it), and a sample of `main`'s build then presses `z` twice (`unfoldMainOutline`), so that
  * both builds draw every level of the outline (Verification version 25): `main` folds every row
  * below the first level there, and this part draws every level, as root R6 asks. A sample of
@@ -4234,7 +4234,7 @@ export interface TakenActs {
  * 29d2a97e: "an outline is still drawing the rest of its rows in chunks ... Timeout: 60000ms"),
  * and a press's click did not come within the 45 s of the action timeout (58fcc420).
  *
- * A wait that reaches its bound (`LoadTimeout` from `coldLoad`, `SettleTimeout` from
+ * A wait that reaches its bound (`LoadTimeout` from `loadCold`, `SettleTimeout` from
  * `settleBeforeAct` or Playwright's `TimeoutError`) is recorded on the affected act(s) rather
  * than thrown: a view's cold load marks that view's wanted load acts, Enter marks that view's
  * Enter, and a press in the chain marks that press and every later wanted press of its leg, and
@@ -4275,7 +4275,7 @@ export async function takeActs(
     if (!wants(ACT_NAMES.coldLoad(view)) && !wants(ACT_NAMES.longestTask(view))) continue;
     let record: LoadRecord;
     try {
-      record = await coldLoad(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
+      record = await loadCold(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
     } catch (error) {
       const timeout = sampleTimeout(error);
       if (timeout === undefined) throw error;
@@ -4294,7 +4294,7 @@ export async function takeActs(
     try {
       const since = Date.now();
       const traffic = watchApiRequests(page);
-      await coldLoad(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
+      await loadCold(page, presetPath(seed.key, view), ACTS_LOAD_BOUND_MS);
       if (everyLevel && mainBuild) await unfoldMainOutline(page, since);
       const statement = rowOf(page, seed.long).first();
       await expect(
@@ -4356,7 +4356,7 @@ export async function takeActs(
         await page.goto("about:blank");
         await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
       } else {
-        await coldLoad(page, presetPath(seed.key, "conversation"), ACTS_LOAD_BOUND_MS);
+        await loadCold(page, presetPath(seed.key, "conversation"), ACTS_LOAD_BOUND_MS);
         if (mainBuild) await unfoldMainOutline(page, since);
       }
     } catch (error) {

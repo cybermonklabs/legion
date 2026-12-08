@@ -284,7 +284,6 @@ import {
   ACTS_SIZES,
   boxFailures,
   type ControlTarget,
-  coldLoad,
   contentsEntry,
   controlTargets,
   DESKTOP,
@@ -316,6 +315,7 @@ import {
   landingFailures,
   lastRowFrame,
   listLines,
+  loadCold,
   loadFailures,
   MOUSE_SIZES,
   markViewRow,
@@ -4527,7 +4527,7 @@ test("A26 each view's column is the window less the rail, the insets and the pan
 
 /** Where the focus rests once the page has settled, and where the page stands: `body` where the
  *  page's body holds it, else the element that does, by its tag and the words it is named by. */
-function focusNow(page: Page): Promise<{ readonly at: string; readonly scroll: number }> {
+function focusAtRest(page: Page): Promise<{ readonly at: string; readonly scroll: number }> {
   return settledValue("where the focus rests", () =>
     page.evaluate(() => {
       const active = document.activeElement;
@@ -4563,12 +4563,12 @@ test("F1 a header control another session's change takes away leaves the focus o
   const issue = await writeFocusIssue("F1: another session answers the request");
   await withViews(browser, seed, DESKTOP, async (page) => {
     const approve = await headerApprove(page, seed, issue);
-    const before = await focusNow(page);
+    const before = await focusAtRest(page);
     await settleAfter(page, async () => {
       await reviewArtifact(issue.specArtifactId, { state: "approved" }, { login: OTHER_PERSON });
       await expect(approve, "the header still draws Approve once bob answered").toHaveCount(0);
     });
-    const after = await focusNow(page);
+    const after = await focusAtRest(page);
     expect(after.at, "another session's change moved the focus off the page's body").toBe("body");
     expect(after.scroll, "another session's change moved the page").toBe(before.scroll);
   });
@@ -4593,7 +4593,7 @@ test("F2 a header control the reader's own act takes away hands the focus to the
     // The keeper's first fallback for an action of a chip's box is that chip (decision 216).
     await expect(
       page.locator(`[data-issue-page] header [data-approval-artifact="${issue.specArtifactId}"]`),
-      `the reader's Approve left the focus on ${(await focusNow(page)).at}, not on the spec's chip`
+      `the reader's Approve left the focus on ${(await focusAtRest(page)).at}, not on the spec's chip`
     ).toBeFocused();
   });
 });
@@ -4628,7 +4628,7 @@ test("F3 a decision another session deletes leaves the focus on the body, the pa
     const row = rowOf(page, focused).first();
     await row.focus();
     await expect(row, "the decision took no focus").toBeFocused();
-    const before = await focusNow(page);
+    const before = await focusAtRest(page);
     const at = issue.decisions.indexOf(focused);
     await settleAfter(page, async () => {
       await editArtifact(
@@ -4640,7 +4640,7 @@ test("F3 a decision another session deletes leaves the focus on the body, the pa
       );
       await expect(row, "the deleted decision is still drawn").toHaveCount(0);
     });
-    const after = await focusNow(page);
+    const after = await focusAtRest(page);
     expect(after.at, "another session's delete moved the focus off the page's body").toBe("body");
     expect(after.scroll, "another session's delete moved the page").toBe(before.scroll);
   });
@@ -4707,7 +4707,7 @@ test("F5 a failed read's line that a refetch nobody asked for takes away leaves 
     await expect(retry, "Verification draws no line for its refused coverage read").toBeVisible();
     await retry.focus();
     await expect(retry).toBeFocused();
-    const before = await focusNow(page);
+    const before = await focusAtRest(page);
     await lift();
     // A version of one of the issue's documents refreshes its coverage read (`event-refresh.ts`),
     // which now answers, and the line leaves with nobody's press.
@@ -4727,7 +4727,7 @@ test("F5 a failed read's line that a refetch nobody asked for takes away leaves 
       );
       await expect(retry, "the coverage read's line stayed once the read answered").toHaveCount(0);
     });
-    const after = await focusNow(page);
+    const after = await focusAtRest(page);
     expect(after.at, "the line the refetch took away handed the focus on").toBe("body");
     expect(after.scroll, "the line the refetch took away moved the page").toBe(before.scroll);
   });
@@ -4762,7 +4762,7 @@ test("F6 a failed read's line the reader's Retry takes away hands the focus to t
     });
     await expect(
       results,
-      `the Retry that answered left the focus on ${(await focusNow(page)).at}, not on the next failed read's Retry`
+      `the Retry that answered left the focus on ${(await focusAtRest(page)).at}, not on the next failed read's Retry`
     ).toBeFocused();
   });
 });
@@ -6492,10 +6492,10 @@ async function goneFailures(
       const other = sameDrawing(back.focused, entry) ? ", the other entry's row" : "";
       return failure === undefined ? [] : [`${named}: ${failure}${other}`];
     }
-    const back = await focusNow(page);
+    const back = await focusAtRest(page);
     const { focused } = await readRows(page, null);
     await openView(page, seed, gone.view, { key: seed.key, search: gone.search });
-    const opening = await focusNow(page);
+    const opening = await focusAtRest(page);
     const failures: string[] = [];
     if (back.scroll > 1) {
       failures.push(
@@ -6932,9 +6932,13 @@ test("B13 by touch, the Outline sheet opened again at the entry: its opening wri
       const where = `${view} at ${sizeName(PHONE)}, the sheet open at Back`;
       const had = await reachRow(page, seed, PHONE, place, where);
       await pressAway(page, seed, PHONE, place.line);
-      const entries = await historyLength(page);
+      const entries = await settledValue("how many entries the history holds", () =>
+        historyLength(page)
+      );
       await openSheet(page)();
-      const opened = await historyLength(page);
+      const opened = await settledValue("how many entries the history holds", () =>
+        historyLength(page)
+      );
       const behindTheSheet = await watchFocusBehindSheet(page);
       await settleAfter(page, async () => {
         await page.goBack();
@@ -7984,10 +7988,10 @@ test("A29 at a cold load with the processor slowed four times, the layout shift 
         // Plan opens on its chart (`/plan`), which is the view's first rows.
         for (const view of VIEWS) {
           const where = `${view} at ${sizeName(size)}`;
-          const record = await coldLoad(page, presetPath(seed.key, view));
+          const record = await loadCold(page, presetPath(seed.key, view));
           failures.push(...loadFailures(record, await findLastWord(page), where));
         }
-        const landing = await coldLoad(page, presetPath(seed.landing.key, "conversation"));
+        const landing = await loadCold(page, presetPath(seed.landing.key, "conversation"));
         failures.push(
           ...landingFailures(
             landing,
