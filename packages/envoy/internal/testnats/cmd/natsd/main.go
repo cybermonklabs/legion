@@ -54,8 +54,8 @@ import (
 // nothing. The server's own failures end this command: Start reports a listen error, a port
 // another process holds among them, through the logger's Fatalf, which exits 1 naming it, and a
 // server that shuts down before it accepts any connection ends the wait below. A server that is
-// merely slow to start, as on a loaded machine, is waited for for as long as it takes, since every
-// caller's own wait for the port has no bound either.
+// merely slow to start, as on a loaded machine, is waited for for as long as it takes, and a
+// signal during that wait shuts it down as it shuts down a server that is ready.
 const readyPace = time.Second
 
 func main() {
@@ -110,18 +110,30 @@ func run(args []string) error {
 	}()
 	// The signals are caught before the server starts, so one that comes as soon as the log names
 	// the address (a script stops a stack it has only just started) still shuts the server down
-	// and releases the claim, rather than killing the process with the claim left behind.
+	// and releases the claim, rather than killing the process with the claim left behind. The wait
+	// for the server to accept connections runs beside the wait for a signal, so one that comes
+	// while the server is still starting (JetStream reading back its store, say) does the same.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	go srv.Start()
-	for !srv.ReadyForConnections(readyPace) {
-		select {
-		case <-stopped:
-			return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
-		default:
+	ready := make(chan struct{})
+	go func() {
+		for !srv.ReadyForConnections(readyPace) {
+			select {
+			case <-stopped:
+				return
+			default:
+			}
 		}
+		close(ready)
+	}()
+	select {
+	case <-ready:
+		<-signals
+	case <-signals:
+	case <-stopped:
+		return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
-	<-signals
 	srv.Shutdown()
 	srv.WaitForShutdown()
 	return nil
