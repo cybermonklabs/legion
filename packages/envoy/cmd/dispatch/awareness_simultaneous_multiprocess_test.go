@@ -48,10 +48,6 @@ func TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess(t *testing.T
 		t.Fatalf("carol on A did not see all five readers on A within %v: %v", liveWithin, err)
 	}
 	if err := bob.WaitForAwareness(liveWithin, all); err != nil {
-		held := []uint64{}
-		for client := range bob.AwarenessStates() {
-			held = append(held, client)
-		}
-		t.Fatalf("five readers on A placed their cursors at once: carol on A saw all five, bob on B did not within %v and holds only %v: %v", liveWithin, held, err)
+		t.Fatalf("five readers on A placed their cursors at once: carol on A saw all five, bob on B did not: %v", err)
 	}
 }
