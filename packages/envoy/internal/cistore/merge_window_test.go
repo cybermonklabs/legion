@@ -19,9 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// windowApp is the merge window's App in the rows below, the one their listener's store and
-// Dispatch's writer are given (WithMergeWindowApp, WithWriterMergeWindowApp), and foreignApp
-// another App, which posts a run of the same name.
+// windowApp is the merge window's App given only to the listener (WithMergeWindowApp).
+// foreignApp posts a run of the same name from another App.
 const (
 	windowApp  = "5341305"
 	foreignApp = "5341306"
@@ -36,8 +35,8 @@ func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObserv
 
 // windowHead is a head whose runs have concluded -- ciOK and the merge window's failed run 2 --
 // recorded through a listener's store with ENVOY_CI_VERIFY on, whose summary loop has claimed it
-// and written the claim's one verify request, and Dispatch's writer of the same bucket. The writer
-// is given windowApp as the merge window's App, and the listener's store the App its row names.
+// and written the claim's one verify request, and Dispatch's writer of the same bucket.
+// Only the listener receives the merge-window App setting named by its row.
 // The store stamps on fake, and each pass runs at a moment of it (verifyFake).
 type windowHead struct {
 	s       *Store
@@ -61,7 +60,7 @@ func claimWindowHead(t *testing.T, listenerApp string) *windowHead {
 	fake := verifyFake()
 	h := &windowHead{
 		s:      openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(fake)), WithMergeWindowApp(listenerApp)),
-		writer: dispatchWriter(t, conn, WithWriterMergeWindowApp(windowApp)),
+		writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(fake))),
 		pub:    &recPub{},
 		fake:   fake,
 		ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
@@ -346,21 +345,11 @@ func dropMarks(t *testing.T, s *Store) {
 	waitHeadCached(t, func(st State) bool { return !st.Checks["merge-window"].MergeWindow }, s)
 }
 
-// A run keeps the mark it was first written with (Check.MergeWindow): a later write of the same
-// run keeps the mark the record holds, whatever App the writing store was given, so writers of
-// different configuration or release that write one run never move the snapshot, nor with it the
-// Generation and a waiting claim. A listener given no merge window App writes the window's run
-// unmarked, claims the head and waits on its one request; Dispatch's writer, given the window's
-// App, writes the same run again in its read, which changes nothing, and the claim, its
-// generation and its request stand, so the answer publishes (unmarked). A record whose window run
-// was marked loses the mark as a writer of an earlier release drops it, which moves the snapshot
-// under the waiting claim: once the claim's window has run out the loop lets it go and claims the
-// head on the moved snapshot, with a request of its own, as for any moved snapshot. A marking
-// writer that then writes the same run writes its App and leaves it unmarked, so the generation
-// does not move again and the answer to the new request publishes (dropped).
-// Negative control: marking each observation by the writing store's App, whatever mark the record
-// holds for the run, fails both rows: the marking writer's read marks the run, which re-arms the
-// record and takes the claim away.
+// Every write of the same CheckRunID keeps the stored merge-window mark, even when it is absent.
+// Dispatch preserves an unmarked run first written by an unconfigured listener (unmarked).
+// If an earlier-release writer drops a mark, the snapshot moves under the waiting claim.
+// After reclaim, the next claim asks on that changed snapshot.
+// Dispatch restores the run's App without restoring its mark, and the new answer settles (dropped).
 func TestAHeldRunKeepsItsMark(t *testing.T) {
 	t.Run("unmarked", func(t *testing.T) {
 		h := claimWindowHead(t, "")
@@ -369,12 +358,12 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		}
 		changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window})
 		if err != nil {
-			t.Fatalf("a read of the runs the record holds, by a writer given the window's App: %v", err)
+			t.Fatalf("Dispatch's read of the runs the record holds: %v", err)
 		}
-		h.requireClaimStands(t, h.claimed, h.request, "a marking writer's read of the window's run")
+		h.requireClaimStands(t, h.claimed, h.request, "Dispatch's read of the unmarked run")
 		if changed {
 			st, _ := recordRunsStored(t, h.s)
-			t.Fatalf("a read of the runs the record holds, by a writer given the window's App, changed the record: %+v", st.Checks)
+			t.Fatalf("Dispatch's read of the runs the record holds changed the record: %+v", st.Checks)
 		}
 		answer(t, h.writer, h.request, h.s)
 		h.pass()
@@ -400,11 +389,11 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		}
 
 		if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window}); err != nil || !changed {
-			t.Fatalf("a read naming the window run's App, by a writer given the window's App = changed %v, %v; want the App written", changed, err)
+			t.Fatalf("Dispatch's read naming the window run's App = changed %v, %v; want the App written", changed, err)
 		}
-		h.requireClaimStands(t, retaken, renewed, "a marking writer's read of the run that lost its mark")
+		h.requireClaimStands(t, retaken, renewed, "Dispatch's read of the run that lost its mark")
 		if st, _ := recordRunsStored(t, h.s); st.Checks["merge-window"].MergeWindow || st.Checks["merge-window"].AppID != windowApp {
-			t.Fatalf("after the marking writer's read the record holds the window's run %+v; want its App %s and no mark", st.Checks["merge-window"], windowApp)
+			t.Fatalf("after Dispatch's read the record holds the window's run %+v; want its App %s and no mark", st.Checks["merge-window"], windowApp)
 		}
 		answer(t, h.writer, renewed, h.s)
 		h.pass()
@@ -414,9 +403,146 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 	})
 }
 
+// A window run first discovered by Dispatch is ordinary, even with a configured listener.
+// A later webhook for the same CheckRunID keeps that mark and causes no second re-arm.
+// Only the new claim's answer can settle the changed snapshot.
+func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
+	h := claimWindowHead(t, windowApp)
+	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
+	if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
+		t.Fatalf("Dispatch's read of an unseen window run = changed %v, %v; want the run written", changed, err)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Checks["merge-window"].CheckRunID == 3 }, h.s)
+	discovered, _ := recordRunsStored(t, h.s)
+	if discovered.Checks["merge-window"].MergeWindow || discovered.Generation <= h.claimed.Generation || discovered.Hash() == h.claimed.Hash() {
+		t.Fatalf("Dispatch's unseen run left generation %d, snapshot %s and run %+v; want an ordinary run on a changed generation and snapshot",
+			discovered.Generation, discovered.Hash(), discovered.Checks["merge-window"])
+	}
+	h.observe(t, newer)
+	repeated, _ := recordRunsStored(t, h.s)
+	if repeated.Checks["merge-window"].MergeWindow || repeated.Generation != discovered.Generation || repeated.Hash() != discovered.Hash() {
+		t.Fatalf("the same run's webhook changed its mark, generation or snapshot: before %+v, after %+v", discovered, repeated)
+	}
+
+	h.answer(t, h.request, h.ciOK, newer)
+	h.pass()
+	h.pass()
+	renewed := asked(t, h.z)
+	if renewed <= h.request || h.pub.count() != 0 {
+		t.Fatalf("the old answer left request %d and %d settlements; want a request past %d and no settlement", renewed, h.pub.count(), h.request)
+	}
+	h.answer(t, renewed, h.ciOK, newer)
+	h.pass()
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("the fresh answer published %d settlements, want 1", h.pub.count())
+	}
+	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 3, Conclusion: "success"}}; !slices.Equal(got, want) {
+		t.Fatalf("the settlement names runs %+v, want %+v", got, want)
+	}
+}
+
+// A settlement published with verify off establishes no verified snapshot.
+// Starting a verifying listener and adding a marked window run must ask Dispatch before publishing again.
+func TestAnUnverifiedSettlementNeedsAVerifyRequestBeforeResettling(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	h := &windowHead{
+		s:      openStore(t, conn, WithTTL(time.Hour), WithClock(stampsOn(fake)), WithMergeWindowApp(windowApp)),
+		writer: dispatchWriter(t, conn),
+		pub:    &recPub{},
+		fake:   fake,
+		ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
+	}
+	readyHead(t, h.s)
+	h.z = testSummarizer(h.s, 0)
+	h.pass()
+	first, _ := recordRunsStored(t, h.s)
+	if h.pub.count() != 1 || !first.SettledEmitted || first.SettledHash != "" {
+		t.Fatalf("verify-off publication left %d settlements and record %+v; want one settlement with no verified snapshot", h.pub.count(), first)
+	}
+	if revision, held := heldRequest(t, h.s); held {
+		t.Fatalf("verify-off publication wrote request %d, want none", revision)
+	}
+
+	h.s = openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(fake)), WithMergeWindowApp(windowApp))
+	waitHeadCached(t, func(st State) bool { return st.SettledEmitted }, h.s)
+	h.z = testSummarizer(h.s, 0)
+	h.window = windowRun(2, "success", "2026-11-22T00:08:00Z", windowApp)
+	h.observe(t, h.window)
+	rearmed, _ := recordRunsStored(t, h.s)
+	if !rearmed.Checks["merge-window"].MergeWindow || rearmed.Hash() != first.Hash() || rearmed.SettledEmitted {
+		t.Fatalf("the listener's window run left record %+v; want a marked run re-arming the same snapshot", rearmed)
+	}
+	h.pass()
+	request := asked(t, h.z)
+	claimed, _ := recordRunsStored(t, h.s)
+	if claimed.Claim == nil || !claimed.Claim.Verify || claimed.SettledHash != "" || h.pub.count() != 1 {
+		t.Fatalf("the verifying listener left claim %+v, snapshot %q and %d settlements; want a verify claim and no new settlement",
+			claimed.Claim, claimed.SettledHash, h.pub.count())
+	}
+	h.fake.Advance(verifyTimeout)
+	h.pass()
+	if h.pub.count() != 1 || asked(t, h.z) != request || storedRequest(t, h.s) != request {
+		t.Fatalf("an unanswered verify request published again or changed request %d: %d settlements", request, h.pub.count())
+	}
+	h.answer(t, request, h.ciOK, h.window)
+	h.pass()
+	h.pass()
+	settled, _ := recordRunsStored(t, h.s)
+	if h.pub.count() != 2 || !settled.SettledEmitted || settled.Claim != nil ||
+		settled.SettledHash != first.Hash() || settled.EmittedCount != 2 {
+		t.Fatalf("Dispatch's answer left %d settlements and record %+v; want the second settlement marked with its verified snapshot", h.pub.count(), settled)
+	}
+	if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: 2, Conclusion: "success"}}; !slices.Equal(got, want) {
+		t.Fatalf("the verified settlement names runs %+v, want %+v", got, want)
+	}
+}
+
+// Repeated marked window runs retain a verified snapshot through each no-request settlement.
+// Each publication names the latest run and leaves no verify request or local wait.
+func TestAVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T) {
+	h := claimWindowHead(t, windowApp)
+	h.answer(t, h.request, h.ciOK, h.window)
+	h.pass()
+	previous, _ := recordRunsStored(t, h.s)
+	if h.pub.count() != 1 || previous.SettledHash != previous.Hash() {
+		t.Fatalf("the first answer left %d settlements and verified snapshot %q; want one settlement of %s",
+			h.pub.count(), previous.SettledHash, previous.Hash())
+	}
+	verified := previous.SettledHash
+	for i, conclusion := range []string{"success", "failure", "success"} {
+		run := windowRun(uint64(i+3), conclusion, fmt.Sprintf("2026-11-22T00:%02d:00Z", i+8), windowApp)
+		h.observe(t, run)
+		rearmed, _ := recordRunsStored(t, h.s)
+		if rearmed.SettledEmitted || rearmed.SettledHash != verified || rearmed.Hash() != verified {
+			t.Fatalf("window run %d lost the verified snapshot or failed to re-arm: %+v", run.CheckRunID, rearmed)
+		}
+		h.pass()
+		h.pass()
+		settled, _ := recordRunsStored(t, h.s)
+		if h.pub.count() != i+2 || !settled.SettledEmitted || settled.Claim != nil ||
+			settled.SettledHash != verified || settled.Generation <= previous.Generation || settled.EmittedCount != uint64(i+2) {
+			t.Fatalf("window run %d left %d settlements and record %+v; want one new settlement retaining snapshot %s",
+				run.CheckRunID, h.pub.count(), settled, verified)
+		}
+		if revision, held := heldRequest(t, h.s); held {
+			t.Fatalf("window run %d wrote verify request %d, want none", run.CheckRunID, revision)
+		}
+		if wait, held := waiting(h.z); held {
+			t.Fatalf("window run %d left verify wait %+v, want none", run.CheckRunID, wait)
+		}
+		if got, want := h.settlement(t).CheckRuns, []CheckRunRef{{Name: "ci-ok", ID: 1, Conclusion: "success"}, {Name: "merge-window", ID: run.CheckRunID, Conclusion: conclusion}}; !slices.Equal(got, want) {
+			t.Fatalf("window run %d's settlement names runs %+v, want %+v", run.CheckRunID, got, want)
+		}
+		previous = settled
+	}
+}
+
 // On a no-request resettlement of a settled head (resettles, requested == 0), ClaimStillHeld must
 // still require settlementReady: an intervening overflow or an in-progress merge-window run must
-// refuse publication rather than announcing an incomplete or unconcluded head (R1).
+// refuse publication rather than announcing an incomplete or unconcluded head.
 func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 	t.Run("overflowed", func(t *testing.T) {
 		h := claimWindowHead(t, windowApp)

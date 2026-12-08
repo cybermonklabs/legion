@@ -697,20 +697,19 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // stale claim, claims the record, and publishes and marks its settlement (publish). With verify on
 // it publishes nothing yet: it gives the claim its episode's verify request and leaves the claim
 // waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim waiting for a
-// GitHub read on a record still at the claim's generation and snapshot is not reclaimed but taken
-// over (TakeOverClaim): no observation has changed the record since its holder, a listener that
-// restarted or whose loop stalled, took it, so the claim waits on a request with its surviving ID
-// and generation rather than asking Dispatch for another read. A claim missing its ID asks again.
-// The one claim it publishes at once with verify on is one that settles the head again whose only change since its last
-// published settlement is a merge window run (resettles): that settlement has no answer of its
-// own, since the CI runs the earlier answer verified have not changed, and it names the window's
-// new run, so a merger the window held wakes on it.
+// GitHub read is taken over only when its nonempty ID, generation and snapshot survive.
+// The restarted or stalled listener then waits on the surviving request (TakeOverClaim).
+// A claim with no ID must first be reclaimed, which moves Generation and fences an earlier
+// generation-only holder. A later pass claims the moved record with a fresh ID and request.
+// With verify on, only a head whose snapshot was already verified can settle again without a
+// request (resettles). A marked merge-window run re-arms that settled head without changing
+// its verified snapshot, and the new settlement names the run.
 func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if store.verify && cached.Claim.Verify && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
+		if store.verify && cached.Claim.Verify && cached.Claim.ID != "" && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
 			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
 			if err != nil {
 				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))

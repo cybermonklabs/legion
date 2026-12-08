@@ -194,12 +194,12 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	}
 }
 
-// ENVOY_MERGE_WINDOW_APP_ID names the merge window's App, whose merge-window check run the CI
-// record marks as the window's own (cistore.WithMergeWindowApp), comparing the id as written. Unset
-// or blank names none, so the listener marks no run, while Dispatch still marks a window run it
-// writes first and a run keeps the mark it was first written with; the value is trimmed; and any
-// other value that is no GitHub App id would match no App, so the listener refuses to start and
-// names the variable.
+// ENVOY_MERGE_WINDOW_APP_ID names the merge window's App, whose merge-window check run only the
+// listener may first mark as the window's own (cistore.WithMergeWindowApp), comparing the id as
+// written. Unset or blank names none, so the listener marks no run. Every writer preserves the
+// stored mark for the same CheckRunID, including an absent mark. A run first found by Dispatch
+// stays ordinary. The value is trimmed; a value that is no GitHub App id would match no App, so
+// the listener refuses to start and names the variable.
 func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
 	for _, tc := range []struct {
 		value, want, err string

@@ -105,10 +105,10 @@ type harness struct {
 	// verify says startListener opens the listener's store with ENVOY_CI_VERIFY on
 	// (cistore.WithVerify), so its summary loop publishes only after a verify pass answers.
 	verify bool
-	// mergeWindowApp is the App whose merge-window check run is the merge window's own, which
-	// startListener gives the listener's store (cistore.WithMergeWindowApp) and each writer the
-	// harness binds (cistore.WithWriterMergeWindowApp), as Dispatch gives its writers its own App;
-	// empty, as newHarness leaves it, names none. A test sets it before startListener.
+	// mergeWindowApp is the App whose merge-window run the listener may first mark.
+	// startListener gives it only to the listener's store (cistore.WithMergeWindowApp).
+	// Writers preserve the same run's stored mark and never first mark one.
+	// Empty, as newHarness leaves it, names no App. A test sets it before startListener.
 	mergeWindowApp string
 	// loopLogs is what the listener's summary loop logged.
 	loopLogs *syncBuffer
@@ -260,7 +260,7 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Optio
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
 	return func() (Writer, error) {
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps, cistore.WithWriterMergeWindowApp(h.mergeWindowApp))
+		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
 			return nil, err
 		}

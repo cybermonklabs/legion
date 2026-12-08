@@ -113,15 +113,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	// cistore's writer logs its KV calls through this logger; the pass's own lines go to the
 	// server's default logger, as every other loop's do.
 	logger := logging.New("ci-reconcile")
-	// The merge window posts its merge-window check run with this App, so a run of that name
-	// that a read writes is marked the merge window's own, as the listener marks the webhook of
-	// it under ENVOY_MERGE_WINDOW_APP_ID (cistore.WithMergeWindowApp): a read that brings a run
-	// of the window's moves no claim. The App's id comes from DISPATCH_APP_ID (or app.json's id);
-	// with none, the writer marks no run.
-	var windowApp string
-	if app.ID > 0 {
-		windowApp = strconv.FormatInt(app.ID, 10)
-	}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
@@ -131,7 +122,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, cistore.WithWriterMergeWindowApp(windowApp))
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err
 		}

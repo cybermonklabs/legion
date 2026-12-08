@@ -94,13 +94,12 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // The verify requests are answered in two groups, each oldest first (answerVerify): first every
 // request of a head that is the current head of an open pull request by Dispatch's own row of it,
 // then every request of a head that row says merged, closed or moved on to another head commit
-// (closedHeads). A listener that restarts asks about every head of every record it holds, most of
-// them heads no one waits on any more, and a pass that answered them oldest first kept the open
-// pull requests' current heads waiting behind them for as long as the backlog took. A head
-// Dispatch holds no row of, or whose row it cannot read, counts as open. Every request of either
-// group is still answered with a whole GitHub read, as below: a listener holds a settlement on
-// each. A request written while the pass answers the second group is listed before the next read
-// of that group, and answered first where its head is open.
+// (closedHeads). A listener that restarts asks about every head of every record it holds.
+// Answering current open heads first keeps those settlements ahead of heads no one waits on.
+// A head Dispatch holds no row of, or whose row it cannot read, counts as open.
+// Every request of either group is still answered with a whole GitHub read, as below:
+// a listener holds a settlement on each. A request written while the pass answers the second
+// group is listed before the next read of that group, and answered first where its head is open.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, and of its commit statuses where the token holds Commit statuses,

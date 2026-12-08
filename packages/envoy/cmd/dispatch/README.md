@@ -1464,20 +1464,51 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within a surviving claim ID, the claim's generation, not its snapshot, records changes: a record whose runs or statuses change and come back to what they were no longer carries it, though it hashes as it did.
   A deleted or expired record can be recreated with the same generation, snapshot and clock, but its next verify claim has a fresh ID, so an earlier incarnation's request and holder authorize nothing.
 
-- A run of the merge window's own is the one observation that leaves a waiting claim in place: a check run named `merge-window` that the merge window's App posted (`ENVOY_MERGE_WINDOW_APP_ID` on the listener, `DISPATCH_APP_ID` on Dispatch's writes) is written into the record marked as the window's and left out of its snapshot, so it moves no generation and writes no request, and the settlement the answer publishes names it.
-  On a settled head such a run re-arms the record, and the listener settles the head again with no verify request, since the CI runs the earlier answer verified have not changed; any other change since that settlement makes the next settlement ask again.
-  That settlement still needs the record ready to settle, as every settlement does: its authorization read (`cistore.Store.ClaimStillHeld`) refuses a record marked Overflowed, and one that holds a run not concluded, the window's own among them, though neither the overflow nor a window run moves the record's generation.
-  With `ENVOY_MERGE_WINDOW_APP_ID` unset the listener marks no run; Dispatch marks by `DISPATCH_APP_ID` a window run its own read writes first (a webhook the listener lost); and a run keeps the mark it was first written with, so a later write of the same run by a writer of other settings or release moves no snapshot (`cistore.Store.applyCheckRun`).
+- Only the listener may first mark a run as the merge window's own.
+  The run must be named `merge-window`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
+  A marked run is left out of the snapshot.
+  While a head's claim waits on its verify answer, that run moves no generation and writes no request.
+  The settlement published on the answer names the window's newest run.
+  On a settled head a marked run re-arms the record.
+  If that snapshot was verified, the listener settles again without a verify request because the CI runs have not changed.
+  A settlement published with verify off establishes no verified snapshot (`cistore.State.SettledHash`), so it cannot authorize a later no-request settlement.
+  Every settlement still requires a ready record: `cistore.Store.ClaimStillHeld` refuses overflowed records and unfinished runs, including the window's.
+  With `ENVOY_MERGE_WINDOW_APP_ID` unset, the listener marks no run.
+  Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark (`cistore.Store.applyCheckRun`).
+  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm the head once.
+  An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it.
+  Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations.
 
 - The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
   A claim that runs out keeps its request only while its ID survives: refresh and takeover preserve that ID, and a restarted listener adopts a stored request only with the same nonempty ID and generation.
   After a stall longer than the claim's life, the listener takes its claim again and waits on the same request; a restarted listener, or another one, takes the claim over with a compare-and-swap of its `claimed_at`, keeping its ID and generation (`cistore.Store.TakeOverClaim`).
   The earlier holder can no longer publish, refresh, give up, release or mark that claim.
   A matching request is also adopted when its Put succeeded but the reply was lost.
-  A legacy claim, or one whose ID an older writer dropped, gets a new ID at takeover and a new request, never an authorization fallback.
-  All ownership checks use strict ID equality, including authorization after an answer: while an older Dispatch keeps dropping IDs on its writes, answered waits can refuse and ask again until Dispatch upgrades.
-  Upgrade both the listener and Dispatch before checking that settlements recover after a listener's stall or restart.
+  A legacy claim, or one whose ID an older writer dropped, must first be reclaimed.
+  Reclaim moves the record's generation, so an earlier generation-only holder can no longer authorize, refresh, give up, release or mark it.
+  A later pass claims the moved record with a fresh ID and request, never an authorization fallback.
+  All ownership checks keep strict ID equality.
+  With an older Dispatch that drops claim IDs, a listener of this build settles no head with verify on.
   Dispatch keeps its own retries after failures and while check suites run.
+
+- Deploy Dispatch before this listener release.
+  The rollout has these gates:
+
+  1. Merge a separate record-writer PR from `main`.
+     It must teach every record writer to preserve `Check.AppID`, `Check.MergeWindow`, `SettlementClaim.ID` and `State.SettledHash`.
+     Every write of the same `CheckRunID` must preserve the stored mark.
+     Dispatch must never first mark a run.
+     Ordinary CI changes must clear verified provenance.
+
+  2. Merge `main` forward into the listener PR after the record-writer PR merges.
+
+  3. Deploy Dispatch with the record-writer change.
+     The architect accepts the listener PR only after Dispatch's `/healthz` reports a commit that includes the record-writer PR's merge.
+     Only then may this listener deploy.
+
+  A rollback of Dispatch below that release requires rolling the listener back first.
+  A first-release replica can still hold a claim during a rolling listener update.
+  After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
 - While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
   Every 10 minutes of waiting it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.

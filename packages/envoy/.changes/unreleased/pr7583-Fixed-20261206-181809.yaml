@@ -7,10 +7,9 @@ body: |-
   give-up. On 2026-12-06 Dispatch began posting the merge window's check runs on two repositories
   at 06:50Z, and its answers then took up to 30 minutes. Settlement publication nearly stopped
   around 07:17Z: the listener published 4 settlements from 07:20Z to 18:00Z, after publishing 59 to
-  103 every 10 minutes from 05:30Z to 06:50Z. Now the listener writes one request for each
-  settlement episode, the record's generation, and keeps the claim while the request waits: every
-  2 minutes it refreshes the claim and logs `checks verify request unanswered` at WARN, and every
-  10 minutes it logs
+  103 every 10 minutes from 05:30Z to 06:50Z. Now the listener writes one request for each claim and
+  keeps the claim while the request waits: every 2 minutes it refreshes the claim and logs
+  `checks verify request unanswered` at WARN, and every 10 minutes it logs
   `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers` at
   ERROR. It gives the episode up, with `checks verify gave up` and the backoff as before, only when
   Dispatch deleted the request unanswered after giving its read up, or for good once the head's

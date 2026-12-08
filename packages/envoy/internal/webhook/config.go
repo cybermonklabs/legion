@@ -45,8 +45,9 @@ type GitHubWebhook struct {
 	// the listener writes it first, is marked the merge window's own in the CI record
 	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
-	// run, while Dispatch still marks a window run it writes first, and a run keeps the mark it was
-	// first written with; a value that is not a GitHub App id refuses the start.
+	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
+	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository

@@ -79,9 +79,9 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 // claim over (restart). A refresh at the first unanswered timeout keeps the claim's ID and request
 // under a new ClaimedAt, and a listener that restarted after it takes the refreshed claim over
 // once that runs out, waits on the same request and publishes on its answer (refresh-then-restart).
-// A claim whose ID an older writer dropped adopts no request: the restarted listener's takeover
-// gives it a fresh ID and a new request, the answer to the old request publishes nothing, and the
-// answer to the new one publishes (dropped-ID). A run that changes the record during the lapse
+// A claim whose ID an older writer dropped adopts no request. Reclaim moves its generation,
+// and the restarted listener claims it with a fresh ID and request. The old answer publishes
+// nothing, and the new answer publishes once (dropped-ID). A run that changes the record during the lapse
 // ends the episode, though the bucket still holds its request: a listener that restarted claims
 // the changed record with a new request, not the old one, which asks for an earlier episode, and
 // the answer to the old one publishes nothing (changed). Where a second listener takes the lapsed
@@ -178,12 +178,13 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 		z, pub := testSummarizer(restarted, 0), &recPub{}
 		h.fake.Set(h.lapse)
 		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
+		z.pass(pub, logging.New("restarted"), h.lapse.UnixMilli())
 		renewed := asked(t, z)
 		st, _ := recordRunsStored(t, restarted)
-		if st.Generation != h.claimed.Generation || st.Claim == nil || st.Claim.ID == "" ||
-			st.Claim.ID == h.claimed.Claim.ID || st.Claim.ClaimedAt != h.lapse.UnixMilli() ||
-			renewed <= h.request || storedRequest(t, restarted) != renewed {
-			t.Fatalf("the takeover of an unidentified claim left claim %+v at generation %d and request %d; want a fresh ID and request past %d in generation %d",
+		if st.Generation <= h.claimed.Generation || st.Claim == nil || st.Claim.ID == "" ||
+			st.Claim.Generation != st.Generation || st.Claim.ID == h.claimed.Claim.ID ||
+			st.Claim.ClaimedAt != h.lapse.UnixMilli() || renewed <= h.request || storedRequest(t, restarted) != renewed {
+			t.Fatalf("reclaiming an unidentified claim left claim %+v at generation %d and request %d; want a fresh ID and request past %d in a generation past %d",
 				st.Claim, st.Generation, renewed, h.request, h.claimed.Generation)
 		}
 
@@ -326,10 +327,97 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 	}
 }
 
+// Reclaiming an unidentified claim moves Generation before a new listener asks again.
+// The earlier release's generation-only ownership checks must then refuse the new claim.
+// Neither its old answer nor its former holder may publish the head.
+func TestAnUnidentifiedClaimFencesItsGenerationOnlyHolder(t *testing.T) {
+	h := claimThatRunsOut(t)
+	legacy, changed, err := h.s.casState(verifyRecordKey, func(st *State) (bool, error) {
+		st.Claim.ID = ""
+		return true, nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("write the unidentified claim: changed %v, error %v", changed, err)
+	}
+	generation, hash := legacy.Generation, legacy.Hash()
+	// These are the earlier release's ownership predicates, without its separate answer and
+	// liveness checks. They compare neither a claim ID nor a holder timestamp.
+	ownsSnapshot := func(st State) bool {
+		return st.Claim != nil && st.Claim.Generation == generation &&
+			st.Claim.Hash == hash && st.Generation == generation
+	}
+	ownsClaim := func(st State) bool {
+		return st.Claim != nil && st.Claim.Generation == generation
+	}
+	predicates := []struct {
+		name    string
+		accepts func(State) bool
+	}{
+		{"authorize", func(st State) bool { return !st.SettledEmitted && ownsSnapshot(st) && st.Hash() == hash }},
+		{"refresh", ownsSnapshot},
+		{"give-up", ownsSnapshot},
+		{"release", ownsClaim},
+		{"mark", ownsClaim},
+	}
+	for _, predicate := range predicates {
+		if !predicate.accepts(legacy) {
+			t.Fatalf("the generation-only %s control refused its own unidentified claim", predicate.name)
+		}
+	}
+
+	h.fake.Set(h.lapse)
+	now := h.fake.Now().UnixMilli()
+	_, revision := recordRunsStored(t, h.s)
+	if _, taken, err := h.s.TakeOverClaim(verifyRecordKey, generation, hash, now-verifyClaimWindow.Milliseconds(), now, 0); err != nil || taken {
+		t.Fatalf("direct takeover of an unidentified claim = %v, %v; want false, nil", taken, err)
+	}
+	if st, after := recordRunsStored(t, h.s); after != revision || !reflect.DeepEqual(st, legacy) {
+		t.Fatalf("refused takeover changed revision %d to %d or the legacy claim: %+v", revision, after, st)
+	}
+	restarted := openVerifyingStore(t, h.conn, h.fake)
+	waitHeadCached(t, func(st State) bool { return st.Claim != nil && st.Claim.ID == "" }, restarted)
+	z, pub := testSummarizer(restarted, 0), &recPub{}
+	z.pass(pub, logging.New("restarted"), now)
+	reclaimed, _ := recordRunsStored(t, restarted)
+	if reclaimed.Generation <= generation || reclaimed.Claim != nil {
+		t.Fatalf("reclaim left generation %d and claim %+v; want a generation past %d and no claim",
+			reclaimed.Generation, reclaimed.Claim, generation)
+	}
+	z.pass(pub, logging.New("restarted"), now)
+	request := asked(t, z)
+	current, _ := recordRunsStored(t, restarted)
+	if current.Claim == nil || current.Claim.ID == "" || current.Claim.Generation != current.Generation ||
+		current.Generation <= generation || current.Hash() != hash || request <= h.request {
+		t.Fatalf("reclaimed record carries claim %+v at generation %d, hash %s and request %d; want a fresh claim and request after generation %d and request %d on snapshot %s",
+			current.Claim, current.Generation, current.Hash(), request, generation, h.request, hash)
+	}
+	for _, predicate := range predicates {
+		if predicate.accepts(current) {
+			t.Errorf("the earlier generation-only %s predicate accepts the reclaimed record", predicate.name)
+		}
+	}
+
+	answer(t, h.writer, h.request, h.s, restarted)
+	oldWait, _ := waiting(h.z)
+	h.z.authorize(h.pub, logging.New("earlier"), verifyRecordKey, recordRunsSHA, oldWait, now)
+	z.pass(pub, logging.New("restarted"), now)
+	if h.pub.count() != 0 || pub.count() != 0 || storedRequest(t, restarted) != request {
+		t.Fatalf("the old answer published %d earlier and %d current settlements or displaced the fresh request",
+			h.pub.count(), pub.count())
+	}
+	answer(t, h.writer, request, restarted)
+	z.pass(pub, logging.New("restarted"), now)
+	z.pass(pub, logging.New("restarted"), now)
+	settled, _ := recordRunsStored(t, restarted)
+	if pub.count() != 1 || !settled.SettledEmitted || settled.Claim != nil || settled.EmittedCount != 1 {
+		t.Fatalf("the fresh answer published %d settlements and left record %+v; want one marked settlement and no claim", pub.count(), settled)
+	}
+}
+
 // A head record that expires or is deleted while its verify request stays in the bucket restarts
 // at Generation 0 when a later observation recreates it. A listener claiming that recreated record
 // must not reuse the earlier incarnation's request or publish on an answer whose GitHub read began
-// before the recreated record existed (R3).
+// before the recreated record existed.
 func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testing.T) {
 	h := claimThatRunsOut(t)
 	oldReq := h.request

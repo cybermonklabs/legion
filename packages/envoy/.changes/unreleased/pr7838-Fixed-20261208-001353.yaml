@@ -9,24 +9,38 @@ body: |-
   `dispatch: merge window: create a check run` with its reason.
   The listener counts a check run as the merge window's own when its name is `merge-window` and
   the App named in the new setting `ENVOY_MERGE_WINDOW_APP_ID` posted it. Such a run takes no
-  claim away from a head that waits on its verify answer and starts no new verify request, and on
-  a settled head it settles the head again with no verify request. That settlement, as every
-  other, publishes only a record ready to settle: the listener refuses one marked overflowed, and
-  one that holds a run not yet concluded, the window's own among them. A run of that name from
-  another App re-arms the head as before. Unset, the listener marks no run; Dispatch marks by
-  `DISPATCH_APP_ID` a window run its own read writes first, as after a webhook the listener lost;
-  and a run keeps the mark it was first written with. A writer of an earlier release drops the
-  mark, after which that run counts as an ordinary run, which costs at most one more verify round
-  for each run that loses its mark, so neither Dispatch nor the listener has to be deployed first.
-  A verify claim that runs out keeps its request while its random ID survives. The listener writes
-  one verify request for each claim ID and generation: refresh and takeover preserve the ID, and a
-  restarted listener adopts only a request naming that ID and generation. A new incarnation gets a
-  fresh ID even with the same generation, snapshot and clock, so its earlier holder can neither
-  publish nor change its claim. The holder timestamp still fences out a listener after takeover.
-  A legacy claim, or one whose ID an older writer dropped, gets a new ID at takeover and asks again.
-  Strict ID checks refuse unidentified ownership; while an older Dispatch keeps dropping IDs,
-  answered waits can refuse and ask again until Dispatch upgrades. Upgrade both the listener and
-  Dispatch before checking that settlements recover after a listener's stall or restart.
+  claim away from a head that waits on its verify answer and starts no new verify request.
+  On a settled head it re-arms the record. If the snapshot was verified, the listener settles again
+  without a verify request. A settlement published with verify off establishes no verified snapshot.
+  Every settlement still requires a ready record. The listener refuses overflowed records and
+  unfinished runs, including the window's. A run of that name from another App re-arms as before.
+  Only the listener may first mark a run. Unset, the listener marks no run.
+  Every writer preserves the stored mark for the same CheckRunID, including an absent mark.
+  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm once.
+  An otherwise unchanged observation of that run from a later webhook preserves the absent mark
+  and does not re-arm the record merely to restore it. Changes to its timestamp, status, conclusion
+  or URL still re-arm the record as ordinary observations.
+  An earlier-release writer drops a mark. That run then remains ordinary, costing at most one
+  more verify round per run that loses its mark.
+  A verify claim that runs out keeps its request while its random ID survives.
+  The listener writes one verify request per claim ID and generation. Refresh and takeover
+  preserve that ID. A restarted listener adopts only a request naming that ID and generation.
+  A new incarnation gets a fresh ID even with the same generation, snapshot and clock.
+  Its earlier holder can neither publish nor change its claim.
+  The holder timestamp also fences out an earlier holder after takeover.
+  A legacy claim, or one whose ID was dropped, must first be reclaimed.
+  Reclaim moves Generation to fence an earlier generation-only holder.
+  A later pass claims the moved record with a fresh ID and request.
+  Strict ID checks refuse unidentified ownership.
+  With an older Dispatch that drops claim IDs, this listener settles no head with verify on.
+  Dispatch must deploy first. A separate PR from main must first teach every record writer to
+  preserve Check.AppID, Check.MergeWindow, SettlementClaim.ID and State.SettledHash and apply
+  their writer rules. After it merges, merge main forward into the listener PR.
+  The architect accepts that PR only after Dispatch's /healthz reports a commit containing the
+  record-writer PR's merge. Only then may the listener deploy.
+  A Dispatch rollback below that release requires a listener rollback first.
+  During a rolling listener update, a first-release replica holding a claim can wait up to
+  verifyClaimWindow (4 minutes) after a newer replica writes a marked run.
   Dispatch's verify loop answers the requests of current heads of open pull requests before those
   of heads whose pull request merged, closed or moved on, oldest first within each group; a head
   with no pull request row, or one whose row cannot be read, counts as open. Every request still
