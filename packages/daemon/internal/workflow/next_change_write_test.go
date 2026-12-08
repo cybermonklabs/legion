@@ -820,11 +820,9 @@ func TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain(t *testing.T) {
 // sequence fence keeps it from taking the link away, and the link's read then puts the pull
 // request in the child's set. Back in verifying after its change ended, the child takes the link
 // as one that holds its close until its read, at the entry it stood at, so a passing read of its
-// checks does not close it. Recorded with its status kept alone, the event left the child with no
-// link in either case.
+// checks does not close it.
 func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.T) {
 	t.Parallel()
-	// marked is the child's marked event of the write at seq, naming deployLink alone.
 	marked := func(rig *waitRig, write string, seq int64) intake.DispatchIssue {
 		event := rig.markedEvent(waitChild, write, seq)
 		event.Links, event.LinksKnown = []intake.PullRequestLink{deployLink}, true
