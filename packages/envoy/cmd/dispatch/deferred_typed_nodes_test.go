@@ -2744,81 +2744,12 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 	awaitTypedNodesIndexed(t, database, document.id, first)
 	holdTypedNodesPasses(t, database, process)
 
-	decisionMarkdown := "::::decision{#" + typedNodesDroppedDecision
-	if shape == typedNodesDroppedAtTop {
-		decisionMarkdown += " shaped=\"" + typedNodesPointer(issue, document, "r-kept") + "\""
-	}
-	decisionMarkdown += "}\nThe decision a deferred version adds.\n\n:::reading{#" + typedNodesDroppedReading + "}\nThe reading of that decision.\n:::\n::::\n"
-	var deferred int
-	switch shape {
-	case typedNodesDroppedAtTop:
-		head += decisionMarkdown + "\n"
-		_, deferred = uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
-	default:
-		if shape == typedNodesDroppedInQuote {
-			head += "> " + strings.ReplaceAll(strings.TrimSuffix(decisionMarkdown, "\n"), "\n", "\n> ") + "\n\n"
-		} else {
-			head += ":::::decision{#" + typedNodesDroppedOuter + "}\nThe decision that holds the one a deferred version adds.\n\n" + decisionMarkdown + ":::::\n\n"
-		}
-		body := typedNodesUploadBody(t, process, issue, typedNodesFilled(t, head, blocks))
-		// A session id has no length bound, but its author node must fit the store's key.
-		// This real upload therefore proves no keyable author and writes no decided_by row.
-		body["actor"] = model.Actor{Kind: "session", ID: strings.Repeat("s", graphstore.MaxAddressBytes+1)}
-		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", censusBody(t, body), agentBearer())
-		if answer.status != http.StatusCreated {
-			t.Fatalf("upload the nested decision without a keyable author: %s", answer)
-		}
-		_, deferred = decodeTypedNodesUpload(t, answer)
-	}
-	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
+	// Prepare each shape's fixture and expectations before the common upload and assertions.
 	decision := typedNodesBlockKey(document, typedNodesDroppedDecision)
 	reading := typedNodesBlockKey(document, typedNodesDroppedReading)
 	outer := typedNodesBlockKey(document, typedNodesDroppedOuter)
+	documentNode := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
 	keys := []docs.StoreNodeKey{decision, reading}
-	if shape == typedNodesDroppedInDecision {
-		keys = append(keys, outer)
-	}
-	beforeRows := readTypedNodeRows(t, database, document, keys, typedNodesRestatedDeferred)
-	before := decodeTypedNodesRead(t, beforeRows)
-	if len(beforeRows.Blocks) != 0 {
-		t.Fatalf("the deferred typed blocks already have block rows: %s", beforeRows.Blocks)
-	}
-	decisionParent := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
-	switch shape {
-	case typedNodesDroppedInQuote:
-		placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
-		container := placement.parent[typedNodesDroppedDecision]
-		if placement.types[container] != "blockquote" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
-			t.Fatalf("the nested fixture places the decision under %s (%s) and its reading under %s, want a blockquote and that decision",
-				container, placement.types[container], placement.parent[typedNodesDroppedReading])
-		}
-		decisionParent = typedNodesBlockKey(document, container)
-		containerRows := readTypedNodeRows(t, database, document, []docs.StoreNodeKey{decisionParent}, typedNodesRestatedDeferred)
-		containerRead := decodeTypedNodesRead(t, containerRows)
-		members := containerRead.out(decisionParent, refs.TupleInDocument)
-		if node, held := containerRead.nodes[decisionParent]; !held || node.State != graphstore.StateLive || node.Supertag != refs.BlockSupertag ||
-			len(members) != 1 || members[0].ToKind != graphstore.KindArtifact || members[0].ToID != document.ref {
-			t.Fatalf("the deferred blockquote has node %+v and memberships %+v, want a live block member of %s", node, members, document.ref)
-		}
-		for _, rows := range []docs.StoreRowsForTest{beforeRows, containerRows} {
-			if len(rows.Blocks)+len(rows.Texts)+len(rows.Refs) != 0 {
-				t.Fatalf("the deferred nested decision, reading or blockquote already has projection rows: %s", typedNodesJSON(rows))
-			}
-		}
-	case typedNodesDroppedInDecision:
-		placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
-		if placement.parent[typedNodesDroppedDecision] != typedNodesDroppedOuter || placement.types[typedNodesDroppedOuter] != "decision" ||
-			placement.parent[typedNodesDroppedOuter] != "" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
-			t.Fatalf("the nested fixture places the decision under %q (%s), that block under %q and the reading under %q, want the outer decision at the document's top and the decision",
-				placement.parent[typedNodesDroppedDecision], placement.types[typedNodesDroppedOuter], placement.parent[typedNodesDroppedOuter], placement.parent[typedNodesDroppedReading])
-		}
-		decisionParent = outer
-		if len(beforeRows.Texts)+len(beforeRows.Refs) != 0 {
-			t.Fatalf("the deferred decisions or reading already have projection rows: %s", typedNodesJSON(beforeRows))
-		}
-	}
-	// Each typed block the deferred write placed, with its supertag and the one part_of it holds,
-	// and each tie the case counts on one of them.
 	type placedNode struct {
 		key      docs.StoreNodeKey
 		supertag string
@@ -2829,13 +2760,98 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 		kind string
 	}
 	placed := []placedNode{
-		{decision, refs.DecisionSupertag, decisionParent},
+		{decision, refs.DecisionSupertag, documentNode},
 		{reading, refs.ReadingSupertag, decision},
 	}
 	ties := []nodeTie{{decision, refs.TupleShaped}, {decision, graphstore.TupleDecidedBy}, {reading, graphstore.TupleAuthoredBy}}
-	if shape == typedNodesDroppedInDecision {
-		placed = append(placed, placedNode{outer, refs.DecisionSupertag, docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}})
+	tieCount := 1
+	dropDecision := block == typedNodesDroppedDecision
+	where := "after the edit route removes the deferred reading"
+	isRemoved := func(key docs.StoreNodeKey) bool { return key == reading || dropDecision && key == decision }
+	decisionState := graphstore.StateLive
+	if dropDecision {
+		where = "after the edit route removes the deferred decision"
+		decisionState = graphstore.StateGone
+	}
+	states := []typedNodesState{
+		{role: "the deferred decision", id: typedNodesDroppedDecision, state: decisionState},
+		{role: "the deferred reading", id: typedNodesDroppedReading, state: graphstore.StateGone},
+	}
+	const decisionStart = "::::decision{#" + typedNodesDroppedDecision
+	const decisionEnd = "}\nThe decision a deferred version adds.\n\n:::reading{#" + typedNodesDroppedReading + "}\nThe reading of that decision.\n:::\n::::\n"
+	var unkeyableAuthor bool
+	var readDecisionParent func(docs.StoreRowsForTest) docs.StoreNodeKey
+	switch shape {
+	case typedNodesDroppedAtTop:
+		head += decisionStart + " shaped=\"" + typedNodesPointer(issue, document, "r-kept") + "\"" + decisionEnd + "\n"
+	case typedNodesDroppedInQuote:
+		head += "> " + strings.ReplaceAll(strings.TrimSuffix(decisionStart+decisionEnd, "\n"), "\n", "\n> ") + "\n\n"
+		unkeyableAuthor, tieCount = true, 0
+		readDecisionParent = func(beforeRows docs.StoreRowsForTest) docs.StoreNodeKey {
+			placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
+			container := placement.parent[typedNodesDroppedDecision]
+			if placement.types[container] != "blockquote" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
+				t.Fatalf("the nested fixture places the decision under %s (%s) and its reading under %s, want a blockquote and that decision",
+					container, placement.types[container], placement.parent[typedNodesDroppedReading])
+			}
+			parent := typedNodesBlockKey(document, container)
+			containerRows := readTypedNodeRows(t, database, document, []docs.StoreNodeKey{parent}, typedNodesRestatedDeferred)
+			containerRead := decodeTypedNodesRead(t, containerRows)
+			members := containerRead.out(parent, refs.TupleInDocument)
+			if node, held := containerRead.nodes[parent]; !held || node.State != graphstore.StateLive || node.Supertag != refs.BlockSupertag ||
+				len(members) != 1 || members[0].ToKind != graphstore.KindArtifact || members[0].ToID != document.ref {
+				t.Fatalf("the deferred blockquote has node %+v and memberships %+v, want a live block member of %s", node, members, document.ref)
+			}
+			for _, rows := range []docs.StoreRowsForTest{beforeRows, containerRows} {
+				if len(rows.Blocks)+len(rows.Texts)+len(rows.Refs) != 0 {
+					t.Fatalf("the deferred nested decision, reading or blockquote already has projection rows: %s", typedNodesJSON(rows))
+				}
+			}
+			return parent
+		}
+	case typedNodesDroppedInDecision:
+		head += ":::::decision{#" + typedNodesDroppedOuter + "}\nThe decision that holds the one a deferred version adds.\n\n" + decisionStart + decisionEnd + ":::::\n\n"
+		unkeyableAuthor, tieCount = true, 0
+		keys = append(keys, outer)
+		placed[0].parent = outer
+		placed = append(placed, placedNode{outer, refs.DecisionSupertag, documentNode})
 		ties = append(ties, nodeTie{outer, refs.TupleShaped}, nodeTie{outer, graphstore.TupleDecidedBy})
+		states = append(states, typedNodesState{role: "the decision that holds the deferred decision", id: typedNodesDroppedOuter, state: graphstore.StateLive})
+		readDecisionParent = func(beforeRows docs.StoreRowsForTest) docs.StoreNodeKey {
+			placement := placeTypedNodes(document.ref, typedNodesServed(t, process, document.id))
+			if placement.parent[typedNodesDroppedDecision] != typedNodesDroppedOuter || placement.types[typedNodesDroppedOuter] != "decision" ||
+				placement.parent[typedNodesDroppedOuter] != "" || placement.parent[typedNodesDroppedReading] != typedNodesDroppedDecision {
+				t.Fatalf("the nested fixture places the decision under %q (%s), that block under %q and the reading under %q, want the outer decision at the document's top and the decision",
+					placement.parent[typedNodesDroppedDecision], placement.types[typedNodesDroppedOuter], placement.parent[typedNodesDroppedOuter], placement.parent[typedNodesDroppedReading])
+			}
+			if len(beforeRows.Texts)+len(beforeRows.Refs) != 0 {
+				t.Fatalf("the deferred decisions or reading already have projection rows: %s", typedNodesJSON(beforeRows))
+			}
+			return outer
+		}
+	}
+	var deferred int
+	if unkeyableAuthor {
+		body := typedNodesUploadBody(t, process, issue, typedNodesFilled(t, head, blocks))
+		// A session id has no length bound, but its author node must fit the store's key.
+		// This real upload therefore proves no keyable author and writes no decided_by row.
+		body["actor"] = model.Actor{Kind: "session", ID: strings.Repeat("s", graphstore.MaxAddressBytes+1)}
+		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", censusBody(t, body), agentBearer())
+		if answer.status != http.StatusCreated {
+			t.Fatalf("upload the nested decision without a keyable author: %s", answer)
+		}
+		_, deferred = decodeTypedNodesUpload(t, answer)
+	} else {
+		_, deferred = uploadTypedNodesDocument(t, process, issue, typedNodesFilled(t, head, blocks))
+	}
+	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
+	beforeRows := readTypedNodeRows(t, database, document, keys, typedNodesRestatedDeferred)
+	before := decodeTypedNodesRead(t, beforeRows)
+	if len(beforeRows.Blocks) != 0 {
+		t.Fatalf("the deferred typed blocks already have block rows: %s", beforeRows.Blocks)
+	}
+	if readDecisionParent != nil {
+		placed[0].parent = readDecisionParent(beforeRows)
 	}
 	for _, want := range placed {
 		node, held := before.nodes[want.key]
@@ -2849,12 +2865,8 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 		}
 	}
 	for _, tie := range ties {
-		want := 1
-		if shape != typedNodesDroppedAtTop {
-			want = 0
-		}
-		if held := before.out(tie.key, tie.kind); len(held) != want {
-			t.Fatalf("the deferred node %s has %s %+v, want %d relations before removal", tie.key.ID, tie.kind, held, want)
+		if held := before.out(tie.key, tie.kind); len(held) != tieCount {
+			t.Fatalf("the deferred node %s has %s %+v, want %d relations before removal", tie.key.ID, tie.kind, held, tieCount)
 		}
 	}
 	var outcome typedNodesOutcome
@@ -2863,14 +2875,6 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 
 	putTypedNodesLiveTextAhead(t, process, database, document)
 	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
-	dropDecision := block == typedNodesDroppedDecision
-	where := "after the edit route removes the deferred reading"
-	isRemoved := func(key docs.StoreNodeKey) bool { return key == reading || dropDecision && key == decision }
-	decisionState := graphstore.StateLive
-	if dropDecision {
-		where = "after the edit route removes the deferred decision"
-		decisionState = graphstore.StateGone
-	}
 	wantRows := 0
 	for _, key := range keys {
 		if !isRemoved(key) {
@@ -2892,13 +2896,6 @@ func runTypedNodesDroppedArm(t *testing.T, block string, shape typedNodesDropped
 	}
 	rows := readTypedNodeRows(t, database, document, keys, where)
 	after := decodeTypedNodesRead(t, rows)
-	states := []typedNodesState{
-		{role: "the deferred decision", id: typedNodesDroppedDecision, state: decisionState},
-		{role: "the deferred reading", id: typedNodesDroppedReading, state: graphstore.StateGone},
-	}
-	if shape == typedNodesDroppedInDecision {
-		states = append(states, typedNodesState{role: "the decision that holds the deferred decision", id: typedNodesDroppedOuter, state: graphstore.StateLive})
-	}
 	outcome.findings = append(outcome.findings, typedNodesStatesFindings(where, after, document, states)...)
 	if len(rows.Blocks) != wantRows {
 		outcome.findings = append(outcome.findings, fmt.Sprintf("%s: the deferred typed blocks have %d block rows, want %d", where, len(rows.Blocks), wantRows))

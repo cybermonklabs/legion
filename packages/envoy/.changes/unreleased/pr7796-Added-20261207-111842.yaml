@@ -40,6 +40,9 @@ body: |-
   `census: store owed_past_bound difference at document <id>` line with its owed age, and refuses
   the census. The age runs from the earlier of the document's mark (`store_owed_at`) and its first
   markdown version above the newest version it was indexed at.
+  A retired document's standing mark owes no index: no pass will drain it. Its real `block` and
+  `block_ref` differences are reported in both directions, never left out or counted as owed or
+  overdue debt.
 
   The block backfill's mark of a document it writes block nodes of
   (`graphcensus.BlockBatchMarkStatement`) now keeps the time a mark the document already holds

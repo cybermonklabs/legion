@@ -147,11 +147,12 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 
 // blockNodeOwed and blockRowOwed are the left-out predicates of the two kinds of a block's own,
 // block and block_ref (projection.nodeLeftOut, projection.rowLeftOut): each answers the id of the
-// block's document where that document still owes its block index (owesBlockIndex), and null
-// where it does not, read off node.id, the block node's address, on the node side, and off
-// row.document_id, the document the row itself belongs to (its document_blocks or block_refs row's
-// artifact_id), on the row side, so a row that names no node, or a node the store does not hold,
-// is read by its own document too. Until a pass indexes such a document, the write that accepted
+// block's document where that document still owes its block index (owesBlockIndex) and is not
+// retired (refs.DocumentRetired), and null otherwise. On the node side it reads node.id, the
+// block's address; on the row side it reads row.document_id, the document the row itself belongs
+// to (its document_blocks or block_refs row's artifact_id), so a row that names no node, or a node
+// the store does not hold, is read by its own document too. Until a pass indexes such a document,
+// the write that accepted
 // its latest version leaves nodes and tuples that no row projects yet - a decision's and a
 // reading's (refs.PlanDecisionNodes), and each requirement, check and plan task and each block
 // their placement climbs through, with its in_document, part_of and pointer tuples
@@ -162,9 +163,14 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 // document owes nothing and the census reads each of its blocks again, so a fault there is found
 // then. A ref_key holds no '#' and is unique, so a block node's document is the one artifact whose
 // ref_key is the part of its address before the first one.
+//
+// A retired document is owed no index (typedNodeOwed): no pass will pay its standing mark, so
+// neither side leaves its differences out and the census counts no debt for it.
 var (
-	blockNodeOwed = `(select a.id from artifacts a where a.ref_key = split_part(node.id, '#', 1) and ` + owesBlockIndex("a.id") + `)`
-	blockRowOwed  = `case when ` + owesBlockIndex("row.document_id") + ` then row.document_id end`
+	blockNodeOwed = `(select a.id from artifacts a where a.ref_key = split_part(node.id, '#', 1)
+		and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`
+	blockRowOwed = `case when ` + owesBlockIndex("row.document_id") + `
+		and not ` + refs.DocumentRetired("row.document_id") + ` then row.document_id end`
 )
 
 // tieInBound is true of a block_refs row r both of whose ends are inside the store's bound, the one

@@ -5986,6 +5986,7 @@ The kinds are:
     Where the document holds neither, the age runs from its latest markdown version, and where it holds no markdown version at all, from its own `created_at`, as the tick dates it.
     That is not the age the block-index tick logs (`oldest_owed_age_seconds`), which runs from the latest markdown version in every case.
     A document that holds no markdown version stays owed for ever, but it holds no block, so the census leaves out nothing of it and the bound never names it.
+    A retired document's standing debt marks excuse no difference: the block-index reconciliation leaves it as it stands, so both block kinds report its differences and neither `documents_owing_block_index` nor `owed_past_bound` counts it.
 
 - `interaction` against `going_requests` and `frame` against `going_events`, a run of the command bar and its frames (cybermonklabs/legion#4193).
   A run's digest is the row's `author`, `project`, `words`, `created_at` and `ends_at`, the `source` `going_requests`, which no column of the row holds and the row side states as that constant, and the author `graphstore.AuthorOf` reads off `author`, against the node's `made_by`, project, `words`, `made_at`, `ends_at` and `source` and its current `authored_by`.

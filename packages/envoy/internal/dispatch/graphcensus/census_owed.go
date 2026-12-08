@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The store census's reading of a document that still owes its block index
-// (document_block_versions.version null). Until the block-index reconciliation indexes such a
-// document, the write that accepted its latest version leaves nodes and tuples that no row
-// projects yet, and rows of the blocks it removed. The census leaves out each difference of the
-// block and block_ref kinds in such a document and counts it (projection.nodeLeftOut,
+// The store census's reading of a document that is not retired (refs.DocumentRetired) and still
+// owes its block index (document_block_versions.version null). Until the block-index
+// reconciliation indexes such a document, the write that accepted its latest version leaves
+// nodes and tuples that no row projects yet, and rows of the blocks it removed.
+// The census leaves out each difference of the block and block_ref kinds in such a document and
+// counts it (projection.nodeLeftOut,
 // projection.rowLeftOut, KindReport.LeftOut), which refuses nothing, and names as a difference of
 // its own each such document whose debt is older than its bound (StoreReport.Overdue).
 
@@ -78,10 +79,11 @@ func readOverdue(ctx context.Context, tx pgx.Tx, documents []string, bound time.
 	return overdue, rows.Err()
 }
 
-// owedSinceRead dates the uninterrupted block-index debt of each document of $1 that still owes
-// its block index (document_block_versions.version null) by since, an expression over its names -
-// b, the document's document_block_versions row; a, its artifacts row; first_owed, its first
-// markdown version numbered above the newest version document_indexed_versions records for it, or
+// owedSinceRead dates the uninterrupted block-index debt of each document of $1 that is not
+// retired (refs.DocumentRetired) and still owes its block index (document_block_versions.version
+// null) by since, an expression over its names: b, the document's document_block_versions row; a,
+// its artifacts row; first_owed, its first markdown version numbered above the newest version
+// document_indexed_versions records for it, or
 // its first where that table records none; and latest, its latest markdown version - answering
 // (artifact_id, since, now) in order of since: now is the census's transaction's own time, the
 // snapshot's.
@@ -112,6 +114,7 @@ func owedSinceRead(since string) string {
 			order by v.number desc limit 1
 		) latest on true
 		where b.artifact_id = any($1::uuid[]) and b.version is null
+		  and not ` + refs.DocumentRetired("b.artifact_id") + `
 		order by since, b.artifact_id`
 }
 

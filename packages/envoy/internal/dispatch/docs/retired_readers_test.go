@@ -109,6 +109,10 @@ func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *tes
 	retiredAt, liveAt := refKeyOf(t, database, retired), refKeyOf(t, database, live)
 
 	report := takeStoreCensus(t, database)
+	if report.OwedDocuments != 1 {
+		t.Errorf("the census counts %d documents owing their block index, want only the live twin: a retired document's debt marks owe no index",
+			report.OwedDocuments)
+	}
 
 	blocks := censusOfBlocks(t, report)
 	for _, owed := range []struct {

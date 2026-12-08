@@ -206,11 +206,12 @@ type StoreReport struct {
 	// any other snapshot, it could name a tuple a write committed after the census's snapshot was
 	// taken, which none of the census's counts saw.
 	ReadSeq int64
-	// OwedDocuments is how many documents still owe their block index in the census's snapshot
-	// (document_block_versions.version null): the documents whose differences of the block and
-	// block_ref kinds the census leaves out (KindReport.LeftOut). It refuses nothing, and neither
-	// does any count left out: once the block-index reconciliation indexes such a document, it
-	// owes nothing and the census reads each of its blocks again.
+	// OwedDocuments is how many documents are not retired (refs.DocumentRetired) and still owe
+	// their block index in the census's snapshot (document_block_versions.version null): the
+	// documents whose differences of the block and block_ref kinds the census leaves out
+	// (KindReport.LeftOut). It refuses nothing, and neither does any count left out: once the
+	// block-index reconciliation indexes such a document, it owes nothing and the census reads
+	// each of its blocks again.
 	OwedDocuments int64
 	// LeftOutDocuments is each document, by id and in id order, of which the census left out at
 	// least one difference (KindReport.LeftOut): each one still owes its block index.
@@ -405,7 +406,9 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq). The documents that owe their block index are read in the same snapshot, as
 		// the kinds whose differences in those documents the census leaves out are.
-		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0), (select count(*) from document_block_versions where version is null) from graph_tuples`).
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0),
+			(select count(*) from document_block_versions b
+			 where b.version is null and not `+refs.DocumentRetired("b.artifact_id")+`) from graph_tuples`).
 			Scan(&report.ReadSeq, &report.OwedDocuments); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence and the documents that owe their block index: %w", err)
 		}
