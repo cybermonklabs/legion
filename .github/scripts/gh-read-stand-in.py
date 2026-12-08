@@ -107,6 +107,10 @@ def read(name, default=""):
         return default
 
 
+def header_lines(name):
+    return [tuple(line.split(": ", 1)) for line in read(name).splitlines() if line]
+
+
 def write(name, value, mode="w"):
     with open(os.path.join(state, name), mode) as handle:
         handle.write(value)
@@ -244,7 +248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, message = read("reply").split(" ", 1)
             self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
                                       "status": status},
-                        [tuple(line.split(": ", 1)) for line in read("reply-headers").splitlines() if line])
+                        header_lines("reply-headers"))
         elif secondary:
             status, retry_after = read("secondary").split()
             self.answer(int(status), {
@@ -293,7 +297,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
         else:
             self.answer(200, json.loads(read("body", "{}")),
-                        [tuple(line.split(": ", 1)) for line in read("body-headers").splitlines() if line])
+                        header_lines("body-headers"))
 
     do_GET = do_POST = do_PATCH = do_DELETE = handle_any
 

@@ -433,7 +433,7 @@ for resource in check-run annotation; do
   fi
   # A new report is a new logical observation, not a persisted failure/success cache.
   run_report "$selects" merge_group failure
-  check "independent report can see the successful shutdown bait" "$(is "$(posted)" 1)"
+  check "independent report can see the queued success answer for shutdown" "$(is "$(posted)" 1)"
   check "its shutdown evidence is positive" "$(contains "$out" '^typecheck ended failure .*runner was shut down')"
 done
 

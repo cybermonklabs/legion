@@ -488,7 +488,7 @@ for budget in remaining-zero whole; do
   run_pr "$m_new"
   check "caller final status 1, one query and no probe" \
     "$(is "$status|$(gh_calls | wc -l)|$(cat "$work/probes" 2>/dev/null | wc -l)" '1|1|0')"
-  check "never fetches successful priority bait" "$(is "$(fetched)" no)"
+  check "never fetches the priority success answer queued after the refusal" "$(is "$(fetched)" no)"
   check "retains gh's own NOT_FOUND diagnostic" \
     "$(contains "$err" '^gh: Could not resolve to a PullRequest with the number of 999999999\.$')"
 done

@@ -90,7 +90,7 @@
 # GH_READ_PERMANENT names a private marker throughout the wrapped command, including a nested
 # wait if used. Completed gh calls own it sequentially: each clears it, then a permanent answer
 # writes one fixed word. The last completed gh decides it. Current callers neither background
-# gh nor use a nested wait. Newly traced run-list stderr is buffered until gh ends.
+# gh nor use a nested wait. Traced run-list stderr is buffered until gh ends.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -190,10 +190,9 @@ gh_wait_reset() {
 }
 
 gh_read() {
-  local attempt output status=1 permanent stopped=''
+  local attempt output status permanent
   permanent=$(mktemp) || return 1
   for attempt in 1 2 3; do
-    : > "$permanent"
     if output=$(GH_READ_PERMANENT=$permanent gh_wait_reset "$@"); then
       printf '%s' "$output"
       status=0
@@ -202,10 +201,10 @@ gh_read() {
       status=$?
     fi
     if [ -s "$permanent" ]; then
-      stopped=yes
       status=77
       break
     fi
+    [ "$status" -eq 75 ] || status=1
     # Past a limit, later attempts meet the same refusal. Without a deadline the old ladder
     # still retries: one of those attempts may follow a short reset.
     if [ "$status" -eq 75 ] && _gh_read_deadline > /dev/null; then
@@ -214,9 +213,6 @@ gh_read() {
     [ "$attempt" -eq 3 ] || sleep $((attempt * ${GH_RETRY_SECONDS:-10}))
   done
   rm -f "$permanent"
-  if [ "$status" -ne 0 ] && [ "$status" -ne 75 ] && [ -z "$stopped" ]; then
-    status=1
-  fi
   return "$status"
 }
 
@@ -264,7 +260,7 @@ _gh_read_run() {
 # (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
 # stdin (`gh api --input -` reads it), or none where the caller closed it.
 _gh_read_gh() {
-  local answer=$1 status=0 arg traced='' opaque='' multi='' trace pid='' pending='' stdin='' budgets parsed=0
+  local answer=$1 status=0 arg traced='' opaque='' classify='' trace pid='' pending='' stdin='' budgets parsed=0
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
   budgets=$(_gh_read_budgets "$@")
@@ -306,15 +302,15 @@ _gh_read_gh() {
     fi
   done
   trap - TERM INT HUP
-  _gh_read_answer "$trace" "$answer" "$budgets" >&2 || parsed=$?
-  if [ "$parsed" -eq 3 ]; then
-    multi=yes
-    if [ "$status" -ne 0 ] && [ -n "${GH_READ_PERMANENT:-}" ]; then
-      _gh_read_json_pages "$trace" "$answer" "$budgets"
-    fi
+  if [ "$status" -ne 0 ] && [ -n "${GH_READ_PERMANENT:-}" ]; then
+    classify=yes
+  fi
+  _gh_read_answer "$trace" "$answer" "$budgets" "$classify" >&2 || parsed=$?
+  if [ "$parsed" -eq 3 ] && [ -n "$classify" ]; then
+    _gh_read_json_pages "$trace" "$answer" "$budgets"
   fi
   _gh_read_permanent "$answer" "$trace" "$status"
-  if [ -n "$opaque" ] || [ -n "$multi" ]; then
+  if [ -n "$opaque" ] || [ "$parsed" -eq 3 ]; then
     echo "unread $budgets" > "$answer"
   fi
   rm -f "$trace" "$answer.body" "$answer.evidence"
@@ -374,12 +370,12 @@ _gh_read_budgets() {
   if [ "$route" = graphql ]; then echo graphql; else echo core; fi
 }
 
-# _gh_read_answer <log> <answer file> <budgets>: removes the first-request/last-trailer window
-# from stderr. Bodies can forge inner markers, so only the outer window removes trace bytes.
+# _gh_read_answer <log> <answer file> <budgets> [<classify>]: removes the first-request/last-trailer
+# window from stderr. Bodies can forge inner markers, so only the outer window removes trace bytes.
 # A single response supplies metadata directly. A multi-request trace leaves unread budgets
 # and returns 3 for the failed-command parser. Response evidence excludes outgoing bytes.
 _gh_read_answer() {
-  awk -v answer="$2" -v budgets="$3" -v classify="${GH_READ_PERMANENT:-}" '
+  awk -v answer="$2" -v budgets="$3" -v classify="${4:-}" '
     BEGIN {
       if (classify != "") {
         printf "" > (answer ".evidence")
@@ -414,8 +410,11 @@ _gh_read_answer() {
   ' "$1" "$1"
 }
 
-# Reused inline SDK JSON-page reader. Python 3.9 or later is needed only for failed
-# multi-request classification. Earlier bodies must have the SDK formatter boundary.
+# _gh_read_json_pages <log> <answer> <budgets>: reads a failed multi-request SDK trace.
+# Writes validated status, URL and headers to <answer>, or unread budgets if parsing fails.
+# Appends failed-response evidence to <answer>.evidence and writes a validated GraphQL 200
+# body to <answer>.body. Python 3.9 or later is required.
+# Earlier bodies must have the SDK formatter boundary.
 # An intermediate redirect accepts only captured Content-Length: 0 plus its actual trailer
 # and next request. Stop at the first nonredirect failure, never scan its body for metadata.
 _gh_read_json_pages() {

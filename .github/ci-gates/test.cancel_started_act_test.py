@@ -11,7 +11,7 @@ GATE = harness("cancel_started_act_test", "Test the merge queue's cancel acts an
     (CI, "the harness's workflow: row runs the step of it that runs the started act, as GitHub's runner runs it"),
     (".github/workflows/merge-group-removed.yaml", "the harness's workflow: row runs the step of it that runs the "
      "removal act, as GitHub's runner runs it"),
-    (f"{SCRIPTS}/testdata/gh-read/run-list-runs-404.stderr", "the harness replays a refused run list before success bait"),
+    (f"{SCRIPTS}/testdata/gh-read/run-list-runs-404.stderr", "the harness replays a refused run list before the queued success answer"),
     (f"{SCRIPTS}/testdata/gh-read/run-list-runs-403.stderr", "the harness replays the run-list permission refusal"),
     (f"{SCRIPTS}/testdata/gh-read/run-list-lookup-404.stderr", "the harness replays a permanent refusal of the report's third read"),
     (f"{SCRIPTS}/testdata/gh-read/logs-empty302-404.stderr", "the harness replays a redirected log refusal"),

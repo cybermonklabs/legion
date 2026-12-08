@@ -139,7 +139,7 @@ refuse() {
   exit 2
 }
 # Route-pairing variant: captured SDK bytes are unchanged while the consumer route is counted here.
-permanent() {
+replay() {
   if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-\$1.stderr" >&2
   else tail -n 1 "$script_dir/testdata/gh-read/api-\$1.stderr" >&2; fi
   exit 1
@@ -178,9 +178,7 @@ case \$route in
     refused=\$(wc -l < "$work/refused-list-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-list")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-list-calls"
-      if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-502.stderr" >&2
-      else tail -n 1 "$script_dir/testdata/gh-read/api-502.stderr" >&2; fi
-      exit 1
+      replay 502
     fi
     printf '%s\n' "\$*" >> "$work/list-calls"
     answer "$fixtures/\$(cat "$work/stage/list")"
@@ -189,13 +187,11 @@ case \$route in
     refused=\$(wc -l < "$work/refused-run-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
-      if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-502.stderr" >&2
-      else tail -n 1 "$script_dir/testdata/gh-read/api-502.stderr" >&2; fi
-      exit 1
+      replay 502
     fi
     if [ "\$(cat "$work/stage/permanent-run")" != 0 ] && [ ! -s "$work/refused-run-calls" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
-      permanent "\$(cat "$work/stage/permanent-run")"
+      replay "\$(cat "$work/stage/permanent-run")"
     fi
     printf '%s\n' "\$*" >> "$work/run-calls"
     n=\$(wc -l < "$work/run-calls")
@@ -208,14 +204,12 @@ case \$route in
     refused=\$(wc -l < "$work/refused-jobs-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-jobs")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
-      if [ "\${GH_DEBUG:-}" = api ]; then cat "$script_dir/testdata/gh-read/api-502.stderr" >&2
-      else tail -n 1 "$script_dir/testdata/gh-read/api-502.stderr" >&2; fi
-      exit 1
+      replay 502
     fi
     if [ "\$(cat "$work/stage/permanent-jobs")" != 0 ] &&
       [ "\$((\$(wc -l < "$work/jobs-calls") + \$(wc -l < "$work/refused-jobs-calls") + 1))" -eq "\$(cat "$work/stage/permanent-jobs-at")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
-      permanent "\$(cat "$work/stage/permanent-jobs")"
+      replay "\$(cat "$work/stage/permanent-jobs")"
     fi
     printf '%s\n' "\$*" >> "$work/jobs-calls"
     n=\$(wc -l < "$work/jobs-calls")
@@ -451,7 +445,7 @@ for code in 404 401 403 410; do
   echo "case: a fresh dispatch first run read permanently refuses HTTP $code"
   PERMANENT_RUN_STATUS=$code JOBS=jobs-47589722506.json \
     drive fixture-branch "$head_sha" accepted run-success.json
-  check "fails with status 1 after one refused metadata read, no bait success or redispatch" \
+  check "fails with status 1 after one refused metadata read, no queued success answer or redispatch" \
     "$(is "$status|$(count refused-run-calls)|$(count run-calls)|$(count dispatch-calls)|$(count jobs-calls)" '1|1|0|1|0')"
   check "no budget probe" "$(is "$(count rate-calls)" 0)"
 done
@@ -472,7 +466,7 @@ check "no budget probe" "$(is "$(count rate-calls)" 0)"
 echo "case: a jobs 404 after successful metadata is terminal"
 PERMANENT_JOBS_STATUS=404 JOBS=jobs-47589722506.json \
   drive fixture-branch "$head_sha" accepted run-success.json
-check "one refused jobs read, no polling of success bait" \
+check "one refused jobs read, no polling of the queued success answer" \
   "$(is "$status|$(count run-calls)|$(count jobs-calls)|$(count refused-jobs-calls)|$(count dispatch-calls)" '1|1|0|1|1')"
 
 echo "case: successful empty jobs keep post-dispatch polling"

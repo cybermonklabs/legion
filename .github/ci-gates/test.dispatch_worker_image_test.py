@@ -7,7 +7,7 @@ GATE = harness("dispatch_worker_image_test", "Test the worker-image dispatch (a 
     (f"{SCRIPTS}/testdata/dispatch-worker-image/**", "GitHub's captured answers, which the harness's stand-in gh answers with"),
     (f"{SCRIPTS}/testdata/gh-read/api-401.stderr", "the harness replays a terminal 401 after the step's own dispatch"),
     (f"{SCRIPTS}/testdata/gh-read/api-403.stderr", "the harness replays a terminal permission refusal"),
-    (f"{SCRIPTS}/testdata/gh-read/api-404.stderr", "the harness replays terminal metadata/jobs refusals before success bait"),
+    (f"{SCRIPTS}/testdata/gh-read/api-404.stderr", "the harness replays terminal metadata/jobs refusals before the queued success answer"),
     (f"{SCRIPTS}/testdata/gh-read/api-410.stderr", "the harness replays a terminal 410 after the step's own dispatch"),
     (f"{SCRIPTS}/testdata/gh-read/api-502.stderr", "the harness replays transient list/run/jobs responses"),
 ])

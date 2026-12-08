@@ -167,14 +167,11 @@ label() {
 # ci-ok, its job skipped under another name, has neither field). Returns 77 for a permanent
 # read refusal, 1 for other read failures, and 2 when the run IDs could not be sorted.
 earlier_runs() {
-  local runs ordered id state status
+  local runs ordered id state
   runs=$(gh_read gh api --paginate \
     "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100" \
-    --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") || {
-    status=$?
-    [ "$status" -ne 77 ] || return 77
-    return 1
-  }
+    --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") ||
+    return $(( $? == 77 ? 77 : 1 ))
   ordered=$(sort -n <<<"$runs") || {
     echo "::error::large-pr-lanes.sh: could not sort the approval-time runs at $HEAD_SHA" >&2
     return 2
@@ -182,11 +179,8 @@ earlier_runs() {
   while read -r id; do
     [ -n "$id" ] || continue
     state=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
-      --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') || {
-      status=$?
-      [ "$status" -ne 77 ] || return 77
-      return 1
-    }
+      --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') ||
+      return $(( $? == 77 ? 77 : 1 ))
     echo "$id $state"
   done <<<"$ordered"
 }
@@ -227,13 +221,15 @@ remedy() {
   printf '%s' "Re-run, oldest first and each once it has ended (GitHub refuses a re-run of a run still running, HTTP 403), every approval-time run at $HEAD_SHA whose ci-ok failed: ${earlier}gh run rerun $GITHUB_RUN_ID --failed (this run), and then each later one the same way. A run that followed another does not take that run's next verdict on its own: re-run, it follows the earliest earlier run that is open or passed, so the run it followed goes first."
 }
 
+permanent_refusal() { echo "::error::GitHub permanently refused $1. $(remedy -)" >&2; }
+
 lead() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID HEAD_SHA GITHUB_OUTPUT
   local rows follow status=0
   rows=$(earlier_runs) || status=$?
   if [ "$status" -ne 0 ]; then
     if [ "$status" -eq 77 ]; then
-      echo "::error::GitHub permanently refused the approval-time runs at $HEAD_SHA. $(remedy -)" >&2
+      permanent_refusal "the approval-time runs at $HEAD_SHA"
       return 1
     fi
     if [ "$status" -ne 1 ]; then
@@ -327,7 +323,7 @@ hold_caller() {
     until jobs=$(read_jobs "$GITHUB_RUN_ID"); do
       read_status=$?
       if [ "$read_status" -eq 77 ]; then
-        echo "::error::GitHub permanently refused run $GITHUB_RUN_ID's jobs while waiting for $want. $(remedy -)" >&2
+        permanent_refusal "run $GITHUB_RUN_ID's jobs while waiting for $want"
         return 1
       fi
       sleep "$HOLD_POLL"
@@ -342,7 +338,7 @@ hold_follow() {
   until rows=$(earlier_runs); do
     read_status=$?
     if [ "$read_status" -eq 77 ]; then
-      echo "::error::GitHub permanently refused the approval-time runs at $HEAD_SHA while selecting a run to follow. $(remedy -)" >&2
+      permanent_refusal "the approval-time runs at $HEAD_SHA while selecting a run to follow"
       return 1
     fi
     if [ "$read_status" -ne 1 ]; then
@@ -368,7 +364,7 @@ hold_follow() {
     else
       read_status=$?
       if [ "$read_status" -eq 77 ]; then
-        echo "::error::GitHub permanently refused run $followed's jobs while following its ci-ok. $(remedy -)" >&2
+        permanent_refusal "run $followed's jobs while following its ci-ok"
         return 1
       fi
     fi
@@ -406,7 +402,7 @@ hold() {
     else
       read_status=$?
       if [ "$read_status" -eq 77 ]; then
-        echo "::error::GitHub permanently refused run $GITHUB_RUN_ID's jobs before its caller was selected. $(remedy -)" >&2
+        permanent_refusal "run $GITHUB_RUN_ID's jobs before its caller was selected"
         return 1
       fi
     fi

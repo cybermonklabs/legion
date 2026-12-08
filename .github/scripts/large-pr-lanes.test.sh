@@ -630,7 +630,7 @@ for boundary in own-jobs caller-refresh earlier-list earlier-job followed-jobs; 
   esac
   for slot in $slots; do touch "$work/reads-$target/fail.$slot"; done
   run_hold
-  check "completed bait succeeds only after transient exhaustion" "$(is "$status" 0)"
+  check "reaches the queued success answer only after transient exhaustion" "$(is "$status" 0)"
   check "own-jobs count" "$(is "$(cat "$work/read-count-41")" "$expected_own")"
   check "earlier/followed count" "$(is "$(cat "$work/read-count-40" 2>/dev/null || echo 0)" "$expected_earlier")"
   check "selection-list count" "$(is "$(cat "$work/runs-count" 2>/dev/null || echo 0)" "$expected_lists")"

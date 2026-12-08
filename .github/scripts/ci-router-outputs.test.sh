@@ -983,15 +983,36 @@ running() { sed -n 's/=true$//p' <<<"$1"; }
 # cases below read each step's `if:` through the `with:` that ci.yaml's calling job passes, as
 # GitHub would, so a list that skipped a matched harness, or ran an unmatched one, fails here by
 # step name.
+echo "case: the test job's step gates are read out of the one list"
+none=$(steps --event pull_request --verdicts false --verdict test=true)
+gated=$(grep -c . <<<"$none" || true)
+# Each step of the test job whose `if:` names the list in any spelling, once per filter its
+# quoted `contains` terms name (the step that fetches the computed filters names two), read from
+# ci-job-test.yaml's text and not by the evaluator under test, so a step the evaluator passed over
+# fails the count below by name.
+gates_of_text=$(python3 -c '
+import re, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+for step in jobs["test"].get("steps") or []:
+    condition = str(step.get("if", ""))
+    if re.search(r"matched[_-]filters", condition, re.I):
+        for name in re.findall(r"\x27\"([A-Za-z0-9_-]+)\"\x27", condition) or ["?"]:
+            print(step["name"] + "\t" + name)
+' "$repo/.github/workflows/ci-job-test.yaml")
+gated_of_text=$(cut -f1 <<<"$gates_of_text" | sort -u | grep -c . || true)
+check "it finds every step whose if: names the list ($gated_of_text)" "$(is "$gated" "$gated_of_text")"
+check "each of them names a filter" "$(is "$(grep -c $'\t?$' <<<"$gates_of_text" || true)" 0)"
+check "with no step's filter matched, none of them runs" "$(is "$(running "$none")" "")"
+
 echo "case: a gh-read capture fixture alone selects its actual consumer steps"
-# This inventory precedes the dependency declarations it guards. Each path is evaluated with
-# the generated filters and the workflow's actual quantifier, then through the caller's real
-# with: inputs and ci_router_outputs.py --steps test. No fixture verdict is forced true.
-fixture_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo" "$filters" <<'PY'
+# Each path is evaluated with the generated filters and the workflow's actual quantifier, then
+# through the caller's real with: inputs and ci_router_outputs.py --steps test.
+# No fixture verdict is forced true.
+fixture_rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo" "$filters" "$gates_of_text" <<'PY'
 import json
-import re
 import subprocess
 import sys
+from functools import cache
 from pathlib import Path
 import yaml
 from workflow_paths import PathsFilter
@@ -1028,27 +1049,28 @@ filter_text = filters_path.read_text()
 print("uses computed filters, not fail-open filters\t" +
       str(filter_text.startswith("# Every filter of .github/workflows/ci.yaml's changes job, computed by ")).lower())
 filters = yaml.safe_load(filter_text)
-called = repo / document["jobs"]["test"]["uses"].removeprefix("./")
-steps = yaml.safe_load(called.read_text())["jobs"]["test"]["steps"]
+matchers = {name: PathsFilter(patterns, quantifier) for name, patterns in filters.items()}
 names = {}
-for step in steps:
-    for gate in re.findall(r"""'\"([a-z0-9_]+)\"'""", str(step.get("if", ""))):
-        names.setdefault(gate, []).append(step["name"])
-for member, consumers in inventory.items():
-    path = f".github/scripts/testdata/gh-read/{member}"
-    verdicts = {name: PathsFilter(patterns, quantifier).covers(path)
-                for name, patterns in filters.items()}
+for row in sys.argv[3].splitlines():
+    step, gate = row.split("\t")
+    names.setdefault(gate, []).append(step)
+
+@cache
+def evaluate(selected, extra):
     args = [str(repo / ".github/scripts/ci_router_outputs.py"), str(workflow),
             "--filters", str(filters_path), "--event", "merge_group", "--run-attempt", "1",
             "--verdicts", "false"]
-    for name, selected in verdicts.items():
-        if selected:
-            args += ["--verdict", f"{name}=true"]
-    def evaluate(extra):
-        result = subprocess.run(args + extra, check=True, text=True, capture_output=True)
-        return dict(line.rsplit("=", 1) for line in result.stdout.splitlines())
-    outputs = evaluate([])
-    chosen = evaluate(["--steps", "test"])
+    for name in selected:
+        args += ["--verdict", f"{name}=true"]
+    result = subprocess.run(args + list(extra), check=True, text=True, capture_output=True)
+    return dict(line.rsplit("=", 1) for line in result.stdout.splitlines())
+
+for member, consumers in inventory.items():
+    path = f".github/scripts/testdata/gh-read/{member}"
+    verdicts = {name: matcher.covers(path) for name, matcher in matchers.items()}
+    selected = tuple(sorted(name for name, matched in verdicts.items() if matched))
+    outputs = evaluate(selected, ())
+    chosen = evaluate(selected, ("--steps", "test"))
     expected = set(consumers) | {"gh_read_test"}
     for consumer in sorted(expected):
         print(f"{member}: computed filter selects {consumer}\t{str(verdicts.get(consumer, False)).lower()}")
@@ -1069,27 +1091,6 @@ PY
 while IFS=$'\t' read -r description actual; do
   check "$description" "$actual"
 done <<<"$fixture_rows"
-
-echo "case: the test job's step gates are read out of the one list"
-none=$(steps --event pull_request --verdicts false --verdict test=true)
-gated=$(grep -c . <<<"$none" || true)
-# Each step of the test job whose `if:` names the list in any spelling, once per filter its
-# quoted `contains` terms name (the step that fetches the computed filters names two), read from
-# ci-job-test.yaml's text and not by the evaluator under test, so a step the evaluator passed over
-# fails the count below by name.
-gates_of_text=$(python3 -c '
-import re, sys, yaml
-jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-for step in jobs["test"].get("steps") or []:
-    condition = str(step.get("if", ""))
-    if re.search(r"matched[_-]filters", condition, re.I):
-        for name in re.findall(r"\x27\"([A-Za-z0-9_-]+)\"\x27", condition) or ["?"]:
-            print(step["name"] + "\t" + name)
-' "$repo/.github/workflows/ci-job-test.yaml")
-gated_of_text=$(cut -f1 <<<"$gates_of_text" | sort -u | grep -c . || true)
-check "it finds every step whose if: names the list ($gated_of_text)" "$(is "$gated" "$gated_of_text")"
-check "each of them names a filter" "$(is "$(grep -c $'\t?$' <<<"$gates_of_text" || true)" 0)"
-check "with no step's filter matched, none of them runs" "$(is "$(running "$none")" "")"
 
 echo "case: each filter, matched alone, runs exactly the steps it gates"
 # Every filter of the list, one at a time: the steps that run must be the steps whose `if:` names

@@ -1897,13 +1897,6 @@ reads the jobs again. A secondary rate limit is not waited for on this read: Git
 wait in the answer's retry-after, which a paginated read leaves unread, so it is one of the
 ladder's failed attempts.
 
-The killed-wrapper fixture in dispatch-browser-run-reads.test.sh captures the browser wrapper
-as the timeout stand-in's direct PPID. Its opted-in branch runs the real timeout/helper child,
-joins it through stderr forwarding and cleanup, then kills that captured wrapper before status
-recording. Ordinary calls exec the real timeout. This stages missing status after gh completion,
-not arbitrary wrapper death during gh. The quiet third stderr is empty, while the paired case
-keeps its own 503. Failed staging remains diagnostic 70. Production `timeout 30` is unchanged.
-
 So by the rule in this file's head the job's budget is the sum of its step budgets, that
 one step's 240 s, plus the measured maximum of every step without one: 40 s less reading
 one's 4 s is 36 s, and 1 s for "Report a refused blob download as a refused read", which

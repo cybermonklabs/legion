@@ -28,7 +28,6 @@ mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
-echo "\$*" >> "$work/read-calls"
 # Route-pairing variant: replay unchanged captured SDK bytes for the counted PATCH id.
 refusal() {
   if [ "\${GH_DEBUG:-}" = api ]; then cat "\$1" >&2
@@ -81,7 +80,7 @@ check_runs() {
     printf '%s %s %s %s\n' "${spec%%=*}" "${rest%%/*}" "${rest#*/}" "$marker" >> "$work/check-runs"
   done
   rm -f "$work"/patched.*.json "$work/patched-ids" "$work/list-fails" "$work/patch-fails" \
-    "$work/patch-permanent100" "$work/patch-transient100" "$work/patch-transient" "$work/read-calls"
+    "$work/patch-permanent100" "$work/patch-transient100" "$work/patch-transient"
 }
 
 # run_reconcile <conclusion> [<own check run id>]: sets out and status.

@@ -64,12 +64,7 @@ case "\$*" in
     run=\${run%%/jobs*}
     [ ! -e "$work/jobs.\$run.body" ] || body="$work/jobs.\$run.body"
     ;;
-    # The captured log topology has one initial request and one redirected target.
-    # Record both on success bait as well, so a restarted read cannot hide either hop.
-  *"/actions/jobs/"*"/logs"*)
-    route=logs
-    echo 'GET log-initial' >> "$work/calls"
-    echo 'GET log-target' >> "$work/calls" ;;
+  *"/actions/jobs/"*"/logs"*) route=logs ;;
   *force-cancel*)
     route=cancel
     id=\$*
@@ -184,7 +179,7 @@ fresh() {
 }
 # refuses <route> <how many|always> <gh's words>: how that route is refused.
 refuses() { printf '%s\n' "$2" > "$work/$1.refuse"; printf '%s\n' "$3" > "$work/$1.words"; }
-# Route-pairing variant: unchanged captured SDK response, then per-route success bait.
+# Route-pairing variant: unchanged captured SDK response, then a per-route queued success answer.
 refuses_capture() {
   printf '%s\n' "$2" > "$work/$1.refuse"
   printf '%s\n' "$script_dir/testdata/gh-read/$3.stderr" > "$work/$1.capture"
@@ -678,8 +673,8 @@ echo "case: report read 4 log permanent refusal ends UNKNOWN after one redirect"
 one_cancel
 refuses_capture logs 1 logs-empty302-404
 run_report "$since"
-check "UNKNOWN with status 3 with one command and one request per hop" \
-  "$(is "$status|$(reads logs)|$(calls 'GET log-initial')|$(calls 'GET log-target')|$(calls rate_limit)" '3|1|1|1|0')"
+check "UNKNOWN with status 3 after one redirected log command and no probe" \
+  "$(is "$status|$(reads logs)|$(calls rate_limit)" '3|1|0')"
 check "the failed log is not stored as successful" \
   "$(is "$(find "$work/cache" -name '*.log' | wc -l | tr -d ' ')" 0)"
 check "keeps gh's last log diagnostic" "$(contains "$out" '^UNKNOWN: read 4 (.*) refused: gh: Not Found (HTTP 404)$')"

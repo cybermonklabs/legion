@@ -4877,7 +4877,7 @@ A refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pul
 #5331's second group) went red whole when that list answered HTTP 500 once, in job 138706588845.
 A list still refused when the helper stops fails the job as before. From 2026-11-24T22:00Z to
 2026-11-27, 1,212 merge-group runs ran, 90 failed, and cancel-started succeeded in all 90.
-That historical sample does not measure the new classifier. The removal act of
+That historical sample does not measure the classifier. The removal act of
 .github/workflows/merge-group-removed.yaml uses the same helper and ends UNKNOWN with no cancel
 when a read fails.
 
@@ -4894,7 +4894,7 @@ validated final response from a failed multi-request trace can establish a perma
 The reused inline SDK parser needs Python 3.9 or later on that failed multi-request path.
 Only a validated empty intermediate redirect can lead to another frame.
 Outgoing headers and bodies are not response evidence, including under `--silent`.
-Paginated and newly traced run-list calls keep their original unread-budget representation
+Paginated and traced run-list calls keep their original unread-budget representation
 for rate decisions. A permanent marker takes precedence before that representation can probe.
 The marker applies throughout the wrapped command, including a nested wait if used.
 Completed gh calls own it sequentially, and the last completed gh clears or sets it.
@@ -5068,10 +5068,11 @@ on, so the step skips any attempt above the first. The reconcile step after it i
 exactly the case it runs, so it is the job's last step there and the job's check run concludes
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
-moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-transient ladder allows three 30-second attempts and pauses of 10 s and 20 s, at most two minutes.
-The verdict and reconcile steps carry 10 minutes each, so their wait for a spent API budget is
-as long as it was.
+moments before it hold for nearly the whole age, 170 minutes.
+The final 30 s poll pause plus three 30-second transient read attempts and their 10 s and 20 s pauses
+need at most 150 s.
+The verdict and reconcile steps each keep a 10-minute limit, the whole job's limit before
+the hold was added, so their wait for a spent API budget is as long as it was.
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 

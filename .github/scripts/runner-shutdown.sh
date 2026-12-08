@@ -96,34 +96,14 @@
 # ci-ok.sh as _RUNNER_SHUTDOWN_REFUSED_ROUTE. A matching resource is not requested again.
 # A new report resets that value. Standalone verdicts make their ordinary observation.
 # No successful snapshot or transient failure is cached. Every warning goes to stderr.
-#
-# Shared data:
-#   _RUNNER_SHUTDOWN_REFUSED_ROUTE: report writes one permanent resource, child reads only
-#     that exact resource as refused with status 77. It is neither a killed-job list nor a
-#     skip-all flag.
-#   0/names, 1/empty, 77/resource: caller must test status before using stdout as evidence.
 
 # shellcheck source=.github/scripts/gh-read.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
 # _runner_shutdown_read <resource> <jq>: the exact resource is the private refusal payload.
 _runner_shutdown_read() {
-  local route=$1 answer status
-  if [ -n "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ] && [ "$route" = "$_RUNNER_SHUTDOWN_REFUSED_ROUTE" ]; then
-    printf '%s\n' "$route"
-    return 77
-  fi
-  if answer=$(gh_read gh api --paginate "$route" --jq "$2"); then
-    printf '%s' "$answer"
-    return 0
-  else
-    status=$?
-  fi
-  if [ "$status" -eq 77 ]; then
-    printf '%s\n' "$route"
-    return 77
-  fi
-  return 1
+  [ "$1" != "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ] || return 77
+  gh_read gh api --paginate "$1" --jq "$2" || return $(( $? == 77 ? 77 : 1 ))
 }
 
 # _runner_shutdown_other_exit_code <annotations>: returns 0 when these failure annotations of one
@@ -159,7 +139,7 @@ _runner_shutdown_other_exit_code() {
 }
 
 runner_shutdown_kills() {
-  local input job urls url annotations shutdown check_runs status
+  local input job urls url annotations shutdown check_runs status route
   local kills=()
   [ "$#" -gt 0 ] || return 0
   for input in GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
@@ -168,15 +148,14 @@ runner_shutdown_kills() {
       return 1
     fi
   done
-  if check_runs=$(_runner_shutdown_read \
-    "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" \
-    '.check_runs[] | {name, url, details_url}'); then
+  route="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?filter=all&per_page=100"
+  if check_runs=$(_runner_shutdown_read "$route" '.check_runs[] | {name, url, details_url}'); then
     check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
       'map(select((.details_url // "") | contains($run)))' <<<"$check_runs")
   else
     status=$?
     echo "::warning::GitHub refused the check runs on $HEAD_SHA at every attempt gh-read.sh made, so no failure of this run can be read as a runner shutdown; every failure stands as a failure" >&2
-    if [ "$status" -eq 77 ]; then printf '%s\n' "$check_runs"; return 77; fi
+    if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi
     return 1
   fi
   for job in "$@"; do
@@ -186,13 +165,14 @@ runner_shutdown_kills() {
     [ -n "$urls" ] || continue
     shutdown=false
     while read -r url; do
-      if annotations=$(_runner_shutdown_read "$url/annotations?per_page=100" \
+      route="$url/annotations?per_page=100"
+      if annotations=$(_runner_shutdown_read "$route" \
         '.[] | select(.annotation_level == "failure") | .message'); then
         :
       else
         status=$?
         echo "::warning::GitHub refused the annotations of $job at every attempt gh-read.sh made, so its failure cannot be read as a runner shutdown; it stands as a failure" >&2
-        if [ "$status" -eq 77 ]; then printf '%s\n' "$annotations"; return 77; fi
+        if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi
         return 1
       fi
       # A check run with no failure annotation is a part of the job that did not fail; one that

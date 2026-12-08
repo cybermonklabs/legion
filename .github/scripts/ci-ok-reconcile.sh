@@ -26,7 +26,7 @@
 # k28 probe of INFRA-1066 measured on 2026-11-06: an unfiltered copy of this step, run under
 # GITHUB_TOKEN against another run's completed ci-ok job check run (127883380092), was refused
 # three times with "Check run status and conclusions can only be updated internally by GitHub
-# Actions". That measurement predates permanent-answer classification. The rewrite remains
+# Actions". The rewrite remains
 # impossible: a known permanent refusal now ends after one request, while an ordinary transient
 # failure can cost the whole ladder. Either leaves a warning about a verdict this step cannot
 # change.
@@ -71,9 +71,6 @@
 # as the empty string GitHub returns for it: the loop reads the line with `read -r`, which a
 # field that is a word on every line keeps lined up whatever a check run carries, and `-` is the
 # word the loop reads as a post of the release before the marker.
-# Duplicate rows keep their order and eligibility tests. Only an eligible PATCH refused with
-# status 77 records its ID in this action's process-local set. Successes and transient failures
-# do not.
 #
 # Run from anywhere: GH_TOKEN=... GITHUB_REPOSITORY=o/r HEAD_SHA=... CHECK_RUN_ID=... \
 #   CONCLUSION=... .github/scripts/ci-ok-reconcile.sh
@@ -120,6 +117,9 @@ jq -n --arg conclusion "$CONCLUSION" \
     output: {title: $title, summary: $summary}}' >"$body"
 
 reconciled=0
+# Duplicate rows keep their order and eligibility tests. Only an eligible PATCH refused with
+# status 77 records its ID in this action's process-local set. Successes and transient failures
+# do not.
 declare -A permanently_refused=()
 while read -r id status was marker; do
   [ -n "$id" ] || continue

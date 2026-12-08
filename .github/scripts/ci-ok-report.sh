@@ -183,7 +183,8 @@ fi
 # reaches this step at all — the steps after the kill are skipped, as the `Apply` step of the
 # job in runner-shutdown.sh's header was — so the case that reaches it is `changes`, whose
 # result the reporting job is handed; both are read the same way all the same.
-# Drop an inherited export attribute too. Only the explicit verdict invocation receives it.
+# Reset: clear any inherited value and export attribute so only the explicit verdict invocation
+# receives this report's refused route.
 unset _RUNNER_SHUTDOWN_REFUSED_ROUTE
 _RUNNER_SHUTDOWN_REFUSED_ROUTE=
 shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
