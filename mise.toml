@@ -109,6 +109,7 @@ description = "Dispatch reaches Envoy through public packages: dispatch-modules 
 shell = "bash -c"
 env = { GOPROXY = "off", GOTOOLCHAIN = "local" }
 run = '''
+exit 1
 set -eo pipefail
 mode=${DISPATCH_MODULES_MODE-}
 if [ -z "$mode" ] && [ "${GITHUB_ACTIONS-}" = true ]; then
