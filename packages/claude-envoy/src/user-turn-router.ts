@@ -652,7 +652,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           }),
         )
         if (typeof started !== "object" || !("writing" in started)) return started
-        const outcome = await started.writing
+        let outcome: ChannelNotificationOutcome
+        try {
+          outcome = await started.writing
+        } catch (error) {
+          // The inbox did not take the Send, so no row of it is held: a frame of the attempt
+          // sent again hands it over again.
+          forgetRow(started.expected)
+          throw error
+        }
         if (outcome !== "taken") {
           forgetRow(started.expected)
           return outcome

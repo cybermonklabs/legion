@@ -3592,6 +3592,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             message_id: accepted.delivery.id,
             attempt: accepted.delivery.attempt,
           };
+          const key = handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt);
+          // Read the same saved outcomes before the picture load and again at the handoff:
+          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold. The
+          // early read settles only a written or confirmed Send, and not one whose input a Stop
+          // cancelled, which the Stop settles or releases, as the handoff's read orders them.
+          const savedOutcome = () =>
+            savedSendOutcome({
+              withdrawn: nativeWrites.withdrawn(address),
+              written: nativeWrites.written(address),
+              confirmed: nativeWrites.confirmed(address),
+              held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
+            });
+          const saved = await actOnAttempt(key, () =>
+            input?.cancellation.signal.aborted ? undefined : savedOutcome()
+          );
+          if (saved === "written" || saved === "confirmed") {
+            owner.waitingHandoffs.delete(held);
+            if (saved === "written") flushReceipts();
+            await taken();
+            return;
+          }
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
           // beside their text.
           if (input?.cancellation.signal.aborted) return;
@@ -3620,98 +3641,90 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // Dispatch's answer may predate any of them. A saved write or hold settles this frame as
           // taken, without a second handoff; a saved write still pending gets its receipt flushed.
           // The Stop settles or releases a cancelled input's claim. A closed relay returns the frame.
-          const handed = await actOnAttempt(
-            handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt),
-            () => {
-              const saved = savedSendOutcome({
-                withdrawn: nativeWrites.withdrawn(address),
-                written: nativeWrites.written(address),
-                confirmed: nativeWrites.confirmed(address),
-                held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
-              });
-              if (saved === "withdrawn") return saved;
-              // The Stop settles or releases the claim of an input it cancelled.
-              if (input?.cancellation.signal.aborted) return "cancelled" as const;
-              if (saved !== undefined) return saved;
-              const open = relayOpen(owner);
-              if (open && envelope !== undefined) noteInbox(envelope);
-              if (delivery === undefined || !open) return "gone" as const;
-              // Record the slash handoff before calling the host so a replay cannot run it again.
-              if (commandKey !== undefined && command?.state === "pending") {
-                owner.pendingCommands.delete(commandKey);
-                markCommand(command, "spent");
-              }
-              if (input !== undefined) input.state = "handed";
-              if (sendUserInput === undefined) {
-                // Without typed input, refuse a slash command. Other text goes to the model.
-                const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
-                if (refusal !== undefined) {
-                  offWorker(async () => {
-                    await answerCommand(
-                      {
-                        session_id: session,
-                        message_id: accepted.delivery.id,
-                        attempt: accepted.delivery.attempt,
-                      },
-                      () => postAttemptReply(accepted.delivery, { body: refusal }, session)
-                    );
-                    await taken();
-                  });
-                  return "handed" as const;
-                }
-                // Noted right before the send, after the pictures load: a run that ends while
-                // they load clears every text note (endInjectedUserTurns), and this turn must
-                // still be found.
-                const injectionSessionID = sessionID;
-                noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
-                notedSessionIDs.add(injectionSessionID);
-                // Oh My Pi rejects a prompt it dropped before its turn began
-                // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`),
-                // as every warning of this delivery's own is.
-                void Promise.resolve(
-                  pi.sendUserMessage(delivery.content, {
-                    ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-                    // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
-                  })
-                ).catch((error: unknown) =>
-                  logger.warn(
-                    `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
-                    {
-                      error: messageFor(error),
-                    }
-                  )
-                );
-                markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
-                // Done once the host writes the user message its text is found as, or at the
-                // run's end, which stops that search (`endInjectedUserTurns`).
-                unwritten.awaitTurn(turn.messageId, {
-                  sessionID: injectionSessionID,
-                  identity,
-                  claim,
-                  via: "text",
-                  attempt: accepted.delivery.attempt,
-                });
-              } else {
-                unwritten.awaitTurn(turn.messageId, {
-                  sessionID,
-                  identity,
-                  claim,
-                  via: "typed",
-                  attempt: accepted.delivery.attempt,
-                });
-                runTypedInput(
-                  sendUserInput,
-                  accepted.delivery,
-                  session,
-                  turn,
-                  delivery.content,
-                  delivery.shown,
-                  input
-                );
-              }
-              return "handed" as const;
+          const handed = await actOnAttempt(key, () => {
+            const saved = savedOutcome();
+            if (saved === "withdrawn") return saved;
+            // The Stop settles or releases the claim of an input it cancelled.
+            if (input?.cancellation.signal.aborted) return "cancelled" as const;
+            if (saved !== undefined) return saved;
+            const open = relayOpen(owner);
+            if (open && envelope !== undefined) noteInbox(envelope);
+            if (delivery === undefined || !open) return "gone" as const;
+            // Record the slash handoff before calling the host so a replay cannot run it again.
+            if (commandKey !== undefined && command?.state === "pending") {
+              owner.pendingCommands.delete(commandKey);
+              markCommand(command, "spent");
             }
-          );
+            if (input !== undefined) input.state = "handed";
+            if (sendUserInput === undefined) {
+              // Without typed input, refuse a slash command. Other text goes to the model.
+              const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
+              if (refusal !== undefined) {
+                offWorker(async () => {
+                  await answerCommand(
+                    {
+                      session_id: session,
+                      message_id: accepted.delivery.id,
+                      attempt: accepted.delivery.attempt,
+                    },
+                    () => postAttemptReply(accepted.delivery, { body: refusal }, session)
+                  );
+                  await taken();
+                });
+                return "handed" as const;
+              }
+              // Noted right before the send, after the pictures load: a run that ends while
+              // they load clears every text note (endInjectedUserTurns), and this turn must
+              // still be found.
+              const injectionSessionID = sessionID;
+              noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
+              notedSessionIDs.add(injectionSessionID);
+              // Oh My Pi rejects a prompt it dropped before its turn began
+              // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`),
+              // as every warning of this delivery's own is.
+              void Promise.resolve(
+                pi.sendUserMessage(delivery.content, {
+                  ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+                  // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
+                })
+              ).catch((error: unknown) =>
+                logger.warn(
+                  `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
+                  {
+                    error: messageFor(error),
+                  }
+                )
+              );
+              markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
+              // Done once the host writes the user message its text is found as, or at the
+              // run's end, which stops that search (`endInjectedUserTurns`).
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID: injectionSessionID,
+                identity,
+                claim,
+                via: "text",
+                attempt: accepted.delivery.attempt,
+              });
+            } else {
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID,
+                identity,
+                claim,
+                via: "typed",
+                attempt: accepted.delivery.attempt,
+              });
+              runTypedInput(
+                sendUserInput,
+                accepted.delivery,
+                session,
+                turn,
+                delivery.content,
+                delivery.shown,
+                input
+              );
+            }
+            return "handed" as const;
+          });
           if (handed === "written") flushReceipts();
           if (
             handed === "withdrawn" ||
@@ -4834,18 +4847,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the Stop's error reply on its attempt, as one action on the attempt's owner, which shutdown
   // waits for (`withdrawnSendReplies`). A frame may have finished the withdrawal while this
   // action waited behind its accept: Dispatch then holds the outcome, so this action posts nothing.
+  // A reply that posts finishes the withdrawal (`withdrawalAnswered`), so no later flush recovers
+  // the attempt to answer it again; one that fails leaves the answer owed.
   const answerWithdrawnSend = (session: string, delivery: DeliveryReplyTarget): void => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
     const reply = underWay(session, () =>
       actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
-        if (
-          nativeWrites.withdrawalFinished({
-            session_id: session,
-            message_id: delivery.id,
-            attempt: delivery.attempt,
-          })
-        )
-          return;
+        if (nativeWrites.withdrawalFinished(address)) return;
         await postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session);
+        nativeWrites.withdrawalAnswered(address);
       })
     )
       .catch((error: unknown) => {

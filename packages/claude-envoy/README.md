@@ -905,6 +905,8 @@ This evidence survives the bounded handled-attempt and row histories until Dispa
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
 Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the prompt the session still holds unwritten.
 A second frame hands the host nothing when any of those stands, even when Dispatch computed its recovery answer before the saved outcome.
+If the bridge's inbox rejects a handoff, the router drops its expected row.
+A redelivered frame of that attempt can then hand the unwritten Send to the inbox again.
 Codex reads its saved write and confirmed outcome again after its asynchronous admission check, before any refusal or queue.
 The server restores turn state before it subscribes its relay.
 A Send therefore cannot bypass acceptance because it arrived during startup.

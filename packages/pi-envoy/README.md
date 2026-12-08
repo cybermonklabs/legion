@@ -287,10 +287,13 @@ The Stop's answer leaves the Send out, so Dispatch does not mark it Not run.
 The Stop posts its error reply under the attempt's owner.
 That answer is owed at once because no Stop answer names the Send.
 If the post fails, the next flush queues recovery behind it and either finds the attempt settled or posts the reply once.
+A successful post finishes the withdrawal under the same owner, so later flushes need no recovery call for it.
 Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the Send Pi still holds unwritten.
 A second frame hands Pi nothing when any of those stands, even if Dispatch computed its recovery answer before the saved outcome.
 A saved native write settles the frame as taken and flushes its pending write receipt.
 A confirmed outcome needs no post.
+The owner checks for written and confirmed outcomes before loading pictures, so a stale recovery answer cannot reload pictures for a Send already written.
+The handoff checks the saved outcomes again after the load.
 A withdrawal this process recorded is owed the Stop's answer 65 seconds after its record.
 That is the live view's 5-second wait plus its 60-second late window.
 A withdrawal an earlier process recorded is owed at once.

@@ -1468,6 +1468,46 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
   }
 })
 
+// The bridge's inbox rejects a Send it did not take: its socket failed or it refused the
+// delivery. The session then holds no row of that Send, so a frame of the same attempt sent again
+// recovers the Send as unwritten and hands it to the inbox again.
+test("in a Legion pane a Send the inbox rejected is handed to the inbox again by a redelivered frame of its attempt", async () => {
+  const requests: string[] = []
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const refusal = new Error(`the Legion inbox refused delivery ${MESSAGE}: not now`)
+  const session = await harness({
+    directory: receiptDirectories(),
+    link: fakeMod().link,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          return { ...accepted("have a look"), write_receipt: "pending" }
+        },
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          return { ...accepted("have a look"), write_receipt: "pending" }
+        },
+        confirmMessageDeliveryWritten: async () => {
+          requests.push("written")
+          return { ...accepted("have a look"), write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
+    inbox: async (line) => {
+      lines.push(line)
+      if (lines.length === 1) throw refusal
+      return "taken"
+    },
+  })
+  const sent = frame(personSends("have a look"))
+  await expect(session.router.route(sent)).rejects.toBe(refusal)
+  expect(await session.router.route(sent)).toBe(true)
+  const line = { content: "have a look", eventId: MESSAGE, messageId: MESSAGE }
+  expect(lines).toEqual([line, line])
+  expect(requests).toEqual(["accept", "recover", "written"])
+  expect(session.state.receiptAttempts()).toEqual([])
+})
+
 test("a confirmed native write prevents another Claude handoff without local replay state", async () => {
   for (const inPane of [false, true]) {
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
@@ -2716,6 +2756,22 @@ for (const dispatchWill of ["accepts", "refuses"] as const) {
       const again = paneChannel(resumed, cards, posted)
       if (after === "a redelivered frame") await sendOf(again)
       else await resumed.recover()
+      // Before the late commit: the recovery found no acceptance and took the ordinary accept,
+      // whose answer settled the reservation with the Stop's error reply, or whose refusal
+      // retired it.
+      expect({
+        requests,
+        replies: posted,
+        confirmed: resumed.state.receiptConfirmed(key),
+        reserved: resumed.state.canRecover(key),
+        open: resumed.state.receiptAttempts(),
+      }).toEqual({
+        requests: ["accept", "recover", "accept"],
+        ...(dispatchWill === "accepts"
+          ? { replies: [STOP_WITHDREW_SEND], confirmed: true, reserved: true }
+          : { replies: [], confirmed: false, reserved: false }),
+        open: [],
+      })
       // The dead process's accept commits only now, where Dispatch takes it at all.
       if (dispatchWill === "accepts") acceptedAtDispatch = true
       // A later frame of the attempt and a later recovery pass.
