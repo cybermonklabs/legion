@@ -30,6 +30,11 @@ body: |-
     Stages read exits from their generation's entry, not their first recorded work segment.
     Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
     the tree; a genuine new entry can return it, including a generation with no recorded work.
+    Recorded admission-line waits include a slot's known wait release through its reacquisition
+    during continuing work, without counting a worker start twice. Samples keep their recorded
+    start or reacquisition moment for whole-window and first-day selection, and stale housekeeping
+    after an unreversed generation exit supplies no start or return.
+    Instantaneous worker starts remain samples even when they contribute no time in flight.
     Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
     own move even without a worker segment in the phase it leaves, at the move's recorded offset.
     Removing a conflict loop moves a later no-worker send-back's read with its move and never

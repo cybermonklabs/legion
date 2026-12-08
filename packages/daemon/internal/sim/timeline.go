@@ -206,10 +206,11 @@ func recordTimeline(w window.Window) Timeline {
 // keep their own boundaries, including a slot held after the issue leaves the workflow.
 func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map[string]slotRule) *Course {
 	course := &Course{Todo: arrivalOf(in)}
-	flights := recordedFlight(in, end)
+	stages := stagesOf(in, course.Todo, end, nil)
+	flights := recordedStageFlights(stages, end)
 	course.Loops = recordLoops(in, end)
 	course.Waits = recordWaits(in)
-	course.LineWaits = recordLineWaits(in, course.Todo)
+	course.LineWaits = recordLineWaits(in, course.Todo, stages, flights)
 	for _, slot := range in.Timeline.Slots {
 		course.Slots = append(course.Slots, slot.Start)
 	}
@@ -453,13 +454,26 @@ func endedBy(wait window.Wait) string {
 }
 
 // recordLineWaits is each wait of in in the admission line the record shows: the time from the
-// issue reaching the line to its first work segment, and from the end of each segment to the
-// start of the next. Work that comes back after a reopen waits from that reopen, the moment of
-// the record's reopen entry, since the issue stood outside the workflow until then and in no
-// line, which is what a run of the same work counts (run.recordStart).
-func recordLineWaits(in *window.Issue, todo time.Time) []LineWaited {
+// issue reaching the line to its first work segment, from each segment's end to the next start,
+// and from a slot's release for a wait to its reacquisition while work continues. A slot taken
+// at a segment's start adds no second sample (run.recordStart, run.recordReturn). Work after a
+// reopen waits from that entry, not from its time outside the workflow. Starts use the validated
+// stages, including instantaneous work at a stage's exit; returns need a known release in the
+// same positive-duration flight.
+func recordLineWaits(in *window.Issue, todo time.Time, stages []*stage, flights []window.Span) []LineWaited {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
+	segments = slices.DeleteFunc(segments, func(segment window.WorkSegment) bool {
+		return !slices.ContainsFunc(stages, func(stage *stage) bool {
+			if !stage.exit.IsZero() && segment.Start.After(stage.exit) {
+				return false
+			}
+			_, kept := slices.BinarySearchFunc(stage.pieces, segment.Start, func(work piece, at time.Time) int {
+				return work.recStart.Compare(at)
+			})
+			return kept
+		})
+	})
 	var waits []LineWaited
 	for at, segment := range segments {
 		from := todo
@@ -476,6 +490,36 @@ func recordLineWaits(in *window.Issue, todo time.Time) []LineWaited {
 			from = segment.Start
 		}
 		waits = append(waits, LineWaited{At: segment.Start, Waited: segment.Start.Sub(from), First: first})
+	}
+	slots := in.Timeline.Slots
+	byStart := func(a, b window.SlotSpan) int { return a.Start.Compare(b.Start) }
+	if !slices.IsSortedFunc(slots, byStart) {
+		slots = slices.Clone(slots)
+		slices.SortStableFunc(slots, byStart)
+	}
+	for at := 1; at < len(slots); at++ {
+		given, taken := slots[at-1], slots[at]
+		if !given.ForWait || given.Inferred || given.End.IsZero() || given.End.After(taken.Start) ||
+			taken.Before || taken.Inferred {
+			continue
+		}
+		next, started := slices.BinarySearchFunc(segments, taken.Start, func(segment window.WorkSegment, at time.Time) int {
+			return segment.Start.Compare(at)
+		})
+		if started || next == 0 {
+			continue
+		}
+		if end := segments[next-1].End; !end.IsZero() && !taken.Start.Before(end) {
+			continue
+		}
+		if slices.ContainsFunc(flights, func(span window.Span) bool {
+			return span.Holds(given.End) && span.Holds(taken.Start)
+		}) {
+			waits = append(waits, LineWaited{At: taken.Start, Waited: taken.Start.Sub(given.End)})
+		}
+	}
+	if len(waits) > len(segments) {
+		slices.SortStableFunc(waits, func(a, b LineWaited) int { return a.At.Compare(b.At) })
 	}
 	return waits
 }
@@ -548,10 +592,12 @@ func (f *flight) finish(at time.Time) (window.Span, bool) {
 // A stretch that starts inside an earlier unfinished stretch is part of that stretch; one the
 // record never ends runs to end. An issue the record shows no work of was never in flight.
 func recordedFlight(in *window.Issue, end time.Time) []window.Span {
-	stages := stagesOf(in, arrivalOf(in), end, nil)
-	if len(stages) == 0 {
-		return nil
-	}
+	return recordedStageFlights(stagesOf(in, arrivalOf(in), end, nil), end)
+}
+
+// recordedStageFlights reads positive-duration flight spans from already validated stages.
+// Instantaneous starts remain stage facts even where they contribute no time in flight.
+func recordedStageFlights(stages []*stage, end time.Time) []window.Span {
 	var flights []window.Span
 	for _, stage := range stages {
 		if last := len(flights) - 1; last >= 0 && stage.recBase.Before(flights[last].To) {
