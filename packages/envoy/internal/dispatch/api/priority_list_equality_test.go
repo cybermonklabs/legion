@@ -75,18 +75,28 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 // name an `advances` key, to source's text, and of those that name none, to the walking text at
 // every state of the fills. The comparison loop's requests take whichever of the texts the server
 // sends, and are held to the answer of main's text on it (compareWithMergeBase).
+//
+// Each filter's three pagings and the past-end request run as direct parallel children. Their
+// servers share only completed listing data: sign-in records people, which listings never read.
+// Each child owns its trace and custom/generic pools. The v2 and depth-cap tail uses a separate
+// full clone so its writes cannot change a filter's answer.
 func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	t.Helper()
-	corpus := seedListCorpus(t)
 	ctx := context.Background()
 	membersDone, resolvedDone := source != listingWalk, source == listingResolved
-	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
-		t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
+	seed := func(t *testing.T) listCorpus {
+		t.Helper()
+		corpus := seedAttachedListCorpus(t)
+		if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
+			t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
+		}
+		if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
+			t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
+		}
+		return corpus
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
-		t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
-	}
-	attachListCorpusComponents(t, corpus)
+	// Prepare the attached template before any child takes a parallel slot waiting to clone it.
+	corpus := seed(t)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
@@ -96,7 +106,6 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
-	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
 	for _, check := range []struct {
 		target string
 		source issueListingSource
@@ -113,14 +122,28 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+	comparing := func(t *testing.T) func(string) listAnswer {
+		t.Helper()
+		trace := &speedTrace{}
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+		return func(target string) listAnswer {
+			t.Helper()
+			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+			return want
+		}
+	}
 
 	largest, second, third := corpus.priorities[0], corpus.priorities[1], corpus.priorities[2]
+	// Stable distances from the corpus's start keep timestamp-filter paths the same across runs.
+	var moments []string
 	moment := func(place int) string {
-		return url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
+		text := url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
+		moments = append(moments, text, fmt.Sprintf("start+%dm", place))
+		return text
 	}
-	for _, filter := range []struct {
+	filters := []struct {
 		query string
 		// total is the count the merge base's answer must carry, 0 for any count above none, and
 		// empty marks a filter that matches no issue.
@@ -166,86 +189,108 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		{query: "advances=any&own=true"},
 		{query: "advances=none&own=true", empty: true},
 		{query: "advances=any&own=true&status=backlog&status=icebox&moved=true"},
-	} {
-		for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
-			if filter.query == "" && paging == "" {
-				// Every issue resolved, three times over, proves nothing the paged reads do not.
-				continue
-			}
-			target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			switch {
-			case filter.empty && want.total != 0:
-				t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
-			case !filter.empty && want.total == 0:
-				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
-			case filter.total != 0 && want.total != filter.total:
-				t.Errorf("%s answers %d issues in the merge base's text, want the corpus's %d", target, want.total, filter.total)
-			}
+	}
+	stable := strings.NewReplacer(moments...)
+	for _, filter := range filters {
+		name := "filter (none)"
+		if filter.query != "" {
+			name = "filter " + stable.Replace(filter.query)
 		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			compare := comparing(t)
+			for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
+				if filter.query == "" && paging == "" {
+					// Every issue resolved, three times over, proves nothing the paged reads do not.
+					continue
+				}
+				target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
+				want := compare(target)
+				switch {
+				case filter.empty && want.total != 0:
+					t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
+				case !filter.empty && want.total == 0:
+					t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+				case filter.total != 0 && want.total != filter.total:
+					t.Errorf("%s answers %d issues in the merge base's text, want the corpus's %d", target, want.total, filter.total)
+				}
+			}
+		})
 	}
-	if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic,
-		fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
-		t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
-	}
+	t.Run("a page past the end", func(t *testing.T) {
+		t.Parallel()
+		compare := comparing(t)
+		if want := compare(fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
+			t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
+		}
+	})
 
-	for _, target := range []string{
-		"/api/v2/issues?advances=" + largest + "&limit=50",
-		"/api/v2/issues?advances=" + largest + "&own=true&limit=50",
-		"/api/v2/issues?advances=none&limit=50&offset=100",
-	} {
-		_, sent := listingRequest(t, handler, trace, target)
-		if sent.sql != wantPagedTextV2 {
-			t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
-		}
-		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, sent.arguments, page)
-		if walked.total == 0 {
-			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
-		}
-		for _, text := range []struct{ name, sql string }{
-			{"stored", listingTextsV2.stored.paged},
-			{"resolved", listingTextsV2.resolved.paged},
+	t.Run("v2 and depth-cap comparisons", func(t *testing.T) {
+		t.Parallel()
+		corpus := seed(t)
+		trace := &speedTrace{}
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+		wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
+		for _, target := range []string{
+			"/api/v2/issues?advances=" + largest + "&limit=50",
+			"/api/v2/issues?advances=" + largest + "&own=true&limit=50",
+			"/api/v2/issues?advances=none&limit=50&offset=100",
 		} {
-			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
-				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page), walked)
-			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
-				listStatementAnswer(t, generic, text.sql, sent.arguments, page), walked)
-		}
-	}
-
-	deepest, parent := seedOriginPastTheCap(t, corpus, third)
-	for _, target := range []string{
-		"/api/v1/issues?advances=" + third + "&own=true&parent=" + parent,
-		"/api/v1/issues?advances=any&own=true&parent=" + parent + "&limit=50",
-	} {
-		if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); !slices.Equal(want.keys, []string{deepest}) {
-			t.Errorf("%s answers %v in the merge base's text, want %s, which originates %s %d links below its root", target, want.keys, deepest, third, parentDepthCap+1)
-		}
-	}
-
-	chain := seedValuesPastTheCap(t, corpus, second)
-	for _, paging := range []string{"", "&limit=50"} {
-		target := "/api/v1/issues?advances=any&advances=none&project=" + valuesPastTheCapProject + paging
-		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-		if len(want.keys) != len(chain) {
-			t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
-		}
-		var issues []model.IssueSummary
-		if paging == "" {
-			if err := json.Unmarshal(want.body, &issues); err != nil {
-				t.Fatalf("decode %s: %v", target, err)
+			_, sent := listingRequest(t, handler, trace, target)
+			if sent.sql != wantPagedTextV2 {
+				t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
 			}
-		} else {
-			var page model.IssueSummaryPage
-			if err := json.Unmarshal(want.body, &page); err != nil {
-				t.Fatalf("decode %s: %v", target, err)
+			page := &issuePage{}
+			walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, sent.arguments, page)
+			if walked.total == 0 {
+				t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 			}
-			issues = page.Issues
+			for _, text := range []struct{ name, sql string }{
+				{"stored", listingTextsV2.stored.paged},
+				{"resolved", listingTextsV2.resolved.paged},
+			} {
+				holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
+					listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page), walked)
+				holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
+					listStatementAnswer(t, generic, text.sql, sent.arguments, page), walked)
+			}
 		}
-		holdValuesPastTheCap(t, target, chain, issues)
-	}
-	refuseRepoPastTheCap(t, handler, trace, mergeBase, generic, chain)
+
+		deepest, parent := seedOriginPastTheCap(t, corpus, third)
+		for _, target := range []string{
+			"/api/v1/issues?advances=" + third + "&own=true&parent=" + parent,
+			"/api/v1/issues?advances=any&own=true&parent=" + parent + "&limit=50",
+		} {
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); !slices.Equal(want.keys, []string{deepest}) {
+				t.Errorf("%s answers %v in the merge base's text, want %s, which originates %s %d links below its root", target, want.keys, deepest, third, parentDepthCap+1)
+			}
+		}
+
+		chain := seedValuesPastTheCap(t, corpus, second)
+		for _, paging := range []string{"", "&limit=50"} {
+			target := "/api/v1/issues?advances=any&advances=none&project=" + valuesPastTheCapProject + paging
+			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+			if len(want.keys) != len(chain) {
+				t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
+			}
+			var issues []model.IssueSummary
+			if paging == "" {
+				if err := json.Unmarshal(want.body, &issues); err != nil {
+					t.Fatalf("decode %s: %v", target, err)
+				}
+			} else {
+				var page model.IssueSummaryPage
+				if err := json.Unmarshal(want.body, &page); err != nil {
+					t.Fatalf("decode %s: %v", target, err)
+				}
+				issues = page.Issues
+			}
+			holdValuesPastTheCap(t, target, chain, issues)
+		}
+		refuseRepoPastTheCap(t, handler, trace, mergeBase, generic, chain)
+	})
 }
 
 // valuesPastTheCapProject is the project of the chain seedValuesPastTheCap writes.
@@ -554,7 +599,8 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 }
 
 // listAnswer is one listing answer: the bytes the route writes for it, its issues' keys in
-// order, and the count of every issue its filters match.
+// order, and the count of every issue its filters match. A matching served answer keeps only its
+// bytes; its keys and count are decoded only for a mismatch's diagnostic (compareWithMergeBase).
 type listAnswer struct {
 	body  []byte
 	keys  []string
@@ -578,7 +624,11 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
-	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
+	if !bytes.Equal(served.body, want.body) {
+		// Only the mismatch diagnostic reads the served keys and count. A matching unpaged
+		// response can hold the entire corpus, so decoding it would do work no assertion uses.
+		served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
+	}
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
 	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
 	return want, listing

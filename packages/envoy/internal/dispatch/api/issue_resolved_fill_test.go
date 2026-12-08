@@ -35,8 +35,7 @@ func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	corpus := seedListCorpus(t)
-	attachListCorpusComponents(t, corpus)
+	corpus := seedAttachedListCorpus(t)
 	if _, err := corpus.database.Pool.Exec(ctx, `delete from issue_resolved`); err != nil {
 		t.Fatalf("empty issue_resolved: %v", err)
 	}

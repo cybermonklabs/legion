@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -254,19 +256,56 @@ func listCorpusStatus(place int, open bool) string {
 	panic("the status shares do not reach their total")
 }
 
-// listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFrom),
-// so the five tests that read over it share one build and each clones a clean database of its own.
-const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (buildListCorpus)"
+// listCorpusTemplate starts from the migrated schema and builds the base corpus once per binary.
+// Its metadata is published before OpenBuilt returns any clone.
+func listCorpusTemplate(t *testing.T) storetest.Built {
+	t.Helper()
+	return storetest.Built{
+		Key: "the priority issue list corpus of production's counts and widths (buildListCorpus)",
+		Build: func(ctx context.Context, databaseURL string) error {
+			database, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the list corpus template: %w", err)
+			}
+			defer database.Pool.Close()
+			return buildListCorpus(t, database)
+		},
+	}
+}
 
-// listCorpusBuilt is the template's metadata and census, written once inside OpenFrom's sync.Once.
+// listCorpusBuilt is the base template's metadata and census, written once by its build.
 var listCorpusBuilt listCorpus
 
 // seedListCorpus returns a fresh database clone holding the corpus, settled and held to its counts
 // and physical widths.
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
-	database := storetest.OpenFrom(t, listCorpusTemplate, func(databaseURL string) error {
-		return buildListCorpus(t, databaseURL)
+	database := storetest.OpenBuilt(t, listCorpusTemplate(t))
+	corpus := listCorpusBuilt
+	corpus.database = database
+	corpus.hold(t)
+	return corpus
+}
+
+// seedAttachedListCorpus clones completed component attachments as well as the base corpus.
+// A mutating caller gets a private full clone, not the database its read-only siblings share.
+func seedAttachedListCorpus(t *testing.T) listCorpus {
+	t.Helper()
+	base := listCorpusTemplate(t)
+	database := storetest.OpenBuilt(t, storetest.Built{
+		Key:  "the priority issue list corpus with component attachments (attachListCorpusComponents)",
+		From: &base,
+		Build: func(ctx context.Context, databaseURL string) error {
+			attached, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the attached list corpus template: %w", err)
+			}
+			defer attached.Pool.Close()
+			corpus := listCorpusBuilt
+			corpus.database = attached
+			attachListCorpusComponents(t, corpus)
+			return nil
+		},
 	})
 	corpus := listCorpusBuilt
 	corpus.database = database
@@ -274,16 +313,20 @@ func seedListCorpus(t *testing.T) listCorpus {
 	return corpus
 }
 
-func buildListCorpus(t *testing.T, databaseURL string) error {
+// buildListCorpus writes only fixture rows into an already-migrated store.
+func buildListCorpus(t *testing.T, database *store.Store) error {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("open the list corpus template: %w", err)
+	began := time.Now()
+	phaseStarted := began
+	logPhase := func(phase string) {
+		t.Logf("the list corpus's build: %s took %s", phase, time.Since(phaseStarted).Round(time.Millisecond))
+		phaseStarted = time.Now()
 	}
-	defer database.Pool.Close()
-	if err := database.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate the list corpus template: %w", err)
+	// The migrated template disables these options; the corpus keeps the table and TOAST
+	// defaults that its width and page census measures.
+	if _, err := database.Pool.Exec(ctx, `alter table embeddings reset (autovacuum_enabled, toast.autovacuum_enabled)`); err != nil {
+		return fmt.Errorf("restore the corpus's embeddings autovacuum options: %w", err)
 	}
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
@@ -497,34 +540,81 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		projectRows = append(projectRows, seededProject(key, numbers[index], at))
 	}
 
-	// Suspend the per-row triggers of priority_members and issue_resolved during bulk COPY so
-	// 17,646 issues and 1,034 tuples do not recompute row by row; re-enable immediately after and
-	// populate both via their batched boot fills (fillPriorityMembers, fillIssueResolved) so each
-	// projection matches its sources, as a deployment's stands once both fills are done.
-	for _, stmt := range []string{
-		`alter table issues disable trigger issues_priority_members_insert`,
-		`alter table issues disable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
+	logPhase("the autovacuum options and deterministic source rows")
+
+	// Keep title/search generation, constraints, indexes and production coverage computation.
+	// Only the row wrappers replaced by bulk writes and the projections rebuilt by the fills
+	// are paused. Their catalog changes and every source write roll back together on failure.
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin the list corpus's source writes: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	triggers := []struct{ table, name string }{
+		{"issues", "issues_embeddings_enqueue"},
+		{"issues", "issues_search_term_queue"},
+		{"issues", "issues_search_items_queue"},
+		{"issues", "search_coverage_issues_rows"},
+		{"issues", "issues_priority_members_insert"},
+		{"issues", "issues_issue_resolved_insert"},
+		{"issues", "issues_priority_members_insert_exclusive"},
+		{"issues", "issues_issue_resolved_insert_exclusive"},
+		{"priority_tuples", "priority_tuples_priority_members"},
+		{"priority_tuples", "priority_tuples_priority_members_exclusive"},
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, "alter table public."+trigger.table+" disable trigger "+trigger.name); err != nil {
+			return fmt.Errorf("pause %s for the list corpus's source writes: %w", trigger.name, err)
 		}
 	}
-	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues)
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	for _, stmt := range []string{
-		`alter table issues enable trigger issues_priority_members_insert`,
-		`alter table issues enable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
+	for _, copied := range []struct {
+		table   string
+		columns []string
+		rows    [][]any
+	}{
+		{"projects", seededProjectColumns, projectRows},
+		{"issues", listCorpusIssueColumns, issues},
+		{"priority_nodes", seededNodeColumns, priorityRows},
+		{"priority_tuples", seededTupleColumns, tuples},
 	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
+		landed, err := tx.CopyFrom(ctx, pgx.Identifier{copied.table}, copied.columns, pgx.CopyFromRows(copied.rows))
+		if err != nil {
+			return fmt.Errorf("copy %d rows into %s: %w", len(copied.rows), copied.table, err)
+		}
+		if landed != int64(len(copied.rows)) {
+			return fmt.Errorf("%d of %d rows landed in %s", landed, len(copied.rows), copied.table)
 		}
 	}
+	// No primary artifact exists yet, so the issue's embedding text is its title. Leave every
+	// other insertion default and both embeddings coverage triggers in place: the transition
+	// trigger refreshes every issue with its real embedding xmin and emits its coverage delta.
+	for _, statement := range []string{
+		`insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, issue_embedding_text(i.title, null),
+			       encode(sha256(convert_to(issue_embedding_text(i.title, null), 'UTF8')), 'hex'), i.project_key
+			from issues i`,
+		`insert into search_term_queue (kind, issue_key, old_search)
+			select 'issue', key, null from issues order by created_at`,
+		`insert into search_items_queue (kind, item_id)
+			select 'issue', key from issues order by created_at`,
+		`select pg_notify('dispatch_embeddings', '')`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("write the list corpus's embeddings and initial queues: %w", err)
+		}
+	}
+	for _, trigger := range triggers {
+		if _, err := tx.Exec(ctx, "alter table public."+trigger.table+" enable trigger "+trigger.name); err != nil {
+			return fmt.Errorf("re-enable %s after the list corpus's source writes: %w", trigger.name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the list corpus's source writes: %w", err)
+	}
+	logPhase("the source transaction, embeddings, coverage and initial queues")
 	fillPriorityMembers(t, database)
 	fillIssueResolved(t, database)
+	logPhase("the membership, membership-fields and resolved fills")
 
 	// Populate search tsvectors matching production's spread (avg 6,418 B, p50 3,136, p90 13,238,
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the
@@ -532,8 +622,17 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	// versions dead, landing issues right near production's 3,512 heap pages with TOAST pages once
 	// vacuumed and analyzed. Also seed one primary doc artifact per issue so spec resolution
 	// exercises artifacts_one_primary as production does.
-	for _, statement := range []string{
-		`with buckets(lo, hi, lexemes, positions) as (
+	widthTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("begin the list corpus's width writes: %w", err)
+	}
+	defer widthTx.Rollback(ctx)
+	for _, trigger := range []string{"issues_search_term_queue", "issues_search_items_queue"} {
+		if _, err := widthTx.Exec(ctx, "alter table public.issues disable trigger "+trigger); err != nil {
+			return fmt.Errorf("pause %s for the list corpus's width writes: %w", trigger, err)
+		}
+	}
+	if _, err := widthTx.Exec(ctx, `with buckets(lo, hi, lexemes, positions) as (
 			values
 				(2400,  2765,   20, 30),
 				(2765,  4000,   25, 34),
@@ -548,7 +647,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 				(9900,  9960, 3052,  2),
 				(9960,  9990, 4738,  2),
 				(9990, 10000, 8114,  2)
-		), vectors as (
+		), vectors as materialized (
 			select b.lo, b.hi, (
 				select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
 					(select string_agg((n + (j - 1) * b.lexemes)::text, ',')
@@ -556,16 +655,36 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 				from generate_series(1, b.lexemes) n
 			)::tsvector as spec
 			from buckets b
-		), assigned as (
-			select i.key,
+		), assigned as materialized (
+			-- Keep the narrow vector before UPDATE for the term queue's subtraction.
+			select i.key, i.search as old_search,
 			       ((('x' || substr(md5('list-corpus width/' || i.key), 1, 8))::bit(32)::bigint & 2147483647) % 10000) as slot
 			from issues i
+		), widened as (
+			update issues i set
+				search = i.search || setweight(v.spec, 'C')
+			from assigned a
+			join vectors v on a.slot >= v.lo and a.slot < v.hi
+			where i.key = a.key
+			returning i.key, a.old_search
+		), terms as (
+			insert into search_term_queue (kind, issue_key, old_search)
+			select 'issue', key, coalesce(old_search, ''::tsvector) from widened
 		)
-		update issues i set
-			search = i.search || setweight(v.spec, 'C')
-		from assigned a
-		join vectors v on a.slot >= v.lo and a.slot < v.hi
-		where i.key = a.key`,
+		insert into search_items_queue (kind, item_id)
+		select 'issue', key from widened`); err != nil {
+		return fmt.Errorf("write the list corpus's widths and their queue rows: %w", err)
+	}
+	for _, trigger := range []string{"issues_search_term_queue", "issues_search_items_queue"} {
+		if _, err := widthTx.Exec(ctx, "alter table public.issues enable trigger "+trigger); err != nil {
+			return fmt.Errorf("re-enable %s after the list corpus's width writes: %w", trigger, err)
+		}
+	}
+	if err := widthTx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the list corpus's width writes: %w", err)
+	}
+	logPhase("the width transaction and its queues")
+	for _, statement := range []string{
 		`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
 			select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
 			from issues`,
@@ -577,12 +696,14 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 			where i.number % 13 = 0`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
+			return fmt.Errorf("write the corpus's artifacts, pins and blockers: %w", err)
 		}
 	}
+	logPhase("the artifacts, pins and blockers")
 	settleSpeedCorpus(t, database)
+	logPhase("the settle")
 
-	// The one count copySeededRows cannot check: that the gone priority's state landed as gone.
+	// COPY's row count cannot check that the gone priority's state landed as gone.
 	live := 0
 	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
 		return fmt.Errorf("count the corpus's live priorities: %w", err)
@@ -624,5 +745,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("read the list corpus census: %w", err)
 	}
 	listCorpusBuilt = corpus
+	logPhase("the census")
+	t.Logf("the list corpus's complete build took %s", time.Since(began).Round(time.Millisecond))
 	return nil
 }

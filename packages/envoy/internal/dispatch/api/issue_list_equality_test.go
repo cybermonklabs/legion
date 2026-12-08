@@ -273,19 +273,11 @@ func mainListingText(t *testing.T, sent string) string {
 // repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
 // shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
 // open issues, and the three a priority's page sends.
+// Each shape owns its server, trace, plan pools and counting connection after t.Parallel;
+// the parent finishes the immutable attached corpus before any shape starts.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
-	corpus := seedListCorpus(t)
-	attachListCorpusComponents(t, corpus)
-	trace := &speedTrace{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-	connection, err := corpus.database.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take a connection of the corpus: %v", err)
-	}
-	defer connection.Release()
+	corpus := seedAttachedListCorpus(t)
 	largest := corpus.priorities[0]
 	for _, shape := range []struct{ name, target string }{
 		{"an unfiltered page of 50", "/api/v1/issues?limit=50"},
@@ -296,22 +288,34 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true"},
 		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
 	} {
-		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
-		mainText := mainListingText(t, listing.sql)
-		for _, generic := range []bool{false, true} {
-			plan := "the plan made for its arguments"
-			if generic {
-				plan = "the generic plan"
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			trace := &speedTrace{}
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+			custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+			genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
+			connection, err := corpus.database.Pool.Acquire(context.Background())
+			if err != nil {
+				t.Fatalf("take a connection of the corpus: %v", err)
 			}
-			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
-			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
-				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
-			if today.buffers > then.buffers {
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+			defer connection.Release()
+			_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
+			mainText := mainListingText(t, listing.sql)
+			for _, generic := range []bool{false, true} {
+				plan := "the plan made for its arguments"
+				if generic {
+					plan = "the generic plan"
+				}
+				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
+				t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				if today.buffers > then.buffers {
+					t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+				}
 			}
-		}
+		})
 	}
 }
 
