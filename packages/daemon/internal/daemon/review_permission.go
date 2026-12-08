@@ -227,9 +227,10 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 		}
 		switch {
 		case refused.RateLimited:
-			w.holdRateLimit(refused.RetryAfter)
-			return false, &intake.RetryLater{After: refused.RetryAfter,
-				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), refused.RetryAfter, err)}
+			wait := w.rateLimitWait(refused)
+			w.holdRateLimit(wait)
+			return false, &intake.RetryLater{After: wait,
+				Err: fmt.Errorf("read %s's permission on %s: GitHub's rate limit, retry in %s: %w", login, repository.String(), wait, err)}
 		case refused.Status == http.StatusNotFound:
 			w.log.Info("workflow: GitHub gives the review's author no write access to the repository",
 				"repo", repository.String(), "login", login, "status", refused.Status)
@@ -293,6 +294,15 @@ func (w *workflowRuntime) rateLimitLeft() time.Duration {
 	w.permissionsMu.Lock()
 	defer w.permissionsMu.Unlock()
 	return time.Until(w.limitedUntil)
+}
+
+// rateLimitWait is the wait refused, GitHub's rate-limit refusal, asks for, read from its headers
+// at the runtime's clock (clockNow; githubrest.LimitHeaders.WaitAt), a minute where they name no
+// time. It is not refused.RetryAfter, which githubrest read at the host's clock when the answer
+// arrived: a reset epoch is waited for from the instant of the clock the runtime keeps.
+func (w *workflowRuntime) rateLimitWait(refused *githubrest.Answer) time.Duration {
+	wait, _ := refused.Limit.WaitAt(w.clockNow())
+	return wait
 }
 
 // holdRateLimit records that GitHub's rate limit stands for another after, keeping the later of
