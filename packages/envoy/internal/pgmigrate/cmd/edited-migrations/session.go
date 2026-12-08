@@ -243,27 +243,53 @@ func (s *session) typ(name relation) (object, error) {
 	return o, nil
 }
 
-// domainQuery reads the domain that the type name $1 resolves to (to_regtype): the type itself where
-// it is a domain, else its element type where that is one, as for an array of a domain.
-var domainQuery = `
-	select d.oid, n.nspname::text, d.typname::text
-	from pg_catalog.pg_type t
-	join pg_catalog.pg_type d on d.oid in (t.oid, t.typelem) and d.typtype = 'd'
+// domainQuery reads the first domain that a type reaches (typeRef): the type that $1 names
+// (to_regtype), or, where $2 names a relation (to_regclass), the type of its column $3 (%TYPE), or,
+// for no column, its row type (%ROWTYPE). The type reaches itself, and each type that a type it
+// reaches, other than a domain, is built on: its element type, the type of each field of its
+// relation, the subtype of a range and the range of a multirange. The first domain is the one fewest
+// steps away, then the first by the fields' order; the type is named where it is not that domain.
+var domainQuery = `with recursive
+	ref(name, relation, attname) as (select $1::pg_catalog.text, $2::pg_catalog.text, $3::pg_catalog.text),
+	root(oid) as (
+		select pg_catalog.to_regtype(r.name)::pg_catalog.oid from ref r where r.relation = ''
+		union all
+		select c.reltype from ref r join pg_catalog.pg_class c on c.oid = pg_catalog.to_regclass(r.relation)
+		where r.relation <> '' and r.attname = ''
+		union all
+		select a.atttypid from ref r join pg_catalog.pg_attribute a on a.attrelid = pg_catalog.to_regclass(r.relation)
+		where r.relation <> '' and a.attname = r.attname and a.attnum > 0 and not a.attisdropped),
+	reach(oid, depth, rank) as (
+		select oid, 0, '{}'::pg_catalog.int4[] from root where oid is not null
+		union all
+		select s.oid, r.depth + 1, pg_catalog.array_append(r.rank, s.rank)
+		from reach r join pg_catalog.pg_type t on t.oid = r.oid and t.typtype <> 'd'
+		cross join lateral (
+			select t.typelem, 0 where t.typelem <> 0
+			union all
+			select a.atttypid, a.attnum::pg_catalog.int4 from pg_catalog.pg_attribute a
+			where a.attrelid = t.typrelid and a.attnum > 0 and not a.attisdropped
+			union all
+			select g.rngsubtype, 0 from pg_catalog.pg_range g where g.rngtypid = t.oid
+			union all
+			select g.rngtypid, 0 from pg_catalog.pg_range g where g.rngmultitypid = t.oid) s(oid, rank))
+	select n.nspname::text, d.typname::text,
+		case when r.depth > 0 then pg_catalog.format_type((select oid from root), null) else '' end
+	from reach r join pg_catalog.pg_type d on d.oid = r.oid and d.typtype = 'd'
 	join pg_catalog.pg_namespace n on n.oid = d.typnamespace
-	where t.oid = pg_catalog.to_regtype($1)
-	order by d.oid <> t.oid
+	order by r.depth, r.rank
 	limit 1`
 
-func (s *session) domain(name string) (object, error) {
-	o := object{kind: pg.ObjectType_OBJECT_DOMAIN}
-	err := s.q().QueryRow(s.ctx, domainQuery, name).Scan(&o.oid, &o.name.schema, &o.name.name)
+func (s *session) domain(ref typeRef) (domainUse, error) {
+	var use domainUse
+	err := s.q().QueryRow(s.ctx, domainQuery, ref.name, ref.relation, ref.column).Scan(&use.domain.schema, &use.domain.name, &use.through)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return object{}, nil
+		return domainUse{}, nil
 	}
 	if err != nil {
-		return object{}, fmt.Errorf("read the catalog: %w", err)
+		return domainUse{}, fmt.Errorf("read the catalog: %w", err)
 	}
-	return o, nil
+	return use, nil
 }
 
 // routineColumns read a function for a rule: its name, its owner's role, whether an extension owns

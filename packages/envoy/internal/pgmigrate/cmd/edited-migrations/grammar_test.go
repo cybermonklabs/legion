@@ -158,7 +158,7 @@ func (grammarCatalog) typ(name relation) (object, error) {
 	return object{kind: pg.ObjectType_OBJECT_TYPE, name: name, owner: grammarOwner}, nil
 }
 
-func (grammarCatalog) domain(string) (object, error) { return object{}, nil }
+func (grammarCatalog) domain(typeRef) (domainUse, error) { return domainUse{}, nil }
 
 func (grammarCatalog) function(name relation, _ []string) (object, error) {
 	return object{kind: pg.ObjectType_OBJECT_FUNCTION, name: name, owner: grammarOwner}, nil

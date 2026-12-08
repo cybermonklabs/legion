@@ -65,6 +65,7 @@ An added migration may not change another owner's table, index, sequence, constr
 An added migration creates and alters no domain and uses none, creates no base type, and creates no range type that names a `CANONICAL` or `SUBTYPE_DIFF` function; the check refuses each such statement, naming the domain or the type.
 PostgreSQL runs a domain's check, and the input function of its base type, wherever it makes a value of the domain, and a type's own functions wherever it makes a value of the type, and no reading of a migration can list those places.
 The shell form `CREATE TYPE name;` is refused too: it exists only to be completed as a base type.
+A read of an `information_schema` view keeps the rules of a built-in: its casts reach only PostgreSQL's own fixed domain checks, and `ALTER DOMAIN` is refused.
 A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
 
 The check reads a called function's body as earlier statements and migrations left it.

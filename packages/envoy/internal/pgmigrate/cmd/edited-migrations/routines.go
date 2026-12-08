@@ -402,7 +402,7 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 		if err != nil {
 			return err
 		}
-		return w.readDeclarations(stmt, source, mode)
+		return w.readDeclarations(stmt, source)
 	}
 	var err error
 	if searchPath != "" {

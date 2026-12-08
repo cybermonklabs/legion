@@ -123,7 +123,7 @@ type storedWalk struct {
 // writes run (storedOf) and each judgment of it (judgeStored), the relation each name of those
 // reads resolves to and the children of each table they write, by search_path (readRelation,
 // readChildren), the functions each call's name reaches, by search_path (readFunctions), the domain
-// each type name resolves to, by search_path (readDomain), each function's definition (definition),
+// each type reaches, by search_path (readDomain), each function's definition (definition),
 // and the commands of each body, by its text (bodyCommands).
 type statementReads struct {
 	stored      map[storedKey]storedReads
@@ -131,7 +131,7 @@ type statementReads struct {
 	relations   map[relationRead]object
 	children    map[childrenRead][]object
 	functions   map[functionsRead][]routine
-	domains     map[domainRead]object
+	domains     map[domainRead]domainUse
 	definitions map[uint32]routineDefinition
 	bodies      map[string]bodyTrees
 }
@@ -143,10 +143,11 @@ type functionsRead struct {
 	path string
 }
 
-// domainRead is a read of the domain that the type name name resolves to, or whose array it is,
-// under the search_path that path names (readPath).
+// domainRead is a read of the first domain that the type ref reaches, under the search_path that
+// path names (readPath).
 type domainRead struct {
-	name, path string
+	ref  typeRef
+	path string
 }
 
 // relationRead is a read of the relation that name resolves to, of kind want, under the search_path
@@ -223,22 +224,22 @@ func (w *writeReader) readFunctions(name sqltree.FunctionName) ([]routine, error
 	return routines, nil
 }
 
-// readDomain reads the domain that the type name resolves to, or whose array it is
-// (catalog.domain), once for each search_path a statement reads it under.
-func (w *writeReader) readDomain(name string) (object, error) {
-	key := domainRead{name, w.readPath}
-	if o, ok := w.fetched.domains[key]; ok {
-		return o, nil
+// readDomain reads the first domain that the type ref reaches (catalog.domain), once for each
+// search_path a statement reads it under.
+func (w *writeReader) readDomain(ref typeRef) (domainUse, error) {
+	key := domainRead{ref, w.readPath}
+	if use, ok := w.fetched.domains[key]; ok {
+		return use, nil
 	}
-	o, err := w.catalog.domain(name)
+	use, err := w.catalog.domain(ref)
 	if err != nil {
-		return object{}, err
+		return domainUse{}, err
 	}
 	if w.fetched.domains == nil {
-		w.fetched.domains = map[domainRead]object{}
+		w.fetched.domains = map[domainRead]domainUse{}
 	}
-	w.fetched.domains[key] = o
-	return o, nil
+	w.fetched.domains[key] = use
+	return use, nil
 }
 
 // definition reads the CREATE FUNCTION statement of r (catalog.definition) and parses it, once in a

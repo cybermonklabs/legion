@@ -43,27 +43,74 @@ func (w *writeReader) createRange(n *pg.CreateRangeStmt) error {
 	return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, name, true)
 }
 
-// typeName refuses a type name that resolves, under the session's search_path, to a domain or to an
-// array of one (readDomain), in any schema. A type taken from a column (%TYPE) is not read.
-// PostgreSQL resolves a catalog-qualified name only in its own database, where it is the name
-// without its catalog.
-func (w *writeReader) typeName(n *pg.TypeName) error {
-	name := qualifiedName(n.GetNames())
-	if n.GetPctType() || name.name == "" {
-		return nil
-	}
-	domain, err := w.readDomain(name.quoted() + strings.Repeat("[]", len(n.GetArrayBounds())))
-	if err != nil || !domain.found() {
-		return err
-	}
-	return domainRefusal("use", domain.name)
+// typeRef is a type as a statement or a PL/pgSQL declaration names it, as the catalog reads it
+// (catalog.domain) under the session's search_path: by its name (to_regtype), or as the type of a
+// relation's column (%TYPE) or the row type of a relation (%ROWTYPE), by the relation's name
+// (to_regclass).
+type typeRef struct{ name, relation, column string }
+
+// domainUse is the first domain that a type reaches (catalog.domain), the zero relation for none,
+// and, where the type is built on the domain and is not the domain itself, the type, as PostgreSQL
+// formats it.
+type domainUse struct {
+	domain  relation
+	through string
 }
 
-// readDeclarations judges, in mode, the type of each variable of stmt's body where the body is in
-// PL/pgSQL: each variable the body declares, FOUND, and each parameter, whose type the statement's
-// own parameters name too. A type is judged as a type name of a statement is (typeName), so a
-// variable of a domain, or of an array of one, is refused.
-func (w *writeReader) readDeclarations(stmt *pg.Node, source string, mode sqlMode) error {
+// typeRefOf is the type that n names: by its name and its array bounds, or, with %TYPE, as the type
+// of a column (columnType). PostgreSQL resolves a catalog-qualified name only in its own database,
+// where it is the name without its catalog. It is false where n names no type PostgreSQL resolves.
+func typeRefOf(n *pg.TypeName) (typeRef, bool) {
+	if n.GetPctType() {
+		return columnType(n.GetNames())
+	}
+	name := qualifiedName(n.GetNames())
+	if name.name == "" {
+		return typeRef{}, false
+	}
+	return typeRef{name: name.quoted() + strings.Repeat("[]", len(n.GetArrayBounds()))}, true
+}
+
+// columnType is the type of the column that the last of names names, of the relation that the
+// others name, as %TYPE reads it. It is false for fewer than two names or more than four, which
+// PostgreSQL refuses, and for one name in PL/pgSQL, which is a variable of the body.
+func columnType(names []*pg.Node) (typeRef, bool) {
+	if len(names) < 2 || len(names) > 4 {
+		return typeRef{}, false
+	}
+	relation := qualifiedName(names[:len(names)-1])
+	return typeRef{relation: relation.quoted(), column: names[len(names)-1].GetString_().GetSval()}, true
+}
+
+// typeName refuses a type name that names a domain, or a type built on one (checkType).
+func (w *writeReader) typeName(n *pg.TypeName) error {
+	ref, ok := typeRefOf(n)
+	if !ok {
+		return nil
+	}
+	return w.checkType(ref)
+}
+
+// checkType refuses a type that is a domain, or is built on one, in any schema, information_schema
+// included (readDomain): through the element type of an array, a field of a composite type, a
+// table's or a view's row type among them, the subtype of a range or the range of a multirange.
+// The refusal names the domain and the type built on it.
+func (w *writeReader) checkType(ref typeRef) error {
+	use, err := w.readDomain(ref)
+	if err != nil || use.domain.name == "" {
+		return err
+	}
+	if use.through != "" {
+		return fmt.Errorf("cannot use domain %q through type %q: %s", use.domain, use.through, noDomain)
+	}
+	return domainRefusal("use", use.domain)
+}
+
+// readDeclarations judges the type of each variable of stmt's body where the body is in PL/pgSQL:
+// each variable the body declares, FOUND, and each parameter, whose type the statement's own
+// parameters name too. Each type is judged as a type of a statement is (checkType), so a variable
+// of a domain, or of a type built on one, is refused.
+func (w *writeReader) readDeclarations(stmt *pg.Node, source string) error {
 	if !plpgsqlBody(stmt) {
 		return nil
 	}
@@ -81,14 +128,14 @@ func (w *writeReader) readDeclarations(stmt *pg.Node, source string, mode sqlMod
 		if !ok {
 			continue
 		}
-		typ, err := declaredType(text)
+		ref, ok, err := declaredRef(text)
 		if err != nil {
 			return fmt.Errorf("cannot read the type of PL/pgSQL variable %v: %w", variable["refname"], err)
 		}
-		if typ == nil {
+		if !ok {
 			continue
 		}
-		if err := w.walk(typ.ProtoReflect(), mode); err != nil {
+		if err := w.checkType(ref); err != nil {
 			return err
 		}
 	}
@@ -111,19 +158,48 @@ func plpgsqlBody(stmt *pg.Node) bool {
 	return language == "plpgsql"
 }
 
-// declaredType is the type that the text of a PL/pgSQL variable's declaration names, as PostgreSQL
-// reads it: as the type of SELECT NULL::<text> (parseTypeString). It is nil where the text takes the
-// type of a column or a relation (%TYPE, %ROWTYPE), which the parser keeps as written.
-func declaredType(text string) (*pg.TypeName, error) {
+// declaredRef is the type that the text of a PL/pgSQL variable's declaration names, which the parser
+// keeps as written, as PostgreSQL reads it: a type name as the type of SELECT NULL::<text>
+// (parseTypeString), <relation>.<column>%TYPE as the column's type (columnType), and
+// <relation>%ROWTYPE as the relation's row type. An array of either reaches the domain its element
+// reaches, so the array decoration after them is not read. It is false for a variable's %TYPE.
+func declaredRef(text string) (typeRef, bool, error) {
 	scan, err := pgquery.Scan(text)
 	if err != nil {
-		return nil, err
+		return typeRef{}, false, err
 	}
-	for _, token := range scan.Tokens {
-		if token.Token == pg.Token_ASCII_37 { // %
-			return nil, nil
+	for i, token := range scan.Tokens {
+		if token.Token != pg.Token_ASCII_37 { // %
+			continue
 		}
+		if i+1 == len(scan.Tokens) {
+			return typeRef{}, false, fmt.Errorf("%q names no type", text)
+		}
+		named, err := castType(text[:token.Start])
+		if err != nil {
+			return typeRef{}, false, fmt.Errorf("%q names no type: %w", text, err)
+		}
+		next := scan.Tokens[i+1]
+		switch strings.ToLower(text[next.Start:next.End]) {
+		case "type":
+			ref, ok := columnType(named.GetNames())
+			return ref, ok, nil
+		case "rowtype":
+			relation := qualifiedName(named.GetNames())
+			return typeRef{relation: relation.quoted()}, relation.name != "", nil
+		}
+		return typeRef{}, false, fmt.Errorf("%q names no type", text)
 	}
+	typ, err := castType(text)
+	if err != nil {
+		return typeRef{}, false, err
+	}
+	ref, ok := typeRefOf(typ)
+	return ref, ok, nil
+}
+
+// castType is the type that text names as the type of SELECT NULL::<text>.
+func castType(text string) (*pg.TypeName, error) {
 	tree, err := pgquery.Parse("SELECT NULL::" + text)
 	if err != nil {
 		return nil, err

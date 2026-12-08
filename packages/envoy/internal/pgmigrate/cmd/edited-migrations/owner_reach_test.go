@@ -19,9 +19,11 @@ import (
 // check wherever it makes a value of the domain, and a type's own functions
 // wherever it makes a value of the type: an added migration creates and alters
 // no domain and uses none, information_schema's among them, which every
-// database holds, creates no base type nor the shell one completes, and creates
-// no range type that names a CANONICAL or SUBTYPE_DIFF function. An enum, a
-// composite type and a range type with neither function pass.
+// database holds, through a type built on one too, a view's row type, a
+// column's %TYPE and a relation's %ROWTYPE among them; it creates no base type
+// nor the shell one completes, and no range type that names a CANONICAL or
+// SUBTYPE_DIFF function. An enum, a composite type, a range type with neither
+// function and a table's row type of plain fields pass.
 func TestAnAddedMigrationReachesNoOtherOwnersObject(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -54,6 +56,12 @@ func TestAnAddedMigrationReachesNoOtherOwnersObject(t *testing.T) {
 		{"a function whose argument is a domain", `create function public.issues_g(n information_schema.cardinal_number) returns int language sql as $$ select 1 $$;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
 		{"a PL/pgSQL block that declares a variable of a domain", `do $$ declare n information_schema.cardinal_number; begin null; end $$;`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
 		{"a column of an array of a domain", `create table public.issues_y (n information_schema.cardinal_number[]);`, []string{`use domain "information_schema.cardinal_number"`, "uses no domain"}},
+		{"a column of a view's row type with fields of domains", `create table public.issues_z (r information_schema.tables);`, []string{`use domain "information_schema.sql_identifier" through type "information_schema.tables"`, "uses no domain"}},
+		{"a PL/pgSQL variable of a view column's %TYPE", `do $$ declare v information_schema.tables.table_name%TYPE; begin null; end $$;`, []string{`use domain "information_schema.sql_identifier"`, "uses no domain"}},
+		{"a PL/pgSQL variable of a view's %ROWTYPE", `do $$ declare r information_schema.tables%ROWTYPE; begin null; end $$;`, []string{`use domain "information_schema.sql_identifier" through type "information_schema.tables"`, "uses no domain"}},
+		{"a function whose argument is a view column's %TYPE", `create function public.issues_h(n information_schema.tables.table_name%TYPE) returns int language sql as $$ select 1 $$;`, []string{`use domain "information_schema.sql_identifier"`, "uses no domain"}},
+		{"a column of a table's row type of plain fields", `create table public.issues_w (r public.issues);`, nil},
+		{"a PL/pgSQL variable of a table column's %TYPE", `do $$ declare v public.issues.key%TYPE; begin null; end $$;`, nil},
 		{"a shell type", `create type public.issues_shell;`, []string{`create shell type "issues_shell"`, "creates no base type"}},
 		{"a base type", `create type public.issues_base (input = int4in, output = int4out);`, []string{`create base type "issues_base"`, "creates no base type"}},
 		{"a range type with a canonical function", `create type public.issues_range as range (subtype = int8, canonical = int8range_canonical);`, []string{`range type "issues_range" with a canonical function`}},

@@ -84,9 +84,10 @@ type catalog interface {
 	children(table object, partitionsOnly bool) ([]object, error)
 	// typ reads the type or domain that name resolves to (to_regtype).
 	typ(name relation) (object, error)
-	// domain reads the domain that the type name resolves to (to_regtype), or whose array it is: the
-	// zero object where it resolves to neither.
-	domain(name string) (object, error)
+	// domain reads the first domain that the type ref names reaches: the type itself, or a domain it
+	// is built on through the element type of an array, a field of a composite type, the subtype of
+	// a range or the range of a multirange, at any depth.
+	domain(ref typeRef) (domainUse, error)
 	// function reads the function of name whose input argument types are args (to_regprocedure).
 	function(name relation, args []string) (object, error)
 	// functions reads the functions outside pg_catalog and every extension that a call of name can
