@@ -4,11 +4,11 @@
 # directory it is given; it prints the line count of each file it wrote.
 #
 # Its builds and notices fall in four parts, and the second argument names the part a run runs:
-# legion-linux, the build and notices of each linux target of legion, the listener's and the
-# agent-secrets pair's notices for each envoy architecture, and the agent-secrets client's builds
-# and notices; legion-darwin, the build and notices of each darwin target of legion; and
-# envoy-infra-linux and envoy-infra-darwin, the builds and notices of envoy-infra's linux and
-# darwin targets. `all` runs every one of them. A part runs its commands in the order `all` does.
+# legion-linux, the build and notices of each linux target of legion, and the listener's and
+# agent-secrets pair's notices for each envoy architecture; legion-darwin, the build and notices
+# of each darwin target of legion and the agent-secrets client; and envoy-infra-linux and
+# envoy-infra-darwin, the builds and notices of envoy-infra's linux and darwin targets. `all` runs
+# every one of them. A part runs its commands in the order `all` does.
 # Each part is a test target of the shard configuration x86-64-go-release-notices, which runs it
 # into its undeclared outputs (//.github/scripts:go_release_notices_legion_linux, _legion_darwin,
 # _envoy_infra_linux and _envoy_infra_darwin), so no one test holds every cross build
@@ -72,17 +72,17 @@ cd "$(dirname "$0")/../.."
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 
 # runs <family> <target>: whether this run runs the commands of that release target, an
-# <os>/<arch>, or an architecture of the envoy list. A target's part is legion-<os> for legion's,
-# envoy-infra-<os> for envoy-infra's, and legion-linux for the listener's, the agent-secrets
-# pair's and the client's, whose notices and builds take seconds where a legion or envoy-infra
-# build takes minutes. It counts each target it runs, and stops the script at a target of no part.
+# <os>/<arch>, or an architecture of the envoy list. A target's part is legion-<os> for legion's
+# and the agent-secrets client's, envoy-infra-<os> for envoy-infra's, and legion-linux for the
+# listener's and agent-secrets pair's. It counts each target it runs, and stops the script at a
+# target of no part.
 ran=0
 runs() {
   local of
   case $1/$2 in
-    legion/linux/* | legion/darwin/*) of=legion-${2%/*} ;;
+    legion/linux/* | legion/darwin/* | agent-secrets-client/linux/* | agent-secrets-client/darwin/*) of=legion-${2%/*} ;;
     envoy-infra/linux/* | envoy-infra/darwin/*) of=envoy-infra-${2%/*} ;;
-    envoy/* | agent-secrets-client/*) of=legion-linux ;;
+    envoy/*) of=legion-linux ;;
     *) echo "::error::go-release-notices.sh: no part runs the $1 target $2; give its platform a part in this script's runs" >&2; exit 1 ;;
   esac
   [ "$part" = all ] || [ "$part" = "$of" ] || return 1

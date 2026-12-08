@@ -79,6 +79,7 @@ harness_test(
         "//:.github/workflows/release-envoy-listener.yaml",
         "//.github/actions/install-changie:all_files",
         "//packages/pi-legion:.changie.yaml",
+        "//scripts:go-third-party-notices.sh",
     ],
     tools = ["changie"],
 )
@@ -1534,16 +1535,17 @@ go_srcs(
 # compile", in four parts, one target each: go-release-notices.sh, with the Go SDK the target holds,
 # runs the part its name gives (legion-linux, legion-darwin, envoy-infra-linux, envoy-infra-darwin)
 # and writes that part's notices into the target's undeclared outputs. Each part reads every target
-# list, so each refuses a release target no part takes. go-third-party-notices.sh builds go-licenses
-# from the tools module (in //:go_work) under the test's own HOME, once in each part, and copies the
-# LICENSE of internal/natschart, and each NOTICE file beside it, into the notices of
-# pulumi-resource-envoy-infra, which links that package. The host go compiles from the build cache
-# setup-bazel moves in from main's go-notices entry on every run of each shard entry that holds one
-# of them, since their configuration, x86-64-go-release-notices, declares that restore
+# list, so each refuses a release target no part takes. The declared go_licenses tool builds the
+# host checker from tools/go.mod and go.sum once in Bazel's dependency graph; its compilation is
+# part of the complete cold path, not an earlier job's install. go-third-party-notices.sh copies
+# the LICENSE of internal/natschart, and each NOTICE file beside it, into the notices of
+# pulumi-resource-envoy-infra, which links that package. The host go compiles release commands
+# from the build cache setup-bazel moves in from main's go-notices entry on every run of each
+# shard entry that holds one of them, since x86-64-go-release-notices declares that restore
 # (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry),
-# and fetches from the proxy any module the job's module cache lacks. The estimated test body is
-# 186.8 to 299.2 s per part (.github/ci/cold-seconds.tsv, derived from run 47931159252).
-# Each target is long (900 s). Separate cold runs must prove the complete parts' acceptance bounds
+# and fetches from the proxy any module the job's module cache lacks. Each target is long (900 s).
+# Cold performance after the Darwin client placement and declared checker changes is unproven;
+# the complete-path bounds remain 480 s per part and 1,095.4 s in all
 # (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 [
     step_test(
@@ -1576,7 +1578,7 @@ go_srcs(
             "no-sandbox",
             "requires-network",
         ],
-        tools = ["go"],
+        tools = ["go", "go_licenses"],
     )
     for part in [
         "legion-linux",

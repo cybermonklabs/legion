@@ -1,3 +1,38 @@
+load("//bazel/fetch:defs.bzl", "fetch_marker")
+
+# Build the checker once in Bazel's graph, not once per notices part. An ordinary rules_go
+# binary takes MODULE.bazel's workspace-wide module selection; the release/image helper builds
+# from tools/go.mod and go.sum alone. Reuse that build with GOWORK=off, -mod=readonly and cgo off,
+# and the declared Go SDK in the execution configuration, so release GOOS/GOARCH cannot select
+# the checker's host. The private HOME/build cache affects no output key; the SDK, module files,
+# helper and fetch marker are all inputs. Cold compilation belongs to the complete notices path.
+genrule(
+    name = "go_licenses",
+    srcs = [
+        "go.mod",
+        "go.sum",
+        "//scripts:go-third-party-notices.sh",
+    ] + fetch_marker("go_licenses"),
+    outs = ["go-licenses"],
+    cmd = """
+        scratch=$$(mktemp -d)
+        trap 'rm -rf "$$scratch"' EXIT
+        export PATH="$$PWD/$$(dirname "$(location //bazel/tools:go)")":$$PATH
+        export HOME="$$scratch" GOCACHE="$$scratch/go-build" TMPDIR="$$scratch"
+        export GOENV=off GOTOOLCHAIN=local GOFLAGS=-trimpath
+        export GO_LICENSES_MODULE="$$PWD/$$(dirname "$(location go.mod)")"
+        export GO_LICENSES_BIN="$$PWD/$@"
+        sh "$(location //scripts:go-third-party-notices.sh)" --install
+    """,
+    executable = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["//bazel/tools:go"],
+    visibility = ["//visibility:public"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

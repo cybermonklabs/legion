@@ -106,10 +106,10 @@ jobs:
 
       # The script the four //.github/scripts:go_release_notices_* targets run, one part each, not a
       # copy of its loops, and with `all`, every part's builds, so a release target it gains is
-      # warmed here too. With XDG_CACHE_HOME an empty directory, go-third-party-notices.sh builds
-      # go-licenses on every run, as each of those targets does under its test's own HOME, so that
-      # build's compiles are used here and the working set's end keeps them; the go-licenses the
-      # restore put in ~/.cache/legion would have the script skip the build.
+      # warmed here too. This non-Bazel caller keeps the helper's cached host build. An empty
+      # XDG_CACHE_HOME makes it rebuild go-licenses, so the working set keeps those compiles.
+      # Bazel notices targets instead hold //tools:go_licenses as a declared tool; its build
+      # remains in their dependency graph and complete cold path, not in a CI install step.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache

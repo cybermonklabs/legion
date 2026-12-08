@@ -142,10 +142,13 @@ This job builds in `~/go/pkg/mod` and the runner's checkout, and the targets in 
 In run 47819957340 the one target the four were split from restored main's entry, moved it to GOMODCACHE and GOCACHE, and still ran out its 900 s, while main's own notices step, which read that entry at the paths it was built at, took 90 to 113 s.
 Go also writes into the action ID whether the build takes `-trimpath` (the same function's `trimpath` line), so an entry saved before the script took it gives a build with it the modules and no compile.
 
-The job runs the script with `XDG_CACHE_HOME` an empty directory under the runner's temporary directory, so `scripts/go-third-party-notices.sh` builds go-licenses on every run, at `$XDG_CACHE_HOME/legion/go-licenses-<version>-<go>-<os>-<arch>`, as each target does: a target's HOME is its test's `$TEST_TMPDIR`, where it finds no go-licenses, so each part builds its own.
-That build then reads and writes this job's build cache, and the working set's end keeps what it used.
-With the default `~/.cache/legion`, where the restore puts the go-licenses an earlier fill built, the script would find that binary and build nothing, and the end would delete those compiles, so each target would compile go-licenses cold on every run.
-The go-licenses build takes the caller's GOFLAGS, `-trimpath` among them, with its own `-mod=readonly` after them, which go reads as the one that holds.
+The job runs the script with `XDG_CACHE_HOME` an empty directory under the runner's temporary directory, so `scripts/go-third-party-notices.sh` builds go-licenses on every fill, at `$XDG_CACHE_HOME/legion/go-licenses-<version>-<go>-<os>-<arch>`.
+This non-Bazel caller keeps the release/image helper's host build and reads and writes the job's Go build cache; the working set's end keeps what it used.
+The four Bazel notices targets instead declare `//tools:go_licenses` through the existing tools/data/env mechanism, which supplies the absolute checker path in `GO_LICENSES_BIN`.
+That executable is a Bazel build output keyed on the Go SDK, tools/go.mod, tools/go.sum and the helper, not an install in an earlier CI step or an unkeyed executable on PATH.
+Its build reuses the helper's `GOWORK=off`, `CGO_ENABLED=0`, host `GOHOSTOS`/`GOHOSTARCH` and `-mod=readonly` semantics, rather than the workspace-wide dependency selection of an ordinary rules_go binary.
+Its compilation stays in the complete cold path of every part that needs it; Bazel can reuse the declared output when the inputs match.
+Cold performance after the checker and Darwin client placement changes is unproven.
 `~/.cache/legion` stays in the path list, restored and saved as the entry holds it: actions/cache hashes the path list into the entry's version, and setup-bazel's restore names the three paths main's entry was saved under, so a list without it would miss that entry before this job's first save.
 
 The key names the runner's architecture before its OS, as setup-bazel's restore does, and the version of the Go SDK Bazel fetches for go.work's go line.

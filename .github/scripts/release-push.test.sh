@@ -2292,7 +2292,7 @@ all_got=${calls//"$nd/"/}
 check "all: exits 0 (got $rc)" "$(is "$rc" 0)"
 check "all: today's 28 commands, in today's order (calls: ${all_got//$'\n'/; })" "$(is "$all_got" "$all_rows")"
 # Each part's commands, as the lines of all_rows they are.
-declare -A part_lines=([legion-linux]='1,4p;9,16p' [legion-darwin]='5,8p' [envoy-infra-linux]='17,22p' [envoy-infra-darwin]='23,28p')
+declare -A part_lines=([legion-linux]='1,4p;9,12p' [legion-darwin]='5,8p;13,16p' [envoy-infra-linux]='17,22p' [envoy-infra-darwin]='23,28p')
 together=''
 for p in legion-linux legion-darwin envoy-infra-linux envoy-infra-darwin; do
   notices_build_run "notices-$p" "$p"
@@ -2317,6 +2317,7 @@ notices_build_run notices-unknown-part legion
 check "the part legion: exits 1 naming it and the parts, running nothing (got $rc|$out|$calls)" \
   "$(is "$rc|$out|$calls|$(contains "$(<"$nf/notices-unknown-part.err")" "the part \"legion\" is none of $names")" '1|||true')"
 printf '{"legion":["linux/amd64","linux/arm64"],"envoy":["amd64"]}\n' > "$nf/.github/go-release-targets.json"
+printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
 notices_build_run notices-empty-part legion-darwin
 check "legion-darwin over a legion list of linux targets: exits 1 naming the part, running nothing (got $rc|$out|$calls)" \
   "$(is "$rc|$out|$calls|$(contains "$(<"$nf/notices-empty-part.err")" 'the target lists give the part legion-darwin no release target')" '1|||true')"
@@ -2325,6 +2326,47 @@ for p in legion-linux all; do
   notices_build_run "notices-unplaced-$p" "$p"
   check "$p over an envoy-infra target of windows: exits 1 naming it, printing no line count (got $rc|$out)" \
     "$(is "$rc|$out|$(contains "$(<"$nf/notices-unplaced-$p.err")" 'no part runs the envoy-infra target windows/amd64')" '1||true')"
+done
+
+echo "Case: a declared Go license checker failure preserves the previous notices without rebuilding"
+checker_root="$nf/checker-host"
+mkdir -p "$checker_root/bin" "$nf/checker-module" "$nf/checker-path"
+printf 'module example.com/checker\nrequire (\n\tgithub.com/google/go-licenses/v2 v2.0.1\n)\n' > "$nf/checker-module/go.mod"
+cat > "$nf/checker-path/go" <<'GO'
+#!/bin/sh
+printf '%s\n' "$CHECKER_ROOT"
+GO
+cat > "$checker_root/bin/go" <<'GO'
+#!/bin/sh
+case "$*" in
+  'env GOVERSION GOHOSTOS GOHOSTARCH') printf 'fixture-go\nlinux\namd64\n' ;;
+  'list -m -f --ignore={{.Path}}') printf '%s\n' --ignore=example.com/release ;;
+  *) printf '%s\n' "$*" >> "$CHECKER_GO_CALLS"; exit 99 ;;
+esac
+GO
+cat > "$nf/declared-checker" <<'CHECKER'
+#!/bin/sh
+echo "$0: fixture license refused" >&2
+exit 42
+CHECKER
+chmod +x "$nf/checker-path/go" "$checker_root/bin/go" "$nf/declared-checker"
+: > "$nf/checker-go.calls"
+printf 'previous notices\n' > "$nf/checked-notices"
+for checker in "$nf/declared-checker" "$nf/missing-checker"; do
+  set +e
+  out=$(env PATH="$nf/checker-path:$PATH" CHECKER_ROOT="$checker_root" \
+    CHECKER_GO_CALLS="$nf/checker-go.calls" GO_LICENSES_MODULE="$nf/checker-module" \
+    GO_LICENSES_BIN="$checker" sh "$script_dir/../../scripts/go-third-party-notices.sh" \
+    "$nf/checked-notices" ./cmd/release 2>&1)
+  rc=$?
+  set -e
+  check "${checker##*/}: refuses the checker failure" \
+    "$(is "$rc|$(contains "$out" 'go-licenses check failed')" '1|true')"
+  check "${checker##*/}: propagates the checker's diagnostic" "$(contains "$out" "$checker")"
+  check "${checker##*/}: preserves the previous notices" \
+    "$(is "$(<"$nf/checked-notices")" 'previous notices')"
+  check "${checker##*/}: builds nothing" \
+    "$(is "$(<"$nf/checker-go.calls")" '')"
 done
 
 echo

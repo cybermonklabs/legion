@@ -343,10 +343,9 @@ runs:
     # Two kinds of job restore it. A ci.yaml shard entry whose groups' configurations declare the
     # restore go-notices (`go-notices: always`) restores it on every run, with no end condition:
     # the four //.github/scripts:go_release_notices_* targets, whose configuration declares it, run
-    # that script, one part each, and compile from that build cache, which the script's -trimpath
-    # makes match at the targets' paths (in run 47819957340 the one target they were split from ran
-    # out its 900 s with this entry moved in, compiling at other paths than the entry's, and in run
-    # 47789266992 with no entry at all).
+    # that script, one part each, and compile their release commands from that build cache,
+    # which the script's -trimpath makes match at the targets' paths. Their go-licenses checker
+    # is a separate declared Bazel build (//tools:go_licenses), not a binary from this restore.
     # Every other job (`go-notices: fallback`) restores it only where the go-modules lookup above
     # found neither its key nor its prefix, in place of the go-modules entry main does not hold
     # yet: every run until a push to main has filled go-modules (the first push after this change
