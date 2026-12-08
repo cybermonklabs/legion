@@ -71,7 +71,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] }
   ),
   ...answers(
-    "MessageThreadBody | MessageThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (messages.isError) return …",
+    "MessageThreadBody | MessageThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | early return | if (drawsFailure(messages)) return …",
     { reason: REASONS[7] }
   ),
   ...answers('InboxBody | ReadingPane | conditional | (mode === "columns") ? …', {

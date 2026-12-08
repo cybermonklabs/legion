@@ -202,7 +202,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · issue left, then back`),
     cells(`${EDITING} · issue left, then Edit again`)
   ),
-  ...answers("IssueOutline | FootSlot | early return | if (issue.isError) return …", {
+  ...answers("IssueOutline | FootSlot | early return | if (drawsFailure(issue)) return …", {
     reason: REASONS[4],
   }),
   ...answers("IssueOutline | FootSlot | early return | if (issue.data === undefined) return …", {

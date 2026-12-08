@@ -701,7 +701,9 @@ test("a waiting recovery request made targeted starts before the recovery reques
         "the next request started"
       );
       // Which of the backlog started: the fourth asked, the one made targeted.
-      expect(backlog.findIndex((asked) => asked === shared.starts.at(-1)?.asked)).toBe(3);
+      const newestStart = shared.starts.at(-1);
+      if (newestStart === undefined) throw new Error("expected the next request's start");
+      expect(backlog.indexOf(newestStart.asked)).toBe(3);
       await closeBrowser(shared);
     });
   }

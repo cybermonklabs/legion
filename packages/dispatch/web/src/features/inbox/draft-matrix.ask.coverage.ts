@@ -20,7 +20,7 @@ const REASONS = {
   3: "3. Each host draws its card in one frame, a literal of its own (`frame=\"block\"` in a decision block, the default `card` everywhere else), so no card moves its answer field between the decision block, which draws the question, and the row its bullet starts (`inBlock`); the field holds the ask's one draft (`useAnswerDraft(ask.id)`) in either, as the upload behind it is the form's rather than the field's (`useAskAnswerForm`, `AskAnswerArea`).",
   4: "4. The card draws the ask's record in place of its form once the ask is settled (`completed`). An answer the server records for the reader ends the draft with the form, since it is no longer unsent (`answer-drafts.ts`); a question settled otherwise draws the reader's text under the record, read-only (`unsentAnswer`; `AskCard.test.tsx`, \"a question closed under the reader keeps their unsent answer, out of the form\"), and the draft stays the ask's, so a form drawn for the ask again holds it. A change of the reader's recorded answer (`changing`) draws the form over that answer's own text, which is the form's and no draft (`changeAnswer` in `useAskAnswerForm.ts`).",
   5: '5. An open ask takes no reply composer (`takesReply`): its card\'s one composer answers it. A reply the reader had not sent under a settled ask that opens again is drawn read-only in the composer\'s place, in either thread (`useUnsentReply`; `AskCard.test.tsx`, "a reply typed under a retracted ask that opens again stays on screen in the inline thread" and "… in the collapsed thread"), and the draft stays the ask\'s, so the composer drawn once the ask is settled again holds it. The collapsed thread draws nothing only for an open ask with no replies and no such reply (`replyCount === 0 && !takesReply(ask) && unsentReply === ""`), where there is no composer and no draft to show.',
-  6: "6. The thread is its host's own read of its ask's thread (`useAskThreadRead`: the card's `threadQuery`, the approval request's `thread` in `ApprovalExchange`), of the same ask as the host. It decides which replies the thread shows and folds (`threadLayout`), and, in the collapsed thread, whether the disclosure draws a retry control in place of the replies and the composer while the read fails (`thread.isError`): that takes the composer off the screen as closing Write a reply does, and the composer drawn when the read lands again holds the ask's draft, as the composer Write a reply opens again does.",
+  6: "6. The thread is its host's own read of its ask's thread (`useAskThreadRead`: the card's `threadQuery`, the approval request's `thread` in `ApprovalExchange`), of the same ask as the host. It decides which replies the thread shows and folds (`threadLayout`). In the collapsed thread, the disclosure draws a retry control in place of the replies and the composer when `drawsFailure(thread)` is true, including while a read that failed holding no answer is read again. That takes the composer off the screen as closing Write a reply does, and the composer drawn when the read lands again holds the ask's draft, as the composer Write a reply opens again does.",
   7: "7. A card draws its thread under its record while the ask is settled, and under its form while the ask is open or the reader is changing their recorded answer (`completed`). An open ask's thread holds no composer (5), so a thread holding one moves between the two only at the reader's own Change answer and its end, which draws the thread afresh, its composer with it, for the same ask: the composer holds the ask's draft, as the composer of a card ended and drawn again does.",
   8: "8. Which replies the reader has not read (`unread`) decides only which replies the thread folds away (`threadLayout`): it never draws, ends, moves or keys a composer, whose place is the order's alone (`composerFirst(order)`, (1)).",
   9: "9. `AskThread` draws no composer where it is passed `showComposer={false}`, which only the collapsed thread passes, drawing `AskThread` for its replies alone: the collapsed thread's composer is the disclosure's own, the `Ask reply, collapsed` rows', and every other `AskThread` takes the default, `true`. So nothing that draws, ends or moves the collapsed thread's `AskThread` (its replies being there, its read, its order, its ask) draws, ends or moves a composer.",
@@ -91,7 +91,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[1],
   }),
   ...answers(
-    `${COLLAPSED_COMPOSER} | early return | if (thread.isError) return …`,
+    `${COLLAPSED_COMPOSER} | early return | if (drawsFailure(thread)) return …`,
     { reason: REASONS[6] },
     cells(`${COLLAPSED} · Write a reply closed, then opened`, TYPED)
   ),
@@ -198,9 +198,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskThreadDisclosure | AskThread | conditional | !(composerFirst(order)) ? …", {
     reason: REASONS[9],
   }),
-  ...answers("AskThreadDisclosure | AskThread | early return | if (thread.isError) return …", {
-    reason: REASONS[9],
-  }),
+  ...answers(
+    "AskThreadDisclosure | AskThread | early return | if (drawsFailure(thread)) return …",
+    {
+      reason: REASONS[9],
+    }
+  ),
   ...answers(
     'AskThreadDisclosure | AskThread | early return | if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return …',
     { reason: REASONS[9] }

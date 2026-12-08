@@ -26,11 +26,11 @@ export const coverage: readonly CoverageEntry[] = [
     cells("phone thread · another tab, then back")
   ),
   ...answers(
-    "IssueDetail | ConversationTab | early return | if (issue.isError || state.isError) return …",
+    "IssueDetail | ConversationTab | early return | if (issueFailed || stateFailed) return …",
     { reason: REASONS[1] }
   ),
   ...answers(
-    'IssueDetail | ConversationTab | early return | if (issue.isPending || state.isPending || landing?.kind === "pending") return …',
+    'IssueDetail | ConversationTab | early return | if (issue.isPending || state.isPending || drawnLanding?.kind === "pending") return …',
     { reason: REASONS[1] }
   ),
   ...answers(
@@ -38,15 +38,15 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[1] }
   ),
   ...answers(
-    'IssueDetail | ConversationTab | early return | if (landing?.kind === "redirect" || landing?.kind === "rewrite") return …',
+    'IssueDetail | ConversationTab | early return | if (drawnLanding?.kind === "redirect" || drawnLanding?.kind === "rewrite") return …',
     { reason: REASONS[1] }
   ),
   ...answers(
-    'IssueDetail | ConversationTab | early return | if (isItemRoute(route) && landing?.kind === "ambiguous") return …',
+    'IssueDetail | ConversationTab | early return | if (isItemRoute(route) && drawnLanding?.kind === "ambiguous") return …',
     { reason: REASONS[1] }
   ),
   ...answers(
-    'IssueDetail | ConversationTab | early return | if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) return …',
+    'IssueDetail | ConversationTab | early return | if (isItemRoute(route) && (drawnLanding?.kind === "missing" || drawnLanding?.kind === "unavailable")) return …',
     { reason: REASONS[1] }
   ),
   ...answers("IssueDetail | ConversationTab | early return | if (spec === undefined) return …", {
