@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/reuse_covering_test.go
-// A live grant that covers a repeat ask answers it (R8). A session that asks for exactly the
+// A live grant that covers a repeat ask answers it. A session that asks for exactly the
 // names, the target and the GitHub narrowing of a live grant it holds, in a request that names no
 // lifetime, gets that grant back when the grant has no expiry, when the asked lifetime (the
 // default Create would write on a new request) is set and ends no later than the grant's expiry,
@@ -12,7 +12,6 @@
 package requests
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"errors"
 	"strings"
@@ -27,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,27 +187,20 @@ type atExpiry struct {
 	short    time.Duration
 }
 
-// askAtExpiry asks compact on s's session while the test holds the policy head for update, so the
-// first transaction of the ask that reads the head, the reuse's fenced one where the grant is a
-// candidate (beginFenced), waits on it at that read. Once that transaction waits
-// (storetest.AwaitLockWaiters, through pg_blocking_pids), the grant's expiry is set to the start
-// pg_stat_activity reads for it, which is the now() every statement of that transaction reads,
-// plus b.lifetime seconds less b.short, and the head is let go: the reuse's lookup then compares
-// the expiry with the very instant it was set from, so no clock of the test's runs between the
-// two. It answers the ask and the expiry it set.
+// askAtExpiry asks compact on s's session while the test holds the policy head for update
+// (heldHead), so the first transaction of the ask that reads the head, the reuse's fenced one
+// where the grant is a candidate (beginFenced), waits on it at that read. Once that transaction
+// waits (storetest.AwaitLockWaiters, through pg_blocking_pids), the grant's expiry is set to the
+// start pg_stat_activity reads for it, which is the now() every statement of that transaction
+// reads, plus b.lifetime seconds less b.short, and the head is let go: the reuse's lookup then
+// compares the expiry with the very instant it was set from, so no clock of the test's runs
+// between the two. It answers the ask and the expiry it set.
 func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Request, time.Time, error) {
 	t.Helper()
 	ctx := t.Context()
-	holder, err := s.m.Store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the head's holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
-		t.Fatalf("hold the policy head: %v", err)
-	}
+	holder, waiting := heldHead(t, s.m)
 	answered := onItsOwn(func() (Request, error) { return s.m.Create(ctx, s.enr, compact, "") })
-	waiter := storetest.AwaitLockWaiters(t, s.m.Store.Pool, holder, 1)[0]
+	waiter := waiting()
 	var expiry time.Time
 	if err := s.m.Store.Pool.QueryRow(ctx, `update grants g set expires_at = a.xact_start + make_interval(secs => $3) - $4::bigint * interval '1 microsecond'
 		from pg_stat_activity a where a.pid = $2 and g.id = $1 returning g.expires_at`, s.grant, int32(waiter), b.lifetime, b.short.Microseconds()).Scan(&expiry); err != nil {
@@ -222,13 +213,12 @@ func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Reque
 	return answer.value, expiry, answer.err
 }
 
-// TestALiveGrantThatCoversTheAskedLifetimeAnswersIt is c-reuse-covering's table. Each row's
-// session holds one live grant and asks again. Where the grant answers the ask, the answer is the
-// grant's own request and grant, the grant keeps its expiry, and the ask writes no request, record,
-// event or audit row and hands nothing to the fake judge or the fake approver. Where it does not,
-// the ask is a new request beside a grant left as it was. Every granted answer to an ask that names
-// a lifetime carries exactly that lifetime, the one answer the deployed client's grantedLifetime
-// accepts.
+// TestALiveGrantThatCoversTheAskedLifetimeAnswersIt: each row's session holds one live grant and
+// asks again. Where the grant answers the ask, the answer is the grant's own request and grant,
+// the grant keeps its expiry, and the ask writes no request, record, event or audit row and hands
+// nothing to the fake judge or the fake approver. Where it does not, the ask is a new request
+// beside a grant left as it was. Every granted answer to an ask that names a lifetime carries
+// exactly that lifetime, the one answer the deployed client's grantedLifetime accepts.
 //
 // The default_ and session_default_ rows name no lifetime; the named_ rows name one. Every grant
 // but other_target's and other_narrowing's is the operator's approval of DEEL_API_KEY, their own
@@ -335,7 +325,7 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			name: "other_narrowing",
 			scene: func(t *testing.T) *coverScene {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = "APP_KEY"
+				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				s := &coverScene{m: besideAJudge(m), enr: enr, key: key, approver: fixtureOperator}
 				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
 				if err != nil || req.State != "granted" || req.GrantID == nil {
@@ -493,7 +483,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			name: "github_narrowing",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = "APP_KEY"
+				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
 				return s, func(*testing.T) {
 					s.ask = func(t *testing.T) (Request, error) {
@@ -736,7 +726,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 				}
 				s.ask = func(t *testing.T) (Request, error) {
 					compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "DEEL_API_KEY", Actions: []string{"inject"}}},
-						"INFRA-1353 wants it again", "", nil, time.Now())
+						"ACME-1353 wants it again", "", nil, time.Now())
 					if err != nil {
 						t.Fatalf("record.Sign: %v", err)
 					}

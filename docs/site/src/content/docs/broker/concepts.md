@@ -885,20 +885,21 @@ A reread reads the one secret from
 the store (on AWS, `DescribeSecret`, which shows a write at once; on Google Secret Manager,
 `GetSecret`, which Google documents as eventually consistent, so a reread made right after a write
 can still find the old state, usually for seconds) and serves it, or stops serving it,
-as it finds it; a read of the whole namespace for as long as the store's listing may lag after (five minutes on
-AWS Secrets Manager, six hours on Google Secret Manager, whose metadata Google documents as
-eventually consistent for up to a few hours) reads that secret again alone, so a listing that has not caught up never undoes it (`Current.Refresh` in
+as it finds it; a read of the whole namespace within a window after (five minutes on AWS Secrets
+Manager, as long as its listing may lag; six hours on Google Secret Manager, the window the broker's
+Google driver chooses, since Google documents its metadata as eventually consistent, usually for
+minutes and possibly for a few hours, and states no maximum) reads that secret again alone, so a listing that has not caught up never undoes it (`Current.Refresh` in
 `packages/envoy/internal/cipher/policy/current.go`). A reread that finds a secret as the broker
 already serves it, or no secret under a name the broker was not serving, changed nothing, and is
 not read again — which is the one case that
 promise does not cover: a secret created and then deleted before any read served it is anchored by
 nothing, so the next read of the namespace can serve it from a listing that shows the creation and
-not the deletion, for up to that lag after the delete, and a request for it is granted while a
+not the deletion, for as long as the listing lags after the delete, and a request for it is granted while a
 grant's read of its value is refused `SECRET_NOT_IN_STORE`. A change nothing rereads, such
 as a tag edited in the AWS console, takes effect within about ten minutes on AWS: at the next read
 of the namespace, or the one after, since Secrets Manager's listing can lag a change by up to five
 minutes. On Google Secret Manager it usually takes effect at the next read of the namespace too,
-but Google bounds its listing's lag only at a few hours, so a change made any other way than
+but Google states no maximum for its listing's lag, only that it may take a few hours, so a change made any other way than
 `agent-secrets secret` (`gcloud`, the console) should be
 followed by a reread. A read that fails (Secrets Manager or KMS out of reach) is logged when the
 failures start and again when a read succeeds, and the policy from the last good read stays in
@@ -1168,8 +1169,10 @@ it. The model judge grants no private project's request
 approval asks Dispatch again, afresh and not from the 30 seconds of answers the broker keeps,
 before it is written, so a project that turned private while the judge was reading, or a session
 that took the request over and names a private project, leaves the request to a person. Its
-refusal's write asks Dispatch nothing, so a refusal is final whatever project the request belongs
-to; the checks that lead to it read Dispatch as every check does. A signed-out sign-in names no
+refusal reads no project rule, so a refusal stands whatever project the request belongs to; it
+asks Dispatch only the states of the projects its keys are tagged with and, for a refusal a check
+of the run made, what kind of member the session's person is, and the checks that lead to it read
+Dispatch as every check does. A signed-out sign-in names no
 approver to the provider for any record, since the page reads no record before a person signs in,
 and a record the person may not see answers as an id no record has before any sign-in starts,
 **Sign in as someone else** (`?switch=1`) included.
@@ -1984,7 +1987,8 @@ for each name, a placeholder, the placeholder of each slot of the value, the hos
 and the variables its kind declares. A placeholder is the kind's `placeholder_prefix`, else
 `agent-secrets-placeholder-`, and 32 letters and digits, minted for that one grant and name. The
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
-brokers; `envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>]
+brokers; `envoy-broker profiles check <file> [--against <old file> [--config <new descriptor>
+--against-config <old descriptor>]] [--secrets-json <file>]
 [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
@@ -2000,6 +2004,11 @@ broker holds it to at start; without `--cluster-ranges` it says which address it
 against the ranges.
 With `--against` it also lists, under `widens`, each served name whose `allow` the change widens,
 and each host it adds to a name.
+With `--against` it also compares the two files' `generation`s and, given both descriptors
+(`envoy-broker policy-config descriptor`), the two policy configurations: at an equal generation,
+a file whose bytes differ or a configuration that changed exits 1, a lower generation exits 1, and
+a run without the two descriptors exits 3 at an equal generation, since it cannot know whether the
+configuration changed ([Ordering a profiles change](/legion/broker/operate/#ordering-a-profiles-change)).
 With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations,expireTime)'`
 prints for the agent secrets, in which a secret with an `expireTime` is scheduled for deletion and
 is left out, as the load's list leaves it out) it reads each secret's `proxy` and `proxy-narrowed`
@@ -2631,8 +2640,9 @@ target of the kind each judged key declares, and no GitHub account-only target, 
 repository.
 The recorded order is the six, `dispatch` for a failed read, `issue`, `target`, then `admitted`.
 The target check hands a request that names none to its person without a model call.
-The policy check denies the request for good if the policy now denies a key, as does a withheld
-key; the other failures hand it to its person.
+The policy and withheld checks end the run with a refusal; the broker rechecks it under the
+fenced policy before deciding, as described below.
+The other failures hand the request to its person.
 The broker reads the policy and project facts under one 5-second Dispatch bound per held record.
 The judge's own reads of the issue, spec, plan and approvals share a 5-second bound, and the
 cited ask gets a separate 5 seconds, within the run's 35 seconds.
@@ -2687,16 +2697,39 @@ A verdict for a record no longer held writes nothing and is `409 JUDGE_NOT_HOLDI
 An approval rechecks Dispatch's member and project facts afresh before its transaction, under
 its own bound, so a request that became a private project's while the judge read goes to its
 person.
+A model refusal is rechecked under that same fenced policy, including the judge tags and the
+guards against deciding withheld keys or keys a person approves every release of.
+A final check's refusal commits only when the fenced policy itself denies a key.
+That denial is recorded under `broker:policy`, with the policy's reason, before the judge's
+guards or judge-tag bounds can leave the request pending.
+One denied key decides the whole request, whatever its other keys are.
+This includes a `requesters` tag that no longer lists the session, a private project the session
+does not name, a restricted member, a service's own secret asked for by another session
+(`the current policy no longer allows <NAME>`), and a project-channels secret outside the airlock
+asked for by a session naming a private project (`project-channels-need-airlock`).
+An unread requesters group is not a final policy denial: a fresh read could show it lists the
+session's person, so the request goes to its person.
+So does a withheld key the policy leaves its owner to approve, a key a person approves every
+release of, or a check's refusal that the fenced policy no longer makes.
+A refusal reads no project visibility rule, so the request's own project does not prevent it.
+It reads the states of projects its keys are tagged with, the session's projects for a
+project-channels key, and, for a final check's refusal, the session person's member kind.
+A failed Dispatch read hands the request to its person rather than recording a denial.
 A run that exceeds its budget or stops before posting leaves the request for its person when
 the two-minute hold ends.
-If a commit's outcome cannot be read, its row says `applied: unknown`; the hold remains until it
-ends because the approval may still be committing.
+If an approval's or refusal's COMMIT answer is lost, the broker waits for that decision's
+transaction and looks for its own `request.judged` row.
+A committed refusal leaves its original single row, `verdict: refused` and `applied: false`,
+because it granted nothing; it does not acquire an extra unknown row.
+If the commit's outcome still cannot be read, its row says `applied: unknown`; the hold remains
+until it ends because the decision may still be committing.
 
 A judged request's default lifetime is the shortest of its keys' judge seconds.
 A longer explicit lifetime is refused before the request is written, naming a suitable `--ttl`.
 A request a person decides keeps the ordinary lifetime rules.
-The judge's decision event has actor `judge:<model id>` and no login, and the request's
-`decided_by` holds that same string.
+A decision the judge makes has actor `judge:<model id>` and no login, and the request's
+`decided_by` holds that same string, except for a denial the fenced policy itself makes, whose
+actor and `decided_by` are `broker:policy`.
 The grant still records the record's approver, the owner or `anyone` for a shared secret, so that
 person can list and revoke it; a shared judged grant is on every signed-in person's page.
 Each release checks the `judge` and `admin` tags in force.

@@ -1,10 +1,10 @@
 //go:build multiprocess
 
-// The decisions of a broker fleet (INFRA-6454, R2 to R8), driven through built cmd/cipherd
-// processes on one Postgres, over HTTP alone: each process's API port, its approval page, its
-// airlock proxy port and its metrics port, and nothing of the broker's in-process. What every row
-// reads is what the processes left behind: the rows of the database they share, the lines of each
-// process's own log and the samples of each one's /metrics. A health answer proves nothing here.
+// The decisions of a broker fleet, driven through built cmd/cipherd processes on one Postgres,
+// over HTTP alone: each process's API port, its approval page, its airlock proxy port and its
+// metrics port, and nothing of the broker's in-process. What every row reads is what the processes
+// left behind: the rows of the database they share, the lines of each process's own log and the
+// samples of each one's /metrics. A health answer proves nothing here.
 //
 // Each test has a fleet of its own (fleet): one database (storetest.URL), one memory secrets file,
 // one listed caller and one sign-in provider, every process of it started from the one binary the
@@ -66,10 +66,6 @@ const (
 	// would fail at once.
 	fleetPublicHost = "127.0.0.1:9"
 	fleetPublicURL  = "http://" + fleetPublicHost
-	// policyRevisionLine is the line a process logs when it first adopts a revision and whenever
-	// the revision it serves changes (policy.Current's publish); its identity field is the head
-	// identity, the object `cipherd policy-head` prints.
-	policyRevisionLine = "broker: policy revision"
 	// nineHours is the lifetime, in seconds, a long grant's request signs.
 	nineHours = 9 * 60 * 60
 )
@@ -380,16 +376,16 @@ func (a decisionAnswer) stale() bool {
 	return a.status == http.StatusServiceUnavailable && strings.Contains(a.text, "behind the committed policy revision")
 }
 
-// adoptions is every `broker: policy revision` line p has logged, in order, each the identity it
-// names.
+// adoptions is every policy.PolicyRevisionMessage line p has logged, in order, each the identity
+// it names.
 func adoptions(t *testing.T, p *fleetProcess) []policy.HeadIdentity {
 	t.Helper()
 	var identities []policy.HeadIdentity
-	for _, line := range recordsWith(p.Log(), policyRevisionLine, nil) {
+	for _, line := range recordsWith(p.Log(), policy.PolicyRevisionMessage, nil) {
 		text, _ := line["identity"].(string)
 		identity, err := policy.ParseHeadIdentity([]byte(text))
 		if err != nil {
-			t.Fatalf("the broker at %s logged %q with an identity that does not read: %v", p.Addr, policyRevisionLine, err)
+			t.Fatalf("the broker at %s logged %q with an identity that does not read: %v", p.Addr, policy.PolicyRevisionMessage, err)
 		}
 		identities = append(identities, identity)
 	}
@@ -400,7 +396,7 @@ func adoptions(t *testing.T, p *fleetProcess) []policy.HeadIdentity {
 func adopted(t *testing.T, p *fleetProcess, revision int64) policy.HeadIdentity {
 	t.Helper()
 	want := strconv.FormatInt(revision, 10)
-	return testwait.Until(t, fmt.Sprintf("the broker at %s to log %q naming revision %s", p.Addr, policyRevisionLine, want), func() (policy.HeadIdentity, bool) {
+	return testwait.Until(t, fmt.Sprintf("the broker at %s to log %q naming revision %s", p.Addr, policy.PolicyRevisionMessage, want), func() (policy.HeadIdentity, bool) {
 		lines := adoptions(t, p)
 		if len(lines) == 0 {
 			return policy.HeadIdentity{}, false
@@ -408,15 +404,6 @@ func adopted(t *testing.T, p *fleetProcess, revision int64) policy.HeadIdentity 
 		last := lines[len(lines)-1]
 		return last, last.Revision == want
 	})
-}
-
-// sameContent reports whether two identities name one revision with one content: the revision
-// and the five content members `policy-head --against` compares. The validation pair is local
-// to when each was read.
-func sameContent(a, b policy.HeadIdentity) bool {
-	return a.IdentityVersion == b.IdentityVersion && a.Revision == b.Revision && a.SnapshotDigest == b.SnapshotDigest &&
-		a.ProfileGeneration == b.ProfileGeneration && a.ProfileFileDigest == b.ProfileFileDigest &&
-		a.ConfigurationDigest == b.ConfigurationDigest && a.DescriptorVersion == b.DescriptorVersion
 }
 
 // observedAfter reports whether later names an observation, and one taken after earlier's.
@@ -703,9 +690,7 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 	booted := f.head(t).revision
 	loads := make([]int, len(replicas))
 	for i, replica := range replicas {
-		if got := adopted(t, replica, booted); got.Revision != strconv.FormatInt(booted, 10) {
-			t.Fatalf("replica %d adopted %+v; want revision %d", i, got, booted)
-		}
+		adopted(t, replica, booted)
 		loads[i] = listings(t, replica)
 	}
 
@@ -1404,7 +1389,7 @@ func TestTheBrokerFleetRetainsTheHeldValueBoundary(t *testing.T) {
 		t.Fatalf("the first call reached the service %d times (value swapped in: %t) and wrote %d airlock grant.used rows; want once, with the value, and the one row of its release", n, swapped, airlockUsed(grant))
 	}
 
-	holder, err := connectToBroker(t, f.databaseURL).Begin(context.Background())
+	holder, err := f.conn.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the head's holder: %v", err)
 	}

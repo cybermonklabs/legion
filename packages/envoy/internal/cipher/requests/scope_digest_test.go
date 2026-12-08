@@ -64,7 +64,7 @@ func TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint(t *testing.T) {
 				after.Secrets["C"] = policy.Secret{ProfileDigest: "unrelated"}
 				wantChange = false
 			}
-			first, changed := ScopeDigest(before, shown), ScopeDigest(after, later)
+			first, changed := scopeDigestOf(before, shown), scopeDigestOf(after, later)
 			if (first != changed) != wantChange {
 				t.Fatalf("scope digest before=%s after=%s; change=%v, want %v", first, changed, first != changed, wantChange)
 			}
@@ -76,14 +76,14 @@ func TestTheScopeDigestCoversIdLifetimeAndEachNamesFingerprint(t *testing.T) {
 	t.Run("default_lifetime_for_approval_and_denial", func(t *testing.T) {
 		set := &policy.Set{Secrets: map[string]policy.Secret{"A": {Tier: policy.TierHuman}}}
 		d := RecordDetail{RecordID: "r", Identifiers: []string{"A"}}
-		first := ScopeDigest(set, d)
+		first := scopeDigestOf(set, d)
 		d.LifetimeSeconds = new(900)
-		if ScopeDigest(set, d) != first {
+		if scopeDigestOf(set, d) != first {
 			t.Fatal("an absent lifetime did not use the policy's fifteen-minute default")
 		}
 		d.LifetimeSeconds = nil
 		set.Secrets["A"] = policy.Secret{Tier: policy.TierHuman, SessionDefault: true}
-		if ScopeDigest(set, d) == first {
+		if scopeDigestOf(set, d) == first {
 			t.Fatal("session lifetime equals fifteen minutes")
 		}
 	})
@@ -100,7 +100,7 @@ func TestTheScopeDigestHoldsTheTarget(t *testing.T) {
 	t.Parallel()
 	set := &policy.Set{Secrets: map[string]policy.Secret{"A": {Name: "A", Tier: policy.TierHuman, ProfileDigest: "first"}}}
 	shown := RecordDetail{RecordID: "record-one", Identifiers: []string{"A"}, LifetimeSeconds: new(600)}
-	none := ScopeDigest(set, shown)
+	none := scopeDigestOf(set, shown)
 	sum := sha256.Sum256([]byte(`{"id":"record-one","lifetime_seconds":600,"names":[{"kind":null,"name":"A","fingerprint":"first","served":true}]}`))
 	if none != hex.EncodeToString(sum[:]) {
 		t.Errorf("the digest of a record of no target = %s; want the digest of the document with no target member, %s", none, hex.EncodeToString(sum[:]))
@@ -123,12 +123,12 @@ func TestTheScopeDigestHoldsTheTarget(t *testing.T) {
 		}
 		later := shown
 		later.Target = target
-		digest := ScopeDigest(set, later)
+		digest := scopeDigestOf(set, later)
 		if other, taken := seen[digest]; taken {
 			t.Errorf("%s gives the digest of %s; want one of its own", row.name, other)
 		}
 		seen[digest] = row.name
-		if ScopeDigest(set, later) != digest {
+		if scopeDigestOf(set, later) != digest {
 			t.Errorf("%s gives two digests; want one", row.name)
 		}
 	}
@@ -149,9 +149,14 @@ func TestTheScopeDigestHoldsTheTarget(t *testing.T) {
 	}
 	untargeted := read
 	untargeted.Target = record.Target{}
-	if read.Target.Kind() != record.TargetGoogleProject || read.ScopeDigest != scoped || read.ScopeDigest != ScopeDigest(m.Policy.Get(), read) || ScopeDigest(m.Policy.Get(), untargeted) == scoped {
+	if read.Target.Kind() != record.TargetGoogleProject || read.ScopeDigest != scoped || read.ScopeDigest != scopeDigestOf(m.Policy.Get(), read) || scopeDigestOf(m.Policy.Get(), untargeted) == scoped {
 		t.Errorf("ReadRecord's target %+v and digest %s, RecordScope's %s; want the google target, one digest, and another digest without the target", read.Target, read.ScopeDigest, scoped)
 	}
+}
+
+// scopeDigestOf is ScopeDigest of d's record id, names, signed lifetime and target.
+func scopeDigestOf(set *policy.Set, d RecordDetail) string {
+	return ScopeDigest(set, d.RecordID, d.Identifiers, d.LifetimeSeconds, d.Target)
 }
 
 func scopeKindSet(t *testing.T, k proxyrules.Kind, other proxyrules.Kind) *policy.Set {
@@ -190,7 +195,7 @@ func TestEveryKindFieldIsInTheScopeDigest(t *testing.T) {
 	base := proxyrules.Kind{Name: "example", Hosts: []string{"api.example.com", "files.example.com"}, Headers: []string{"authorization"}, Variables: []string{"TOKEN"}, Ways: []string{"swap"}, Allow: []proxyrules.Allow{{Method: "GET", PathPrefix: "/v1/"}}, PlaceholderPrefix: "test_", MaxGrant: "1h"}
 	other := proxyrules.Kind{Name: "other", Hosts: []string{"other.example.com"}, Ways: []string{"swap"}}
 	d := RecordDetail{RecordID: "record", Identifiers: []string{"TOKEN"}, LifetimeSeconds: new(600)}
-	digest := func(k, o proxyrules.Kind) string { return ScopeDigest(scopeKindSet(t, k, o), d) }
+	digest := func(k, o proxyrules.Kind) string { return scopeDigestOf(scopeKindSet(t, k, o), d) }
 	first := digest(base, other)
 	changes := map[string]any{"Name": "changed", "Hosts": []string{"new.example.com"}, "Headers": []string{"x-api-key"}, "Variables": []string{"OTHER_TOKEN"}, "Ways": []string{"swap", "mint"}, "Allow": []proxyrules.Allow{{Method: "POST", PathPrefix: "/v2/"}}, "PlaceholderPrefix": "other_", "MaxGrant": "2h"}
 	typ := reflect.TypeOf(base)

@@ -167,7 +167,7 @@ on:
       - 'packages/envoy/internal/cipher/approval/**'
       - 'packages/envoy/internal/cipher/approvalload/*'
       - 'packages/envoy/internal/cipher/assignees/**'
-      - 'packages/envoy/internal/cipher/audit/**'
+      - 'packages/envoy/internal/cipher/audit/*'
       - 'packages/envoy/internal/cipher/auditexport/**'
       - 'packages/envoy/internal/cipher/awssdk/**'
       - 'packages/envoy/internal/cipher/config/**'

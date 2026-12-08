@@ -25,7 +25,9 @@ import (
 // answer.RefusalMessage naming the code its call of writeMessage passed, since the page is HTML
 // and the record reads no code from it, and each refusal page prints the answer id its
 // X-Broker-Answer-Id header carries, so the person refused has the id that record names. A page
-// that refuses nothing prints none.
+// that refuses nothing prints none. A decision of a signed scope that changed is no refusal page:
+// it is refused for its record alone on the page's 303 (SCOPE_CHANGED), writes no refusal record,
+// and the page it lands on says why.
 func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -118,16 +120,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			defer r.release(ada)
 			return b.FromPage(t, "/approve", decision(formA, "approve"))
 		}, http.StatusForbidden, "MEMBERSHIP_HELD"},
-		{"SCOPE_CHANGED", func(t *testing.T) ciphertest.Response {
-			form := decision(formA, "approve")
-			form.Set("scope_digest", a.recordID+"="+strings.Repeat("0", 64))
-			expires, err := strconv.ParseInt(form.Get("expires"), 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			form.Set("token", approval.PageToken(secret, expires, form["printed"], form["scope_digest"]))
-			return b.FromPage(t, "/approve", form)
-		}, http.StatusSeeOther, "SCOPE_CHANGED"},
 		{"a decision from another origin", func(t *testing.T) ciphertest.Response {
 			return b.Post(t, "/approve", decision(formA, "approve"), elsewhere)
 		}, http.StatusForbidden, "ORIGIN_REFUSED"},
@@ -183,10 +175,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			driven++
 			res := row.drive(t)
 			id := res.Header.Get(answer.Header)
-			if row.code == "SCOPE_CHANGED" {
-				requireScopeRefused(t, r.rig, a, res.Status, res.Header.Get("Location"))
-				return
-			}
 			if res.Status != row.status || len(id) != 32 {
 				t.Fatalf("%s = %d with answer id %q, want %d with one:\n%s", row.name, res.Status, id, row.status, res.Body)
 			}
@@ -208,9 +196,34 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			}
 		})
 	}
-	if driven != 22 {
-		t.Fatalf("the table drove %d of the page's 22 refusals", driven)
+	if driven != 21 {
+		t.Fatalf("the table drove %d of the page's 21 refusals", driven)
 	}
+
+	// A signed scope that changed is refused for its record alone, on the page's 303 back to the
+	// record, and through no refusal page: the POST writes no refusal record, and the page it
+	// lands on says why the record is still pending.
+	t.Run("SCOPE_CHANGED", func(t *testing.T) {
+		form := decision(formA, "approve")
+		form.Set("scope_digest", a.recordID+"="+strings.Repeat("0", 64))
+		expires, err := strconv.ParseInt(form.Get("expires"), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		form.Set("token", approval.PageToken(secret, expires, form["printed"], form["scope_digest"]))
+		res := b.FromPage(t, "/approve", form)
+		to := res.Header.Get("Location")
+		requireScopeRefused(t, r.rig, a, res.Status, to)
+		id := res.Header.Get(answer.Header)
+		for _, record := range capture.Records() {
+			if fields := logFields(record); record.Message == answer.RefusalMessage && fields["answer_id"] == id {
+				t.Errorf("the 303 of a changed scope wrote the refusal record %v; want none", fields)
+			}
+		}
+		if landed := b.Get(t, to); landed.Status != http.StatusOK || !strings.Contains(landed.Body, "the request changed after the page was made") {
+			t.Errorf("the page the refusal lands on = %d, want 200 saying the request changed after the page was made:\n%s", landed.Status, landed.Body)
+		}
+	})
 
 	// The page that answers a sign-out refuses nothing, and prints no answer id.
 	if res := b.FromPage(t, "/signin/logout", url.Values{"next": {page}}); res.Status != http.StatusOK || strings.Contains(res.Body, "answer id") {

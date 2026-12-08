@@ -172,7 +172,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				switch {
 				case ctx.Err() != nil:
 				case errors.Is(err, policyrev.ErrHeadMoved):
-					slog.Info("broker: policy head moved during load", "error", err)
+					slog.Info(HeadMovedMessage, "error", err)
 				case err != nil && !failing:
 					slog.Error(LoadFailedMessage, "error", err)
 					failing = true
@@ -260,8 +260,9 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	}
 	recent := maps.Clone(c.recent)
 	describes := make(map[string]string, len(recent))
+	lag := c.loader.Store.ListLag()
 	for name, at := range recent {
-		if now.Sub(at) > c.loader.Store.ListLag() {
+		if now.Sub(at) > lag {
 			delete(recent, name)
 		} else {
 			describes[c.storeID(name)] = name
@@ -277,7 +278,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		// touches no secret, where the name its slug folds onto would take that name's served
 		// secret out of the set.
 		describe := func(id string) {
-			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
+			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Configuration.Prefix))
 			if !ok {
 				name = ""
 			}
@@ -306,10 +307,10 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		}
 	}
 	if len(describes) != 0 {
-		set = c.rebuild(set)
+		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
-		set.Head, err = c.commit(ctx, set, head.Revision, true, now)
+		set.Head, err = c.commit(ctx, set, head.Revision, now)
 		if err != nil {
 			return nil, false, err
 		}
@@ -327,7 +328,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
+		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames())
 	}
 	return reads, first, nil
 }
@@ -366,12 +367,15 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // first, and answers ErrPolicyStale, listing nothing, where no load of this process can reach it:
 // a head of a higher profile generation, or of this generation with another profile-file or
 // configuration digest, which this process's immutable profile file and configuration neither
-// commit over nor adopt. Otherwise it is Refresh from that head: the full load commits over it, or
-// confirms and validates it, publishes the set, and reads the values that set calls for. A load
-// whose start head moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer
-// ErrPolicyStale wrapping that error, since the operation still cannot use the head; a ctx that
-// ended answers its own error. It writes no LoadFailedMessage line: the operation's refusal
-// reports it. An unbound Current has no head to reach and answers ErrPolicyStale.
+// commit over nor adopt. A head this process already publishes, validated at its revision, is one
+// another operation's catch-up, queued ahead of this one on the writer lock, has loaded: CatchUp
+// answers nil, listing nothing, and the operation runs again under the published set, fencing it
+// again. Otherwise it is Refresh from that head: the full load commits over it, or confirms and
+// validates it, publishes the set, and reads the values that set calls for. A load whose start head
+// moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer ErrPolicyStale wrapping
+// that error, since the operation still cannot use the head; a ctx that ended answers its own
+// error. It writes no LoadFailedMessage line: the operation's refusal reports it. An unbound
+// Current has no head to reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
@@ -394,7 +398,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 }
 
 // catchUp is CatchUp's load under the writer lock: the head, whether this process can reach it
-// (reaches), and the full load from it.
+// (reaches), whether it already publishes it validated, and otherwise the full load from it.
 func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 	if err := c.lock(ctx); err != nil {
 		return nil, false, err
@@ -408,6 +412,9 @@ func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 		return nil, false, fmt.Errorf("%w: the head's profile generation %d (file %s, configuration %s) is one this process, at generation %d (file %s, configuration %s), cannot reach",
 			ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 			c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
+	}
+	if c.base.Head.Revision == head.Revision && head.ValidatedRevision == head.Revision {
+		return nil, false, nil
 	}
 	return c.reloadFrom(ctx, head)
 }
@@ -656,16 +663,21 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 	}
 	id := c.storeID(name)
 	changed := !answers(c.base, name, id, lk)
-	recent := c.recent
+	recent, set := c.recent, c.base
 	if changed {
 		recent = maps.Clone(c.recent)
 		recent[name] = c.now()
+		merged := *c.base
+		merged.Secrets, merged.Refused, merged.Pending = maps.Clone(c.base.Secrets), maps.Clone(c.base.Refused), maps.Clone(c.base.Pending)
+		merged.versions, merged.observed = maps.Clone(c.base.versions), maps.Clone(c.base.observed)
+		merge(&merged, name, id, lk)
+		set = setOf(c.loader.Profiles, &merged)
 	}
-	set := c.base
-	if changed {
-		set = &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions), observed: maps.Clone(c.base.observed), Head: c.base.Head}
-		merge(set, name, id, lk)
-		set = c.rebuild(set)
+	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
+	// as it was.
+	stale := func(err error) (Lookup, []valueRead, error) {
+		c.recent = recent
+		return Lookup{}, nil, err
 	}
 	moved := false
 	if c.loader.Revisions != nil {
@@ -674,8 +686,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 			return Lookup{}, nil, err
 		}
 		if !c.sameConfiguration(head) {
-			c.recent = recent
-			return Lookup{}, nil, ErrPolicyStale
+			return stale(ErrPolicyStale)
 		}
 		// A reread that changed nothing, at the revision this process published, has that
 		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
@@ -690,8 +701,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
 			}
 			if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
-				c.recent = recent
-				return Lookup{}, nil, ErrPolicyStale
+				return stale(ErrPolicyStale)
 			}
 			if errors.Is(err, policyrev.ErrHeadMoved) {
 				head, err = c.loader.Revisions.PolicyIdentity(ctx)
@@ -700,13 +710,11 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				return Lookup{}, nil, err
 			}
 			if !c.sameConfiguration(head) {
-				c.recent = recent
-				return Lookup{}, nil, ErrPolicyStale
+				return stale(ErrPolicyStale)
 			}
 			if candidate.SnapshotDigest != head.SnapshotDigest {
 				if !budget.CompareAndSwap(false, true) {
-					c.recent = recent
-					return Lookup{}, nil, ErrPolicyStale
+					return stale(ErrPolicyStale)
 				}
 				beforeRecent := c.recent
 				c.recent = recent
@@ -735,8 +743,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		// The published set never moves to an older revision: a head older than the one this
 		// process published is adopted by nobody (older), and the reread merges nothing.
 		if c.older(head) {
-			c.recent = recent
-			return Lookup{}, nil, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision)
+			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
 		}
 		// Always copy the shell: an unchanged candidate can still adopt a different head or
 		// observation, and no field of a set already visible to readers is mutated. A head of
@@ -768,7 +775,7 @@ func (c *Current) CheckName(name string) error {
 
 // storeID is the whole name in the store of the secret a session asks for as name, a name
 // CheckName passed: the key its refusal has in Set.Refused.
-func (c *Current) storeID(name string) string { return c.loader.Prefix + slugOf(name) }
+func (c *Current) storeID(name string) string { return c.loader.Configuration.Prefix + slugOf(name) }
 
 // PendingValue reports whether set holds the secret a session asks for as name waiting for its
 // first value (Set.Pending, ReasonPendingValue), not served, and still waiting by c's clock
@@ -1031,10 +1038,11 @@ func (c *Current) withhold() *Set {
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}
 	}
 	if served != nil {
-		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
-		set.observed, set.Head = c.base.observed, c.base.Head
+		withheld := *c.base
+		withheld.Secrets, withheld.Refused = served, refused
+		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
+	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -1066,7 +1074,7 @@ func (c *Current) publish(next *Set, first bool) {
 		if err != nil {
 			panic(err)
 		} // The identity contains only strings and small integers.
-		slog.Info("broker: policy revision", "identity", string(identity))
+		slog.Info(PolicyRevisionMessage, "identity", string(identity))
 	}
 	if live != nil {
 		before, waited = live.Refused, live.Pending
@@ -1155,7 +1163,7 @@ func (c *Current) serves(set *Set, id string) bool {
 		_, served := set.Secrets[name]
 		return served
 	}
-	slug, ok := strings.CutPrefix(id, c.loader.Prefix)
+	slug, ok := strings.CutPrefix(id, c.loader.Configuration.Prefix)
 	if !ok {
 		return false
 	}

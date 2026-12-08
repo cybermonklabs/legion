@@ -73,7 +73,7 @@ func ParseHeadIdentity(data []byte) (HeadIdentity, error) {
 	}
 	var identity HeadIdentity
 	if raw, held := object["identity_version"]; held {
-		version, ok := identityVersion(raw)
+		version, ok := VersionMember(raw)
 		if !ok {
 			return HeadIdentity{}, errors.New("identity_version is not a version, an integer from 1")
 		}
@@ -93,7 +93,7 @@ func ParseHeadIdentity(data []byte) (HeadIdentity, error) {
 		}
 	}
 	var ok bool
-	if identity.DescriptorVersion, ok = identityVersion(object["descriptor_version"]); !ok {
+	if identity.DescriptorVersion, ok = VersionMember(object["descriptor_version"]); !ok {
 		return HeadIdentity{}, errors.New("descriptor_version is not a version, an integer from 1")
 	}
 	for _, member := range []struct {
@@ -133,9 +133,10 @@ func ParseHeadIdentity(data []byte) (HeadIdentity, error) {
 	return identity, nil
 }
 
-// identityVersion is raw as a version member: an integer from 1, written with no sign, fraction,
-// exponent or leading zero, that an int32 holds, as descriptor_version's column does.
-func identityVersion(raw jsontext.Value) (int, bool) {
+// VersionMember is raw as a version member, an identity's identity_version or descriptor_version
+// and a descriptor file's descriptor_version alike: an integer from 1, written with no sign,
+// fraction, exponent or leading zero, that an int32 holds, as descriptor_version's column does.
+func VersionMember(raw jsontext.Value) (int, bool) {
 	if raw.Kind() != '0' {
 		return 0, false
 	}

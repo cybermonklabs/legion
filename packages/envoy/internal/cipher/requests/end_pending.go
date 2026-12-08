@@ -48,15 +48,21 @@ type requestEnd struct {
 	DecidedAt *time.Time
 	// Detail is the request's decision_detail and its record event's detail.
 	Detail string
-	// AuditReason is the reason the audit row's detail names; "" leaves the empty object.
+	// AuditReason is the reason the audit row's detail names; "" leaves it out.
 	AuditReason string
+	// PolicyRevision is the committed policy revision a decision of the policy's ended the request
+	// under, the revision of the set its fence held to the head (denyUndecidable): the request's
+	// policy_revision, and the policy_revision of its audit row's detail and of its grant-log line.
+	// 0, for every end that is no such decision, leaves the request's policy_revision as it was
+	// and writes the field nowhere.
+	PolicyRevision int64
 }
 
 // Audit is the audit row end writes for the request r it ended.
 func (end requestEnd) Audit(r endedRequest) audit.RequestEnded {
 	return audit.RequestEnded{
 		Kind: audit.Kind("request." + end.State), EnrollmentID: r.EnrollmentID, RequestID: r.ID, Actor: end.Actor,
-		Detail: audit.RequestEndDetail{Reason: end.AuditReason},
+		Detail: audit.RequestEndDetail{PolicyRevision: revisionText(end.PolicyRevision), Reason: end.AuditReason},
 	}
 }
 
@@ -69,9 +75,11 @@ type endedRequest struct {
 
 // endPendingRequestsStatement is one statement: the request rows and their records' events are
 // written together or not at all, and it answers the requests it ended, whose audit rows
-// endPendingRequests then appends in the same transaction.
+// endPendingRequests then appends in the same transaction. A request's policy_revision moves only
+// for an end that names one ($7, requestEnd.PolicyRevision).
 const endPendingRequestsStatement = `with ended as (
-	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text
+	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text,
+		policy_revision=coalesce($7::bigint, policy_revision)
 	where state='pending' and %s
 	returning id, enrollment_id, record_id
 ), recorded as (
@@ -84,10 +92,10 @@ select id, enrollment_id, record_id from ended`
 // tx, writing in the same statement, for a request with a credential-request record, the record's
 // terminal event, and then, once that statement's rows are read and closed, each ended request's
 // audit row (end.Audit) in tx (store.AppendAudit). A request no longer pending is left as it is.
-// It is how every writer but a decision (Machine.ApplyPageDecision and ApplyJudgeDecision, which
-// write their own event) ends a pending request: the requesting session's cancel (Cancel), the
-// sweep's expiry and its denial of what a broker with BROKER_SIGNIN=off can never put to a person
-// (expirePending, denyUndecidable), Create's end of a request signed for another broker address
+// It is how every writer but a decision of a person's or the judge's ends a pending request: the
+// requesting session's cancel (Cancel), the sweep's expiry and its denial of what a broker with
+// BROKER_SIGNIN=off can never put to a person (expirePending, and denyUndecidable in a fenced
+// transaction, naming its revision), Create's end of a request signed for another broker address
 // (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the record's
 // event with the request's transition, but no reader relies on that event being there, since a
 // database can hold requests an older broker cancelled without one: Machine.PendingForApprover
@@ -95,7 +103,7 @@ select id, enrollment_id, record_id from ended`
 // record.ChainVerifier releases only on the approved event a decision writes.
 func endPendingRequests(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
 	rows, err := tx.Query(ctx, fmt.Sprintf(endPendingRequestsStatement, pendingScopeWhere[scope]),
-		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor)
+		arg, end.State, end.DecidedAt, end.DecidedBy, end.Detail, end.Actor, nullable(end.PolicyRevision))
 	if err != nil {
 		return nil, err
 	}

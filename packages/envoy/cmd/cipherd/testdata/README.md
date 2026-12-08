@@ -23,8 +23,8 @@ Its entries, in the file's order:
    revoke has not yet ended, where the timestamps put it after the session's own revoke.
 4. Element 7499 of the week: a `broker: released a grant` line.
 5. The `request.created` and `request.expired` lines of
-   `internal/cipher/approvalload/testdata/new-created-and-expired.json`, captured from the branch's
-   dev broker: a wait whose `request.created` line records its scope, `target` `""` and
+   `internal/cipher/approvalload/testdata/new-created-and-expired.json`, captured from the dev
+   broker: a wait whose `request.created` line records its scope, `target` `""` and
    `github_narrowing` `null`.
 
 It was made by taking those elements of the week, in that order, and the two dev-broker lines into

@@ -433,9 +433,7 @@ func TestAFailedCommitKeepsTheSetAndTheLoadTime(t *testing.T) {
 	c := r.current()
 	before, head := c.Get(), r.head()
 	r.retag("KEY", policy.TagTier, policy.TierHuman)
-	if _, err := r.st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
-		t.Fatal(err)
-	}
+	storetest.RejectRevisions(t, r.st)
 	r.clock.Advance(time.Minute)
 	if err := c.Refresh(t.Context()); err == nil {
 		t.Fatal("failed commit returned success")
@@ -648,9 +646,7 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 			case "failed_describe":
 				r.secrets.FailNext("describe", errors.New("fixture failed describe"))
 			case "failed_commit":
-				if _, err := r.st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
-					t.Fatal(err)
-				}
+				storetest.RejectRevisions(t, r.st)
 			}
 			if row == "partial_reread" {
 				candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ConfigurationDigest: head.ConfigurationDigest}
@@ -803,9 +799,8 @@ type deployment struct {
 }
 
 // deploy boots settings with profiles: the store BROKER_SECRETS_STORE names, as its backend opens
-// it (the rig's memory store, or r.aws on the key its configuration selects), with the prefix, the
-// registered services, the service-account bindings, the uppercase names and the project check
-// cmd/cipherd gives its loader.
+// it (the rig's memory store, or r.aws on the key its configuration selects), under the parsed
+// configuration, which the loader runs with as cmd/cipherd's does.
 func (r *configurationRig) deploy(settings map[string]string, profiles policy.Profiles) deployment {
 	r.t.Helper()
 	inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
@@ -825,11 +820,7 @@ func (r *configurationRig) deploy(settings map[string]string, profiles policy.Pr
 	if inputs.ProjectAccessURL != "" {
 		d.projects = projectaccess.New(inputs.ProjectAccessURL, r.dispatch.Account, nil)
 	}
-	d.loader = policy.Loader{
-		Revisions: r.st, Configuration: inputs.Configuration, Store: secrets, Prefix: inputs.Secrets.Prefix(),
-		Services: inputs.Configuration.RegisteredServices, ServiceAccounts: inputs.ServiceAccountSecrets, Profiles: profiles,
-		ProjectChecks: d.projects != nil, UppercaseNamesOff: inputs.Configuration.UppercaseNamesOff,
-	}
+	d.loader = policy.Loader{Revisions: r.st, Configuration: inputs.Configuration, Store: secrets, Profiles: profiles}
 	return d
 }
 
@@ -844,7 +835,7 @@ func (r *configurationRig) machine(current *policy.Current, d deployment) *reque
 		Subjects: ciphertest.Identities(r.t), SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
 		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
 		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
-		GitHubAppFieldRequesters: d.inputs.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.GitHubAppFieldSecrets,
+		GitHubAppFieldRequesters: d.inputs.Configuration.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.Configuration.GitHubAppFieldSecrets,
 		Projects: d.projects,
 	}
 }
@@ -1387,6 +1378,12 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	}
 }
 
+// TestAPartialRereadOnAPodBehindTheHeadCommitsNothing: a partial reread of KEY on pod P stamps no
+// validation. Where its candidate equals the head (equal_notification) it adopts the head with the
+// validation the head holds; where it differs it takes one catch-up load, whose full listing alone
+// validates the head it commits or confirms, at that listing's start. A head P's generation,
+// profile file or configuration cannot reach (immutable_*) is POLICY_STALE with no listing, and so
+// is a head that moves again during the catch-up's listing (catchup_head_moves).
 func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"equal_notification", "other_name_differs", "catchup_keeps_reread_anchor", "immutable_generation", "immutable_file", "immutable_configuration", "catchup_head_moves"} {
@@ -1435,6 +1432,15 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 			if row == "catchup_head_moves" {
 				view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "another observed revision"); mustRefresh(t, peer) }
 			}
+			// The clock moves before the reread, so a validation it stamped would read later than
+			// the head's. The catch-up's listing records its start and then moves the clock again,
+			// so its validation must be the start of its listing and not a later instant.
+			r.clock.Advance(time.Minute)
+			var listedAt time.Time
+			view.Fetched = func() {
+				listedAt = r.clock.Now()
+				r.clock.Advance(time.Second)
+			}
 			before, published := r.head(), p.Get()
 			counts, rows := r.counts()
 			listed := view.ListCount.Load()
@@ -1480,8 +1486,13 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 					t.Fatal("did not adopt the equal complete head")
 				}
 			}
-			if !r.head().ValidatedAt.Equal(before.ValidatedAt) {
-				t.Fatal("partial read borrowed or refreshed validation")
+			after := r.head()
+			if row == "equal_notification" {
+				if after.ValidatedRevision != before.ValidatedRevision || !after.ValidatedAt.Equal(before.ValidatedAt) {
+					t.Fatalf("the partial reread left the head validated at revision %d at %s; want the validation it found, revision %d at %s", after.ValidatedRevision, after.ValidatedAt, before.ValidatedRevision, before.ValidatedAt)
+				}
+			} else if after.ValidatedRevision != after.Revision || !after.ValidatedAt.Equal(listedAt) {
+				t.Fatalf("the catch-up left the head validated at revision %d at %s; want its revision %d at its listing's start, %s", after.ValidatedRevision, after.ValidatedAt, after.Revision, listedAt)
 			}
 		})
 	}

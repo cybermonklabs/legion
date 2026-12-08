@@ -1,12 +1,12 @@
 // packages/envoy/internal/cipher/proxy/held_values_test.go
-// The values the proxy holds for a grant (R2, "Already-held airlock values"): read once on a pod
-// by the broker's own release (requests.Machine.AirlockValues), which is fenced by the committed
-// policy revision, and answered from the pod's cache after it. A cache hit is no new release and
-// reads no policy head; every request still passes the connection check (AirlockConnection), so a
-// committed revoke stops the next one; a profile generation another process activates revokes no
-// grant; and a release this pod's broker cannot make under the committed revision is 503
-// POLICY_STALE, never the 403 of a refusal. A real request machine on a database of its own is
-// the grant source these rows read, where most rows of this package read fakeGrants.
+// The airlock values the proxy holds for a grant: read once on a pod by the broker's own release
+// (requests.Machine.AirlockValues), which is fenced by the committed policy revision, and
+// answered from the pod's cache after it. A cache hit is no new release and reads no policy head;
+// every request still passes the connection check (AirlockConnection), so a committed revoke
+// stops the next one; a profile generation another process activates revokes no grant; and a
+// release this pod's broker cannot make under the committed revision is 503 POLICY_STALE, never
+// the 403 of a refusal. A real request machine on a database of its own is the grant source these
+// rows read, where most rows of this package read fakeGrants.
 package proxy
 
 import (
@@ -242,9 +242,6 @@ func TestAGenerationActivationAloneRevokesNoGrant(t *testing.T) {
 	client := b.client(password)
 	b.call(client, held).served(t, "the first call of the grant")
 	activated := policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
-	if got, was := activated.Get().Head.ProfileGeneration, b.grants.Policy.Get().Head.ProfileGeneration; got <= was {
-		t.Fatalf("the other process activated generation %d over %d; want a higher one", got, was)
-	}
 	b.call(client, held).served(t, "the call after another process activated the next generation")
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the pod ran AirlockValues %d times; want the first call's alone", got)

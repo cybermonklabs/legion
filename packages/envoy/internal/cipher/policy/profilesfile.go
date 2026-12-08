@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -38,19 +37,15 @@ type profilesFile struct {
 const generationRefusal = "generation must be an integer literal from 0 through 9223372036854775807, or left out for 0"
 
 // generationOf reads the generation the file writes, raw: an integer literal from 0 through
-// math.MaxInt64, and refuses anything else naming the field, null among it, since a null
-// generation read as absent would let a file that means to name a generation activate as the
-// legacy zero. JSON writes no leading zero, so the digits alone are the number.
+// math.MaxInt64 (canonicalDecimal), and refuses anything else naming the field, null among it,
+// since a null generation read as absent would let a file that means to name a generation
+// activate as the legacy zero.
 func generationOf(raw json.RawMessage) (int64, error) {
 	if len(raw) == 0 {
 		return 0, nil
 	}
-	text := string(raw)
-	if strings.IndexFunc(text, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-		return 0, errors.New(generationRefusal)
-	}
-	generation, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
+	generation, ok := canonicalDecimal(string(raw))
+	if !ok {
 		return 0, errors.New(generationRefusal)
 	}
 	return generation, nil

@@ -340,10 +340,11 @@ type RequestEnded struct {
 	Detail       RequestEndDetail
 }
 
-// RequestEndDetail is an ended request's detail: why it ended, left out when empty, which leaves
-// the empty object.
+// RequestEndDetail is an ended request's detail: the committed policy revision a policy decision
+// ended it under and why it ended, each left out when empty, which leaves the empty object.
 type RequestEndDetail struct {
-	Reason string `json:"reason,omitempty" source:"broker"`
+	PolicyRevision string `json:"policy_revision,omitempty" source:"broker"`
+	Reason         string `json:"reason,omitempty" source:"broker"`
 }
 
 func (e RequestEnded) Row() (Row, error) {

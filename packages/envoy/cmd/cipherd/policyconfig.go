@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -172,7 +171,6 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 // configDescriptor is one descriptor file profiles check's --config or --against-config names, as
 // readDescriptorFile read it and recomputed its digest.
 type configDescriptor struct {
-	path   string
 	digest string
 	inputs policy.Configuration
 }
@@ -183,10 +181,11 @@ var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "i
 
 // readDescriptorFile reads a descriptor file, the line policy-config descriptor printed, and
 // holds it to what that command prints: one JSON object of the four members, a descriptor_version
-// this binary reads (1 through policy.DescriptorVersion; a newer one is refused, naming the image
-// to run the check with), inputs that are that version's canonical inputs, each member present
-// with its type, and a digest that is the one its descriptor_version and inputs give
-// (policy.Configuration.Descriptor). defaulted is read for its type and compared by nothing.
+// this binary reads (a version member, policy.VersionMember, from 1 through
+// policy.DescriptorVersion; a newer one is refused, naming the image to run the check with),
+// inputs that are that version's canonical inputs, each member present with its type, and a
+// digest that is the one its descriptor_version and inputs give (policy.Configuration.Descriptor).
+// defaulted is read for its type and compared by nothing.
 func readDescriptorFile(path string) (configDescriptor, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -206,9 +205,8 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 			return configDescriptor{}, fmt.Errorf("%s has no %s: it is not the line %s prints", path, name, policyDescriptorName)
 		}
 	}
-	text := string(object["descriptor_version"])
-	version, err := strconv.Atoi(text)
-	if err != nil || version < 1 || strings.IndexFunc(text, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+	version, ok := policy.VersionMember(object["descriptor_version"])
+	if !ok {
 		return configDescriptor{}, fmt.Errorf("%s: descriptor_version is not a version, an integer from 1", path)
 	}
 	if version > policy.DescriptorVersion {
@@ -219,7 +217,7 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if object["defaulted"].Kind() != '[' || jsonv2.Unmarshal(object["defaulted"], &defaulted) != nil || slices.Contains(defaulted, "") {
 		return configDescriptor{}, fmt.Errorf("%s: defaulted is not an array of setting names", path)
 	}
-	d := configDescriptor{path: path}
+	var d configDescriptor
 	if object["digest"].Kind() != '"' || jsonv2.Unmarshal(object["digest"], &d.digest) != nil {
 		return configDescriptor{}, fmt.Errorf("%s: digest is not a string", path)
 	}
@@ -247,11 +245,11 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 // configurationChanges is each member of the descriptor's inputs whose value differs between old
 // and now, in member order, as "<member> <old> → <new>", each value as its canonical JSON.
 func configurationChanges(old, now configDescriptor) ([]string, error) {
-	was, err := configurationMembers(old.inputs)
+	was, err := canonicalMembers(old.inputs.Resolved(), "the canonical inputs are not one JSON object")
 	if err != nil {
 		return nil, err
 	}
-	is, err := configurationMembers(now.inputs)
+	is, err := canonicalMembers(now.inputs.Resolved(), "the canonical inputs are not one JSON object")
 	if err != nil {
 		return nil, err
 	}
@@ -264,15 +262,16 @@ func configurationChanges(old, now configDescriptor) ([]string, error) {
 	return changes, nil
 }
 
-// configurationMembers is each member of c's canonical inputs by name, its value as canonical JSON.
-func configurationMembers(c policy.Configuration) (map[string]jsontext.Value, error) {
-	data, err := policy.CanonicalJSON(c.Resolved())
+// canonicalMembers is each member of v's RFC 8785 JSON (policy.CanonicalJSON) by name, its value
+// as its RFC 8785 JSON, or refusal where that JSON is not one object.
+func canonicalMembers(v any, refusal string) (map[string]jsontext.Value, error) {
+	data, err := policy.CanonicalJSON(v)
 	if err != nil {
 		return nil, err
 	}
 	var members map[string]jsontext.Value
 	if err := jsonv2.Unmarshal(data, &members); err != nil {
-		return nil, errors.New("the canonical inputs are not one JSON object")
+		return nil, errors.New(refusal)
 	}
 	return members, nil
 }

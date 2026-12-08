@@ -164,12 +164,12 @@ func (m *Machine) heldRecord(ctx context.Context, row heldRow) (wire.JudgeHeldRe
 		record.Keys = append(record.Keys, m.judgeKeyOf(set, n.name))
 		seconds, _ := set.JudgeSeconds(n.name)
 		facts := wire.JudgeKeyChecks{Name: n.name, Decided: n.decided, JudgeSeconds: int64(seconds)}
-		if now, withheld, admin, err := m.JudgePolicy(phase, row.enrollmentID, n.name); err != nil {
+		if now, withheld, admin, err := m.judgePolicyUnder(phase, set, row.enrollmentID, n.name); err != nil {
 			facts.PolicyError = err.Error()
 		} else {
 			facts.Outcome, facts.Withheld, facts.Admin = now.Outcome, withheld, admin
 		}
-		if private, err := m.JudgeProject(phase, row.enrollmentID, n.name, row.reason); err != nil {
+		if private, err := m.judgeProjectUnder(phase, set, row.enrollmentID, n.name, row.reason); err != nil {
 			facts.ProjectError = err.Error()
 		} else {
 			facts.Private = private

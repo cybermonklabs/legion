@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -44,7 +47,7 @@ var digestForm = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // CommitVerdict commits one verdict cipher-judge posted (POST /v1/judge/verdicts) and answers the
 // verdict its request.judged row records: JudgedGranted, JudgedRefused, JudgedHandedOver, or
-// AppliedUnknown where a grant's COMMIT failed and whether it applied could not be read. cipherd
+// AppliedUnknown where a decision's COMMIT failed and whether it applied could not be read. cipherd
 // is the only writer of what it commits, through the transactions the in-process judge writes
 // through (applyDecision, logJudged):
 //
@@ -55,7 +58,12 @@ var digestForm = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 //     request to its person with one request.judged row and commits, answering ErrScopeChanged or
 //     ErrVerdictIssueMismatch (applyDecisionAttempt, handOverPosted).
 //   - A refusal (a key answered deny, or a check failed for good) commits under the same digest
-//     and revision, and hands over otherwise, answering ErrScopeChanged.
+//     and revision, and hands over otherwise, answering ErrScopeChanged. Its transaction makes the
+//     judge's checks again under the fenced set (JudgeDenial): a key's deny is held to the checks
+//     an approval is held to (DeniedByVerdict), and a check's refusal commits only as that set's
+//     own denial of one of the request's names (DeniedByCheck). A refusal those checks decline
+//     (ErrJudgeCheckNoLongerDenies, a withheld name its person may approve, record.ErrNotApprover)
+//     hands the request over with its row, as every refusal the state machine refuses does.
 //   - Every other verdict hands the request to its person with one request.judged row: a
 //     hand-over before the model, a key answered person, a word outside the three, a grant that
 //     does not name exactly the keys the request needs a decision for, and a grant or a refusal
@@ -87,13 +95,17 @@ func (m *Machine) CommitVerdict(ctx context.Context, v wire.JudgeVerdict) (strin
 	if approve {
 		who.posted.grantReasons = act.reasons
 	} else {
-		who.refusal = judgeRefusal(act.why)
+		who.refusal, who.denial = judgeRefusal(act.why), act.denial
 	}
 	dec, err := m.applyDecision(ctx, v.RecordID, approve, who)
 	switch {
 	case err == nil && dec.State == "granted":
 		return JudgedGranted, nil
 	case err == nil:
+		if !approve {
+			m.logger().Info("broker judge: wrote a verdict", "record", v.RecordID, "request", dec.RequestID,
+				"model", v.Model, "verdict", JudgedRefused, "applied", false, "decided", dec.State, "refusal", dec.Detail)
+		}
 		return JudgedRefused, nil
 	case errors.Is(err, ErrScopeChanged), errors.Is(err, ErrVerdictIssueMismatch):
 		// The decision's transaction handed the request over and committed.
@@ -102,15 +114,45 @@ func (m *Machine) CommitVerdict(ctx context.Context, v wire.JudgeVerdict) (strin
 		return "", notHolding(v.RecordID, err)
 	}
 	// The decision wrote nothing it is known to have written: its row hands the request to its
-	// person and says why. A COMMIT that failed may still have applied, which the row's own
-	// transaction reads before it writes (logJudged's approvalLanded).
+	// person and says why. A COMMIT that failed may still have applied, an approval's or a
+	// refusal's, which the row's own transaction reads before it writes (logJudged's approvalLanded):
+	// a refusal that committed keeps its own row alone, and the answer is what it left the request as.
 	row := detail
 	row.Applied = audit.AppliedFalse
 	if errors.Is(err, ErrCommitUncertain) {
 		row.Applied = audit.AppliedUnknown
 	}
 	row.NotApplied = new(record.Sanitize(err.Error(), maxJudgedText))
-	return m.handOverVerdict(ctx, v, row)
+	written, writeErr := m.handOverVerdict(ctx, v, row)
+	if writeErr != nil {
+		return written, writeErr
+	}
+	// Only the reconciled outcome says whether the decision failed or its answer alone was lost.
+	kind := "approval"
+	if !approve {
+		kind = "refusal"
+	}
+	level := slog.LevelWarn
+	message := "broker judge: the judge's " + kind + " was not applied; the request waits for its person"
+	switch {
+	case written == JudgedGranted || written == JudgedRefused:
+		level = slog.LevelInfo
+		message = "broker judge: the judge's " + kind + " committed, and only its answer was lost; its own row records what it did, so no second row was written"
+	case written == AppliedUnknown:
+		message = "broker judge: whether the judge's " + kind + " applied could not be read; its row says applied unknown"
+	case errors.Is(err, context.Canceled), errors.Is(err, record.ErrNotApprover),
+		errors.Is(err, ErrJudgeCheckNoLongerDenies), errors.As(err, new(record.JudgeTagRefusal)), errors.Is(err, ErrTargetRefused):
+		level = slog.LevelInfo
+	case errors.Is(err, ErrCommitUncertain), errors.Is(err, policy.ErrPolicyStale),
+		errors.Is(err, ErrProjectAccessUnavailable), errors.Is(err, context.DeadlineExceeded),
+		errors.As(err, new(*projectaccess.MemberKindUncheckable)):
+		// A failed dependency or an uncertain COMMIT is no refusal of the judge's decision.
+	default:
+		level = slog.LevelError
+		message = "broker judge: the judge's " + kind + " was refused"
+	}
+	m.logger().Log(ctx, level, message, "record", v.RecordID, "model", v.Model, "err", err)
+	return written, nil
 }
 
 // handOverVerdict writes a posted verdict's row through logJudged, held: the request is its
@@ -185,16 +227,19 @@ func validVerdict(v wire.JudgeVerdict) error {
 }
 
 // verdictAct is what a posted verdict decides: grant (with each granted key's reason), refuse
-// (with why, which the refused agent reads) or hand the request over (wire.VerdictHandOver).
+// (with why, which the refused agent reads, and denial, what the refusal rests on) or hand the
+// request over (wire.VerdictHandOver).
 type verdictAct struct {
 	word    string
 	why     string
 	reasons []string
+	denial  JudgeDenial
 }
 
 // actOf reads v as today's judge reads a run (judge's write and combine): a hand-over hands over;
-// a check failed for good refuses, with its detail; a key's deny refuses, whatever the other keys
-// answered, with its reason; a word outside the three, or person, hands over; and a grant of
+// a check failed for good refuses, with its detail (DeniedByCheck); a key's deny refuses, whatever
+// the other keys answered, with its reason (DeniedByVerdict); a word outside the three, or person,
+// hands over; and a grant of
 // exactly the keys the request needs a decision for (decided) grants. A grant of other keys, or of
 // none, decides nothing, and hands over.
 func actOf(v wire.JudgeVerdict, decided []string) verdictAct {
@@ -203,12 +248,12 @@ func actOf(v wire.JudgeVerdict, decided []string) verdictAct {
 	}
 	for _, c := range v.Checks {
 		if !c.Passed && c.Final {
-			return verdictAct{word: wire.VerdictDeny, why: c.Detail}
+			return verdictAct{word: wire.VerdictDeny, why: c.Detail, denial: DeniedByCheck}
 		}
 	}
 	for _, k := range v.Keys {
 		if k.Word == wire.VerdictDeny {
-			return verdictAct{word: wire.VerdictDeny, why: keyReason(v.Keys, k)}
+			return verdictAct{word: wire.VerdictDeny, why: keyReason(v.Keys, k), denial: DeniedByVerdict}
 		}
 	}
 	granted := make([]string, 0, len(v.Keys))

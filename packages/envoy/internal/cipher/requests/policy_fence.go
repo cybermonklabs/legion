@@ -31,18 +31,24 @@ func (m *Machine) factsHeld(facts projectFacts) error {
 // (policyrev.Head.ValidatedAt, by Machine.Clock, the clock source Current's loads stamp it from
 // in cmd/cipherd) before approvals and releases refuse POLICY_STALE: 600 seconds, two of the
 // broker's five-minute refresh periods. Create, reuse and denials are exempt from it, and from it
-// alone: every revision, generation, configuration and scope check still holds for them.
+// alone: every revision, generation, configuration and scope check still holds for them. The
+// sweep's denial on a broker with BROKER_SIGNIN=off (denyUndecidable), which compares no scope, is
+// exempt as a denial and holds to the revision, generation and configuration checks.
 const PolicyAgeLimit = 600 * time.Second
 
 // errPolicyBehind is a fenced operation's head read finding the committed head ahead of the set
 // the operation captured at its start, or, for an approval or a release, holding no full
 // validation of that head. The operation has rolled its transaction back and committed nothing;
-// fenced takes its one catch-up load and runs it again. It never leaves this package: fenced turns
-// it into policy.ErrPolicyStale where the operation is still behind.
+// fenced takes its one catch-up load and runs it again, except for the sweep's denial on a broker
+// with BROKER_SIGNIN=off (denyUndecidable), which does not run through fenced, takes no load and
+// denies nothing in that sweep. It never leaves this package: fenced turns it into
+// policy.ErrPolicyStale where the operation is still behind, and denyUndecidable answers no error
+// for it.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
 // fence reads the policy head for share in tx (store.SharePolicyHead): the first read of Create's
-// transaction and of each one beginFenced begins, and in a decision's transaction the read between
+// transaction and of each one beginFenced begins, the sweep's denial on a broker with
+// BROKER_SIGNIN=off (denyUndecidable) among them, and in a decision's transaction the read between
 // its state read and its scope compare. It holds the operation to set, the one set it captured at
 // its start: the head's revision, profile generation, profile-file digest and configuration digest
 // must be the set's (Set.Head). The share lock holds until tx ends, so no revision commits under
@@ -65,8 +71,7 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 	switch {
 	case captured.Revision == 0:
 		return fmt.Errorf("%w: this process decides under no committed policy revision", policy.ErrPolicyStale)
-	case head.ProfileGeneration > captured.ProfileGeneration ||
-		head.ProfileGeneration == captured.ProfileGeneration && (head.ProfileFileDigest != captured.ProfileFileDigest || head.ConfigurationDigest != captured.ConfigurationDigest):
+	case !head.Admits(captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest):
 		return fmt.Errorf("%w: the committed head is profile generation %d (file %s, configuration %s), which this process, at generation %d (file %s, configuration %s), cannot reach",
 			policy.ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 			captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest)
@@ -112,10 +117,12 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 
 // fencedTx is a transaction whose first read took the policy head for share and held the
 // operation's captured set to it (beginFenced): the one kind of transaction a policy-driven grant
-// end is written in (endGrant), so no grant end compiles outside a fence. It keeps each end it
-// wrote, whose grant-log line commit writes once the transaction has committed.
+// end is written in (endGrant), so no grant end compiles outside a fence. It keeps the Machine
+// that began it and each end it wrote, whose grant-log line commit writes once the transaction has
+// committed.
 type fencedTx struct {
 	pgx.Tx
+	m     *Machine
 	ended []fencedEnd
 }
 
@@ -125,10 +132,13 @@ type fencedEnd struct {
 	row audit.GrantEnded
 }
 
-// beginFenced begins a transaction with opts and fences it against set (fence), answering the
-// fence's refusal, with the transaction rolled back, when set is not the head's.
-func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool, opts pgx.TxOptions) (*fencedTx, error) {
-	tx, err := m.Store.Pool.BeginTx(ctx, opts)
+// beginFenced begins a READ COMMITTED transaction, whatever the pool's default, and fences it
+// against set (fence), answering the fence's refusal, with the transaction rolled back, when set
+// is not the head's. The fence's share lock waits for a revision's commit, which updates the head
+// row; READ COMMITTED reads the head that commit left, where REPEATABLE READ would fail the lock
+// with SQLSTATE 40001. The transaction's later locks read the same way.
+func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool) (*fencedTx, error) {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +146,12 @@ func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool, o
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
-	return &fencedTx{Tx: tx}, nil
+	return &fencedTx{Tx: tx, m: m}, nil
 }
 
 // commit commits f and then logs the grant-log line of each grant end f wrote, as the grant.revoked
 // row it stands for; an end whose commit failed is not logged.
-func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
+func (f *fencedTx) commit(ctx context.Context) error {
 	if err := f.Tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -149,7 +159,7 @@ func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
 		// The grant's own release path reads no enrollment row here, so the line names the
 		// enrollment and nothing else of the session; the route's read fills the rest in
 		// (grantLogEvent).
-		m.logGrantRow(string(end.row.Kind), GrantEndedActor, enrollmentRow{ID: end.row.EnrollmentID}, end.row.RequestID, end.row.GrantID, rawJSON(end.row.Detail))
+		f.m.logGrantRow(string(end.row.Kind), GrantEndedActor, enrollmentRow{ID: end.row.EnrollmentID}, end.row.RequestID, end.row.GrantID, rawJSON(end.row.Detail))
 	}
 	return nil
 }
@@ -158,11 +168,11 @@ func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
 // ended a grant, so the end and its audit row commit under the fence while the operation answers
 // ErrGrantNotLive, and leaves f to its caller's rollback otherwise. A commit that fails is the
 // answer then, since the end it held did not commit.
-func (f *fencedTx) finish(ctx context.Context, m *Machine, err error) error {
+func (f *fencedTx) finish(ctx context.Context, err error) error {
 	if err != nil && len(f.ended) == 0 {
 		return err
 	}
-	if commitErr := f.commit(ctx, m); commitErr != nil {
+	if commitErr := f.commit(ctx); commitErr != nil {
 		return commitErr
 	}
 	return err
@@ -212,7 +222,7 @@ func (m *Machine) endGrant(ctx context.Context, tx *fencedTx, grantID string, re
 // an end that rests on none: past their bound at the end (factsHeld) it writes nothing and answers
 // ErrProjectAccessUnavailable.
 func (m *Machine) endFenced(ctx context.Context, set *policy.Set, facts projectFacts, grantID string, reason error) error {
-	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
+	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
 		return err
 	}
@@ -220,5 +230,5 @@ func (m *Machine) endFenced(ctx context.Context, set *policy.Set, facts projectF
 	if err := m.factsHeld(facts); err != nil {
 		return err
 	}
-	return tx.finish(ctx, m, m.endGrant(ctx, tx, grantID, reason))
+	return tx.finish(ctx, m.endGrant(ctx, tx, grantID, reason))
 }

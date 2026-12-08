@@ -26,13 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheChecksBeforeTheModel is each check in turn: the model is never asked, and the request
-// ends one of two ways. A key the policy now denies, and a key withheld from the session, refuse it
-// for good, since no decision of anyone's could grant it: one verdict of outcome decide whose
-// failed check is final, which cipherd refuses the request on. Every other failure hands it to its
-// person: one verdict of outcome hand-over, naming the check, and no refusal. The checks read the
-// held answer's facts, so the checks before the Dispatch reads stop the run before Dispatch is
-// called at all, and no check that failed reads the request again.
+// TestTheChecksBeforeTheModel is each check in turn: the model is never asked. A key the policy
+// now denies, and a key withheld from the session, end the run with a verdict of outcome decide
+// whose failed check is final. cipherd commits that refusal only where its fenced policy denies
+// a key too; a withheld key that a person may approve goes to its person. The fake broker here
+// accepts every such refusal. Every other failure posts a hand-over naming the check.
+// The checks read the held answer's facts, so those before the Dispatch reads stop the run before
+// Dispatch is called at all, and no check that failed reads the request again.
 func TestTheChecksBeforeTheModel(t *testing.T) {
 	for _, c := range []struct {
 		name          string

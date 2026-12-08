@@ -59,33 +59,24 @@ type PolicyInputs struct {
 	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS, each enroller service to its pod services'
 	// names (parseServiceEnrollers), nil when unset.
 	ServiceEnrollers map[string][]string
-	// ServiceAccountSecrets is BROKER_SERVICE_ACCOUNT_SECRETS (parseServiceAccountSecrets), nil
-	// when unset.
-	ServiceAccountSecrets map[string]string
 	// ServiceBindings is the providers' service bindings (boot.LoadServiceBindings), which Load
 	// hands the full identity load.
 	ServiceBindings boot.ServiceBindings
 	// ProjectAccessURL is BROKER_PROJECT_ACCESS_URL trimmed of space and a closing slash, held to
 	// an absolute http(s) URL when set.
 	ProjectAccessURL string
-	// GitHubAppFieldRequesters and GitHubAppFieldSecrets are the two lists joined by one space
-	// (parseGitHubAppFieldRequesters, parseGitHubAppFieldSecrets).
-	GitHubAppFieldRequesters string
-	GitHubAppFieldSecrets    string
 	// Defaulted is each optional setting given "" (optionalPolicySettings), sorted: the settings
 	// that took this binary's defaults. It is no part of the descriptor or its digest.
 	Defaulted []string
 }
 
-// registeredServices is the policy's service-name set, sorted and each once: the services
-// BROKER_SERVICES binds accounts to and those the identity providers register. It is the
-// descriptor's registered_services and the Loader's service registry alike (cmd/cipherd's
-// serviceNames reads it from Config.PolicyConfiguration). Which account proves which service is
-// identity, and stays out of it.
+// registeredServices is the policy's service names: the services BROKER_SERVICES binds accounts to
+// and those the identity providers register, which LoadPolicyInputs' Resolved sorts and keeps each
+// once. It is the descriptor's registered_services and the Loader's service registry alike
+// (cmd/cipherd's serviceNames reads it from Config.PolicyConfiguration). Which account proves which
+// service is identity, and stays out of it.
 func registeredServices(servicesByAccount map[string]string, providerServices []string) []string {
-	services := slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
-	slices.Sort(services)
-	return slices.Compact(services)
+	return slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
 }
 
 // LoadPolicyInputs reads every setting the policy descriptor needs (PolicySettings) with the
@@ -105,10 +96,10 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if c.GitHubAppFieldOff, err = parseGitHubAppField(getenv(gitHubAppFieldSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
-	if p.GitHubAppFieldRequesters, err = parseGitHubAppFieldRequesters(getenv(gitHubAppFieldRequestersSetting)); err != nil {
+	if c.GitHubAppFieldRequesters, err = parseGitHubAppFieldRequesters(getenv(gitHubAppFieldRequestersSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
-	if p.GitHubAppFieldSecrets, err = parseGitHubAppFieldSecrets(getenv(gitHubAppFieldSecretsSetting)); err != nil {
+	if c.GitHubAppFieldSecrets, err = parseGitHubAppFieldSecrets(getenv(gitHubAppFieldSecretsSetting)); err != nil {
 		return PolicyInputs{}, err
 	}
 	if c.UppercaseNamesOff, err = parseUppercaseNames(getenv(uppercaseNamesSetting)); err != nil {
@@ -166,7 +157,7 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	if p.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), p.ServiceLogins, p.ServicesByAccount); err != nil {
 		return PolicyInputs{}, err
 	}
-	if p.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
+	if c.ServiceAccounts, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return PolicyInputs{}, err
 	}
 	// The URL alone decides whether the project check is configured; that it comes with its token
@@ -183,7 +174,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	c.SourcePrefix, c.SecondSourcePrefix = p.Secrets.SourcePrefixes()
 	c.KeySelection = p.Secrets.KeySelection()
 	c.RegisteredServices = registeredServices(p.ServicesByAccount, p.ServiceBindings.Services())
-	c.ServiceAccounts = p.ServiceAccountSecrets
 	c.ProjectChecks = p.ProjectAccessURL != ""
 	// Each enroller's pod services by name, the service-delegation relation: which accounts prove
 	// those services is identity, which the descriptor leaves out.
@@ -191,8 +181,6 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	for enroller, pods := range p.ServiceEnrollers {
 		c.ServiceEnrollers[enroller] = strings.Join(pods, " ")
 	}
-	c.GitHubAppFieldRequesters = strings.Fields(p.GitHubAppFieldRequesters)
-	c.GitHubAppFieldSecrets = strings.Fields(p.GitHubAppFieldSecrets)
 	*c = c.Resolved()
 	p.Defaulted = []string{}
 	for _, setting := range append(slices.Clone(optionalPolicySettings), boot.ServiceBindingSettings()...) {

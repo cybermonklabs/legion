@@ -45,6 +45,7 @@ GATE = gate("docs", "docs", runs=[
     *[(path, f"broker-refgen parses it (packages/envoy/cmd/{where})") for directory, where in (
         ("internal/cipher/api", "`packages/envoy/cmd/cipher-refgen/routes.go#apiDir` and `packages/envoy/cmd/cipher-refgen/routes.go#newGraph`"),
         ("internal/cipher/config", "`packages/envoy/cmd/cipher-refgen/config.go#configDir` and `packages/envoy/cmd/cipher-refgen/config.go#readConfig`"),
+        ("internal/cipher/policy", "`packages/envoy/cmd/cipher-refgen/config.go#policyDir` and `packages/envoy/cmd/cipher-refgen/config.go#readConfig`"),
         ("cmd/cipherd", "`packages/envoy/cmd/cipher-refgen/config.go#brokerMain` and `packages/envoy/cmd/cipher-refgen/config.go#readConfig`"),
         ("internal/cipher/judge/judgeconfig", "`packages/envoy/cmd/cipher-refgen/config.go#judgeConfigDir` and `packages/envoy/cmd/cipher-refgen/config.go#readJudgeConfig`"),
         ("internal/cipher/helper", "`packages/envoy/cmd/cipher-refgen/pages.go#helperDir`, `packages/envoy/cmd/cipher-refgen/codes.go#checkHelperRefusals`"),

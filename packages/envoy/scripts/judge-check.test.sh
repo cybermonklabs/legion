@@ -41,7 +41,13 @@
 #       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
 #   (n) judged_summary prints a key's person call, and judged_failed_check names the check a row's
 #       run ended at when it is bound, admitted or issue, the checks the judge's process and cipherd
-#       name beside the six.
+#       name beside the six;
+#   (l) k10's assertion for its withheld case (k10_withheld_handed_over) passes the outcome the
+#       broker gives a request whose name is withheld from the session: the judge's withheld check
+#       stops the run before the model is asked, and the judge settles no withheld name, so the
+#       refusal that check ends the run with writes nothing and the request goes to its person. It
+#       fails that refusal committed as a denial, a request the run never handed over, and a
+#       request the model was asked about.
 # The lib is sourced into this shell, each other function is read out of the script that defines
 # it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
 set -euo pipefail
@@ -559,6 +565,35 @@ posted="$(post_decision "$record" "$PAGE_TOKEN_FIELDS")"
 check "control: the same approval without the page's scope_digest fields is refused 403" \
   test "$posted" = 403
 kill "$page_stand" 2>/dev/null || true
+
+# --- (l) k10's withheld step. k10_withheld_handed_over is read out of judge-check.sh and run on
+# the answers k10_case reads back for the withheld request (K10[withheld_*]): the broker's outcome,
+# and that outcome with the fields named changed. ---
+definition="$(sed -n '/^k10_withheld_handed_over() {/,/^}/p' "$script_dir/judge-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no k10_withheld_handed_over()\n'; exit 1; }
+eval "$definition"
+withheld_case() { # <field=value>...: k10_withheld_handed_over's answer for the broker's outcome with these fields changed
+  (
+    # shellcheck disable=SC2034 # k10_withheld_handed_over, eval'd above, reads it
+    declare -A K10=(
+      [withheld_deciding]=true [withheld_asked]=0 [withheld_failed]=withheld [withheld_rows]=1
+      [withheld_verdict]="handed to the person" [withheld_state]=pending [withheld_decisions]=0
+      [withheld_listed]=yes [withheld_page]="https://broker.example/approve/0123" [withheld_detail]=""
+    )
+    for field in "$@"; do K10[withheld_${field%%=*}]="${field#*=}"; done
+    k10_withheld_handed_over
+  )
+}
+withheld_case_refused() { ! withheld_case "$@"; }
+check "k10's withheld step passes the broker's outcome: the request held for the judge, the model not asked, one request.judged row handing it to its person, no approval or denial written, and the request pending on its approver's list with its approve_url" \
+  withheld_case
+check "k10's withheld step fails the withheld request denied with the judge's final words" \
+  withheld_case_refused state=denied decisions=2 verdict=refused listed=no page= \
+  "detail=the model judge refused this request: AIRLOCK_JUDGED_TOKEN is withheld from this session. This request will not be granted. Tell whoever gave you this work."
+check "k10's withheld step fails a withheld request the run never handed to its person: no row, and on nobody's list" \
+  withheld_case_refused rows=0 verdict= listed=no page=
+check "k10's withheld step fails a withheld request the model was asked about, as with the checks before the model turned off" \
+  withheld_case_refused asked=1
 
 if [[ "$failed" -ne 0 ]]; then
   printf 'judge-check.test: %s failed\n' "$failed"

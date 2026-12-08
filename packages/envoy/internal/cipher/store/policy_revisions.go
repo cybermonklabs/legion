@@ -95,13 +95,16 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 // policy.Revisions. It locks the singleton even for the first revision, checks immutable
 // activation identity and Base, inserts any new revision and its per-name policy.changed rows,
 // and stamps only this full load's own observation. Any error rolls back all of them. Equal
-// identity creates neither revision nor row.
+// identity creates neither revision nor row. It runs at READ COMMITTED whatever the pool's
+// default: a commit whose lock waited behind another commit reads the head that commit left and
+// answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
+// with SQLSTATE 40001.
 func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Candidate) (policyrev.Head, error) {
 	// PostgreSQL stores timestamptz at microsecond precision. Return the same observation the
 	// head reader will see, including in the adoption identity emitted immediately after commit.
 	candidate.Started = candidate.Started.UTC().Truncate(time.Microsecond)
 	var committed policyrev.Head
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var locked *int64
 		if err := tx.QueryRow(ctx, `select revision from policy_head where singleton for update`).Scan(&locked); err != nil {
 			return err
@@ -111,8 +114,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			return err
 		}
 		if head.Revision != 0 {
-			if candidate.ProfileGeneration < head.ProfileGeneration || candidate.ProfileGeneration == head.ProfileGeneration &&
-				(candidate.ProfileFileDigest != head.ProfileFileDigest || candidate.ConfigurationDigest != head.ConfigurationDigest) {
+			if !head.Admits(candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest) {
 				return fmt.Errorf("%w: candidate generation=%d file=%s configuration=%s; head revision=%d generation=%d file=%s configuration=%s",
 					policyrev.ErrConfiguration, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest,
 					head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest)

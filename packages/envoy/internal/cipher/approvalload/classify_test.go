@@ -1,8 +1,8 @@
 // packages/envoy/internal/cipher/approvalload/classify_test.go
-// Each wait for a person is put in its repeat class (c-approval-count). The rows are built from
-// real grant-log entries (testdata/README.md): each line is a copy of a scrubbed production entry
-// or of a line the branch's dev broker wrote, with the row's own ids, names, deciders, lifetimes,
-// scope and timestamps set on it. Those timestamps are the test's, never production observations.
+// Each wait for a person is put in its repeat class. The rows are built from real grant-log
+// entries (testdata/README.md): each line is a copy of a scrubbed production entry or of a line
+// the dev broker wrote, with the row's own ids, names, deciders, lifetimes, scope and timestamps
+// set on it. Those timestamps are the test's, never production observations.
 package approvalload
 
 import (
@@ -208,8 +208,8 @@ func (s *scene) wait(id, enr string, at time.Time, lifetime int, names ...string
 	s.created(template, id, enr, at, lifetime, "approval", "pending", names...)
 }
 
-// newWait is a request.created line the branch's broker writes, pending for a person, with sc's
-// scope.
+// newWait is a request.created line that records its scope, as the broker writes it, pending for
+// a person, with sc's scope.
 func (s *scene) newWait(id, enr string, at time.Time, lifetime int, sc scope, names ...string) {
 	s.t.Helper()
 	raw := map[string]any{
@@ -233,7 +233,7 @@ func (s *scene) newWait(id, enr string, at time.Time, lifetime int, sc scope, na
 func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime int) {
 	s.t.Helper()
 	actor := decidedBy
-	if PersonDecider(decidedBy) {
+	if personDecider(decidedBy) {
 		actor = "human:" + decidedBy
 	}
 	s.add(s.f.granted, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": actor, "lifetime_seconds": lifetime})
@@ -243,7 +243,7 @@ func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime
 func (s *scene) deniedBy(id, enr string, at time.Time, decidedBy string) {
 	s.t.Helper()
 	actor := decidedBy
-	if PersonDecider(decidedBy) {
+	if personDecider(decidedBy) {
 		actor = "human:" + decidedBy
 	}
 	s.add(s.f.denied, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": actor})
@@ -270,8 +270,8 @@ func (s *scene) revoked(template map[string]any, id, enr string, at time.Time) {
 	s.add(template, at, set)
 }
 
-// judged is the request.judged line the judge's verdict on request id writes (derived: the judge
-// is off in production, so the line is the captured request.granted shape with the members
+// judged is the request.judged line the judge's verdict on request id writes (derived: no capture
+// holds a judge's line, so the line is the captured request.granted shape with the members
 // logGrantRow writes for the verdict's row and no others): the judge's actor and its verdict.
 func (s *scene) judged(id, enr string, at time.Time, verdict string) {
 	s.t.Helper()
@@ -298,11 +298,10 @@ func after(d time.Duration) time.Time { return t0.Add(d) }
 // tallies is a row's expected class rows, by class; a class it does not name is zero.
 type tallies map[Class]Tally
 
-// TestEachWaitIsPutInItsClass is c-approval-count's table. Each row counts one scene, and its
-// whole report must be the row's: every class's waits and person decisions, the part of each that
-// is scope-unverified, the totals, the waits without recorded scope, the names and the
-// unclassified waits. A legacy row's every wait is scope-unverified; a new-format row's none,
-// unless the row says otherwise.
+// TestEachWaitIsPutInItsClass counts one scene for each row, and the whole report must be the
+// row's: every class's waits and person decisions, the part of each that is scope-unverified, the
+// totals, the waits without recorded scope, the names and the unclassified waits. A legacy row's
+// every wait is scope-unverified; a new-format row's none, unless the row says otherwise.
 //
 // The named reverts: take the class from any live grant of the key and
 // an_older_live_grant_covers_while_the_latest_requests_grant_does_not lands in the covering class;
@@ -310,7 +309,9 @@ type tallies map[Class]Tally
 // first ask; treat an explicit empty target as legacy and
 // an_explicit_empty_target_and_null_narrowing_is_not_legacy fails; remove the unanswered-expiry
 // branch and the request.expired and deadline-only rows fail; count a broker: actor as a person and
-// the broker:policy and broker:signin-off rows' person totals rise.
+// the broker:policy and broker:signin-off rows' person totals rise; take no grant from a
+// request.created line the policy granted, and the two rows of a grant the policy made at creation
+// report their waits unclassified.
 func TestEachWaitIsPutInItsClass(t *testing.T) {
 	t.Parallel()
 	f := loadFixtures(t)
@@ -467,6 +468,24 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.granted(w, enrollment, after(6*time.Minute), ada, 900)
 			},
 			classes: tallies{FirstAsk: {1, 1}, BesideCovering: {1, 1}}, total: Tally{2, 2},
+		},
+		{
+			name: "beside_a_covering_live_grant_the_policy_made_at_creation",
+			scene: func(s *scene) {
+				s.created(s.f.automaticCreated, l, enrollment, t0, 32400, "automatic", "granted", key)
+				s.wait(w, enrollment, after(5*time.Minute), 900, key)
+				s.granted(w, enrollment, after(6*time.Minute), ada, 900)
+			},
+			classes: tallies{BesideCovering: {1, 1}}, total: Tally{1, 1},
+		},
+		{
+			name: "after_the_sessions_own_revoke_of_a_grant_the_policy_made_at_creation",
+			scene: func(s *scene) {
+				s.created(s.f.automaticCreated, l, enrollment, t0, 32400, "automatic", "granted", key)
+				s.revoked(s.f.revokedBySession, l, enrollment, after(2*time.Minute))
+				s.wait(w, enrollment, after(5*time.Minute), 900, key)
+			},
+			classes: tallies{AfterOwnRevoke: {1, 0}}, total: Tally{1, 0},
 		},
 		{
 			name: "an_older_live_grant_covers_while_the_latest_requests_grant_does_not",

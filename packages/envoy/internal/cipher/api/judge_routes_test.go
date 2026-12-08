@@ -628,7 +628,15 @@ func TestAVerdictOfAChangedScopeGoesToThePerson(t *testing.T) {
 			return read
 		}, true},
 		{"lifetime changed", "DEEL_API_KEY", func(t *testing.T, r *judgeRig, h heldRequest, read wire.JudgeHeldRecord) wire.JudgeHeldRecord {
-			read.ScopeDigest = requests.ScopeDigest(r.machine.Policy.Get(), requests.RecordDetail{RecordID: h.recordID, Identifiers: read.Names, LifetimeSeconds: new(300)})
+			var target record.Target
+			if read.Target != nil {
+				var err error
+				target, err = record.ParseTarget(read.Target.Locations)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			read.ScopeDigest = requests.ScopeDigest(r.machine.Policy.Get(), h.recordID, read.Names, new(300), target)
 			return read
 		}, true},
 		{"policy revision moved", "DEEL_API_KEY", func(t *testing.T, r *judgeRig, h heldRequest, read wire.JudgeHeldRecord) wire.JudgeHeldRecord {

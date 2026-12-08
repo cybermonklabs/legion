@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -126,12 +123,12 @@ func runPolicyHead(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stdout, "%s\n", line)
 		return 0
 	}
-	was, err := identityMembers(referenceIdentity)
+	was, err := canonicalMembers(referenceIdentity, "the canonical identity is not one JSON object")
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
 		return exitUnknown
 	}
-	is, err := identityMembers(identity)
+	is, err := canonicalMembers(identity, "the canonical identity is not one JSON object")
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", policyHeadCommand, err)
 		return exitUnknown
@@ -181,17 +178,4 @@ func readCommittedHead(ctx context.Context, cfg config.Config) (policyrev.Head, 
 		return policyrev.Head{}, fmt.Errorf("read the policy head: %w", err)
 	}
 	return head, nil
-}
-
-// identityMembers is each member of identity by name, its value as its RFC 8785 JSON.
-func identityMembers(identity policy.HeadIdentity) (map[string]jsontext.Value, error) {
-	data, err := identity.Canonical()
-	if err != nil {
-		return nil, err
-	}
-	var members map[string]jsontext.Value
-	if err := jsonv2.Unmarshal(data, &members); err != nil {
-		return nil, errors.New("the canonical identity is not one JSON object")
-	}
-	return members, nil
 }

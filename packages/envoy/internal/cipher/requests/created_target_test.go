@@ -32,11 +32,11 @@ func createdDetail(t *testing.T, m *Machine, requestID string) map[string]any {
 	return detail
 }
 
-// TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing is c-approval-count's creation-row test.
-// Every request.created audit row carries target and github_narrowing, an empty target as "" and
-// no narrowing as JSON null, and the grant-log line's raw is that same detail. A pending request's
-// detail carries pending_expires_at, the deadline its requests row holds; a request decided at
-// creation carries none, since it waits for nobody.
+// TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing: every request.created audit row carries
+// target and github_narrowing, an empty target as "" and no narrowing as JSON null, and the
+// grant-log line's raw is that same detail. A pending request's detail carries pending_expires_at,
+// the deadline its requests row holds; a request decided at creation carries none, since it waits
+// for nobody.
 //
 // The named reverts: leave either member out where its value is empty, as auditDetail leaves out
 // every other empty value, and the rows with no target or no narrowing fail; write the pending
@@ -97,7 +97,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			name: "a target and a narrowing, granted at once",
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = "APP_KEY"
+				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				capture := captureRecords(m)
 				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
 				if err != nil {

@@ -16,10 +16,13 @@
 // cipherd read it for the answer (a key it decides must still need approval, and a key the session
 // got at once must still need none), whether a key has become an administrator's, what the session
 // has had withheld from it, and whether the request belongs to a private project — and stops at the
-// first that fails. Two of them refuse the request outright, since no grant could follow: the
-// policy now denies a key, or a key is withheld from the session. Every other failure hands the
-// request over. The judge never grants a private project's request, since its own token names no
-// person and may see no private project: the project check hands such a request to its person. A
+// first that fails. Two of them end the run with a refusal rather than a hand-over: the policy
+// now denies a key, or a key is withheld from the session. cipherd makes the judge's checks again
+// under its fenced policy before it commits that refusal: only a policy denial commits, as that
+// policy's own denial with its reason. A withheld key that policy leaves a person to approve goes
+// to its person instead. Every other failure hands the request over. The judge never grants a
+// private project's request, since its own token names no person and may see no private project:
+// the project check hands such a request to its person. A
 // run whose checks pass reads the issue the reason names in Dispatch, with its spec, plan and
 // recorded approvals, and makes the fixed check issue (R10): the reason names an issue key,
 // Dispatch holds that issue, it is not done, and its project is one the requester's credential
@@ -127,16 +130,16 @@ const (
 // They read from the request outwards: what each key's tags give the judge, what the request
 // itself asks for, what the policy answers for each key now, what each key is, what this session has had
 // taken back, and the project each key belongs to. checkAdmin sits directly after checkPolicy
-// because the two are one read of cipherd's per key (requests.Machine.JudgePolicy): the policy's
-// outcome and the key's admin tag come back together. Two of them refuse the request for good when
-// they fail — the policy denying a key, and a key withheld from the session — since no decision of
-// anyone's could grant it; the rest hand the request to its person, who may. checkProject comes
-// last of the six, before the reads of what the reason points at, so that a private project's
-// request costs no Dispatch read of its issue or its ask: the judge leaves every such request to a
-// person. checkIssue and checkTarget come after those reads, since the issue check reads what
-// Dispatch holds of the issue, and before the model: the judge decides only a request that names
-// an open issue of its requester's project and one target its keys can be held to. The record's
-// checks are the six, then dispatch (a failed read), issue and target, then admitted.
+// because the two are one read of cipherd's per key (wire.JudgeKeyChecks): the policy's
+// outcome and the key's admin tag come back together. Two of them end the run with a refusal when
+// they fail — the policy denying a key, and a key withheld from the session — which cipherd
+// commits only where its fenced policy denies one of the request's keys too, and never for a
+// withheld key that policy leaves a person to approve; the rest hand the request to its person.
+// checkProject comes last of the six, before the reads of what the reason points at, so that a
+// private project's request costs no Dispatch read of its issue or its ask. checkIssue and
+// checkTarget come after those reads and before the model: the judge decides only a request
+// naming an open issue of its requester's project and one target its keys can be held to.
+// The record's checks are the six, then dispatch (a failed read), issue and target, then admitted.
 const (
 	checkJudgeTag = "judge-tag"
 	checkLifetime = "lifetime"
@@ -536,7 +539,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeChe
 	var checks []wire.JudgeCheck
 	// add records one check and answers whether the run goes on: it stops at the first
 	// failure, unless the checks have been turned off as a bar. final marks a failure that
-	// refuses the request for good.
+	// ends the run with a refusal rather than a hand-over.
 	add := func(name string, ok bool, detail string, final bool) bool {
 		c := wire.JudgeCheck{Check: name, Passed: ok}
 		if !ok {
@@ -565,8 +568,11 @@ func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeChe
 	// since the grant releases them all: a key the judge decides must still need approval, and a
 	// key the session got at once must still need none.
 	//
-	// A key the policy now denies, and a key withheld from the session, refuse the request for
-	// good whatever else the snapshot shows (R2: a refusal is final). So a deny outranks another
+	// A key the policy now denies, and a key withheld from the session, end the run with a
+	// refusal whatever else the snapshot shows; the machine commits it only where the policy it
+	// fences the decision under denies one of the request's keys too, and never for a withheld
+	// key that policy leaves a person to approve (requests.DeniedByCheck), whose request then goes
+	// to its person. So a deny outranks another
 	// key's failure of the policy check, a withheld key is judged by the withheld check alone —
 	// the policy folds a withheld name into an approval, which would otherwise read as a key
 	// that needs a decision now — and a failure of the policy or admin check that would hand the
@@ -1046,7 +1052,7 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 // model's own words — the reason, and the raw answer where there was one — already clamped and
 // filtered (D12), the same strings the row holds and GET /v1/grant-log then serves. Its verdict is
 // cipherd's answer: what became of the request, never a deny the judge did not make; calls is each
-// key's call as key:what-it-did. A grant whose COMMIT cipherd could not read the end of
+// key's call as key:what-it-did. A decision whose COMMIT cipherd could not read the end of
 // (answerUnknown) says so at WARN first.
 func (r *Runner) logged(p request, row verdictRow, verdict string) {
 	attrs := []any{
@@ -1075,7 +1081,7 @@ func (r *Runner) logged(p request, row verdictRow, verdict string) {
 		attrs = append(attrs, "handed_over", true)
 	case answerUnknown:
 		attrs = append(attrs, "applied", answerUnknown)
-		slog.Warn("broker judge: whether cipherd's commit of the judge's grant applied could not be read; its row says applied unknown",
+		slog.Warn("broker judge: whether cipherd's commit of the judge's decision applied could not be read; its row says applied unknown",
 			"record", p.RecordID, "request", p.RequestID, "model", r.opts.Model.ID)
 	}
 	slog.Info("broker judge: wrote a verdict", attrs...)

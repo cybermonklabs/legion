@@ -109,7 +109,7 @@ func TestTheIssueCheckReadsTheCredentialsProjects(t *testing.T) {
 		team.Tags[policy.TagProject] = testProject
 		local := memory.New(policytest.Judged(policytest.Secret(testSecret, testApprover, policy.TierHuman, "deel-v1"), 900, testGuidance), team)
 		loader := policytest.Loader(local)
-		loader.ProjectChecks = true
+		loader.Configuration.ProjectChecks = true
 		cur := policytest.Bound(t, loader, st, nil)
 		if refused := cur.Get().Refused; len(refused) != 0 {
 			t.Fatalf("the loader refused %+v; want both keys served", refused)

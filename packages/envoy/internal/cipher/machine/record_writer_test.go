@@ -121,14 +121,13 @@ func TestAMachineLoginServiceWithNoRecordWriterIsNotBuilt(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter holds R7 for machine
-// logins: a Service built with requests.RecordWriter writes each login's record, its decision and
-// its expiry through that writer, in the caller's transaction, each as the rows below. A login
-// opened in a transaction that rolls back went through
-// the writer and left no record. An approved login's record holds one approved event naming the
-// approver, the credential the approval minted and the approver's actor, beside that credential;
-// the sweep's expiry gives the login nobody decided an expired event of the broker's, and leaves
-// the approved record's one event alone.
+// TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter: a Service built with
+// requests.RecordWriter writes each machine login's record, its decision and its expiry through
+// that writer, in the caller's transaction, each as the rows below. A login opened in a
+// transaction that rolls back went through the writer and left no record. An approved login's
+// record holds one approved event naming the approver, the credential the approval minted and the
+// approver's actor, beside that credential; the sweep's expiry gives the login nobody decided an
+// expired event of the broker's, and leaves the approved record's one event alone.
 func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

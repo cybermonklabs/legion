@@ -6,7 +6,7 @@
 --- a/packages/envoy/internal/cipher/requests/release.go
 +++ b/packages/envoy/internal/cipher/requests/release.go
 @@ -495,3 +495,3 @@
- 	if err := tx.commit(ctx, m); err != nil {
+ 	if err := tx.commit(ctx); err != nil {
 -		return err
 +		_ = err
  	}

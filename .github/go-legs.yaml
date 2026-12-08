@@ -296,6 +296,7 @@ packages/envoy:
       - internal/cipher/identity/identitytest
       - internal/cipher/placeholder
       - internal/cipher/policy/policytest
+      - internal/cipher/policyrev
       - internal/cipher/projectaccess/projectaccesstest
       - internal/cipher/wire
       - internal/cipher/judge/judgeconfig
@@ -407,8 +408,10 @@ packages/envoy:
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
+      - cmd/merge-window-replay
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/conflicts/conflictstest
+      - internal/dispatch/decisionread
       - internal/nettimeout
       - legiontasks
       - tlstimeout/tlstimeouttest

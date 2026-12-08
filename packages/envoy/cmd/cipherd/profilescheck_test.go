@@ -1426,7 +1426,7 @@ func TestProfilesCheckOrdersGenerations(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
 	descriptor := descriptorFile(t, bin, fixtureSettings)
-	configs := []string{"--config", descriptor, "--against-config", descriptor}
+	configs := []string{"--" + configFlag, descriptor, "--" + againstConfigFlag, descriptor}
 	for _, row := range []struct {
 		name, old, now string
 		code           int
@@ -1533,6 +1533,7 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	})
 	equal, greater := generationProfiles("1", alphaProfile), generationProfiles("2", alphaBetaProfiles)
 	newer := fmt.Sprintf("descriptor_version %d is newer than", policy.DescriptorVersion+1)
+	configArg, againstConfigArg := "--"+configFlag, "--"+againstConfigFlag
 	for _, row := range []struct {
 		name     string
 		now      string
@@ -1541,14 +1542,14 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		says     []string
 		stderrOK bool
 	}{
-		{"an equal generation, file and configuration", equal, []string{"--config", base, "--against-config", base}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
-		{"one input changed at an equal generation", equal, []string{"--config", uppercaseOff, "--against-config", base}, 1, []string{"the policy configuration changed at", "uppercase_names_off false → true"}, true},
-		{"a changed descriptor version at an equal generation", equal, []string{"--config", nextVersion, "--against-config", base}, 1, []string{newer}, true},
-		{"one input changed at a greater generation", greater, []string{"--config", uppercaseOff, "--against-config", base}, 0, []string{"profiles check: policy configuration: uppercase_names_off false → true"}, false},
-		{"inputs edited after the digest", equal, []string{"--config", edited, "--against-config", base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
-		{"a newer descriptor version at a greater generation", greater, []string{"--config", nextVersion, "--against-config", base}, 1, []string{newer}, true},
-		{"--config without --against-config", equal, []string{"--config", base}, 2, []string{profilesCheckUsage}, true},
-		{"--against-config without --config", equal, []string{"--against-config", base}, 2, []string{profilesCheckUsage}, true},
+		{"an equal generation, file and configuration", equal, []string{configArg, base, againstConfigArg, base}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
+		{"one input changed at an equal generation", equal, []string{configArg, uppercaseOff, againstConfigArg, base}, 1, []string{"the policy configuration changed at", "uppercase_names_off false → true"}, true},
+		{"a changed descriptor version at an equal generation", equal, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
+		{"one input changed at a greater generation", greater, []string{configArg, uppercaseOff, againstConfigArg, base}, 0, []string{"profiles check: policy configuration: uppercase_names_off false → true"}, false},
+		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
+		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
+		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},
+		{"--against-config without --config", equal, []string{againstConfigArg, base}, 2, []string{profilesCheckUsage}, true},
 		{"neither at an equal generation", equal, nil, exitUnknown, []string{"UNKNOWN: the policy configuration was not compared"}, true},
 		{"neither at a greater generation", greater, nil, 0, []string{"profiles check: policy configuration not compared (no --config and --against-config)"}, false},
 	} {
@@ -1571,7 +1572,7 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		})
 	}
 	t.Run("both configuration flags without --against", func(t *testing.T) {
-		code, stdout, stderr := runBinary(t, bin, nil, profilesCommand, profilesCheckCommand, profilesFile(t, equal), "--config", base, "--against-config", base)
+		code, stdout, stderr := runBinary(t, bin, nil, profilesCommand, profilesCheckCommand, profilesFile(t, equal), configArg, base, againstConfigArg, base)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, profilesCheckUsage) {
 			t.Fatalf("--config and --against-config with no --against = exit %d, stdout %q; want exit 2 and the usage line", code, stdout)
 		}

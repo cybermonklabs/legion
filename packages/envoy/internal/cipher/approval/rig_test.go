@@ -89,7 +89,7 @@ type rig struct {
 // file ("" for none), whose kinds the request machine reads from the live policy as cmd/cipherd's
 // does (requests.Machine.AirlockRules), the group reader every decision site asks (nil for none),
 // and the hold gate (withHold). A rig holding a client serves a secret tagged with a project, as
-// cmd/cipherd's does (Loader.ProjectChecks).
+// cmd/cipherd's does (policy.Configuration.ProjectChecks).
 type rigSetup struct {
 	secrets  []memory.Secret
 	projects projectaccess.Access
@@ -136,7 +136,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		policytest.Secret("SHARED_SECRET", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	}, setup.secrets...)...)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = setup.projects != nil
+	loader.Configuration.ProjectChecks = setup.projects != nil
 	if setup.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, setup.profiles)
 	}

@@ -17,7 +17,7 @@ func TestThePolicyRevisionIsAnExactIntegerGauge(t *testing.T) {
 	}
 	current := r.current()
 	registry := metrics.New()
-	policy.NewUnservableSecrets(registry, current)
+	policy.NewPolicyGauges(registry, current)
 	text := string(registry.Text("broker_policy_revision"))
 	want := strconv.FormatInt(current.Get().Head.Revision, 10)
 	if !strings.Contains(text, "broker_policy_revision "+want+"\n") {

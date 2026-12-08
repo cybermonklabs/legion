@@ -47,6 +47,17 @@ type Head struct {
 // RevisionString is the exact base-10 revision used in JSON audit fields.
 func (h Head) RevisionString() string { return strconv.FormatInt(h.Revision, 10) }
 
+// Admits reports whether a process of profile generation, profile-file digest file and
+// configuration digest configuration can reach h: h is of a lower generation, which that
+// process's complete load activates, or of that process's own generation, file and
+// configuration. A head of a higher generation, or of the same generation with another file or
+// configuration digest, is one no load of that process's immutable profile file and
+// configuration reaches (ErrConfiguration). It reads no revision: an empty head's zero
+// generation and empty digests are compared as any other's.
+func (h Head) Admits(generation int64, file, configuration string) bool {
+	return generation > h.ProfileGeneration || generation == h.ProfileGeneration && file == h.ProfileFileDigest && configuration == h.ConfigurationDigest
+}
+
 // Fields are the five effective authorization fields audited for a served name. They are
 // stored inside the snapshot's audited member, so an older head is never reinterpreted with a
 // later binary's profiles. MaxGrant is a Go duration, with 0s meaning no cap; Judge is seconds.

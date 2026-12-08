@@ -2,7 +2,6 @@ package policy_test
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +12,10 @@ import (
 func TestTheHeadIdentityHasExactlyNineCanonicalMembers(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.FixedZone("offset", 3600))
-	head := policyrev.Head{Revision: 9223372036854775807, ProfileGeneration: 9223372036854775807, SnapshotDigest: "snapshot", ProfileFileDigest: "file", ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: 9223372036854775807, ValidatedAt: at}
+	// The head carries a stored snapshot, which the exact bytes below hold the identity to leave
+	// out.
+	head := policyrev.Head{Revision: 9223372036854775807, ProfileGeneration: 9223372036854775807, SnapshotDigest: "snapshot", ProfileFileDigest: "file", ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: 9223372036854775807, ValidatedAt: at,
+		Snapshot: json.RawMessage(`{"sources":{"stored":"snapshot"}}`)}
 	for _, matching := range []bool{true, false} {
 		if !matching {
 			head.ValidatedRevision--
@@ -38,9 +40,6 @@ func TestTheHeadIdentityHasExactlyNineCanonicalMembers(t *testing.T) {
 		}
 		if string(data) != want {
 			t.Fatalf("identity = %s, want %s", data, want)
-		}
-		if strings.Contains(string(data), "Snapshot") {
-			t.Fatal("identity leaked a stored snapshot member")
 		}
 	}
 }

@@ -675,7 +675,7 @@ func (f *fakeBroker) recordLocked(p pendingRequest) wire.JudgeHeldRecord {
 		RecordID: p.RecordID, RequestID: p.RequestID, Names: slices.Clone(p.Secrets), Reason: p.Reason, Approver: p.Approver,
 		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: append([]string{}, f.projects...), Target: p.Target,
 		LifetimeSeconds: p.LifetimeSeconds, HoldEnds: p.HoldEnds, Keys: []wire.JudgeKey{}, Checks: []wire.JudgeKeyChecks{},
-		ScopeDigest:    requests.ScopeDigest(set, requests.RecordDetail{RecordID: p.RecordID, Identifiers: p.Secrets, LifetimeSeconds: p.LifetimeSeconds}),
+		ScopeDigest:    requests.ScopeDigest(set, p.RecordID, p.Secrets, p.LifetimeSeconds, record.Target{}),
 		PolicyRevision: set.Head.Revision,
 	}
 	for _, name := range p.Secrets {
@@ -979,7 +979,16 @@ func theOneRefusal(t *testing.T, b *fakeBroker) wire.JudgeVerdict {
 	if len(granted) != 0 || len(handedOver) != 0 || len(refused) != 1 {
 		t.Fatalf("the run posted %d grants, %d hand-overs and %d refusals; want one refusal and nothing else", len(granted), len(handedOver), len(refused))
 	}
-	return refused[0]
+	// A pre-model refusal must carry a final failed check; a model refusal a denying key.
+	v := refused[0]
+	if len(v.Calls) == 0 {
+		if failed := decidingFailure(v.Checks); failed == nil || !failed.Final {
+			t.Fatalf("the pre-model refusal has no final failed check: %+v", v)
+		}
+	} else if !slices.ContainsFunc(v.Keys, func(k wire.JudgeVerdictKey) bool { return k.Word == wire.VerdictDeny }) {
+		t.Fatalf("the model refusal has no denying key: %+v", v)
+	}
+	return v
 }
 
 // failedCheck is the check a verdict reports as the one the run ended at (decidingFailure): the

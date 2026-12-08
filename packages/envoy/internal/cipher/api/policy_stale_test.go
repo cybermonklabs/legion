@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/api/policy_stale_test.go
 // A broker process that cannot use the committed policy revision after its one catch-up load
 // decides, releases and rereads nothing, and each session route says so: 503 POLICY_STALE, with
-// no value (R2).
+// no value.
 package api_test
 
 import (
@@ -45,8 +45,8 @@ func newStaleServer(t *testing.T) *staleServer {
 		cur := policytest.Bound(t, loader, d.Machine.Store, nil)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.Chain = requests.NewChainVerifier(d.Machine.Store, d.PublicURL, d.Machine.Skew, cur)
-		d.Machine.GitHubAppFieldRequesters = boxPerson
-		d.Machine.GitHubAppFieldSecrets = "GITHUB_APP_ADA"
+		d.Machine.GitHubAppFieldRequesters = []string{boxPerson}
+		d.Machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
 	})
 	loader.Store = s.Secrets

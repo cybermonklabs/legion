@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/requests/policy_age_test.go
 // Approvals and releases need the committed head's shared full-validation observation, of the
-// head's revision and younger than PolicyAgeLimit by the machine's clock (R4). Create and denials
-// are exempt from that bound alone. Every row runs the machine and its policy on one fake clock
+// head's revision and younger than PolicyAgeLimit by the machine's clock. Create and denials are
+// exempt from that bound alone. Every row runs the machine and its policy on one fake clock
 // (clocktest.Fake, through policy.NewCurrentOn), as cmd/cipherd gives both one clock, so an age
 // is exactly what the row moves the clock by.
 package requests
@@ -11,8 +11,6 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// specAge is R4's bound, 600 seconds, written out rather than read from PolicyAgeLimit, so that
-// a change of the constant fails the rows that hold the broker to it.
+// specAge is the bound on a validation's age, 600 seconds, written out rather than read from
+// PolicyAgeLimit, so that a change of the constant fails the rows that hold the broker to it.
 const specAge = 600 * time.Second
 
 // onAFakeClock puts m, whose fixture loads file (fenceLoader), on a fake clock started now: the
@@ -113,7 +111,7 @@ func agedRows() []agedRow {
 			fake, view := onAFakeClock(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			return m, fake, view, func(ctx context.Context) error {
-				_, err := m.DenyJudged(ctx, *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the reason names no approved post", m.scopeForDecision(ctx, *req.RecordID))
+				_, err := m.DenyJudged(ctx, *req.RecordID, judgeModel, audit.Judged{Verdict: "deny"}, "the reason names no approved post", m.scopeForDecision(ctx, *req.RecordID), DeniedByVerdict)
 				return err
 			}
 		}},
@@ -594,8 +592,10 @@ func policyAgeSample(t *testing.T, registry *metrics.Registry) string {
 // shared full-validation observation of the revision the pod has adopted: 0 at its load, 599 and
 // 600 as the clock moves, where an approval then refuses. Where no matching observation exists it
 // is NaN, never a fresh zero: after the pod's partial reread committed a revision with no full
-// validation, after another pod committed a revision this pod has not adopted, and on a pod whose
-// policy is bound to no revision store. A full load brings back its age.
+// validation; after another pod's partial reread committed a revision this pod has not adopted,
+// which leaves the head's validation at this pod's revision; after another pod's full load
+// committed one; and on a pod whose policy is bound to no revision store. A full load brings back
+// its age.
 func TestThePolicyAgeIsExported(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -631,8 +631,16 @@ func TestThePolicyAgeIsExported(t *testing.T) {
 		t.Fatalf("the full load: %v", err)
 	}
 	want(t, "after a full load", "0")
-	fake.Advance(time.Minute)
 	other := policytest.Bound(t, fenceLoader(t, local, ""), m.Store, fake)
+	local.Put(retagged(t, local, "ALICE_KEY", policy.TagGuidance, "read the books"))
+	if _, err := other.RefreshOne(t.Context(), "ALICE_KEY"); err != nil {
+		t.Fatalf("the other pod's RefreshOne(ALICE_KEY): %v", err)
+	}
+	if head, adopted := headOf(t, m), m.Policy.Get().Head.Revision; head.Revision == adopted || head.ValidatedRevision != adopted {
+		t.Fatalf("the head after the other pod's partial reread = %+v; want a revision past this pod's %d, validated at this pod's", head, adopted)
+	}
+	want(t, "behind another pod's partial reread", "NaN")
+	fake.Advance(time.Minute)
 	unrelated(local, "ANOTHER_KEY")
 	if err := other.Refresh(t.Context()); err != nil {
 		t.Fatalf("the other pod's full load: %v", err)
@@ -645,8 +653,5 @@ func TestThePolicyAgeIsExported(t *testing.T) {
 	policytest.MeteredCurrent(t, local, unbound, fixtureService)
 	if got := policyAgeSample(t, unbound); got != "NaN" {
 		t.Fatalf("broker_policy_age_seconds of a policy bound to no revision store = %s; want NaN", got)
-	}
-	if value, err := strconv.ParseFloat(policyAgeSample(t, registry), 64); err != nil || !math.IsNaN(value) {
-		t.Fatalf("the NaN sample parses as %v, %v; want a float NaN", value, err)
 	}
 }

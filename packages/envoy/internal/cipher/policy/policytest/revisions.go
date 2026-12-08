@@ -1,12 +1,15 @@
 package policytest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -14,14 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Bind configures a loader before its first load. The descriptor covers the fixture's memory
-// store and all of this loader's construction options. A test of other authorization options
-// supplies its own Configuration after Bind, as a real boot takes config.Load's descriptor.
+// Bind configures a loader before its first load: its revisions are st's, and a configuration
+// that names no store is the fixture's memory store, under the configuration's prefix. A test of
+// another store or other options sets them in the loader's Configuration, which the loader runs
+// with and the descriptor covers, as a real boot takes config.Load's.
 func Bind(loader policy.Loader, st *store.Store) policy.Loader {
 	loader.Revisions = st
 	if loader.Configuration.StoreProvider == "" {
-		loader.Configuration = policy.Configuration{StoreProvider: memory.Name, Prefix: loader.Prefix, SourcePrefix: "memory:" + loader.Prefix,
-			RegisteredServices: loader.Services, ServiceAccounts: loader.ServiceAccounts, ProjectChecks: loader.ProjectChecks, UppercaseNamesOff: loader.UppercaseNamesOff}
+		loader.Configuration.StoreProvider = memory.Name
+		loader.Configuration.SourcePrefix = "memory:" + loader.Configuration.Prefix
 	}
 	return loader
 }
@@ -52,12 +56,14 @@ func BoundProfiled(t testing.TB, secrets secretstore.Store, st *store.Store, fil
 }
 
 // BoundMetered wires the broker's four policy metrics: broker_policy_store_reads_total before the
-// first committed load (policy.NewStoreReads), and broker_policy_revision,
-// broker_policy_age_seconds and broker_unservable_secrets after it (policy.NewUnservableSecrets).
+// first committed load (policy.NewStoreReads), broker_policy_revision and
+// broker_policy_age_seconds after it (policy.NewPolicyGauges), and broker_unservable_secrets
+// beside them (policy.NewUnservableSecrets).
 func BoundMetered(t testing.TB, loader policy.Loader, st *store.Store, registry *metrics.Registry, clk clock.Clock) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	current := Bound(t, loader, st, clk)
+	policy.NewPolicyGauges(registry, current)
 	policy.NewUnservableSecrets(registry, current)
 	return current
 }
@@ -82,4 +88,27 @@ func NextGeneration(t testing.TB, current *policy.Current, file string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// CommitThrough runs change, an edit of the store ahead reads, and ahead's full load, which
+// commits the revision it makes and so moves st's head past the one every other replica on st
+// publishes, and answers that head. It fails nothing itself, for a hook that runs off the test's
+// goroutine: a load that commits no new revision is its error.
+func CommitThrough(ctx context.Context, st *store.Store, ahead *policy.Current, change func()) (policyrev.Head, error) {
+	before, err := store.ReadPolicyIdentity(ctx, st.Pool)
+	if err != nil {
+		return policyrev.Head{}, err
+	}
+	change()
+	if err := ahead.Refresh(ctx); err != nil {
+		return policyrev.Head{}, err
+	}
+	head, err := store.ReadPolicyIdentity(ctx, st.Pool)
+	if err != nil {
+		return policyrev.Head{}, err
+	}
+	if head.Revision <= before.Revision {
+		return policyrev.Head{}, errors.New("the other replica's load committed no new revision")
+	}
+	return head, nil
 }

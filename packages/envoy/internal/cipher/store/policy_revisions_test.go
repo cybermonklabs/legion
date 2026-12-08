@@ -101,10 +101,7 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 			case "unchanged":
 				candidate.SnapshotDigest = first.SnapshotDigest
 			case "failed_insert":
-				_, err := st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`)
-				if err != nil {
-					t.Fatal(err)
-				}
+				storetest.RejectRevisions(t, st)
 			}
 			_, err = st.CommitPolicyRevision(t.Context(), candidate)
 			if name == "failed_insert" {
@@ -200,5 +197,83 @@ func TestASharedHeadReadThatWaitsBehindACommitReadsTheRevisionItCommitted(t *tes
 		ConfigurationDigest: "configuration", DescriptorVersion: 1, ValidatedRevision: first.Revision, ValidatedAt: first.ValidatedAt}
 	if !reflect.DeepEqual(got.head, want) {
 		t.Fatalf("the shared head read that waited behind the commit of revision %d answered %+v; want that revision's identity %+v", second, got.head, want)
+	}
+}
+
+// TestACommitBehindAnotherCommitReadsTheHeadItLeft: CommitPolicyRevision locks the head and then
+// reads it as READ COMMITTED reads it, whatever the pool's default, so a commit that waits behind
+// another pod's commit reads the head that commit left. The waiting commit runs on a pool whose
+// transactions begin at REPEATABLE READ unless they name a level
+// (storetest.RepeatableReadByDefault), behind a transaction of the test's that holds the head for
+// update as a commit does. In head_moved that commit moves the head to the next revision, and the
+// waiting commit, over the revision before it, answers policyrev.ErrHeadMoved, which a load takes
+// as a moved head and loads again. In validated that commit only stamps a later validation of the
+// head's revision, as a full load that finds no change does, and the waiting commit, over that
+// revision, commits its own. A commit at the pool's default would fail its lock with SQLSTATE 40001
+// once the other commit landed, in both.
+func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"head_moved", "validated"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			ctx := t.Context()
+			start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+			first, err := st.CommitPolicyRevision(ctx, revisionCandidate(t, 0, "first", true, start, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder, err := st.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the other commit: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
+				t.Fatalf("lock the head as a commit does: %v", err)
+			}
+			switch row {
+			case "head_moved":
+				var second int64
+				if err := holder.QueryRow(ctx, `insert into policy_revisions
+					(snapshot_digest,profile_generation,profile_file_digest,configuration_digest,descriptor_version,snapshot)
+					values ('second',0,'','configuration',1,'{}') returning revision`).Scan(&second); err != nil {
+					t.Fatalf("insert the next revision: %v", err)
+				}
+				if _, err := holder.Exec(ctx, `update policy_head set revision=$1 where singleton`, second); err != nil {
+					t.Fatalf("move the head to the next revision: %v", err)
+				}
+			case "validated":
+				if _, err := holder.Exec(ctx, `update policy_head set validated_at=$1 where singleton`, start.Add(time.Minute)); err != nil {
+					t.Fatalf("stamp a later validation of the head: %v", err)
+				}
+			}
+			waiting := &store.Store{Pool: storetest.RepeatableReadByDefault(t, st)}
+			candidate := revisionCandidate(t, first.Revision, "third", true, start.Add(2*time.Minute), nil)
+			type commit struct {
+				head policyrev.Head
+				err  error
+			}
+			answered := make(chan commit, 1)
+			go func() {
+				var c commit
+				c.head, c.err = waiting.CommitPolicyRevision(ctx, candidate)
+				answered <- c
+			}()
+			storetest.AwaitLockWaiters(t, st.Pool, holder, 1)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("commit the other commit: %v", err)
+			}
+			got := testwait.Receive(t, "the commit the other commit held", answered)
+			switch row {
+			case "head_moved":
+				if !errors.Is(got.err, policyrev.ErrHeadMoved) {
+					t.Fatalf("the commit over revision %d behind the head's move answered %+v, %v; want policyrev.ErrHeadMoved", first.Revision, got.head, got.err)
+				}
+			case "validated":
+				if got.err != nil || got.head.Revision <= first.Revision || got.head.ValidatedRevision != got.head.Revision {
+					t.Fatalf("the commit over revision %d behind its validation answered %+v, %v; want a later revision, validated", first.Revision, got.head, got.err)
+				}
+			}
+		})
 	}
 }

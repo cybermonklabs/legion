@@ -174,28 +174,12 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
 	newConfig := flags.String(configFlag, "", "the line `policy-config descriptor` prints for the configuration the file is deployed with, computed with the image that deploys it")
 	oldConfig := flags.String(againstConfigFlag, "", "the line `policy-config descriptor` prints for the configuration in force beside the --against file, computed with the image that runs it")
-	// The subcommand's form puts the file first and the flag after it, and flag.Parse stops at
-	// the first argument that is not a flag, so the files are taken out one at a time and what
-	// follows each is parsed again. A flag then works wherever it is written, and a second file
-	// is still a usage error rather than an argument that is quietly ignored.
-	var files []string
-	rest := args
-	for {
-		if err := flags.Parse(rest); err != nil {
-			// Parse has written what it refused and then the usage line.
-			return 2
-		}
-		if flags.NArg() == 0 {
-			break
-		}
-		files = append(files, flags.Arg(0))
-		rest = flags.Args()[1:]
-	}
-	if len(files) != 1 || strings.TrimSpace(files[0]) == "" {
-		flags.Usage()
+	path, ok := oneFileArg(flags, args)
+	if !ok {
 		return 2
 	}
-	path := strings.TrimSpace(files[0])
+	againstPath := strings.TrimSpace(*against)
+	compared := againstPath != ""
 	// The two descriptors come together and beside --against, which they compare the
 	// configuration of; a flag given blank names no file.
 	configured := false
@@ -206,7 +190,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: --%s and --%s name the two descriptors of one comparison, each a file, and are given together\n", profilesCheckName, configFlag, againstConfigFlag)
 		flags.Usage()
 		return 2
-	case configured && strings.TrimSpace(*against) == "":
+	case configured && !compared:
 		fmt.Fprintf(stderr, "%s: --%s and --%s compare the configuration beside the file --against names, and were given without --against\n", profilesCheckName, configFlag, againstConfigFlag)
 		flags.Usage()
 		return 2
@@ -307,27 +291,25 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	var old policy.Profiles
 	oldName := "an empty profiles file, so every kind and profile reads as added"
-	compared := strings.TrimSpace(*against) != ""
 	var newDescriptor, oldDescriptor *configDescriptor
 	if compared {
-		name := strings.TrimSpace(*against)
-		if old, err = readProfilesFile(name, policy.DecodeProfiles); err != nil {
+		if old, err = readProfilesFile(againstPath, policy.DecodeProfiles); err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 			return 1
 		}
-		oldName = name
-		if configured {
-			for _, d := range []struct {
-				flag, path string
-				into       **configDescriptor
-			}{{configFlag, newConfigPath, &newDescriptor}, {againstConfigFlag, oldConfigPath, &oldDescriptor}} {
-				read, err := readDescriptorFile(d.path)
-				if err != nil {
-					fmt.Fprintf(stderr, "%s: --%s %v\n", profilesCheckName, d.flag, err)
-					return 1
-				}
-				*d.into = &read
+		oldName = againstPath
+	}
+	if configured {
+		for _, d := range []struct {
+			flag, path string
+			into       **configDescriptor
+		}{{configFlag, newConfigPath, &newDescriptor}, {againstConfigFlag, oldConfigPath, &oldDescriptor}} {
+			read, err := readDescriptorFile(d.path)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: --%s %v\n", profilesCheckName, d.flag, err)
+				return 1
 			}
+			*d.into = &read
 		}
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
@@ -368,7 +350,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if compared {
-		refusals = append(refusals, orderFaults(old, now, oldName, newDescriptor != nil, configChanges)...)
+		refusals = append(refusals, orderFaults(old, now, oldName, configChanges)...)
 	}
 	if len(refusals) > 0 {
 		for _, refusal := range refusals {
@@ -402,6 +384,32 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// oneFileArg parses args with flags and answers the one file they name, trimmed, with the file
+// before, between or after the flags: flag.Parse stops at the first argument that is not a flag,
+// so each file is taken out and what follows it is parsed again. A flag then works wherever it is
+// written, and a second file is a usage error rather than an argument that is quietly ignored. It
+// answers false, a usage error (exit 2), once the usage line is written: by Parse, after what it
+// refused, or here for a file missing, blank or given twice.
+func oneFileArg(flags *flag.FlagSet, args []string) (string, bool) {
+	var files []string
+	rest := args
+	for {
+		if err := flags.Parse(rest); err != nil {
+			return "", false
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		files = append(files, flags.Arg(0))
+		rest = flags.Args()[1:]
+	}
+	if len(files) != 1 || strings.TrimSpace(files[0]) == "" {
+		flags.Usage()
+		return "", false
+	}
+	return strings.TrimSpace(files[0]), true
+}
+
 // writeOrder writes what orders the change, after the line naming the file it is compared
 // against: the generation, old → new or unchanged, and the policy configuration, its digest
 // unchanged or old → new and then each input that changed, old → new, or that it was not compared
@@ -433,10 +441,10 @@ func writeOrder(out io.Writer, old, now policy.Profiles, oldConfig, newConfig *c
 
 // orderFaults is why the change cannot activate after the file in force, oldName: a generation
 // lower than the old file's, which never moves back, since a rollback restores earlier content at
-// a greater generation; and, at an equal generation, a file whose bytes differ and, when the two
-// descriptors were compared (configCompared), a configuration that changed, naming each input
-// that did. One generation names one file and one configuration.
-func orderFaults(old, now policy.Profiles, oldName string, configCompared bool, configChanges []string) []string {
+// a greater generation; and, at an equal generation, a file whose bytes differ and a
+// configuration that changed (configChanges, which only two compared descriptors give), naming
+// each input that did. One generation names one file and one configuration.
+func orderFaults(old, now policy.Profiles, oldName string, configChanges []string) []string {
 	was, is := old.Generation(), now.Generation()
 	switch {
 	case is < was:
@@ -448,7 +456,7 @@ func orderFaults(old, now policy.Profiles, oldName string, configCompared bool, 
 	if now.FileDigest() != old.FileDigest() {
 		faults = append(faults, fmt.Sprintf("the file changed at %s's generation %d: a changed file needs a greater generation", oldName, was))
 	}
-	if configCompared && len(configChanges) > 0 {
+	if len(configChanges) > 0 {
 		faults = append(faults, fmt.Sprintf("the policy configuration changed at %s's generation %d: a changed configuration needs a greater generation: %s", oldName, was, strings.Join(configChanges, "; ")))
 	}
 	return faults

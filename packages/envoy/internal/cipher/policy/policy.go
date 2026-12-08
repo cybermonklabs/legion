@@ -183,7 +183,7 @@ const (
 	// and is decided by owner and tier alone, as before the tag existed. It is not "project",
 	// which AWS accounts commonly use as a cost-allocation tag and which the loader would then
 	// refuse as malformed. Only a broker that can ask Dispatch whether a project is private
-	// serves a tagged secret (Loader.ProjectChecks, ReasonProjectUnchecked).
+	// serves a tagged secret (Configuration.ProjectChecks, ReasonProjectUnchecked).
 	TagProject = "dispatch-project"
 	// TagProjectChannels marks a secret whose use a private project's owner limits to the places
 	// they named. Its one value is ProjectChannelsSlack: the Legion Slack bot token, which a
@@ -1021,13 +1021,15 @@ type Pending struct {
 	SupersededBy string
 }
 
-// setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules), and
-// the kinds the profiles file declares (Profiles.Kinds).
-func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
-	set := NewSet(secrets)
-	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules, set.kinds = profiles.proxyRules(secrets), profiles.Kinds()
+// setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
+// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
+// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
+// profiles file declares (Profiles.Kinds). It reads no other field of from.
+func setOf(profiles Profiles, from *Set) *Set {
+	set := NewSet(from.Secrets)
+	set.Head, set.observed = from.Head, from.observed
+	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
+	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
 	return set
 }
 

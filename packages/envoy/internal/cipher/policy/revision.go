@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
@@ -91,7 +92,7 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	effective := loader.Profiles.apply(set, loader.Prefix, loader.UppercaseNamesOff)
+	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
 		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}
@@ -100,15 +101,7 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	for i, kind := range effective.Kinds() {
 		kinds[i] = kind.CanonicalScope()
 	}
-	slices.SortFunc(kinds, func(a, b proxyrules.Kind) int {
-		if a.Name < b.Name {
-			return -1
-		}
-		if a.Name > b.Name {
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(kinds, func(a, b proxyrules.Kind) int { return strings.Compare(a.Name, b.Name) })
 	snapshot, err := json.Marshal(revisionSnapshot{Sources: set.observed, Descriptor: descriptor, Kinds: kinds, Secrets: effective.Secrets, Refused: effective.Refused, Pending: effective.Pending, Audited: fields})
 	if err != nil {
 		return policyrev.Candidate{}, err
@@ -117,9 +110,6 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 }
 
 func sourcesIn(head policyrev.Head) (map[string]*sourceMetadata, error) {
-	if head.Revision == 0 {
-		return nil, nil
-	}
 	var snapshot struct {
 		Sources map[string]*sourceMetadata `json:"sources"`
 	}
@@ -141,7 +131,7 @@ func (c *Current) sameConfiguration(head policyrev.Head) bool {
 // or of the same generation with another file or configuration digest, is one no load of this
 // process's immutable profile file and configuration reaches (policyrev.ErrConfiguration).
 func (c *Current) reaches(head policyrev.Head) bool {
-	return head.Revision == 0 || c.loader.Profiles.Generation() > head.ProfileGeneration || c.sameConfiguration(head)
+	return head.Revision == 0 || head.Admits(c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
 }
 
 // older reports whether head is older than the revision this process has published, which no
@@ -154,19 +144,11 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-func (c *Current) commit(ctx context.Context, set *Set, base int64, full bool, start time.Time) (policyrev.Head, error) {
+func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time) (policyrev.Head, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
 		return policyrev.Head{}, err
 	}
-	candidate.Base, candidate.Full, candidate.Started = base, full, start
+	candidate.Base, candidate.Full, candidate.Started = base, true, start
 	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
-}
-
-// rebuild recomputes the old Version and rules after a single-name merge while retaining raw
-// source observations and the committed head. It never substitutes a value-read refusal.
-func (c *Current) rebuild(set *Set) *Set {
-	next := setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
-	next.observed, next.Head = set.observed, set.Head
-	return next
 }

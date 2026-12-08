@@ -3,19 +3,10 @@ package policy_test
 import (
 	"context"
 	"strings"
-	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
-
-const listLag = policytest.ListLag
-
-func stale(t *testing.T, store secretstore.Store) *policytest.StaleStore {
-	t.Helper()
-	return policytest.Stale(t, store)
-}
 
 // localARN is the ARN prefix the AWS store's fake gave every secret when the version-digest
 // goldens of these tests were taken. The version digests each secret's source, so a golden holds

@@ -1,10 +1,10 @@
 // reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery): that it answers the same rows in the same order as main's pre-index
-// statement, under the lifetime test that covers the asked lifetime (R8), on every state a broker
-// writer produces, with the one named difference when a grant's own enrollment_id is edited away
-// from its request's, and that its generic, custom and planner-default plans read only the
-// caller's live grants through grants_enrollment_live_expiry, their requests and those requests'
-// names.
+// (reuseLookupQuery): that it answers the same rows in the same order as the pre-index statement
+// mainReuseLookupQuery freezes, under the lifetime test that covers the asked lifetime, on every
+// state a broker writer produces, with the one named difference when a grant's own enrollment_id
+// is edited away from its request's, and that its generic, custom and planner-default plans read
+// only the caller's live grants through grants_enrollment_live_expiry, their requests and those
+// requests' names.
 package requests
 
 import (
@@ -29,7 +29,7 @@ import (
 
 // mainReuseLookupQuery is the statement reuseLiveGrant ran on main before its index, frozen as a
 // literal with its expiry test written out so a later edit of a helper cannot move the oracle.
-// Its lifetime test is the one R8 gives reuseLookupQuery: the request asked for the asked
+// Its lifetime test is reuseLookupQuery's own: the request asked for the asked
 // lifetime $2, or, where the signed request names no lifetime ($3 false), the grant has no expiry
 // or $2 is a lifetime the grant lasts at least that long from now. That is the intended change of
 // the rows; the comparison holds the index's rewrite of the statement to them.
@@ -138,8 +138,8 @@ func (a askedLifetime) String() string {
 }
 
 // runReuseLookup answers query's rows for one ask: each row's request, grant and sorted names. A
-// column past those three, reuseLookupQuery's names' target and GitHub-field columns, which main's
-// statement does not read, is scanned and not compared.
+// column past those three, reuseLookupQuery's names' target and GitHub-field columns, which
+// mainReuseLookupQuery does not read, is scanned and not compared.
 func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query, enrollmentID string, ask askedLifetime) []reuseCandidateRow {
 	t.Helper()
 	rows, err := pool.Query(ctx, query, enrollmentID, ask.seconds, ask.named)
@@ -301,11 +301,11 @@ func replaceOnce(t *testing.T, label, sql, old, replacement string) string {
 // them), grant state, secret name set (including requests with no request_secrets row), another
 // enrollment and a moved session, and asked lifetimes each grant equals, covers or does not cover,
 // each asked by default and named, reuseLiveGrant's statement answers the same rows in the same
-// order as main's frozen statement under R8's lifetime test. Its second subtest pins the one named
-// difference (a grant whose enrollment_id was updated away from its request's), and its third
-// holds the comparison itself to failing when a statement drops, adds or reorders candidates:
-// the covering grants the equality alone drops, and those covering applied to a named lifetime
-// adds, among them.
+// order as the frozen mainReuseLookupQuery under reuseLookupQuery's lifetime test. Its second
+// subtest pins the one named difference (a grant whose enrollment_id was updated away from its
+// request's), and its third holds the comparison itself to failing when a statement drops, adds or
+// reorders candidates: the covering grants the equality alone drops, and those covering applied
+// to a named lifetime adds, among them.
 func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -12,7 +12,7 @@ counts by is the test's, and none is a production observation.
 Twelve entries of the broker's grant log of 2026-11-24 to 2026-11-30 in Cloud Logging, in that
 export's own envelope (`insertId`, `jsonPayload`, `timestamp`), with `raw` the broker's JSON string
 as `store.LogGrantEvent` wrote it.
-The export is the private artifact of INFRA-6454, read with
+The export is a private Dispatch artifact, read with
 `d=$(mktemp -d "$TMPDIR/week.XXXXXX") && dispatch api --path /api/v1/issues/INFRA-6454/artifacts/grant-log-2026-11-24-30-json/versions/1 > "$d/week.json"`
 and never printed whole or committed.
 The entries are the array's elements 0, 19, 20, 70, 346, 1241, 2137, 2274, 2284, 4143, 13199 and
@@ -34,11 +34,11 @@ or `broker:signin-off`, so it supplies none of those.
 
 ## `new-created-and-expired.json`
 
-The two lines the branch's own broker writes for a request that expired undecided: its
+The two lines the broker writes for a request that expired undecided: its
 `request.created` line, with `target` (`""`), `github_narrowing` (`null`) and `pending_expires_at`
 in `raw`, and its `request.expired` line, each in the envelope of the week's first entry.
-They were captured on 2026-12-06 from the dev broker of this branch, once the creation metadata
-was in and before the count existed:
+They are captured from the dev broker (`scripts/dev-broker.sh`), whose `request.created` lines
+record the request's scope:
 
 ```sh
 # The stack, as a named service, from the repository root:
@@ -73,8 +73,8 @@ WHERE id = :'request_id'::uuid AND state = 'pending'
 RETURNING id;
 SQL
 
-# The broker's sweep (BROKER_SWEEP_SECONDS, 5 s by default) expired it 13 s after it was made,
-# and wrote its request.expired line to broker.log. Both lines, in the week's envelope:
+# The broker's next sweep (BROKER_SWEEP_SECONDS, 5 s by default) expires it and writes its
+# request.expired line to broker.log. Both lines, in the week's envelope:
 jq -Rnc --arg id "$request_id" --slurpfile envelope "$d/week.json" '
   [inputs | fromjson?
    | select(.message == "broker: grant log" and .request_id == $id)
@@ -87,8 +87,8 @@ jq -Rnc --arg id "$request_id" --slurpfile envelope "$d/week.json" '
 ' "$DEV_BROKER_DIR/broker.log" >"$capture/new-created-and-expired.json"
 ```
 
-The service was then stopped, which dropped its database, and its work directory, the capture
-directory and the week's directory were removed.
+Stopping the service then drops its database; remove its work directory, the capture directory
+and the week's directory after it.
 The `request.expired` line's time is before the `pending_expires_at` its `request.created` line
 names, since the update above moved the row's deadline and not the line's.
 
@@ -121,7 +121,8 @@ broker writes set on it, and the test says so where it builds it:
   observation;
 - the judge's lines (`request.judged`, and a `request.granted` decided by `judge:<model>`) are the
   captured `request.granted` shape with the judge's actor (`record.JudgeActor`) and verdict
-  (`requests.JudgedGranted`, `requests.JudgedHandedOver`), since the judge is off in production;
+  (`requests.JudgedGranted`, `requests.JudgedHandedOver`), since neither capture holds a judge's
+  line;
 - the `broker:policy` and `broker:signin-off` denials are the captured `request.denied` shape with
   that decider (`requests.PolicyDeniedActor`, `requests.SignInOffActor`);
 - a target and a narrowing other than none are the captured new-format `request.created` shape

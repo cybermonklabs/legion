@@ -105,7 +105,7 @@ func testProviderKeyEvidence(t *testing.T) {
 			entry := gcptest.Stored{Annotations: map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, ReplicationKey: key + "-other", VersionKey: key + "-other", NoVersion: noVersion, State: secretmanagerpb.SecretVersion_ENABLED, Value: []byte("v")}
 			fake := gcptest.NewFake(map[string]gcptest.Stored{id: entry})
 			backend := gcp.New(gcptest.Start(t, fake), key)
-			loader := policy.Loader{Store: backend, Prefix: prefix}
+			loader := policy.Loader{Store: backend, Configuration: policy.Configuration{Prefix: prefix}}
 			before := sourceDigest(t, loader)
 			entry.ReplicationKey, entry.VersionKey = key+"-third", key+"-third"
 			fake.Mu.Lock()

@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/grant_end_fence_test.go
-// A policy-driven grant end commits only under the fence of the set that decided it (R2): endGrant
+// A policy-driven grant end commits only under the fence of the set that decided it: endGrant
 // takes the caller's fenced transaction (fencedTx), so a process behind the committed head ends no
 // grant the head's policy approved.
 package requests
@@ -113,7 +113,7 @@ func twoGenerations(t *testing.T, m *Machine, file string, projectChecks bool, c
 		change()
 	}
 	loader := fenceLoader(t, fixtureStore(m), policytest.NextGeneration(t, m.Policy, file))
-	loader.ProjectChecks = projectChecks
+	loader.Configuration.ProjectChecks = projectChecks
 	young := replicaOf(m, policytest.Bound(t, loader, m.Store, m.Clock))
 	if got, old := young.Policy.Get().Head.ProfileGeneration, m.Policy.Get().Head.ProfileGeneration; got <= old {
 		t.Fatalf("the new process is at generation %d, the old one at %d; want it higher", got, old)

@@ -88,7 +88,7 @@ func TestAnImageDefaultChangesTheSharedPolicyDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, loaded, _ := cfg.PolicyConfiguration.Descriptor()
-	if before == after || after != loaded || !cfg.UppercaseNamesOff {
-		t.Fatalf("the image default was not one default of Load and the descriptor: before %s, after %s, Load's %s, UppercaseNamesOff %t", before, after, loaded, cfg.UppercaseNamesOff)
+	if before == after || after != loaded || !cfg.PolicyConfiguration.UppercaseNamesOff {
+		t.Fatalf("the image default was not one default of Load and the descriptor: before %s, after %s, Load's %s, UppercaseNamesOff %t", before, after, loaded, cfg.PolicyConfiguration.UppercaseNamesOff)
 	}
 }

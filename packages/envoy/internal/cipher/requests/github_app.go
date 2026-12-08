@@ -77,11 +77,7 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
-	var sent struct {
-		Owner        string   `json:"owner"`
-		Repositories []string `json:"repositories"`
-		ReadOnly     bool     `json:"read_only"`
-	}
+	var sent GitHubAppNarrowing
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sent); err != nil {
@@ -145,7 +141,7 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 	if owner != "" && requester.Operator != "" && owner == record.CanonicalLogin(requester.Operator) {
 		return true
 	}
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldRequesters, ",", " ")) {
+	for _, entry := range m.GitHubAppFieldRequesters {
 		if requester.Service != "" && entry == requester.Service ||
 			requester.Operator != "" && record.CanonicalLogin(entry) == record.CanonicalLogin(requester.Operator) {
 			return true
@@ -161,12 +157,7 @@ func (m *Machine) gitHubAppFieldServes(requester policy.Requester, owner string)
 // token past the proxy, so the Apps that may leave it are named one by one rather than taken
 // from the requester list, which bounds who asks and not which App.
 func (m *Machine) gitHubAppFieldSecret(name string) bool {
-	for entry := range strings.FieldsSeq(strings.ReplaceAll(m.GitHubAppFieldSecrets, ",", " ")) {
-		if entry == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(m.GitHubAppFieldSecrets, name)
 }
 
 // gitHubAppServable reports whether served, a name of the policy snapshot set, is one the old

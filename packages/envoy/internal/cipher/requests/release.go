@@ -466,15 +466,16 @@ func releasedNames(read []releasedName) []string {
 // (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	used := use.event(grantID, checked)
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.beginFenced(ctx, checked.set, true, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
-		return tx.finish(ctx, m, err)
+		return tx.finish(ctx, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
@@ -492,7 +493,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := store.AppendAudit(ctx, tx.Tx, used); err != nil {
 		return err
 	}
-	if err := tx.commit(ctx, m); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, used.Attrs()...)
