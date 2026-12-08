@@ -30,13 +30,16 @@ function scan(files: Record<string, string>, request: Partial<ScanRequest> = {},
 
 const lines = (...text: string[]) => `${text.join("\n")}\n`;
 
-/** Each declaration of `declarations` at `path`, by symbol, with its members or why they are
- * unknown. */
+/** The named and anonymous zod objects at `path`, with their members or the reason those members
+ * are dynamic or unresolved. Literal and combined-call candidates are asserted separately. */
 function shapes(declarations: Declaration[], path: string): Record<string, string[] | string> {
   return Object.fromEntries(
     declarations
-      .filter((found) => found.path === path)
-      .map((found) => [found.symbol, found.unresolved ?? found.members ?? []])
+      .filter(
+        (found) =>
+          found.path === path && !["ts-schema-literal", "ts-builder-call"].includes(found.category)
+      )
+      .map((found) => [found.symbol, found.unresolved ?? found.builder ?? found.members ?? []])
   );
 }
 
@@ -197,6 +200,7 @@ describe("the members of a zod object", () => {
       ["Base", "ts-zod", ["inner"]],
       ["build/object", "ts-zod-object", ["inner", "more"]],
       ["Outer", "ts-zod", null],
+      ["Outer/literal", "ts-schema-literal", ["outer"]],
     ]);
   });
 
@@ -273,7 +277,7 @@ describe("the members of a zod object", () => {
   });
 
   // Where the syntax leaves a shape unknown, the type checker reads it where its type is a finite
-  // set of names of zod schemas, and a computed key where its type is one string literal; a call
+  // set of names of zod schemas, and a computed key where its type is one property-name literal; a call
   // of the repository's own function is what the one expression it returns is.
   test("are read from the type checker and from what a function returns, where they are finite", () => {
     const found = scan(
@@ -356,6 +360,7 @@ describe("a locator", () => {
       ]);
     const first = locators(text);
     expect(first).toEqual([
+      ["routes/literal", "ts-schema-literal", 1, "export const routes = {"],
       ["routes/list", "ts-zod-object", 1, "list: z.array(z.object({ a: z.string() })),"],
       [
         "routes/pair",
@@ -412,5 +417,420 @@ describe("a locator", () => {
     expect(found.failures).toEqual([
       expect.objectContaining({ path: "a.ts", line: 1, message: expect.any(String) }),
     ]);
+  });
+});
+
+describe("runtime builders and schema literals", () => {
+  const header = 'import { z } from "zod";\n';
+
+  test("reports a parameter-derived builder and reads the caller's schema literal", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "function build(shape: z.ZodRawShape) { const selected = shape; return z.object(selected); }",
+            "build({ wa: z.string(), wb: z.string().optional() });",
+            "build({ wa: z.string() });",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    expect(found.declarations.filter((one) => one.builder)).toHaveLength(1);
+    const literals = found.declarations.filter((one) => one.category === "ts-schema-literal");
+    expect(literals).toHaveLength(1);
+    expect(literals[0]?.members).toEqual(["wa", "wb"]);
+    expect(literals[0]?.optionalMembers).toEqual(["wb"]);
+    expect(literals[0]?.name).toBeUndefined();
+  });
+
+  test("reads SchemaApi callback literals and a runtime-selected spec builder", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "interface SchemaNode { optional(): SchemaNode; nullable(): SchemaNode; describe(s: string): SchemaNode }",
+            "interface SchemaApi { string(): SchemaNode; number(): SchemaNode }",
+            "interface ToolSpec { arguments(schema: SchemaApi): Readonly<Record<string, SchemaNode>> }",
+            "const specs: ToolSpec[] = [{ arguments: (schema) => ({ wa: schema.string(), wb: schema.number().optional() }) }];",
+            "declare const choose: number;",
+            "const spec = specs[choose];",
+            "export const Selected = z.object(spec.arguments(z));",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    expect(found.declarations.filter((one) => one.builder)).toHaveLength(1);
+    expect(found.declarations.filter((one) => one.category === "ts-schema-literal")).toEqual([
+      expect.objectContaining({ members: ["wa", "wb"], optionalMembers: ["wb"] }),
+    ]);
+  });
+
+  test("reads a fixed array position as its element, while a run-time choice is a builder", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "declare function opaque(): z.ZodRawShape;",
+            "const shapes = [opaque()];",
+            "const first = 0;",
+            "export const Indexed = z.object(shapes[0]);",
+            "export const Bound = z.object(shapes[first]);",
+            "export const At = z.object(shapes.at(0)!);",
+            "const finite = [{ wa: z.string(), wb: z.string() }] as const;",
+            "export const Finite = z.object(finite[0]);",
+            "function pick(shape: z.ZodRawShape) { const list = [shape]; return z.object(list[0]); }",
+            "declare const choose: number;",
+            "export const Chosen = z.object(shapes[choose]);",
+            "export const Found = z.object(shapes.find((shape) => Object.keys(shape).length > 0)!);",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    const by = (symbol: string) => found.declarations.find((one) => one.symbol === symbol);
+    for (const symbol of ["Indexed", "Bound", "At"]) {
+      expect(by(symbol)?.builder).toBeUndefined();
+      expect(by(symbol)?.unresolved).toEqual(expect.any(String));
+    }
+    expect(by("Finite")?.members).toEqual(["wa", "wb"]);
+    expect(by("Finite")?.builder).toBeUndefined();
+    expect(by("Finite")?.unresolved).toBeUndefined();
+    expect(by("pick/object")?.builder).toBe("shape depends on parameter shape");
+    for (const symbol of ["Chosen", "Found"]) {
+      expect(by(symbol)?.builder).toBe("shape comes from a run-time selected spec");
+      expect(by(symbol)?.unresolved).toBeUndefined();
+    }
+  });
+
+  test("reads the origin of the selected value, never of an unselected sibling", () => {
+    const both = (name: string, body: (first: string, second: string) => string) => [
+      `export function ${name}Opaque(shape: z.ZodRawShape) { ${body("opaque()", "shape")} }`,
+      `export function ${name}Parameter(shape: z.ZodRawShape) { ${body("shape", "opaque()")} }`,
+    ];
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "declare function opaque(): z.ZodRawShape;",
+            ...both(
+              "tuple",
+              (a, b) => `const options = [${a}, ${b}] as const; return z.object(options[0]);`
+            ),
+            ...both(
+              "alias",
+              (a, b) =>
+                `const options = [${b}, ${a}]; const alias = options; const second = 1; return z.object(alias[second]);`
+            ),
+            ...both(
+              "atEnd",
+              (a, b) => `const options = [${b}, ${a}]; return z.object(options.at(-1)!);`
+            ),
+            ...both(
+              "destructured",
+              (a, b) => `const [, chosen] = [${b}, ${a}] as const; return z.object(chosen);`
+            ),
+            ...both(
+              "nested",
+              (a, b) =>
+                `const { inner: [chosen] } = { inner: [${a}, ${b}] }; return z.object(chosen);`
+            ),
+            ...both(
+              "property",
+              (a, b) => `const box = { chosen: ${a}, other: ${b} }; return z.object(box.chosen);`
+            ),
+            ...both(
+              "key",
+              (a, b) => `const box = { other: ${b}, chosen: ${a} }; return z.object(box["chosen"]);`
+            ),
+            "export function shorthand(shape: z.ZodRawShape) { const box = { other: opaque(), shape }; return z.object(box.shape); }",
+            "export function argument({ shape }: { shape: z.ZodRawShape }) { return z.object(shape); }",
+            "export function dynamic(shape: z.ZodRawShape, index: number) { const options = [opaque(), shape]; return z.object(options[index]); }",
+          ].join("\n"),
+      },
+      ANY,
+      true
+    );
+    const kinds = Object.fromEntries(
+      found.declarations.map((one) => [
+        one.symbol.replace(/\/object$/, ""),
+        one.builder ?? (one.unresolved === undefined ? "resolved" : "unresolved"),
+      ])
+    );
+    const parameter = "shape depends on parameter shape";
+    expect(kinds).toEqual({
+      tupleOpaque: "unresolved",
+      tupleParameter: parameter,
+      aliasOpaque: "unresolved",
+      aliasParameter: parameter,
+      atEndOpaque: "unresolved",
+      atEndParameter: parameter,
+      destructuredOpaque: "unresolved",
+      destructuredParameter: parameter,
+      nestedOpaque: "unresolved",
+      nestedParameter: parameter,
+      propertyOpaque: "unresolved",
+      propertyParameter: parameter,
+      keyOpaque: "unresolved",
+      keyParameter: parameter,
+      shorthand: parameter,
+      argument: "shape depends on a destructured parameter",
+      dynamic: "shape comes from a run-time selected spec",
+    });
+  });
+
+  test("combines a caller literal with the members the builder itself declares", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "const operation = (op: string, shape: z.ZodRawShape) => z.strictObject({ op: z.literal(op), ...shape });",
+            'operation("send", { wa: z.string(), wb: z.string().optional() });',
+          ].join("\n"),
+      },
+      { requirements: [["op", "wa", "wb"]] },
+      true
+    );
+    const calls = found.declarations.filter((one) => one.category === "ts-builder-call");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.members).toEqual(["op", "wa", "wb"]);
+    expect(calls[0]?.optionalMembers).toEqual(["wb"]);
+    expect(found.declarations.filter((one) => one.category === "ts-schema-literal")).toHaveLength(
+      0
+    );
+    expect(found.declarations.filter((one) => one.builder)).toEqual([
+      expect.objectContaining({ members: ["op"], unresolved: undefined }),
+    ]);
+  });
+
+  test("reads finite numeric computed keys instead of exempting their object", () => {
+    const found = scan(
+      {
+        "a.ts":
+          'import { z } from "zod";\nconst key = 1;\nexport const Finite = z.object({ [key]: z.string(), [2]: z.number(), 3: z.boolean() });',
+      },
+      { requirements: [["1", "2", "3"]] },
+      true
+    );
+    const finite = found.declarations.find((one) => one.symbol === "Finite");
+    expect(finite?.members).toEqual(["1", "2", "3"]);
+    expect(finite?.builder).toBeUndefined();
+    expect(finite?.unresolved).toBeUndefined();
+  });
+
+  test("reports a genuinely computed key as a builder, not a finite explicit-key shape", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          "function keyed(key: string) { return z.object({ fixed: z.string(), [key]: z.string() }); }\n",
+      },
+      ANY,
+      true
+    );
+    expect(found.declarations).toEqual([
+      expect.objectContaining({
+        builder: expect.stringContaining("computed"),
+        members: ["fixed"],
+        unresolved: undefined,
+      }),
+    ]);
+  });
+
+  test("resolves finite typed shapes before builder classification and retains non-builder failures", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "declare function finite(): { wa: z.ZodString; wb: z.ZodString };",
+            "declare function opaque(): z.ZodRawShape;",
+            "export const Finite = z.object(finite());",
+            "export const Opaque = z.object(opaque());",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    const finite = found.declarations.find((one) => one.symbol === "Finite");
+    expect(finite?.members).toEqual(["wa", "wb"]);
+    expect(finite?.builder).toBeUndefined();
+    expect(finite?.unresolved).toBeUndefined();
+    const opaque = found.declarations.find((one) => one.symbol === "Opaque");
+    expect(opaque?.builder).toBeUndefined();
+    expect(opaque?.unresolved).toEqual(expect.any(String));
+  });
+
+  test("reads both key-preserving tolerant projections as ordinary zod objects", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "type Tolerant<Shape extends z.ZodRawShape> = { [Key in keyof Shape]: z.ZodCatch<z.ZodType<z.output<Shape[Key]> | undefined, z.input<Shape[Key]>>> };",
+            "function tolerant<Shape extends z.ZodRawShape>(shape: Shape): Tolerant<Shape> {",
+            " return Object.fromEntries(Object.entries(shape).map(([key, schema]) => [key, z.catch(schema, undefined)])) as Tolerant<Shape>;",
+            "}",
+            "const Sender = z.object({ machine: z.string().optional() });",
+            "const Envelope = z.object({ event_id: z.string(), sender: Sender });",
+            "const TolerantEnvelope = z.object({ ...tolerant(Envelope.shape), sender: z.object(tolerant(Sender.shape)) });",
+          ].join("\n"),
+      },
+      ANY,
+      true
+    );
+    expect(found.declarations.filter((one) => one.builder)).toHaveLength(0);
+    const envelope = found.declarations.find((one) => one.symbol === "TolerantEnvelope");
+    const sender = found.declarations.find((one) => one.symbol === "TolerantEnvelope/sender");
+    expect(envelope?.members).toEqual(["event_id", "sender"]);
+    expect(sender?.members).toEqual(["machine"]);
+    expect(envelope?.unresolved).toBeUndefined();
+    expect(sender?.unresolved).toBeUndefined();
+  });
+
+  test("follows lexical aliases of a builder shape without losing its own members", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "function combine(shape: z.ZodRawShape) {",
+            " const own = { event_id: z.string(), ...shape };",
+            " const alias = own;",
+            " return z.strictObject(alias);",
+            "}",
+            "combine({ wa: z.string() });",
+          ].join("\n"),
+      },
+      { requirements: [["event_id", "wa"]] },
+      true
+    );
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({ members: ["event_id", "wa"] }),
+    ]);
+    expect(found.declarations.filter((one) => one.unresolved)).toHaveLength(0);
+  });
+
+  test("combines an aliased caller literal with the builder's members", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "function operation(shape: z.ZodRawShape) { return z.strictObject({ op: z.string(), ...shape }); }",
+            "const fields = { wa: z.string() };",
+            "const alias = fields;",
+            "export const result = operation(alias);",
+          ].join("\n"),
+      },
+      { requirements: [["op", "wa"]] },
+      true
+    );
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({ symbol: "result/call", members: ["op", "wa"] }),
+    ]);
+  });
+
+  test("requires schema values rather than an arbitrary parse method, and accepts concrete SchemaNode classes", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          [
+            "interface SchemaNode { optional(): SchemaNode; nullable(): SchemaNode; describe(s: string): SchemaNode }",
+            "class Element implements SchemaNode { optional() { return this; } nullable() { return this; } describe(text: string) { return this; } }",
+            "const parsers = { wa: JSON, wb: JSON };",
+            "const fields = { wa: new Element(), wb: new Element().optional() };",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    const literals = found.declarations.filter((one) => one.category === "ts-schema-literal");
+    expect(literals).toEqual([
+      expect.objectContaining({
+        symbol: "fields/literal",
+        members: ["wa", "wb"],
+        optionalMembers: ["wb"],
+      }),
+    ]);
+  });
+
+  test("reads syntax-proven namespace constructors without resolving their types", () => {
+    const found = scan(
+      {
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: { noResolve: true, noLib: true, types: [] },
+        }),
+        "a.ts":
+          header +
+          [
+            "const optional = z.string().optional();",
+            "export const fields = { wa: optional, wb: z.number() };",
+          ].join("\n"),
+      },
+      { requirements: [["wa", "wb"]] }
+    );
+    expect(found.declarations.filter((one) => one.category === "ts-schema-literal")).toEqual([
+      expect.objectContaining({
+        symbol: "fields/literal",
+        members: ["wa", "wb"],
+        optionalMembers: ["wa"],
+      }),
+    ]);
+  });
+
+  test("reads imported caller literals even when the caller declares no literal itself", () => {
+    const found = scan(
+      {
+        "builder.ts":
+          header +
+          "export function build(shape: z.ZodRawShape) { return z.object({ op: z.string(), ...shape }); }",
+        "fields.ts": `${header}export const fields = { wa: z.string(), wb: z.number().optional() };`,
+        "caller.ts":
+          'import { build } from "./builder";\nimport { fields } from "./fields";\nbuild(fields)',
+      },
+      { requirements: [["op", "wa", "wb"]] },
+      true
+    );
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({
+        path: "caller.ts",
+        symbol: "/call",
+        members: ["op", "wa", "wb"],
+        optionalMembers: ["wb"],
+      }),
+    ]);
+  });
+
+  test("counts a direct z.object shape once and keeps literal locators stable across line moves", () => {
+    const source =
+      header +
+      [
+        "export const Direct = z.object({ wa: z.string(), wb: z.string().optional() });",
+        "export const fields = { wa: z.string(), wb: z.string().optional() };",
+      ].join("\n");
+    const first = scan({ "a.ts": source }, { requirements: [["wa", "wb"]] }, true).declarations;
+    expect(first).toHaveLength(2);
+    expect(first.filter((one) => one.symbol === "Direct")).toHaveLength(1);
+    expect(first.filter((one) => one.category === "ts-schema-literal")[0]?.optionalMembers).toEqual(
+      ["wb"]
+    );
+    const moved = scan(
+      { "a.ts": `\n\n${source}` },
+      { requirements: [["wa", "wb"]] },
+      true
+    ).declarations;
+    expect(
+      moved.map(({ symbol, at, occurrence, canonical }) => ({ symbol, at, occurrence, canonical }))
+    ).toEqual(
+      first.map(({ symbol, at, occurrence, canonical }) => ({ symbol, at, occurrence, canonical }))
+    );
   });
 });

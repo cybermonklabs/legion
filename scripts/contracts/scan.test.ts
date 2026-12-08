@@ -421,3 +421,142 @@ describe("the copy scan's TypeScript compiler", () => {
     expect(compilerPinProblem({ devDependencies: { typescript: LOADED } }, LOADED)).toBeUndefined();
   });
 });
+
+describe("builder and literal rules through contracts:check", () => {
+  const source = (...body: string[]) => `import { z } from "zod";\n${body.join("\n")}\n`;
+  const cases: [string, string, string][] = [
+    [
+      "a parameter builder and its matching caller literal",
+      source(
+        "function build(shape: z.ZodRawShape) { return z.object(shape); }",
+        "build({ wa: z.string(), wb: z.string().optional() });",
+        "build({ wb: z.string() });"
+      ),
+      "ts-schema-literal",
+    ],
+    [
+      "a SchemaApi arguments callback and a runtime-selected spec",
+      source(
+        "interface SchemaNode { optional(): SchemaNode; nullable(): SchemaNode; describe(s: string): SchemaNode }",
+        "interface SchemaApi { string(): SchemaNode; number(): SchemaNode }",
+        "interface ToolSpec { arguments(schema: SchemaApi): Readonly<Record<string, SchemaNode>> }",
+        "const specs: ToolSpec[] = [{ arguments: (schema) => ({ wa: schema.string(), wb: schema.number().optional() }) }];",
+        "declare const selection: number;",
+        "const selected = specs[selection];",
+        "const result = z.object(selected.arguments(z));"
+      ),
+      "ts-schema-literal",
+    ],
+    [
+      "a caller literal together with its builder's own member",
+      source(
+        "function operation(op: string, shape: z.ZodRawShape) { return z.strictObject({ wa: z.literal(op), ...shape }); }",
+        'operation("send", { wb: z.string(), wc: z.string().optional() });'
+      ),
+      "ts-builder-call",
+    ],
+  ];
+  for (const [name, text, category] of cases) {
+    test(`reads ${name} without exempting the planted copy`, () => {
+      const root = treeWith({ "planted/builder.ts": text });
+      const done = suite.run(root, ["--check"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+      expect(done.stdout).toContain("copy scan: builder:");
+      const matches = hits(done.stdout).filter(
+        (hit) =>
+          hit.path === "planted/builder.ts" &&
+          hit.entry === "fixture-schema" &&
+          hit.schema === "Widget" &&
+          hit.rule === "structural"
+      );
+      expect(matches).toHaveLength(1);
+      expect(matches[0]?.category).toBe(category);
+      expect(
+        hits(done.stdout).filter((hit) => hit.rule === "name" && hit.category === category)
+      ).toHaveLength(0);
+    }, 120_000);
+  }
+
+  test("prints a computed-key builder without treating it as a complete literal", () => {
+    const root = treeWith({
+      "planted/computed.ts": source(
+        "function keyed(key: string) { return z.object({ [key]: z.string() }); }"
+      ),
+    });
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).toBe(0);
+    expect(done.stderr).toBe("");
+    expect(done.stdout).toContain("copy scan: builder: planted/computed.ts#keyed/object");
+    expect(done.stdout).toContain("computed");
+    expect(hits(done.stdout).filter((hit) => hit.path === "planted/computed.ts")).toHaveLength(0);
+  }, 120_000);
+
+  test("refuses an unlisted finite typed shape instead of calling it a builder", () => {
+    const root = treeWith({
+      "planted/finite.ts": source(
+        "declare function fields(): { wa: z.ZodString; wb: z.ZodString };",
+        "export const Finite = z.object(fields());"
+      ),
+    });
+    write(root, ENTRY, `${entry}copies: []\n`);
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("planted/finite.ts#Finite");
+    expect(done.stderr).toContain("unlisted structural match");
+    expect(done.stdout).not.toContain("copy scan: builder: planted/finite.ts#Finite");
+  }, 120_000);
+
+  test("refuses an opaque shape at a fixed position, and prints selected parameters and run-time choices as builders", () => {
+    const shapes = ["declare function opaque(): z.ZodRawShape;", "const shapes = [opaque()];"];
+    const fixed = suite.run(
+      treeWith({
+        "planted/fixed.ts": source(
+          ...shapes,
+          "export const Copy = z.object(shapes[0]);",
+          "export function Unselected(shape: z.ZodRawShape) { const options = [opaque(), shape] as const; return z.object(options[0]); }"
+        ),
+      }),
+      ["--check"]
+    );
+    expect(fixed.exitCode).not.toBe(0);
+    expect(fixed.stderr).toContain("contracts:check: copies: planted/fixed.ts#Copy");
+    expect(fixed.stderr).toContain("contracts:check: copies: planted/fixed.ts#Unselected/object");
+    expect(fixed.stderr).toContain("the copy scan cannot read its members");
+    expect(fixed.stdout).not.toContain("copy scan: builder: planted/fixed.ts");
+    const chosen = suite.run(
+      treeWith({
+        "planted/chosen.ts": source(
+          ...shapes,
+          "declare const choose: number;",
+          "export const Copy = z.object(shapes[choose]);",
+          "export function Selected(shape: z.ZodRawShape) { const options = [opaque(), shape] as const; return z.object(options[1]); }"
+        ),
+      }),
+      ["--check"]
+    );
+    expect(chosen.stderr).toBe("");
+    expect(chosen.exitCode).toBe(0);
+    expect(chosen.stdout).toContain(
+      'copy scan: builder: planted/chosen.ts#Copy at "export const Copy = z.object(shapes[choose]);" (ts-zod, line 5): shape comes from a run-time selected spec'
+    );
+    expect(chosen.stdout).toMatch(
+      /copy scan: builder: planted\/chosen\.ts#Selected\/object at .*: shape depends on parameter shape/
+    );
+  }, 240_000);
+
+  test("counts a direct shape once and optional values still declare their member", () => {
+    const root = treeWith({
+      "planted/direct.ts": source("export const Direct = z.object({ wa: z.string().optional() });"),
+    });
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).toBe(0);
+    expect(done.stderr).toBe("");
+    expect(
+      hits(done.stdout).filter(
+        (hit) =>
+          hit.rule === "structural" && hit.path === "planted/direct.ts" && hit.schema === "Widget"
+      )
+    ).toEqual([expect.objectContaining({ symbol: "Direct", category: "ts-zod" })]);
+  }, 120_000);
+});

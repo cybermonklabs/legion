@@ -46,8 +46,25 @@ An embedded type of another package is read from that package's source, which `g
 A zod object's members follow `.extend`, `.merge`, `.pick`, `.omit` and spreads of a shape, through the zod objects of its file and of the repository's own modules, each name read by the binding its scope gives it.
 A zod object or a struct no declaration names is located by the declaration that holds it, a slash, and the keys or fields between them (`build/object`, `Config/Server`), with its place among those of that name.
 
+A `z.object` or `z.strictObject` call is a builder when its shape has run-time member names from a parameter, a parameter-derived value, a selected spec or a computed key.
+The checker must establish that source of run-time names; an opaque call alone is not a builder, and a finite typed shape is read normally.
+A spec is selected at run time only when its index or selector is not one literal value.
+A fixed selection, by a literal or const index, `.at` of a literal, a property name or destructuring, reads the origin of the value it selects, never of an unselected sibling: a selected parameter is a builder, and a selected opaque value still fails by declaration.
+The report prints each builder with its path, stable locator, `at` and reason instead of refusing it for unknown members.
+The structural rule reads the builder's members where they are written: schema-valued object literals wherever they stand, including literals returned by a tool spec's `arguments` callback, and caller literals combined with any members the builder itself declares.
+Literal values must have zod schema types or satisfy the `SchemaNode` tool-schema contract of `packages/contracts/src/tool-schema.ts`.
+These candidates have structural-only categories, `ts-schema-literal` and `ts-builder-call`, and never enter the name rule.
+A direct zod object's shape literal and call are one occurrence.
+Caller literals can be supplied directly or through lexical aliases.
+The identity of a synthetic builder call includes the printer-normalized call, builder and supplied literals with the resolved member names, so changing a dependency cannot seed a newly copied call as unchanged.
+An optional schema value still declares its member; optionality is retained without strengthening the member-containment rule.
+The checker reads spreading literals property by property, never trusts an inferred type that lost a spread's index signature, and still refuses every unresolved non-builder.
+Pinned zod constructor chains are read from their lexical imports when syntax proves their schema values.
+Other candidates use the type checker, with one file and its import closure per program, and the preceding program released before a replacement is built.
+The tolerant delivery shapes retain their keys through a mapped return type; the helper's emitted JavaScript is unchanged.
+
 The check prints each match with its rule, entry, schema, file, symbol, first line and category.
-It fails, naming the declaration, on a zod object or a struct whose members the scan cannot read, as one whose shape a call returns, and it fails on a file the scan cannot parse and on an entry document it cannot read.
+It fails, naming the declaration, on an unresolved non-builder object or struct, and on a file the scan cannot parse or an entry document it cannot read.
 The register's `copies` rows name declarations with their deleting child.
 `kept_names` covers only exact name matches of another concept, and `kept_matches` only structural matches of another contract.
 A row whose declaration is absent or ambiguous fails; a kept name must still match a schema name, and a kept match must still structurally match its schema.
@@ -55,7 +72,7 @@ A frozen reader prints its release and immutable commit or captured-bytes sha256
 One row covers one declaration under one schema, and a duplicate row cannot invent another occurrence.
 One declaration may have associations to several schemas; the report counts those associations separately from physical declarations.
 Each declaration is located by its `path`, its `symbol` and its `at`, the trimmed text of its first line with `#<n>` where several declarations of that symbol in the file share it.
-Its canonical text is the declaration as the TypeScript printer or `go/printer` prints it, with no comment and no source layout.
+Its canonical text uses the TypeScript printer or `go/printer`, with no comment and no source layout; synthetic builder calls retain their parsed input identities too.
 
 The copy associations of each established schema only shrink against `origin/main` (`scripts/contracts/copy-history.ts`).
 The same entry id and schema name retain history through shape edits.
@@ -73,11 +90,15 @@ A failed base read or build fails the check, never supplies an empty base.
 An old copy under `sameoutput` is exempt only when its directory's `rows.json`, or a sibling `sameoutput_rows.json`, names that one declaration.
 The metadata gives its row id, merge-base path and symbol, a partial-function line range where needed, and the current name and file for a renamed copy.
 The check reads that immutable merge-base source with the same parsers as the current tree.
+Historical TypeScript literals use their immutable repository import closure, including JavaScript modules it passes through, and local compiler configuration, not live workspace declarations.
 An entire old declaration must still have the same parsed contents, apart from its recorded name change.
 Only unchanged nested declarations from the named original, within its recorded partial-function range, share the exemption.
 A new nested copy does not become old by being added inside the named function.
 The report prints each exempt match with its row id.
 A comparison file is not exempt, and no register list may name a file there.
+After selecting the landing base, CI derives and deduplicates these metadata commits through the checker's own metadata reader (`scripts/contracts/comparison-sources.ts`).
+It fetches each exact SHA through `fetch-depth-if-shallow.sh --depth=1`, without fetching all history or making a full clone shallow.
+The pristine generated-file check still runs before writing outputs, and missing immutable source still fails.
 
 Unlisted-match failures are temporarily enabled only when a head or base register file writes a `copies`, `kept_names` or `kept_matches` key.
 This condition includes empty lists and is removed when the first inventory is seeded; until then, the report prints unlisted matches without failing them.

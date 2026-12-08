@@ -102,10 +102,18 @@ const InboundEnvelopeSchema = z
   })
   .passthrough();
 
-function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
+// Each member keeps its key. Catching with undefined widens its output, so the caught schema is
+// typed as one whose output may be undefined.
+type TolerantShape<Shape extends z.ZodRawShape> = {
+  [Key in keyof Shape]: z.ZodCatch<
+    z.ZodType<z.output<Shape[Key]> | undefined, z.input<Shape[Key]>>
+  >;
+};
+
+function tolerantShape<Shape extends z.ZodRawShape>(shape: Shape): TolerantShape<Shape> {
   return Object.fromEntries(
     Object.entries(shape).map(([key, schema]) => [key, z.catch(schema, undefined)])
-  );
+  ) as TolerantShape<Shape>;
 }
 
 const TolerantInboundEnvelopeSchema = z

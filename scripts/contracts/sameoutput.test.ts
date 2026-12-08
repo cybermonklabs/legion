@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { comparisonSources } from "./comparison-sources";
 import { copy, passes, refuses, registerAt, treeWith } from "./copy-fixture";
 import { fixtureSuite, write } from "./fixture";
 
@@ -207,4 +208,24 @@ describe("sameoutput metadata", () => {
       "sameoutput"
     );
   }, 120_000);
+});
+
+describe("immutable comparison-source inputs", () => {
+  test("derives and deduplicates both metadata forms through the checker's reader", () => {
+    const root = namedTree();
+    write(root, GO, "package notify\n");
+    metadata(root, "Prior", undefined, GO_ROWS);
+    const first = JSON.parse(readFileSync(`${root}/${ROWS}`, "utf8"));
+    const second = JSON.parse(readFileSync(`${root}/${GO_ROWS}`, "utf8"));
+    write(root, "another/sameoutput/rows.json", JSON.stringify(first));
+    expect(comparisonSources(root)).toEqual(
+      [...new Set([first.merge_base, second.merge_base])].sort()
+    );
+  });
+
+  test("refuses unreadable metadata instead of supplying an incomplete fetch set", () => {
+    const root = namedTree();
+    write(root, ROWS, '{"merge_base":"not-a-commit","rows":[]}');
+    expect(() => comparisonSources(root)).toThrow(ROWS);
+  });
 });

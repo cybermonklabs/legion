@@ -128,6 +128,78 @@ describe("copy history (T27)", () => {
     registerAt(root, `copies:\n  - ${copy()}\n`);
     passes(check(root), "layout-only seed");
   }, 120_000);
+  test("seeds an unchanged SchemaApi literal using its immutable imported type declarations", () => {
+    const path = "legacy/schema.ts";
+    const root = treeWith(suite, "", {
+      "legacy/api.ts": [
+        "export interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }",
+        "export interface SchemaApi { string(): Node }",
+      ].join("\n"),
+      [path]:
+        'import type { SchemaApi } from "./api";\ndeclare const schema: SchemaApi;\nexport const fields = { wa: schema.string().optional() };\n',
+    });
+    baseAt(suite, root);
+    registerAt(root, `copies:\n  - ${copy(path, "fields/literal")}\n`);
+    passes(check(root), "immutable SchemaApi literal seed");
+  }, 120_000);
+  test("seeds an unchanged SchemaApi literal whose type passes through an immutable JavaScript re-export", () => {
+    const path = "legacy/schema.ts";
+    const root = treeWith(suite, "", {
+      "legacy/tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          allowJs: true,
+          module: "ESNext",
+          moduleResolution: "Bundler",
+          noEmit: true,
+        },
+      }),
+      "legacy/api.ts": [
+        "export interface Node { optional(): Node; nullable(): Node; describe(text: string): Node }",
+        "export interface SchemaApi { string(): Node }",
+        "export declare const schema: SchemaApi;",
+      ].join("\n"),
+      "legacy/helper.js": 'export { schema } from "./api.js";\n',
+      [path]:
+        'import { schema } from "./helper.js";\nexport const fields = { wa: schema.string().optional() };\n',
+    });
+    baseAt(suite, root);
+    registerAt(root, `copies:\n  - ${copy(path, "fields/literal")}\n`);
+    passes(check(root), "immutable JavaScript re-export seed");
+  }, 120_000);
+  for (const changed of ["none", "builder", "aliased literal"] as const) {
+    test(`${changed === "none" ? "seeds an unchanged" : `refuses a changed ${changed} behind a`} builder call`, () => {
+      const path = "legacy/caller.ts";
+      const before = [
+        'import { z } from "zod";',
+        `function build(shape: z.ZodRawShape) { return z.strictObject({ ${changed === "builder" ? "wc" : "wa"}: z.string(), ...shape }); }`,
+        `const fields = { ${changed === "aliased literal" ? "wc" : "wb"}: z.string() };`,
+        "export const result = build(fields);",
+      ].join("\n");
+      const root = treeWith(suite, "", { [path]: before });
+      documentAt(root, { Widget: { ...widget, required: ["wa", "wb"] } });
+      baseAt(suite, root);
+      const after = [
+        'import { z } from "zod";',
+        "function build(shape: z.ZodRawShape) { return z.strictObject({ wa: z.string(), ...shape }); }",
+        "const fields = { wb: z.string() };",
+        "export const result = build(fields);",
+      ].join("\n");
+      write(root, path, after);
+      registerAt(root, `copies:\n  - ${copy(path, "result/call")}\n`);
+      const done = check(root);
+      if (changed === "none") passes(done, "unchanged composed builder call");
+      else {
+        refuses(
+          done,
+          `changed ${changed} dependency`,
+          `${path}#result/call`,
+          "unchanged",
+          "origin/main"
+        );
+        expect(done.stderr).not.toContain("unlisted");
+      }
+    }, 120_000);
+  }
   test("rejects a seed whose literal contents changed", () => {
     const root = treeWith(suite, "", { [COPIED]: 'export type Widget = { text: "a b" };\n' });
     baseAt(suite, root);

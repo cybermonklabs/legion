@@ -328,7 +328,12 @@ function matchesOf(
           rule: "name",
         });
       }
-      if (declaration.members === undefined || declaration.unresolved !== undefined) continue;
+      if (
+        declaration.members === undefined ||
+        declaration.unresolved !== undefined ||
+        declaration.builder !== undefined
+      )
+        continue;
       const members = new Set(declaration.members);
       for (const schema of structural) {
         if (schema.requirement?.every((member) => members.has(member))) {
@@ -469,6 +474,12 @@ export function copyScanLines(scan: CopyScan): string[] {
   const lines = [
     `copy scan: read ${scan.files.typescript} TypeScript files and ${scan.files.go} Go files; ${names} name associations and ${scan.matches.length - names} structural associations of ${scan.schemas.length} schemas, from ${new Set(scan.matches.map((match) => match.declaration)).size} physical declarations`,
   ];
+  for (const declaration of scan.declarations) {
+    if (declaration.builder === undefined) continue;
+    lines.push(
+      `copy scan: builder: ${declaration.path}#${declaration.symbol} at ${JSON.stringify(declaration.at)} (${declaration.category}, line ${declaration.line}): ${declaration.builder}`
+    );
+  }
   const sorted = [...scan.matches].sort(
     (a, b) =>
       a.entry.localeCompare(b.entry) ||

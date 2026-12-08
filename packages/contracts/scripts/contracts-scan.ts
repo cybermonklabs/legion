@@ -13,7 +13,7 @@
 // aliases, `.extend`, `.merge`, `.pick`, `.omit` and spreads within a file and through the imports
 // of the repository's own modules.
 import { readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { join, posix, resolve } from "node:path";
 import ts from "typescript";
 
 export type Language = "typescript" | "go";
@@ -40,7 +40,12 @@ export type NameCategory = keyof typeof NAME_CATEGORIES;
 
 /** The categories of a zod object and a Go struct that no declaration names: the structural rule
  * reads them, and the name rule has no name to read. */
-export const STRUCTURAL_CATEGORIES = ["ts-zod-object", "go-struct"] as const;
+export const STRUCTURAL_CATEGORIES = [
+  "ts-zod-object",
+  "go-struct",
+  "ts-schema-literal",
+  "ts-builder-call",
+] as const;
 export type StructuralCategory = (typeof STRUCTURAL_CATEGORIES)[number];
 export type Category = NameCategory | StructuralCategory;
 
@@ -62,9 +67,10 @@ export interface Span {
  * the file's declarations of `symbol` in source order, and `at` is the trimmed text of `line`,
  * with `#<n>` where several of them share it. So a line that moves changes neither. `enclosing` is
  * each declaration that holds this one, outermost first. `members`, set for each zod object and Go
- * struct, are the members it declares, and `unresolved` says why they are unknown. `canonical` is
- * the declaration as the TypeScript printer or go/printer prints it, with no comment and no
- * layout of the source, so two files compare by their parsed declarations.
+ * struct, are the members it declares, and `unresolved` says why they are unknown. `canonical`
+ * normally holds the declaration's printer output, without comments or layout. A synthetic
+ * builder call records that output, its builder's printer output, its supplied literals' printer
+ * output and its resolved members together, so a dependency edit cannot seed a newly copied call.
  */
 export interface Declaration {
   language: Language;
@@ -80,6 +86,10 @@ export interface Declaration {
   enclosing: Span[];
   members?: string[] | undefined;
   unresolved?: string | undefined;
+  /** Why the shape is supplied at run time. Own members remain available to caller candidates. */
+  builder?: string | undefined;
+  /** Declared members whose schema value accepts omission; matching still reads declared names. */
+  optionalMembers?: string[] | undefined;
   canonical: string;
 }
 
@@ -242,7 +252,7 @@ type Binding =
   | { kind: "value"; name: string; ir: Ir | undefined }
   | { kind: "function"; name: string; ir: Ir | undefined; body: boolean }
   | { kind: "import"; name: string; module: string; imported: string }
-  | { kind: "zod"; name: string }
+  | { kind: "zod"; name: string; imported?: true }
   | { kind: "other"; name: string; what: string };
 
 type ExportTarget = { local: number } | { module: string; name: string };
@@ -269,6 +279,18 @@ interface Pending {
   anonymous: boolean;
   /** Where its name, or the object, starts in the file: its source order. */
   offset: number;
+}
+
+interface LiteralSite {
+  at: Range;
+  candidate: Pending;
+  members?: LiteralMembers;
+}
+
+interface CallSite {
+  candidate: Pending;
+  at: Range;
+  arguments: { index: number; value: Ir }[];
 }
 
 const ZOD_MODULE = /^zod(?:\/|$)/;
@@ -330,6 +352,44 @@ const RESULT: Record<string, true> = {
   issues: true,
 };
 
+/** Constructors with schema-valued results in the pinned zod namespace. Other expressions
+ * remain type-checker questions, including other namespace utilities and custom factories. */
+const SCHEMA_FACTORIES: Record<string, true> = {
+  string: true,
+  number: true,
+  boolean: true,
+  bigint: true,
+  date: true,
+  symbol: true,
+  undefined: true,
+  null: true,
+  void: true,
+  any: true,
+  unknown: true,
+  never: true,
+  literal: true,
+  enum: true,
+  object: true,
+  strictObject: true,
+  looseObject: true,
+  array: true,
+  tuple: true,
+  union: true,
+  intersection: true,
+  discriminatedUnion: true,
+  record: true,
+  map: true,
+  set: true,
+  lazy: true,
+  custom: true,
+  instanceof: true,
+  function: true,
+  promise: true,
+  optional: true,
+  nullable: true,
+  nullish: true,
+};
+
 function strip(expr: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(expr) ||
@@ -383,13 +443,14 @@ function nearest(node: ts.Node, test: (node: ts.Node) => boolean): ts.Node {
 }
 
 /** The text of a property name the scan can read: an identifier, a string or a number, or a
- * computed name that is a string literal. */
+ * computed name that is a string or numeric literal. */
 function keyText(name: ts.PropertyName): string | undefined {
   if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name)) return name.text;
   if (ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) return name.text;
   if (ts.isComputedPropertyName(name)) {
     const expression = strip(name.expression);
-    if (ts.isStringLiteralLike(expression)) return expression.text;
+    if (ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression))
+      return expression.text;
   }
   return undefined;
 }
@@ -445,6 +506,34 @@ function holderSymbol(node: ts.Node): string | undefined {
   return undefined;
 }
 
+/** Primitive-valued objects cannot be schema shapes. The remaining expressions are checked by
+ * their actual value types, including identifiers, calls, accessors and local spreads. */
+function possibleSchemaLiteral(node: ts.ObjectLiteralExpression): boolean {
+  return (
+    node.properties.length > 0 &&
+    node.properties.every((property) => {
+      if (
+        ts.isSpreadAssignment(property) ||
+        ts.isShorthandPropertyAssignment(property) ||
+        ts.isGetAccessorDeclaration(property)
+      )
+        return true;
+      if (!ts.isPropertyAssignment(property)) return false;
+      const value = strip(property.initializer);
+      return (
+        ts.isIdentifier(value) ||
+        ts.isCallExpression(value) ||
+        ts.isPropertyAccessExpression(value) ||
+        ts.isElementAccessExpression(value) ||
+        ts.isNewExpression(value) ||
+        ts.isConditionalExpression(value) ||
+        ts.isAwaitExpression(value) ||
+        ts.isObjectLiteralExpression(value)
+      );
+    })
+  );
+}
+
 class FileReader {
   readonly scan: FileScan;
   private readonly scopes = new Map<ts.Node, Map<string, number>>();
@@ -452,14 +541,17 @@ class FileReader {
   private readonly variables = new Map<ts.VariableDeclaration, number>();
   private readonly lineStarts: readonly number[];
   readonly pending: Pending[] = [];
+  readonly literalSites: LiteralSite[] = [];
+  readonly callSites: CallSite[] = [];
   /** Each named declaration the name rule reads, by symbol, for `at` and `occurrence`. */
   private readonly named = new Map<string, NamedNode[]>();
 
   constructor(
     private readonly source: ts.SourceFile,
-    private readonly request: { names: Set<string> }
+    private readonly request: { names: Set<string>; structural?: boolean },
+    path = source.fileName
   ) {
-    this.scan = { path: source.fileName, bindings: [], exports: new Map(), stars: [] };
+    this.scan = { path, bindings: [], exports: new Map(), stars: [] };
     this.lineStarts = source.getLineStarts();
   }
 
@@ -599,7 +691,7 @@ class FileReader {
         this.source,
         name,
         zod && (imported === "*" || imported === "default" || imported === "z")
-          ? { kind: "zod", name }
+          ? { kind: "zod", name, imported: true }
           : { kind: "import", name, module, imported }
       );
     if (clause.name !== undefined) bind(clause.name.text, "default");
@@ -671,6 +763,47 @@ class FileReader {
     }
   }
 
+  /** Proves only pinned namespace constructors and their schema-preserving chains. A parameter
+   * named z, an unknown factory or another value still needs its real type. */
+  private schemaValue(ir: Ir, seen = new Set<number>()): { optional: boolean } | undefined {
+    if (ir.k === "binding") {
+      if (seen.has(ir.id)) return undefined;
+      seen.add(ir.id);
+      const binding = this.scan.bindings[ir.id];
+      return binding?.kind === "value" && binding.ir !== undefined
+        ? this.schemaValue(binding.ir, seen)
+        : undefined;
+    }
+    if (ir.k !== "call" || ir.callee.k !== "get") return undefined;
+    const { base, name } = ir.callee;
+    if (base.k === "binding") {
+      const binding = this.scan.bindings[base.id];
+      if (binding?.kind === "zod" && binding.imported && SCHEMA_FACTORIES[name] === true)
+        return { optional: name === "optional" || name === "nullish" || name === "undefined" };
+    }
+    const value = this.schemaValue(base, seen);
+    return value !== undefined && (KEEPS[name] === true || DERIVES[name] === true)
+      ? { optional: value.optional || name === "optional" || name === "nullish" }
+      : undefined;
+  }
+
+  private syntaxMembers(node: ts.ObjectLiteralExpression): LiteralMembers | undefined {
+    const keys: string[] = [];
+    const optional: string[] = [];
+    for (const property of node.properties) {
+      if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))
+        return undefined;
+      const key = keyText(property.name);
+      if (key === undefined) return undefined;
+      const value = this.schemaValue(
+        this.ir(ts.isPropertyAssignment(property) ? property.initializer : property.name, 0)
+      );
+      if (value === undefined) return undefined;
+      keys.push(key);
+      if (value.optional) optional.push(key);
+    }
+    return { keys: [...new Set(keys)], optional: [...new Set(optional)] };
+  }
   /** `expr` as the scan reads it, each identifier by the binding its scope gives it. What it does
    * not read is opaque, with a phrase that says what it is. */
   private ir(expr: ts.Expression, depth: number): Ir {
@@ -826,6 +959,34 @@ class FileReader {
         if (this.request.names.has(found.name.text)) named(found);
       }
       if (ts.isCallExpression(node)) this.construction(node, named);
+      if (this.request.structural && ts.isCallExpression(node)) {
+        const arguments_ = node.arguments.flatMap((argument, index) => {
+          if (ts.isSpreadElement(argument)) return [];
+          const expression = strip(argument);
+          if (ts.isObjectLiteralExpression(expression) && !possibleSchemaLiteral(expression))
+            return [];
+          const value = this.ir(argument, 0);
+          return value.k === "binding" || value.k === "object" || value.k === "get"
+            ? [{ index, value }]
+            : [];
+        });
+        if (arguments_.length > 0)
+          this.callSites.push({
+            candidate: this.structuralCandidate(node, "ts-builder-call", "call"),
+            at: [node.getStart(this.source), node.end],
+            arguments: arguments_,
+          });
+      }
+      if (
+        this.request.structural &&
+        ts.isObjectLiteralExpression(node) &&
+        possibleSchemaLiteral(node)
+      )
+        this.literalSites.push({
+          at: [node.getStart(this.source), node.end],
+          candidate: this.structuralCandidate(node, "ts-schema-literal", "literal"),
+          members: this.syntaxMembers(node),
+        });
       ts.forEachChild(node, walk);
     };
     walk(this.source);
@@ -884,34 +1045,41 @@ class FileReader {
       pending.construction = construction;
       return;
     }
-    const { spans, innermost } = this.enclosing(top);
+    const pending = this.structuralCandidate(top, "ts-zod-object", "object");
+    pending.construction = construction;
+    this.pending.push(pending);
+  }
+
+  /** A structural-only occurrence, located by its enclosing declaration and property path. */
+  structuralCandidate(node: ts.Node, category: StructuralCategory, suffix: string): Pending {
+    const { spans, innermost } = this.enclosing(node);
     const keys: string[] = [];
-    for (let at = top.parent; at !== undefined && at !== innermost; at = at.parent) {
+    for (let at = node.parent; at !== undefined && at !== innermost; at = at.parent) {
       if (ts.isPropertyAssignment(at)) keys.unshift(keyText(at.name) ?? "(key)");
     }
     const holderName = innermost === undefined ? "" : (holderSymbol(innermost) ?? "");
-    const offset = top.getStart(this.source);
+    const offset = node.getStart(this.source);
     const line = this.line(offset);
-    this.pending.push({
+    const label = keys.length > 0 ? keys.join(".") : suffix;
+    return {
       file: this.scan,
       offset,
       byName: false,
       anonymous: true,
-      construction,
       decl: {
         language: "typescript",
         path: this.scan.path,
-        symbol: `${holderName}/${keys.length > 0 ? keys.join(".") : "object"}`,
-        category: "ts-zod-object",
+        symbol: `${holderName}/${keys.length > 0 && category !== "ts-zod-object" ? `${label}/` : ""}${category === "ts-zod-object" ? label : suffix}`,
+        category,
         line,
         startLine: line,
-        endLine: this.line(top.end),
+        endLine: this.line(node.end),
         at: this.lineText(line),
         occurrence: 0,
         enclosing: spans,
-        canonical: canonicalText(top),
+        canonical: canonicalText(node),
       },
-    });
+    };
   }
 }
 
@@ -932,7 +1100,7 @@ const CONDITIONS = ["bun", "types", "import", "default", "require", "node"];
 /** Where the repository's own modules are: each relative import, probed as TypeScript resolves a
  * bundler's import, and each import of a workspace package, through its `exports`. A specifier
  * of any other package is not the repository's and resolves to nothing. */
-class Modules {
+export class Modules {
   private readonly packages = new Map<string, WorkspacePackage>();
   private readonly cache = new Map<string, string | undefined>();
 
@@ -1082,7 +1250,7 @@ type Value =
   | { t: "zod" }
   | { t: "object"; members: Members }
   | { t: "schema" }
-  | { t: "shape"; members: Members; schema: boolean }
+  | { t: "shape"; members: Members; schema: boolean; literal?: { file: string; at: Range } }
   | { t: "result" }
   | { t: "module"; file: string }
   | { t: "function"; file: string; key: string; name: string; ir: Ir | undefined }
@@ -1090,13 +1258,15 @@ type Value =
 
 /** What the type checker says of the expression of `file` at `at`, where the scan cannot read it
  * from the syntax: the names of the shape its type is ("names"), of the shape its type's `shape`
- * property is ("shape"), or the one string literal its type is ("key"); undefined where the type
+ * property is ("shape"), or its one literal property name ("key"); undefined where the type
  * gives no finite answer. */
-type TypeReader = (
+type TypeReader = ((
   file: string,
   at: Range,
   want: "names" | "shape" | "key"
-) => string[] | undefined;
+) => string[] | undefined) & {
+  inspect(file: string, visit: (source: ts.SourceFile, checker: ts.TypeChecker) => void): void;
+};
 
 const unknown = (why: string, missing = false): Value => ({ t: "unknown", why, missing });
 
@@ -1205,7 +1375,12 @@ class Evaluator {
       case "opaque":
         return unknown(ir.why);
       case "object":
-        return { t: "shape", members: this.props(ir.props, file), schema: false };
+        return {
+          t: "shape",
+          members: this.props(ir.props, file),
+          schema: false,
+          literal: ir.at === undefined ? undefined : { file, at: ir.at },
+        };
       case "function":
         return { t: "function", file, key: `${file}\0${ir.at?.[0]}`, name: "a function", ir };
       case "get":
@@ -1421,17 +1596,32 @@ function isZod(value: Value): boolean {
 
 const NOT_A_VALUE = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
 
-/** Whether `type` is a zod schema by its type: each of its parts has zod's `_zod` or `parse`
- * member. */
+/** Zod carries its version's internal marker. Other tool-schema nodes must provide callable,
+ * fluent SchemaNode methods; an unrelated parser such as JSON is not a schema value. */
 function isSchemaType(checker: ts.TypeChecker, type: ts.Type): boolean {
   const parts = type.isUnion() ? type.types.filter((part) => !(part.flags & NOT_A_VALUE)) : [type];
   return (
     parts.length > 0 &&
-    parts.every(
-      (part) =>
+    parts.every((part) => {
+      if (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return false;
+      if (
         checker.getPropertyOfType(part, "_zod") !== undefined ||
-        checker.getPropertyOfType(part, "parse") !== undefined
-    )
+        (checker.getPropertyOfType(part, "_def") !== undefined &&
+          checker.getPropertyOfType(part, "parse") !== undefined)
+      )
+        return true;
+      return ["optional", "nullable", "describe"].every((name) => {
+        const method = checker.getPropertyOfType(part, name);
+        const at = method?.valueDeclaration ?? method?.getDeclarations()?.[0];
+        if (method === undefined || at === undefined) return false;
+        return checker
+          .getTypeOfSymbolAtLocation(method, at)
+          .getCallSignatures()
+          .some((signature) =>
+            checker.isTypeAssignableTo(checker.getReturnTypeOfSignature(signature), part)
+          );
+      });
+    })
   );
 }
 
@@ -1486,13 +1676,22 @@ function nodeAt(source: ts.SourceFile, [start, end]: Range): ts.Node | undefined
 
 /** The tsconfig.json nearest above `file`, by its path from the root, and its compiler options;
  * a bundler's options where there is none. */
-function optionsFor(root: string, file: string): { config: string; options: ts.CompilerOptions } {
+function optionsFor(
+  root: string,
+  file: string,
+  cache: Map<string, ts.CompilerOptions>
+): { config: string; options: ts.CompilerOptions } {
   for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
     const config = dir === "." ? "tsconfig.json" : `${dir}/tsconfig.json`;
     if (ts.sys.fileExists(join(root, config))) {
-      const read = ts.readConfigFile(join(root, config), ts.sys.readFile);
-      const parsed = ts.parseJsonConfigFileContent(read.config ?? {}, ts.sys, join(root, dir));
-      return { config, options: { ...parsed.options, noEmit: true } };
+      let options = cache.get(config);
+      if (options === undefined) {
+        const read = ts.readConfigFile(join(root, config), ts.sys.readFile);
+        const parsed = ts.parseJsonConfigFileContent(read.config ?? {}, ts.sys, join(root, dir));
+        options = { ...parsed.options, noEmit: true };
+        cache.set(config, options);
+      }
+      return { config, options };
     }
     if (dir === ".") break;
   }
@@ -1509,38 +1708,675 @@ function optionsFor(root: string, file: string): { config: string; options: ts.C
   };
 }
 
-/** The type checker of the programs of `files`, one for each tsconfig.json they fall under, each
- * built when a question first needs it, and the one before it released. */
-function typeReader(root: string, files: readonly string[]): TypeReader {
-  const groups = new Map<string, string[]>();
-  for (const file of files) {
-    const { config } = optionsFor(root, file);
-    groups.set(config, [...(groups.get(config) ?? []), join(root, file)]);
-  }
+/** Each checker starts from one file and its import closure, never all candidates of a package.
+ * A replacement drops the preceding program before building, and reuses imports only under
+ * the same compiler options. No checker, type, symbol or bound node escapes a visit. */
+function typeReader(root: string): TypeReader {
+  const parsedConfigurations = new Map<string, ts.CompilerOptions>();
+  const configurations = new Map<string, { config: string; options: ts.CompilerOptions }>();
+  const configFor = (file: string) => {
+    let found = configurations.get(file);
+    if (found === undefined) {
+      found = optionsFor(root, file, parsedConfigurations);
+      configurations.set(file, found);
+    }
+    return found;
+  };
   let current: { key: string; program: ts.Program } | undefined;
   const programFor = (file: string): ts.Program => {
-    const { config, options } = optionsFor(root, file);
-    const group = groups.get(config) ?? [];
-    const roots = group.includes(join(root, file)) ? group : [join(root, file)];
-    const key = `${config}\0${roots.join("\0")}`;
-    if (current?.key !== key)
-      current = { key, program: ts.createProgram({ rootNames: roots, options }) };
+    const { config, options } = configFor(file);
+    if (current?.key === config && current.program.getSourceFile(join(root, file)) !== undefined)
+      return current.program;
+    current = undefined;
+    const host = ts.createCompilerHost(options);
+    host.resolveModuleNames = (names, from) =>
+      names.map((name) => {
+        const local = ts.resolveModuleName(name, from, options, host).resolvedModule;
+        if (local !== undefined || name.startsWith(".")) return local;
+        // Immutable snapshots keep repository imports in the snapshot, but use the command's
+        // pinned installed libraries. Never substitute a live workspace source for old source.
+        const installed = ts.resolveModuleName(
+          name,
+          resolve(import.meta.dir, "../../../__contractscan__.ts"),
+          options,
+          ts.sys
+        ).resolvedModule;
+        return installed?.resolvedFileName.includes("/node_modules/") ? installed : undefined;
+      });
+    current = {
+      key: config,
+      program: ts.createProgram({ rootNames: [join(root, file)], options, host }),
+    };
     return current.program;
   };
-  return (file, at, want) => {
+  const read = (file: string, at: Range, want: "names" | "shape" | "key") => {
     const program = programFor(file);
     const source = program.getSourceFile(join(root, file));
     const node = source === undefined ? undefined : nodeAt(source, at);
     if (node === undefined) return undefined;
     const checker = program.getTypeChecker();
     const type = checker.getTypeAtLocation(node);
-    if (want === "key") return type.isStringLiteral() ? [type.value] : undefined;
+    if (want === "key")
+      return type.isStringLiteral() || type.isNumberLiteral() ? [String(type.value)] : undefined;
     if (want === "names") return shapeNames(checker, type, node);
     const shape = checker.getPropertyOfType(type, "shape");
     return shape === undefined
       ? undefined
       : shapeNames(checker, checker.getTypeOfSymbolAtLocation(shape, node), node);
   };
+  return Object.assign(read, {
+    inspect(file: string, visit: (source: ts.SourceFile, checker: ts.TypeChecker) => void) {
+      const program = programFor(file);
+      const source = program.getSourceFile(join(root, file));
+      if (source !== undefined) visit(source, program.getTypeChecker());
+    },
+  });
+}
+
+interface LiteralMembers {
+  keys: string[];
+  optional: string[];
+  unresolved?: string;
+}
+
+/** Reads literal values individually, never the incomplete inferred type of a spreading object.
+ * A spread must itself have a finite schema-valued shape; index signatures remain unresolved. */
+function literalMembers(
+  checker: ts.TypeChecker,
+  node: ts.ObjectLiteralExpression,
+  directShape = false
+): LiteralMembers | undefined {
+  const keys: string[] = [];
+  const optional: string[] = [];
+  let unresolved: string | undefined;
+  for (const property of node.properties) {
+    if (ts.isSpreadAssignment(property)) {
+      const type = checker.getTypeAtLocation(property.expression);
+      const names = shapeNames(checker, type, property.expression);
+      if (names !== undefined) keys.push(...names);
+      else {
+        const indices = checker.getIndexInfosOfType(type);
+        if (
+          !directShape &&
+          (indices.length === 0 || !indices.every((index) => isSchemaType(checker, index.type)))
+        )
+          return undefined;
+        unresolved ??= "a spread has no finite schema-valued member set";
+      }
+      continue;
+    }
+    let value: ts.Node;
+    if (ts.isPropertyAssignment(property)) value = property.initializer;
+    else if (ts.isShorthandPropertyAssignment(property)) value = property.name;
+    else if (ts.isGetAccessorDeclaration(property)) value = property;
+    else return undefined;
+    const type = checker.getTypeAtLocation(value);
+    if (!directShape && !isSchemaType(checker, type)) return undefined;
+    let key = keyText(property.name);
+    if (key === undefined && ts.isComputedPropertyName(property.name)) {
+      const name = checker.getTypeAtLocation(property.name.expression);
+      if (name.isStringLiteral() || name.isNumberLiteral()) key = String(name.value);
+    }
+    if (key === undefined) {
+      unresolved ??= "a computed key has no single literal name";
+      continue;
+    }
+    keys.push(key);
+    if (ts.isExpression(value)) {
+      let expression = strip(value);
+      let omitted = false;
+      while (
+        ts.isCallExpression(expression) &&
+        ts.isPropertyAccessExpression(expression.expression)
+      ) {
+        omitted ||=
+          expression.expression.name.text === "optional" ||
+          expression.expression.name.text === "nullish";
+        expression = strip(expression.expression.expression);
+      }
+      const output = checker.getPropertyOfType(type, "_output");
+      const outputType =
+        output === undefined ? undefined : checker.getTypeOfSymbolAtLocation(output, value);
+      omitted ||=
+        outputType?.isUnion() === true &&
+        outputType.types.some((part) => (part.flags & ts.TypeFlags.Undefined) !== 0);
+      if (omitted) optional.push(key);
+    }
+  }
+  return { keys: [...new Set(keys)], optional: [...new Set(optional)], unresolved };
+}
+
+/** A shape's local or imported literal initializer, where aliases still name the same shape. */
+function literalOrigin(
+  checker: ts.TypeChecker,
+  expression: ts.Expression,
+  seen = new Set<ts.Node>()
+): ts.ObjectLiteralExpression | undefined {
+  const node = strip(expression);
+  if (seen.has(node)) return undefined;
+  seen.add(node);
+  if (ts.isObjectLiteralExpression(node)) return node;
+  if (!ts.isIdentifier(node)) return undefined;
+  let symbol = checker.getSymbolAtLocation(node);
+  if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias)
+    symbol = checker.getAliasedSymbol(symbol);
+  for (const declaration of symbol?.getDeclarations() ?? []) {
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer !== undefined) {
+      const literal = literalOrigin(checker, declaration.initializer, seen);
+      if (literal !== undefined) return literal;
+    }
+  }
+  return undefined;
+}
+
+interface RuntimeInput {
+  reason: string;
+  parameters: ts.ParameterDeclaration[];
+}
+
+/** The values runtimeInput already read, and each fixed selection it already followed, so a
+ * cycle of bindings ends. */
+interface Visits {
+  nodes: Set<ts.Node>;
+  selections: Set<string>;
+}
+
+/** One step of a fixed selection: a property name, or an array position, which may count from the
+ * end where `.at` reads it. Undefined is a step the syntax does not name, such as a rest element
+ * or `.pop()`: only a value derived as a whole from a parameter answers it. */
+type Step = string | number | undefined;
+
+/** Selections nest at most this deep before the origin counts as unknown. */
+const MAX_SELECTION = 16;
+
+/** Follows actual bindings, so only parameter-derived expressions, run-time selection from an
+ * array, and nonliteral computed keys establish builder provenance. An opaque call alone does not.
+ * A selection is a run-time one only where its index or selector is not one literal value. A fixed
+ * selection, by a literal or const index, `.at` of a literal, a property name or destructuring,
+ * reads the origin of the value it selects, never that of an unselected sibling. */
+function runtimeInput(
+  checker: ts.TypeChecker,
+  expression: ts.Expression,
+  seen: Visits = { nodes: new Set(), selections: new Set() }
+): RuntimeInput | undefined {
+  const node = strip(expression);
+  if (seen.nodes.has(node)) return undefined;
+  seen.nodes.add(node);
+  if (ts.isIdentifier(node)) return symbolOrigin(checker, node, [], seen);
+  if (ts.isObjectLiteralExpression(node)) {
+    const parameters: ts.ParameterDeclaration[] = [];
+    let reason: string | undefined;
+    for (const property of node.properties) {
+      if (property.name !== undefined && ts.isComputedPropertyName(property.name)) {
+        const key = checker.getTypeAtLocation(property.name.expression);
+        if (!key.isStringLiteral() && !key.isNumberLiteral())
+          reason ??= "shape has a run-time computed key";
+      }
+      if (ts.isSpreadAssignment(property)) {
+        const origin = runtimeInput(checker, property.expression, seen);
+        if (origin !== undefined) {
+          reason ??= origin.reason;
+          parameters.push(...origin.parameters);
+        }
+      }
+    }
+    return reason === undefined ? undefined : { reason, parameters: [...new Set(parameters)] };
+  }
+  const selection = selectionOf(checker, node);
+  if (selection === "runtime")
+    return { reason: "shape comes from a run-time selected spec", parameters: [] };
+  if (selection !== undefined)
+    return selectedOrigin(checker, selection.from, [selection.step], seen);
+  // A call can be made from a parameter or from a value selected from one.
+  let origin: RuntimeInput | undefined;
+  ts.forEachChild(node, (child) => {
+    if (origin === undefined && ts.isExpression(child)) origin = runtimeInput(checker, child, seen);
+  });
+  return origin;
+}
+
+/** The origin of what `path` selects from the value a name is bound to. A parameter answers
+ * every selection from it; a variable or destructured binding selects from its initializer. */
+function symbolOrigin(
+  checker: ts.TypeChecker,
+  node: ts.Identifier | ts.ShorthandPropertyAssignment,
+  path: Step[],
+  seen: Visits
+): RuntimeInput | undefined {
+  let symbol = ts.isShorthandPropertyAssignment(node)
+    ? checker.getShorthandAssignmentValueSymbol(node)
+    : checker.getSymbolAtLocation(node);
+  if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias)
+    symbol = checker.getAliasedSymbol(symbol);
+  const name = ts.isShorthandPropertyAssignment(node) ? node.name.text : node.text;
+  for (const declaration of symbol?.getDeclarations() ?? []) {
+    if (ts.isParameter(declaration))
+      return { reason: `shape depends on parameter ${name}`, parameters: [declaration] };
+    const origin =
+      ts.isVariableDeclaration(declaration) && declaration.initializer !== undefined
+        ? selectedOrigin(checker, declaration.initializer, path, seen)
+        : ts.isBindingElement(declaration)
+          ? bindingOrigin(checker, declaration, path, seen)
+          : undefined;
+    if (origin !== undefined) return origin;
+  }
+  return undefined;
+}
+
+/** Destructuring selects by position or property name from its root: a parameter, which answers
+ * any selection, or a variable's initializer. A rest element or run-time key names no step. */
+function bindingOrigin(
+  checker: ts.TypeChecker,
+  element: ts.BindingElement,
+  path: Step[],
+  seen: Visits
+): RuntimeInput | undefined {
+  const steps: Step[] = [];
+  let at: ts.Node = element;
+  while (ts.isBindingElement(at)) {
+    const pattern: ts.BindingPattern = at.parent;
+    if (at.dotDotDotToken !== undefined) steps.unshift(undefined);
+    else if (ts.isArrayBindingPattern(pattern)) steps.unshift(pattern.elements.indexOf(at));
+    else if (at.propertyName === undefined)
+      steps.unshift(ts.isIdentifier(at.name) ? at.name.text : undefined);
+    else steps.unshift(propertyKey(checker, at.propertyName) ?? undefined);
+    at = pattern.parent;
+  }
+  if (ts.isParameter(at))
+    return { reason: "shape depends on a destructured parameter", parameters: [at] };
+  if (ts.isVariableDeclaration(at) && at.initializer !== undefined)
+    return selectedOrigin(checker, at.initializer, [...steps, ...path], seen);
+  return undefined;
+}
+
+/** The origin of what `path` selects from `expression`. Local array and object literals give the
+ * selected element or member alone; a value the syntax cannot take apart, such as a call, gives
+ * the origin of the whole. Where the selected value is unknown, there is no origin. */
+function selectedOrigin(
+  checker: ts.TypeChecker,
+  expression: ts.Expression,
+  path: Step[],
+  seen: Visits
+): RuntimeInput | undefined {
+  if (path.length === 0) return runtimeInput(checker, expression, seen);
+  const node = strip(expression);
+  const key = `${node.getSourceFile().fileName}\0${node.pos}\0${node.end}\0${JSON.stringify(path)}`;
+  if (path.length > MAX_SELECTION || seen.selections.has(key)) return undefined;
+  seen.selections.add(key);
+  const [step, ...rest] = path;
+  if (ts.isIdentifier(node)) return symbolOrigin(checker, node, path, seen);
+  if (ts.isArrayLiteralExpression(node)) {
+    const element = arrayElement(node, step);
+    return element === undefined ? undefined : selectedOrigin(checker, element, rest, seen);
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const value = memberValue(checker, node, step);
+    if (value === undefined) return undefined;
+    return ts.isShorthandPropertyAssignment(value)
+      ? symbolOrigin(checker, value, rest, seen)
+      : selectedOrigin(checker, value, rest, seen);
+  }
+  const selection = selectionOf(checker, node);
+  if (selection === "runtime")
+    return { reason: "shape comes from a run-time selected spec", parameters: [] };
+  if (selection !== undefined)
+    return selectedOrigin(checker, selection.from, [selection.step, ...path], seen);
+  return runtimeInput(checker, node, seen);
+}
+
+/** What `node` selects from: a property read, an element read by one literal key, or a call of
+ * an array's method whose arguments are literals, `.at` naming its position. A run-time index or
+ * selector of an array, as a predicate of `.find`, is a run-time selection. */
+function selectionOf(
+  checker: ts.TypeChecker,
+  node: ts.Expression
+): { from: ts.Expression; step: Step } | "runtime" | undefined {
+  if (ts.isPropertyAccessExpression(node)) return { from: node.expression, step: node.name.text };
+  const isList = (value: ts.Expression) => {
+    const type = checker.getTypeAtLocation(value);
+    return checker.isArrayType(type) || checker.isTupleType(type);
+  };
+  if (ts.isElementAccessExpression(node)) {
+    const step = literalStep(checker, node.argumentExpression, false);
+    if (step !== null) return { from: node.expression, step };
+    return isList(node.expression) ? "runtime" : undefined;
+  }
+  if (
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    isList(node.expression.expression)
+  ) {
+    const [index, ...others] = node.arguments;
+    if (
+      !node.arguments.every(
+        (input) => !ts.isSpreadElement(input) && checker.getTypeAtLocation(input).isLiteral()
+      )
+    )
+      return "runtime";
+    const at =
+      node.expression.name.text === "at" && index !== undefined && others.length === 0
+        ? literalStep(checker, index, true)
+        : undefined;
+    return { from: node.expression.expression, step: at ?? undefined };
+  }
+  return undefined;
+}
+
+/** The step one literal value selects: as an element key, a negative or fractional number is a
+ * property name, while `.at` counts a negative position from the end. Null for a run-time value. */
+function literalStep(checker: ts.TypeChecker, expression: ts.Expression, at: boolean): Step | null {
+  const type = checker.getTypeAtLocation(expression);
+  if (type.isStringLiteral()) return at ? undefined : type.value;
+  if (type.isNumberLiteral()) {
+    const value = type.value;
+    if (!Number.isInteger(value)) return at ? undefined : String(value);
+    return at || value >= 0 ? value : String(value);
+  }
+  return type.isLiteral() ? undefined : null;
+}
+
+/** The literal name of a property, by its text or by the one literal type of its computed key. */
+function propertyKey(checker: ts.TypeChecker, name: ts.PropertyName): string | null {
+  const text = keyText(name);
+  if (text !== undefined) return text;
+  if (!ts.isComputedPropertyName(name)) return null;
+  const type = checker.getTypeAtLocation(name.expression);
+  return type.isStringLiteral() || type.isNumberLiteral() ? String(type.value) : null;
+}
+
+/** The element at a position of an array literal. A spread before it, or anywhere for a position
+ * from the end, moves it by a count the syntax does not give. */
+function arrayElement(node: ts.ArrayLiteralExpression, step: Step): ts.Expression | undefined {
+  const index =
+    typeof step === "number"
+      ? step
+      : step !== undefined && /^(?:0|[1-9]\d*)$/.test(step)
+        ? Number(step)
+        : undefined;
+  if (index === undefined) return undefined;
+  const elements = node.elements;
+  const before = index < 0 ? elements : elements.slice(0, index + 1);
+  if (before.some((element) => ts.isSpreadElement(element))) return undefined;
+  const element = elements[index < 0 ? elements.length + index : index];
+  return element === undefined || ts.isOmittedExpression(element) ? undefined : element;
+}
+
+/** The value of the last member of an object literal named `step`. A later spread or run-time key
+ * may replace it, and an accessor or method computes it, so none of those gives a value. */
+function memberValue(
+  checker: ts.TypeChecker,
+  node: ts.ObjectLiteralExpression,
+  step: Step
+): ts.Expression | ts.ShorthandPropertyAssignment | undefined {
+  if (step === undefined) return undefined;
+  const key = String(step);
+  for (let index = node.properties.length - 1; index >= 0; index--) {
+    const property = node.properties[index] as ts.ObjectLiteralElementLike;
+    if (ts.isSpreadAssignment(property)) return undefined;
+    const name = propertyKey(checker, property.name);
+    if (name === null) return undefined;
+    if (name !== key) continue;
+    if (ts.isPropertyAssignment(property)) return property.initializer;
+    return ts.isShorthandPropertyAssignment(property) ? property : undefined;
+  }
+  return undefined;
+}
+
+function functionKey(node: ts.Node): string {
+  return `${node.getSourceFile().fileName}\0${node.getStart()}`;
+}
+
+function containingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefined {
+  for (let at: ts.Node | undefined = node.parent; at !== undefined; at = at.parent) {
+    if (
+      ts.isFunctionDeclaration(at) ||
+      ts.isFunctionExpression(at) ||
+      ts.isArrowFunction(at) ||
+      ts.isMethodDeclaration(at) ||
+      ts.isGetAccessorDeclaration(at) ||
+      ts.isSetAccessorDeclaration(at) ||
+      ts.isConstructorDeclaration(at)
+    )
+      return at;
+  }
+  return undefined;
+}
+
+/** Signature and symbol declarations both matter for overloaded or imported builder functions. */
+function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): string[] {
+  const keys = new Set<string>();
+  const signature = checker.getResolvedSignature(call)?.getDeclaration();
+  if (signature !== undefined) keys.add(functionKey(signature));
+  let symbol = checker.getSymbolAtLocation(call.expression);
+  if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias)
+    symbol = checker.getAliasedSymbol(symbol);
+  for (const declaration of symbol?.getDeclarations() ?? []) {
+    let target: ts.Node = declaration;
+    if (
+      (ts.isVariableDeclaration(target) || ts.isPropertyAssignment(target)) &&
+      target.initializer !== undefined
+    )
+      target = strip(target.initializer);
+    keys.add(functionKey(target));
+  }
+  return [...keys];
+}
+
+/** Adds literal occurrences and combined caller occurrences, and marks proven runtime builders.
+ * All results retain their own source sites; no projection invents a second source declaration. */
+function readRuntimeCandidates(
+  root: string,
+  typed: TypeReader,
+  sites: ReadonlyMap<string, LiteralSite[]>,
+  callSites: ReadonlyMap<string, CallSite[]>,
+  evaluator: Evaluator,
+  fallback: Evaluator,
+  objects: Map<Pending, Value>,
+  pending: Pending[]
+): void {
+  const templates = new Map<
+    string,
+    {
+      own: string[];
+      optional: string[];
+      parameters: number[];
+      canonical: string;
+    }
+  >();
+  const callers: {
+    pending: Pending;
+    functions: string[];
+    arguments: { index: number; literal: Pending; key: string; direct: boolean }[];
+  }[] = [];
+  const literals = new Map<string, Pending>();
+  const directShapes = new Set<string>();
+  const byFile = new Map<string, Pending[]>();
+  for (const [item, value] of objects) {
+    if (value.t === "object") {
+      const at = item.construction?.k === "call" ? item.construction.args[0]?.at : undefined;
+      if (at !== undefined) directShapes.add(`${join(root, item.file.path)}\0${at[0]}:${at[1]}`);
+      if (!("unresolved" in value.members)) continue;
+    } else if (!(value.t === "unknown" && value.missing)) continue;
+    const found = byFile.get(item.file.path) ?? [];
+    found.push(item);
+    byFile.set(item.file.path, found);
+  }
+  const siteKey = (file: string, at: Range) => `${join(root, file)}\0${at[0]}:${at[1]}`;
+  const allSites = new Map<string, LiteralSite>();
+  const questions = new Set(byFile.keys());
+  for (const [file, found] of sites) {
+    for (const site of found) {
+      const key = siteKey(file, site.at);
+      if (directShapes.has(key)) continue;
+      allSites.set(key, site);
+      if (site.members === undefined) questions.add(file);
+      else {
+        site.candidate.decl.members = site.members.keys;
+        site.candidate.decl.optionalMembers = site.members.optional;
+        literals.set(key, site.candidate);
+        pending.push(site.candidate);
+      }
+    }
+  }
+  const calls = new Map<string, CallSite[]>();
+  for (const [file, found] of callSites) {
+    const relevant = found.filter((call) =>
+      call.arguments.some(({ value }) => {
+        const argument = evaluator.ir(value, file);
+        if (argument.t === "unknown") return argument.missing;
+        return (
+          argument.t === "shape" &&
+          argument.literal !== undefined &&
+          allSites.has(siteKey(argument.literal.file, argument.literal.at))
+        );
+      })
+    );
+    if (relevant.length > 0) {
+      calls.set(file, relevant);
+      questions.add(file);
+    }
+  }
+  const files = [...questions].sort();
+  for (const file of files) {
+    // Resolve each file's unknown constructions immediately before its candidate reads, so
+    // both phases share the current program rather than rebuilding every program a second time.
+    for (const item of byFile.get(file) ?? []) {
+      if (item.construction === undefined) continue;
+      const value = fallback.ir(item.construction, file);
+      objects.set(item, value);
+      const at = item.construction.k === "call" ? item.construction.args[0]?.at : undefined;
+      if (value.t === "object" && at !== undefined) directShapes.add(siteKey(file, at));
+    }
+    typed.inspect(file, (source, checker) => {
+      const reader = new FileReader(source, { names: new Set() }, file);
+      for (const item of byFile.get(file) ?? []) {
+        const value = objects.get(item);
+        if (value?.t !== "object" || !("unresolved" in value.members)) continue;
+        if (item.construction?.at === undefined) continue;
+        const node = nodeAt(source, item.construction.at);
+        if (
+          node === undefined ||
+          !ts.isCallExpression(node) ||
+          !ts.isPropertyAccessExpression(node.expression) ||
+          !["object", "strictObject"].includes(node.expression.name.text)
+        )
+          continue;
+        const argument = node.arguments[0];
+        if (argument === undefined || ts.isSpreadElement(argument)) continue;
+        const shape = strip(argument);
+        const origin = runtimeInput(checker, shape);
+        if (origin === undefined) continue;
+        const literal = literalOrigin(checker, shape);
+        const own = literal === undefined ? undefined : literalMembers(checker, literal, true);
+        if (literal !== undefined)
+          directShapes.add(
+            `${literal.getSourceFile().fileName}\0${literal.getStart()}:${literal.end}`
+          );
+        item.decl.builder = origin.reason;
+        item.decl.members = own?.keys ?? [];
+        item.decl.optionalMembers = own?.optional ?? [];
+        item.decl.unresolved = undefined;
+        const fn = containingFunction(node);
+        if (fn !== undefined && own !== undefined && own.keys.length > 0) {
+          const parameters = origin.parameters
+            .map((parameter) => fn.parameters.indexOf(parameter))
+            .filter((index) => index >= 0);
+          if (parameters.length > 0)
+            templates.set(functionKey(fn), {
+              own: own.keys,
+              optional: own.optional,
+              parameters,
+              canonical: canonicalText(node),
+            });
+        }
+      }
+      const literalAt = (
+        node: ts.ObjectLiteralExpression
+      ): { literal: Pending; key: string } | undefined => {
+        const sourceFile = node.getSourceFile();
+        const path = posix.relative(root, sourceFile.fileName);
+        if (!sites.has(path)) return undefined;
+        const key = `${sourceFile.fileName}\0${node.getStart()}:${node.end}`;
+        if (directShapes.has(key)) return undefined;
+        const known = literals.get(key);
+        if (known !== undefined) return { literal: known, key };
+        const members = literalMembers(checker, node);
+        if (members === undefined) return undefined;
+        const owner =
+          sourceFile === source ? reader : new FileReader(sourceFile, { names: new Set() }, path);
+        const literal = owner.structuralCandidate(node, "ts-schema-literal", "literal");
+        literal.decl.members = members.keys;
+        literal.decl.optionalMembers = members.optional;
+        literal.decl.unresolved = members.unresolved;
+        pending.push(literal);
+        literals.set(key, literal);
+        return { literal, key };
+      };
+      for (const site of sites.get(file) ?? []) {
+        if (site.members !== undefined) continue;
+        const node = nodeAt(source, site.at);
+        if (node !== undefined && ts.isObjectLiteralExpression(node)) literalAt(node);
+      }
+      // Ask about callees only after syntax and bindings identify an actual literal argument.
+      // Most calls and direct zod shapes never need a signature or even a checker program.
+      for (const call of calls.get(file) ?? []) {
+        const at = nodeAt(source, call.at);
+        const invoked =
+          at !== undefined && ts.isExpressionStatement(at) ? strip(at.expression) : at;
+        if (invoked === undefined || !ts.isCallExpression(invoked)) continue;
+        const arguments_: { index: number; literal: Pending; key: string; direct: boolean }[] = [];
+        for (const { index } of call.arguments) {
+          const argument = invoked.arguments[index];
+          if (argument === undefined || ts.isSpreadElement(argument)) continue;
+          const origin = literalOrigin(checker, argument);
+          if (origin === undefined || !possibleSchemaLiteral(origin)) continue;
+          const found = literalAt(origin);
+          if (found !== undefined)
+            arguments_.push({ index, ...found, direct: outer(origin).parent === invoked });
+        }
+        if (arguments_.length > 0)
+          callers.push({
+            pending: call.candidate,
+            functions: calledFunctions(checker, invoked),
+            arguments: arguments_,
+          });
+      }
+    });
+  }
+  const replaced = new Set<Pending>();
+  for (const [key, literal] of literals) if (directShapes.has(key)) replaced.add(literal);
+  for (const caller of callers) {
+    const template = caller.functions
+      .map((key) => templates.get(key))
+      .find((found) => found !== undefined);
+    if (template === undefined) continue;
+    const arguments_ = caller.arguments.filter(
+      (argument) => template.parameters.includes(argument.index) && !directShapes.has(argument.key)
+    );
+    if (arguments_.length === 0) continue;
+    const keys = new Set(template.own);
+    const optional = new Set(template.optional);
+    for (const { literal, direct } of arguments_) {
+      for (const name of literal.decl.members ?? []) keys.add(name);
+      for (const name of literal.decl.optionalMembers ?? []) optional.add(name);
+      caller.pending.decl.unresolved ??= literal.decl.unresolved;
+      if (direct) replaced.add(literal);
+    }
+    caller.pending.decl.members = [...keys];
+    caller.pending.decl.optionalMembers = [...optional];
+    // Synthetic call identity includes its parsed inputs and resolved surface. Otherwise an
+    // unchanged call could seed a new copy after its aliased literal or builder changed.
+    caller.pending.decl.canonical = JSON.stringify({
+      call: caller.pending.decl.canonical,
+      builder: template.canonical,
+      members: [...keys].sort(),
+      literals: arguments_.map(({ literal }) => literal.decl.canonical),
+    });
+    pending.push(caller.pending);
+  }
+  for (let index = pending.length - 1; index >= 0; index--) {
+    if (replaced.has(pending[index] as Pending)) pending.splice(index, 1);
+  }
 }
 
 // ---------------------------------------------------------------- the scan
@@ -1562,6 +2398,8 @@ export function scanTypeScript(
   const names = new Set(request.names);
   const scans = new Map<string, FileScan>();
   const pending: Pending[] = [];
+  const sites = new Map<string, LiteralSite[]>();
+  const callSites = new Map<string, CallSite[]>();
   const failures: ScanFailure[] = [];
   for (const path of typescript) {
     let text: string;
@@ -1582,7 +2420,7 @@ export function scanTypeScript(
       true,
       path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
-    const reader = new FileReader(source, { names });
+    const reader = new FileReader(source, { names, structural: request.requirements.length > 0 });
     const errorLine = reader.errorLine();
     if (errorLine !== undefined) {
       failures.push({
@@ -1597,6 +2435,10 @@ export function scanTypeScript(
     reader.visit();
     scans.set(path, reader.scan);
     pending.push(...reader.pending);
+    if (request.requirements.length > 0 && reader.literalSites.length > 0)
+      sites.set(path, reader.literalSites);
+    if (request.requirements.length > 0 && reader.callSites.length > 0)
+      callSites.set(path, reader.callSites);
   }
   const modules = new Modules(root, files, new Set(typescript));
   const evaluator = new Evaluator(scans, modules);
@@ -1620,16 +2462,10 @@ export function scanTypeScript(
     (value.t === "object" && "unresolved" in value.members) ||
     (value.t === "unknown" && value.missing);
   const unread = [...objects].filter(([, value]) => unknownMembers(value));
-  if (unread.length > 0) {
-    const typed = new Evaluator(
-      scans,
-      modules,
-      typeReader(root, [...new Set(unread.map(([item]) => item.file.path))].sort())
-    );
-    for (const [item] of unread.sort(([a], [b]) => (a.file.path < b.file.path ? -1 : 1))) {
-      if (item.construction !== undefined)
-        objects.set(item, typed.ir(item.construction, item.file.path));
-    }
+  if (unread.length > 0 || sites.size > 0) {
+    const queries = typeReader(root);
+    const typed = new Evaluator(scans, modules, queries);
+    readRuntimeCandidates(root, queries, sites, callSites, evaluator, typed, objects, pending);
   }
   // An anonymous call that builds no zod object is no declaration, so only the confirmed ones
   // count among the file's anonymous objects of a symbol.
@@ -1639,7 +2475,16 @@ export function scanTypeScript(
     let structural = false;
     let object = false;
     const value = objects.get(item);
-    if (value?.t === "object") {
+    if (item.decl.builder !== undefined) {
+      object = true;
+      structural = true;
+    } else if (
+      item.decl.category === "ts-schema-literal" ||
+      item.decl.category === "ts-builder-call"
+    ) {
+      object = true;
+      structural = item.decl.unresolved !== undefined || satisfies(item.decl.members ?? []);
+    } else if (value?.t === "object") {
       object = true;
       if ("unresolved" in value.members) {
         item.decl.unresolved = value.members.unresolved;

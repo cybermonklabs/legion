@@ -1,6 +1,7 @@
 CHECK_STEP = at("check", CONTRACTS_CHECK, CONTRACTS_FILE)
 COMMAND_TESTS = "Test the contracts command"
 BASE_STEP = at("check", "Point origin/main at the commit this run's tree lands onto", CONTRACTS_FILE)
+SOURCE_STEP = at("check", "Fetch immutable comparison sources", CONTRACTS_FILE)
 
 GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_contract_run(
     f"scripts/contracts/fixture-register.test.ts in {at('check', COMMAND_TESTS, CONTRACTS_FILE)}")],
@@ -12,14 +13,18 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_
     ("scripts/contracts/**", f"{CHECK_STEP} runs its modules, and {at('check', COMMAND_TESTS, CONTRACTS_FILE)} runs its tests"),
     ("tools/contractscan/**", f"{CHECK_STEP}: the copy scan runs its Go half, `GOWORK=off go -C tools run ./contractscan`, from it (`scripts/contracts/declarations.ts#goScan`), and {at('check', COMMAND_TESTS, CONTRACTS_FILE)}'s scan rows run it"),
     ("**/*.go", f"{CHECK_STEP}: the copy scan parses every Go file `git ls-files -z -co --exclude-standard` lists (tools/contractscan)"),
-    ("**/*.ts", f"{CHECK_STEP}: the copy scan parses every TypeScript file git lists (packages/contracts/scripts/contracts-scan.ts)"),
+    # The supported suffix glob includes .ts, .mts and .cts without a dead extension-only glob.
+    ("**/*.*ts", f"{CHECK_STEP}: the copy scan parses .ts, .mts and .cts files git lists; other suffixes ending in ts conservatively select the check too"),
     ("**/*.tsx", f"{CHECK_STEP}: the copy scan parses every TypeScript file git lists (packages/contracts/scripts/contracts-scan.ts)"),
+    ("**/.gitignore", f"{CHECK_STEP}: git ls-files applies repository ignore rules to untracked scanner candidates"),
     # The shared suffix covers both metadata basenames, including a new sibling metadata file.
     ("**/*rows.json", f"{CHECK_STEP}: scripts/contracts/sameoutput.ts reads rows.json under sameoutput and sameoutput_rows.json beside sameoutput_ Go files"),
-    ("**/package.json", f"{CHECK_STEP}: the copy scan reads each package.json for the workspace packages an import names"),
-    ("**/tsconfig.json", f"{CHECK_STEP}: the copy scan's type checker builds each program with the tsconfig.json nearest its file"),
+    # The compiler follows inherited JSON configurations and JavaScript module inputs. This
+    # deliberately includes other JSON records rather than miss a config under another basename.
+    ("**/*.*js*", f"{CHECK_STEP}: the type checker reads JavaScript modules and JSON configuration, including inherited configs and package.json import maps"),
     ("**/go.mod", f"{CHECK_STEP}: the copy scan's `go list` reads the module of each Go file that embeds a type of another package"),
     ("**/go.sum", f"{CHECK_STEP}: the copy scan's `go list` checks the modules it lists against it"),
+    ("**/go.work*", f"{CHECK_STEP}: foreign embedded types are resolved in the scanned file's workspace, including each go.work and go.work.sum"),
     (".github/workflows/*.yaml", f"{CHECK_STEP}: `scripts/contracts/register-check.ts#releasePrefixes` reads every workflow for the release-push.sh calls that tag a register entry's release prefix"),
     (f"{ENVOY}/internal/contracts/generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes"),
     (f"{ENVOY}/internal/contracts/dispatch_tools_generated.go", f"{CHECK_STEP} compares it with what the register's dispatch-tools step writes"),
@@ -29,7 +34,7 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP) + [fixture_
     (f"{ENVOY}/internal/contracts/dispatch_frame_generated.go", f"{CHECK_STEP} compares it with what the register's dispatch-frame step writes"),
     (f"{DAEMON}/internal/dispatch/keyed_generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes into the daemon's own module"),
     (EDITED_MIGRATIONS_BASE, f"{BASE_STEP} runs it for the commit the case and copy history rules read as origin/main"),
-    (".github/scripts/fetch-depth-if-shallow.sh", f"{BASE_STEP}: edited-migrations-base.sh fetches that commit through it"),
+    (".github/scripts/fetch-depth-if-shallow.sh", f"{BASE_STEP} fetches the landing commit through it; {SOURCE_STEP} fetches each exact comparison-source SHA through it without making a full clone shallow"),
     ("tools/go.mod", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: scripts/contracts/fixture-register.test.ts checks the fixture register, whose gotypes step runs `go tool oapi-codegen` in tools/ with GOWORK=off, the tool its tool directive and require pin; scripts/contracts/pins.test.ts reads that require's version"),
     ("tools/go.sum", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: the gotypes step's `go tool oapi-codegen` checks the tool's modules against it"),
     ("docs/contracts.md", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: scripts/contracts/pins.test.ts holds each generator's version to its row of the table of generators"),
