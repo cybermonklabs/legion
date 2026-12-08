@@ -28,6 +28,7 @@ go_test(
         "loopback_test.go",
         "nats_test.go",
         "own_server_test.go",
+        "startup_test.go",
     ],
     embed = [":testnats"],
     # Its tests start NATS containers through the runner's Docker.
@@ -39,6 +40,9 @@ go_test(
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testwait",
