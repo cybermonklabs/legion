@@ -1,6 +1,6 @@
-// The hooks and reads of a client for the tests that moved out of package bus to rolelane and
-// rooms. Each is exported and has ForTest in its name, as those of testhooks.go are: a test of
-// another package cannot reach export_test.go. They are for tests alone.
+// Client test hooks and state reads for tests outside package bus (rolelane and rooms). Each is
+// exported with ForTest in its name, as in testhooks.go, because tests in other packages cannot
+// reach export_test.go. They are for tests alone.
 
 package bus
 
@@ -37,8 +37,8 @@ func CorePendingLimitsForTest(c *Client) (held, rebound [2]int, err error) {
 // WithClosedHookForTest runs hook at the start of the client's handling of each close of a
 // connection it dialled (onClosed), before the recovery the close starts, so a test can hold that
 // work and catch a caller that returned before it ran. It is for tests alone, and for tests outside
-// package bus: rooms' rebind test holds a close through it. The bus's own tests use WithClosedHook
-// of export_test.go, as answered and bustest.Answered are the bus's copy and the one outside it.
+// package bus: rooms' rebind test holds a close through it, while package bus's own tests use
+// WithClosedHook in export_test.go.
 func WithClosedHookForTest(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
 }

@@ -3531,7 +3531,7 @@ func storedRefusal(err error) error {
 // longest line nats.go sends here, `HPUB <subject> <reply> <header size> <total size>`, holds a
 // 38-byte reply inbox (`_INBOX.<nuid>.<token>`), two sizes of at most seven digits (the 1 MiB max
 // payload), its verb, spaces and line ending: 62 bytes, which 64 covers.
-const maxSubjectBytes = 4<<10 - 64
+const maxSubjectBytes = contracts.SubjectMaxBytes
 
 // checkSubject refuses, before anything is sent, a subject the server would close the connection
 // over (ErrTooLarge) and one NATS does not accept (ErrInvalidSubject).
