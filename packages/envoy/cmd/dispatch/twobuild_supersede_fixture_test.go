@@ -1,9 +1,10 @@
 //go:build twobuild
 
 // The supersede fixture a run of the two-build suite selects, and the one path its databases are
-// prepared in and its releases observed through. An ordinary run sets none of
-// DISPATCH_SUPERSEDE_MANIFEST, DISPATCH_SUPERSEDE_BUILDS and DISPATCH_SUPERSEDE_HISTORY, and the
-// suite runs as it does without a fixture. An explicit run sets all three: the absolute path of the
+// prepared in and its releases observed through. An ordinary run leaves all three of
+// DISPATCH_SUPERSEDE_MANIFEST, DISPATCH_SUPERSEDE_BUILDS and DISPATCH_SUPERSEDE_HISTORY unset or
+// sets all three empty, and the suite runs as it does without a fixture. An explicit run sets all
+// three nonempty: the absolute path of the
 // manifest the supersede-fixture command selected (internal/pgmigrate/cmd/supersede-fixture,
 // "select"), the absolute path of the directory its "build" wrote each variant into, and the
 // history, before-l or from-empty. Its DISPATCH_PREVIOUS_BUILD is that fixture's landed build, the
@@ -15,9 +16,9 @@
 // build and its owner lock probe run on, is prepared in the selected history through
 // pgmigratetest's preparation and witness, with the fixture's migration-only programs, before any
 // release boots on it (supersedeLaneDatabase); and the rollback row (twobuild_supersede_test.go)
-// runs that fixture's builds. A selection that is partial, empty, or does not hold to what it
-// names fails every row that reads it before any release of the fixture boots: it never falls
-// back to an ordinary run or to a fresh synthetic pair.
+// runs that fixture's builds. A selection that is partial or does not hold to what it names fails
+// every row that reads it before any release of the fixture boots: it never falls back to an
+// ordinary run or to a fresh synthetic pair.
 
 package main
 
@@ -43,7 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// The variables an explicit supersede run sets, all three or none.
+// The variables an explicit supersede run sets nonempty, all three or none.
 const (
 	supersedeManifestVariable = "DISPATCH_SUPERSEDE_MANIFEST"
 	supersedeBuildsVariable   = "DISPATCH_SUPERSEDE_BUILDS"
@@ -77,7 +78,7 @@ var supersedeSelected struct {
 }
 
 // selectedSupersede answers the explicit run's selection, nil in an ordinary run, and fails the
-// test when the selection is partial, empty or refused.
+// test when the selection is partial or refused.
 func selectedSupersede(t *testing.T) *supersedeSelection {
 	t.Helper()
 	supersedeSelected.once.Do(func() {
@@ -89,9 +90,10 @@ func selectedSupersede(t *testing.T) *supersedeSelection {
 	return supersedeSelected.selection
 }
 
-// readSupersedeSelection reads the three variables. None set is an ordinary run (nil). Otherwise
-// it refuses a selection that leaves one unset or sets one empty; a manifest or builds directory
-// that is no absolute path; a manifest ReadSupersedeFixture refuses; a history the fixture does not
+// readSupersedeSelection reads the three variables. All unset or all empty is an ordinary run
+// (nil), including a skipped GitHub Actions fixture step's empty outputs. Otherwise it refuses a
+// selection that leaves one unset or empty; a manifest or builds directory that is no absolute
+// path; a manifest ReadSupersedeFixture refuses; a history the fixture does not
 // prepare, or from-empty over shared real migrations that differ (SupersedeFixture.History); a
 // variant the builds directory does not hold complete; and this tree's migrations where they are
 // not the candidate's that select read with the head's synthetic files staged.
@@ -111,11 +113,11 @@ func readSupersedeSelection() (*supersedeSelection, error) {
 			values[name] = value
 		}
 	}
-	if len(unset) == len(names) {
+	if len(unset) == len(names) || len(empty) == len(names) {
 		return nil, nil
 	}
 	if len(set) != len(names) {
-		return nil, fmt.Errorf("an explicit supersede fixture run sets all three of %s, and an ordinary run sets none: set %v, unset %v, empty %v. No release of the fixture boots on a partial selection, and it is not read as an ordinary run",
+		return nil, fmt.Errorf("an explicit supersede fixture run sets all three of %s nonempty, and an ordinary run leaves all three unset or sets all three empty: set %v, unset %v, empty %v. No release of the fixture boots on a partial selection, and it is not read as an ordinary run",
 			strings.Join(names, ", "), set, unset, empty)
 	}
 	s := &supersedeSelection{
@@ -288,10 +290,10 @@ func prepareSupersedeRun(t *testing.T, f pgmigratetest.SupersedeFixture, history
 
 // observe records release, one of landed, plain and head, serving on the run's database as p
 // (SupersedeWitness.Observe): the commit its /healthz answers, for landed each of the case's
-// probes, read as the test's person, then the skip's rows and every schema_migrations row again.
+// probes, read on the shared agent bearer, then the skip's rows and every schema_migrations row again.
 func (r *supersedeRun) observe(t *testing.T, release string, p *dispatchProcess) {
 	t.Helper()
-	if err := r.witness.Observe(context.Background(), r.fixture, r.conn, release, r.client, p.url(""), asUser(dispatchTestLogin)); err != nil {
+	if err := r.witness.Observe(context.Background(), r.fixture, r.conn, release, r.client, p.url(""), agentBearer()); err != nil {
 		t.Fatalf("%s: observe the %s release: %v", r.name, release, err)
 	}
 	r.log(t)

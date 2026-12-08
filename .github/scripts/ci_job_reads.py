@@ -832,15 +832,6 @@ TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own b
 TWO_BUILDS_BASE_STEP = "Fetch the migration base for the two-build tests"
 TWO_BUILDS_FIXTURE_STEP = "Select, build and stage the supersede fixture"
 TWO_BUILDS_FIXTURE_WRAPPER = f"{ENVOY}/scripts/build-dispatch-supersede-fixture.sh"
-# Keep the tag-derived selection above whole. Only the primary job substitutes the source-bound
-# landed bundle; the same-build job and the independently pinned first-rollout pair do not.
-TWO_BUILDS_FIXTURE_ENV = """\
-if [[ -n "${{ steps.supersede-fixture.outputs.manifest }}" ]]; then
-  export DISPATCH_SUPERSEDE_MANIFEST="${{ steps.supersede-fixture.outputs.manifest }}"
-  export DISPATCH_SUPERSEDE_BUILDS="${{ steps.supersede-fixture.outputs.builds }}"
-  export DISPATCH_SUPERSEDE_HISTORY="${{ steps.supersede-fixture.outputs.history }}"
-  export DISPATCH_PREVIOUS_BUILD="$DISPATCH_SUPERSEDE_BUILDS/landed"
-fi"""
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -1009,7 +1000,7 @@ def two_builds_go_step():
     """The two-build job's Go step, pinned whole, since its -run is outside the simple form. Both
     of that job's gates carry it: dispatch_two_builds_go, the step's own gate, and
     dispatch_two_builds, since the job must be selected for the step to run in it."""
-    return pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_STEP, ENVOY, TWO_BUILDS_FIXTURE_ENV + "\n" + TWO_BUILDS_SCRIPT, [
+    return pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_STEP, ENVOY, TWO_BUILDS_SCRIPT, [
         (ENVOY, ["./cmd/dispatch"], "go test -tags twobuild ./cmd/dispatch", {"tags": "twobuild"}),
     ])
 

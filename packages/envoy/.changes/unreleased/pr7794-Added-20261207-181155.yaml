@@ -5,6 +5,7 @@ body: |-
   A skipped row keeps the recorded identity, a null `applied_checksum`, and the superseding version in `superseded_by`.
   `versions` and the migration census report skips, and both edit rules protect landed supersedes directives.
   Superseding migrations must preserve existing data whether the earlier migration ran or was skipped, and remain compatible with rollback builds.
+  The two-build supersede probes use the shared agent bearer so they do not create the suite's person before its seed runs.
   The broker still refuses every non-transactional file.
 time: 2026-12-07T18:11:55Z
 custom:

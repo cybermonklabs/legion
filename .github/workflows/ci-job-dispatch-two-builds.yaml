@@ -345,15 +345,12 @@ jobs:
         if: inputs.dispatch_two_builds_go == 'true' || github.event_name == 'workflow_dispatch' && (inputs.supersede-history == 'before-l' || inputs.supersede-history == 'from-empty')
         env:
           DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
+          DISPATCH_PREVIOUS_BUILD: ${{ steps.supersede-fixture.outputs.manifest != '' && format('{0}/landed', steps.supersede-fixture.outputs.builds) || format('{0}/dispatch-previous', runner.temp) }}
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_SUPERSEDE_MANIFEST: ${{ steps.supersede-fixture.outputs.manifest }}
+          DISPATCH_SUPERSEDE_BUILDS: ${{ steps.supersede-fixture.outputs.builds }}
+          DISPATCH_SUPERSEDE_HISTORY: ${{ steps.supersede-fixture.outputs.history }}
         run: |
-          if [[ -n "${{ steps.supersede-fixture.outputs.manifest }}" ]]; then
-            export DISPATCH_SUPERSEDE_MANIFEST="${{ steps.supersede-fixture.outputs.manifest }}"
-            export DISPATCH_SUPERSEDE_BUILDS="${{ steps.supersede-fixture.outputs.builds }}"
-            export DISPATCH_SUPERSEDE_HISTORY="${{ steps.supersede-fixture.outputs.history }}"
-            export DISPATCH_PREVIOUS_BUILD="$DISPATCH_SUPERSEDE_BUILDS/landed"
-          fi
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy

@@ -2634,7 +2634,10 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 // must refuse a remote host before its migration-only program can write anything.
 func loopbackDatabase(databaseURL string) error {
 	if _, err := pgdsn.LoopbackConfig(store.DSNSetting, databaseURL); err != nil {
-		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 serves a loopback database only: %w", err)
+		if pgdsn.IsLoopbackHostError(err) {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 serves a loopback database only: %w", err)
+		}
+		return err
 	}
 	return nil
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestSupersedeBuildRecordRequiresExactlyOneJSONValue(t *testing.T) {
@@ -17,7 +19,7 @@ func TestSupersedeBuildRecordRequiresExactlyOneJSONValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "supersede-migrate"), []byte("a driver"), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "supersede-migrate"), []byte("a driver"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	record, err := f.NewBuildRecord(SupersedeHeadDriver, f.Candidate.Commit, time.Now())

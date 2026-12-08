@@ -22,8 +22,9 @@ import (
 
 // LoopbackConfig parses dsn as pgx will connect to it and refuses any primary or fallback host
 // outside this machine. Socket directories, localhost and unzoned, unmapped loopback IP literals
-// are local, matching Dispatch's dev-sign-in host policy. Refusal runs before host diagnostics,
-// and ConnectError hides the DSN when pgx cannot parse it. This opens no connection.
+// are local, matching Dispatch's dev-sign-in host policy. IsLoopbackHostError identifies host
+// refusals. Refusal runs before host diagnostics, and ConnectError hides the DSN when pgx cannot
+// parse it. This opens no connection.
 func LoopbackConfig(setting, dsn string) (*pgx.ConnConfig, error) {
 	if err := Refusal(setting, dsn); err != nil {
 		return nil, err
@@ -37,9 +38,9 @@ func LoopbackConfig(setting, dsn string) (*pgx.ConnConfig, error) {
 		if !strings.HasPrefix(host, "/") && !strings.EqualFold(host, "localhost") &&
 			!(err == nil && addr.Zone() == "" && !addr.Is4In6() && addr.IsLoopback()) {
 			if !hostList(host) {
-				return fmt.Errorf("%s has a host value that can contain a credential. Check its host, environment and service settings", setting)
+				return &loopbackHostError{text: fmt.Sprintf("%s has a host value that can contain a credential. Check its host, environment and service settings", setting)}
 			}
-			return fmt.Errorf("%s names host %q", setting, host)
+			return &loopbackHostError{text: fmt.Sprintf("%s names host %q", setting, host)}
 		}
 		return nil
 	}
@@ -52,6 +53,17 @@ func LoopbackConfig(setting, dsn string) (*pgx.ConnConfig, error) {
 		}
 	}
 	return config, nil
+}
+
+type loopbackHostError struct{ text string }
+
+func (e *loopbackHostError) Error() string { return e.text }
+
+// IsLoopbackHostError reports whether err, or an error it wraps, is LoopbackConfig's refusal of a
+// parsed host. DSN parse errors and credential-spill refusals are not host refusals.
+func IsLoopbackHostError(err error) bool {
+	var hostError *loopbackHostError
+	return errors.As(err, &hostError)
 }
 
 // Refusal is why dsn, the value of the setting named setting, is refused before Postgres is asked,
