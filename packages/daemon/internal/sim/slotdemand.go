@@ -56,7 +56,13 @@ func (r *run) slotDemand(iss *issueRun) SlotDemand {
 // caller's reading of stood.in(at); recordedReady still reads stood for the current merging visit.
 func recordedDemand(w window.Window, rules map[string]slotRule, in *window.Issue, stood phases, inPhase phase.Phase, at time.Time) SlotDemand {
 	rule, known := recordedRuleAt(w, rules, at)
-	if !known || inPhase == "" {
+	if !known {
+		return SlotUnknown
+	}
+	if root := w.Issues[treeAt(w, in.Key, at)]; root != nil && leftByRecord(root, at) {
+		return SlotExempt
+	}
+	if inPhase == "" {
 		return SlotUnknown
 	}
 	if !rule.keepsSlot(inPhase) || (rule.releaseAtReady && inPhase == phase.Merging && recordedReady(in, stood, at)) {

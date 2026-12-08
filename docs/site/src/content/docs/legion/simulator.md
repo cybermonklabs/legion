@@ -709,7 +709,11 @@ An issue without a worker in a turn is not necessarily waiting for admission.
 A run excludes it from slot demand only when its exact rule, phase, simulated binding, ready state or stopped tree proves that no slot is required.
 A link wait that released a slot still counts in priority-taken pairs and waiting-pod hours; only `waitOnlyForSlot` excludes blocked work.
 A record applies only exemptions its rule and recorded facts prove.
-Under a binding rule it has no binding or owed-start state, so it conservatively counts slotless waiting work past review instead of inventing an absent binding (assumption 33).
+Under a known rule, a recorded tree's authoritative stop exempts its slotless work until a real entry readmits the root.
+Daemon leaves, lingers and moves to `done` take precedence over Dispatch-only status changes in that generation.
+A Dispatch-only park reversed by active work in the same generation is not an exit, and linger expiry or closure alone does not readmit a tree.
+Ownership follows the entry's recorded tree changes, with the recorded ancestor chain as fallback; a missing root or lifecycle fact proves no stop.
+Under a binding rule it has no binding or owed-start state, so it conservatively counts slotless waiting work past review unless another recorded fact proves an exemption (assumption 33).
 An opaque caller's rule or an unknown recorded rule stays conservative too (assumption 34).
 
 `score` labels the affected issue-hours as R3 metadata, and `score --json` gives `r3.unknownBindingIssueHours` over the scorecard's span and `firstDay.r3.unknownBindingIssueHours` over its first day.
@@ -757,6 +761,9 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A window recorded before the line banded by priority is read in both orders, `priorityTaken.rank` beside `priorityTaken.priorityFirst`.
   Slotless waiting work enters the pairs unless its rule and known state prove that no slot is required.
   This includes genuine bound work past review and a link-blocked issue whose slot was released for its wait, but not proven slot-exempt work.
+  Under a known recorded rule, work in a tree whose root has stopped is slot-exempt until a real entry readmits that root.
+  This changes neither flight nor `startedWithoutSlot` nor the past-review occupancy counts.
+  Tree ownership and root rank follow their recorded changes, including changes in the fallback ancestor chain.
   An issue whose slot was released for a wait is returned work from that release.
   This applies while its first segment continues.
   A release for another reason sets no such return mark.
@@ -1015,6 +1022,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   Evidence: The daemon also ends the binding at a plan version that changes or removes the bound task and at a stop of that task (workflow's plan_given.go and plan_stop.go), and holds a parent for a root of another tree resting on its approval (workflow's acceptanceHeld).
   A window records none of the three.
   A window recorded under a binding rule also holds no binding or owed-start state: its slotless waiting work past review is conservatively counted as waiting for a slot, not assumed unbound.
+  This conservative binding reading applies only where no other recorded fact, such as a stopped tree, proves an exemption.
   If it is wrong, every measure: An issue whose binding the daemon would have ended, or whose hold the run does not see, keeps its slot past its review in the run, which holds back the work behind it and disfavours a rule that keeps a slot past the review.
   If it is wrong, `pastReview`: The issues past their review that hold a slot are overstated, and those that hold none understated, by each such issue.
   If it is wrong, `slotHours`: Slot-hours are overstated by the time each such issue keeps its slot past its review.

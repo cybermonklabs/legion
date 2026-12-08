@@ -40,6 +40,10 @@ body: |-
     ready mark or stopped tree prove an exemption, while released link waiters still count.
     Recorded binding and owed-start state remain unknown and conservatively counted; score,
     run and forecast expose the affected issue-hours as R3 metadata, apart from R4 measures.
+    Recorded demand follows each member's tree history and its root's authoritative stops and
+    real re-entries, without treating Dispatch-only active writes or linger expiry as readmission.
+    Ownership changes through fallback ancestors and changes of root rank keep their recorded
+    moments. Stopped work remains in flight and in the separate slotless and past-review counts.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

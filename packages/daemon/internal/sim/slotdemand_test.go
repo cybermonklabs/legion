@@ -285,3 +285,283 @@ func requireSlotDemandCard(t *testing.T, card Scorecard, share, podHours float64
 		t.Errorf("past-review work entered reading (a) or (b): %+v, %+v", card.WaitOnlyForSlot, card.StartedWithoutSlot)
 	}
 }
+
+// recordedTreeDemandWindow adds an unworked root to slotDemandWindow. Only the member and
+// holder are in flight, so a root's lifecycle changes admission demand without ending flight.
+func recordedTreeDemandWindow(t *testing.T, in phase.Phase) (window.Window, *window.Issue) {
+	t.Helper()
+	w := recordedBy(slotDemandWindow(t, in), "main")
+	root := ranked(t, fixtureIssue(t, "ACME-3", "06:00"), "a")
+	root.Timeline.Entries = entered(t, root.Key, "06:00")
+	inTree(t, w.Issues["ACME-1"], root.Key, "06:00")
+	w.Issues[root.Key] = root
+	return w, root
+}
+
+// Each row measures 08:00 to 10:00. The member is past review with an unknown binding:
+// every hour in a live tree contributes one pod-hour, one exposed binding issue-hour and
+// half the window's priority-taken share. A stopped tree contributes none of those.
+func TestRecordedSlotDemandFollowsItsTreesRecordedLifecycle(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		rule   string
+		change func(*testing.T, *window.Window, *window.Issue)
+		hours  float64
+	}{
+		{name: "a daemon leave before the window", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+		}, hours: 0},
+		{name: "a stop at the inclusive window start", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "08:00"), Status: "backlog"}}
+		}, hours: 0},
+		{name: "a stop inside the span", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "09:00"), Status: "backlog"}}
+		}, hours: 1},
+		{name: "a stop at the exclusive window end", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "10:00"), Status: "backlog"}}
+		}, hours: 2},
+		{name: "only a real entry returns the tree", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "08:30"), Status: "backlog"}}
+			root.Status = append(root.Status, window.StatusAt{At: at(t, "09:00"), Status: "todo"})
+			root.Timeline.Entries = append(root.Timeline.Entries,
+				window.Entry{At: at(t, "09:30"), Tree: root.Key, Generation: 2, Reopen: true})
+		}, hours: 1},
+		{name: "Dispatch active writes do not undo a daemon leave", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "08:30"), Status: "todo"},
+				window.StatusAt{At: at(t, "09:00"), Status: "in_progress"})
+		}, hours: 0},
+		{name: "the daemon exit overrules an earlier Dispatch park", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "09:00"), Status: "backlog"}}
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "08:15"), Status: "backlog"},
+				window.StatusAt{At: at(t, "09:30"), Status: "in_progress"})
+		}, hours: 1},
+		{name: "a reversed Dispatch-only park is no exit", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "08:30"), Status: "backlog"},
+				window.StatusAt{At: at(t, "09:00"), Status: "in_progress"})
+		}, hours: 2},
+		{name: "Dispatch todo alone does not reverse a park", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "08:30"), Status: "backlog"},
+				window.StatusAt{At: at(t, "09:00"), Status: "todo"})
+		}, hours: 0.5},
+		{name: "linger expiry and closure do not readmit", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Lingers = []window.Linger{{
+				At: at(t, "08:30"), Until: at(t, "09:00"), Closed: at(t, "09:30"),
+			}}
+		}, hours: 0.5},
+		{name: "a daemon done move stops the tree", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Moves = []window.PhaseMove{{At: at(t, "08:30"), From: "planning", To: "done"}}
+			root.Status = append(root.Status, window.StatusAt{At: at(t, "09:00"), Status: "in_progress"})
+		}, hours: 0.5},
+		{name: "an exit at the entry instant stops no generation", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "06:00"), Status: "backlog"}}
+		}, hours: 2},
+		{name: "the return fences out old and same-instant exits", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Timeline.Leaves = []window.Leave{
+				{At: at(t, "07:30"), Status: "backlog"},
+				{At: at(t, "08:30"), Status: "backlog"},
+			}
+			root.Timeline.Entries = append(root.Timeline.Entries,
+				window.Entry{At: at(t, "08:30"), Tree: root.Key, Generation: 2, Reopen: true})
+		}, hours: 1.5},
+		{name: "a missing root proves no stop", change: func(_ *testing.T, w *window.Window, root *window.Issue) {
+			delete(w.Issues, root.Key)
+		}, hours: 2},
+		{name: "a root with no arrival proves no stop", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Status, root.Labels, root.Timeline.Entries = nil, nil, nil
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+		}, hours: 2},
+		{name: "a future root entry proves no earlier stop", change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+			root.Status, root.Labels = nil, nil
+			root.Timeline.Entries = entered(t, root.Key, "11:00")
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "08:30"), Status: "backlog"}}
+		}, hours: 2},
+		{name: "a live root proves no exemption", hours: 2},
+		{name: "an unknown rule stays conservative even in a stopped tree", rule: "unknown-rule",
+			change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+				root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+			}, hours: 2},
+		{name: "an opaque rule stays conservative even in a stopped tree", rule: "test-draw+cap=1",
+			change: func(t *testing.T, _ *window.Window, root *window.Issue) {
+				root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+			}, hours: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w, root := recordedTreeDemandWindow(t, phase.Merging)
+			if row.rule != "" {
+				w = recordedBy(w, row.rule)
+			}
+			if row.change != nil {
+				row.change(t, &w, root)
+			}
+			card := Score(w)
+			requireSlotDemandCard(t, card, row.hours/2, row.hours)
+			exposure := row.hours
+			if row.rule != "" {
+				exposure = 0
+			}
+			if math.Abs(card.R3.UnknownBindingIssueHours-exposure) > 1e-9 {
+				t.Errorf("unknown-binding exposure = %g; want %g", card.R3.UnknownBindingIssueHours, exposure)
+			}
+			if card.InFlight != (Occupancy{Average: 2, Max: 2, Hours: 4}) ||
+				card.PastReviewNotHolding != (Occupancy{Average: 1, Max: 1, Hours: 2}) ||
+				card.PastReviewHolding != (Occupancy{}) {
+				t.Errorf("tree demand changed flight or past-review occupancy: %+v, %+v, %+v",
+					card.InFlight, card.PastReviewNotHolding, card.PastReviewHolding)
+			}
+		})
+	}
+}
+
+// The member stays in flight after its root stops. Reading (b) keeps both hours,
+// while reading (a), the priority pairs and the pod charge keep only the live-tree hours.
+func TestRecordedStoppedTreeKeepsFlightAndStartedWithoutSlot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		stop  string
+		hours float64
+	}{
+		{"07:30", 0},
+		{"09:00", 1},
+	} {
+		t.Run(row.stop, func(t *testing.T) {
+			t.Parallel()
+			w, root := recordedTreeDemandWindow(t, phase.Implementing)
+			root.Timeline.Leaves = []window.Leave{{At: at(t, row.stop), Status: "backlog"}}
+			card := Score(w)
+			wantWait := Occupancy{}
+			if row.hours > 0 {
+				wantWait = Occupancy{Average: row.hours / 2, Max: 1, Hours: row.hours}
+			}
+			if card.WaitOnlyForSlot != wantWait ||
+				card.StartedWithoutSlot != (Occupancy{Average: 1, Max: 1, Hours: 2}) ||
+				card.InFlight != (Occupancy{Average: 2, Max: 2, Hours: 4}) {
+				t.Errorf("readings (a), (b) and flight = %+v, %+v, %+v; want %+v, 2 issue-hours and 4 issue-hours",
+					card.WaitOnlyForSlot, card.StartedWithoutSlot, card.InFlight, wantWait)
+			}
+			share := row.hours / 2
+			if card.PriorityTaken != (PriorityTaken{Rule: share, Rank: share, PriorityFirst: share}) ||
+				card.WaitingPodHours == nil || math.Abs(*card.WaitingPodHours-row.hours) > 1e-9 {
+				t.Errorf("priority pairs and pods disagree with live-tree demand: %+v, %v", card.PriorityTaken, card.WaitingPodHours)
+			}
+			if card.SlotHoursNoTurn != 2 || card.SlotHoursInTurn != 0 ||
+				card.PastReviewHolding != (Occupancy{}) || card.PastReviewNotHolding != (Occupancy{}) {
+				t.Errorf("tree demand changed slot or past-review occupancy: %+v", card)
+			}
+		})
+	}
+}
+
+// The old root is stopped throughout. Ownership moves at 08:30 to a root that stops at
+// 09:15 and really returns at 09:45, leaving 45 + 15 = 60 minutes of demand. Its lifecycle
+// must be collected even though it owns no work at the window's start.
+func TestRecordedSlotDemandFollowsRecordedTreeOwnership(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*testing.T, *window.Window, *window.Issue)
+		hours  float64
+	}{
+		{name: "an entry moves to another tree", change: func(t *testing.T, w *window.Window, _ *window.Issue) {
+			w.Issues["ACME-1"].Timeline.Entries[0].Trees = []window.TreeAt{{At: at(t, "08:30"), Tree: "ACME-4"}}
+		}, hours: 1},
+		{name: "a later entry names another tree", change: func(t *testing.T, w *window.Window, _ *window.Issue) {
+			member := w.Issues["ACME-1"]
+			member.Timeline.Entries = append(member.Timeline.Entries,
+				window.Entry{At: at(t, "08:30"), Tree: "ACME-4", Generation: 2, Reopen: true})
+			member.Timeline.Segments = []window.WorkSegment{
+				work(t, phase.Merging, "07:00", "08:30"), work(t, phase.Merging, "08:30", "11:00"),
+			}
+		}, hours: 1},
+		{name: "an entry still overrules a different Dispatch parent", change: func(t *testing.T, w *window.Window, _ *window.Issue) {
+			w.Issues["ACME-1"].Parents = []window.ParentLink{{Parent: "ACME-4", From: at(t, "06:00")}}
+		}, hours: 0},
+		{name: "the fallback parent changes", change: func(t *testing.T, w *window.Window, _ *window.Issue) {
+			member := w.Issues["ACME-1"]
+			member.Timeline.Entries = nil
+			member.Parents = []window.ParentLink{
+				{Parent: "ACME-3", From: at(t, "06:00"), To: at(t, "08:30")},
+				{Parent: "ACME-4", From: at(t, "08:30")},
+			}
+		}, hours: 1},
+		{name: "a fallback ancestors parent changes", change: func(t *testing.T, w *window.Window, middle *window.Issue) {
+			w.Issues["ACME-1"].Timeline.Entries = nil
+			w.Issues["ACME-1"].Parents = []window.ParentLink{{Parent: middle.Key, From: at(t, "06:00")}}
+			middle.Parents = []window.ParentLink{
+				{Parent: "ACME-3", From: at(t, "06:00"), To: at(t, "08:30")},
+				{Parent: "ACME-4", From: at(t, "08:30")},
+			}
+		}, hours: 1},
+		{name: "a fallback ancestors entry changes tree", change: func(t *testing.T, w *window.Window, middle *window.Issue) {
+			w.Issues["ACME-1"].Timeline.Entries = nil
+			w.Issues["ACME-1"].Parents = []window.ParentLink{{Parent: middle.Key, From: at(t, "06:00")}}
+			inTree(t, middle, "ACME-3", "06:00")
+			middle.Timeline.Entries[0].Trees = []window.TreeAt{{At: at(t, "08:30"), Tree: "ACME-4"}}
+		}, hours: 1},
+		{name: "a fallback ancestors later entry changes tree", change: func(t *testing.T, w *window.Window, middle *window.Issue) {
+			w.Issues["ACME-1"].Timeline.Entries = nil
+			w.Issues["ACME-1"].Parents = []window.ParentLink{{Parent: middle.Key, From: at(t, "06:00")}}
+			inTree(t, middle, "ACME-3", "06:00")
+			middle.Timeline.Entries = append(middle.Timeline.Entries,
+				window.Entry{At: at(t, "08:30"), Tree: "ACME-4", Generation: 2, Reopen: true})
+		}, hours: 1},
+		{name: "a fallback link ends without a replacement", change: func(t *testing.T, w *window.Window, middle *window.Issue) {
+			w.Issues["ACME-1"].Timeline.Entries = nil
+			w.Issues["ACME-1"].Parents = []window.ParentLink{{Parent: middle.Key, From: at(t, "06:00")}}
+			middle.Parents = []window.ParentLink{{Parent: "ACME-3", From: at(t, "06:00"), To: at(t, "08:30")}}
+			middle.Timeline.Leaves = []window.Leave{{At: at(t, "09:15"), Status: "backlog"}}
+			middle.Timeline.Entries = []window.Entry{{At: at(t, "09:45"), Tree: middle.Key, Generation: 2, Reopen: true}}
+		}, hours: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w, old := recordedTreeDemandWindow(t, phase.Merging)
+			old.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+			next := ranked(t, fixtureIssue(t, "ACME-4", "06:00"), "a")
+			next.Timeline.Entries = append(entered(t, next.Key, "06:00"),
+				window.Entry{At: at(t, "09:45"), Tree: next.Key, Generation: 2, Reopen: true})
+			next.Timeline.Leaves = []window.Leave{{At: at(t, "09:15"), Status: "backlog"}}
+			w.Issues[next.Key] = next
+			middle := ranked(t, fixtureIssue(t, "ACME-5", "06:00"), "a")
+			w.Issues[middle.Key] = middle
+			row.change(t, &w, middle)
+			card := Score(w)
+			requireSlotDemandCard(t, card, row.hours/2, row.hours)
+			if math.Abs(card.R3.UnknownBindingIssueHours-row.hours) > 1e-9 {
+				t.Errorf("unknown-binding exposure = %g; want %g", card.R3.UnknownBindingIssueHours, row.hours)
+			}
+		})
+	}
+}
+
+// Neither course has a member event at 09:00. Changing only a root's rank reverses the
+// one pair then, so it is priority-taken for one of the two hours, not both.
+func TestRecordedPriorityTakenFollowsRootRankChanges(t *testing.T) {
+	t.Parallel()
+	for _, holder := range []bool{false, true} {
+		name := "the waiters root"
+		if holder {
+			name = "the holders root"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, root := recordedTreeDemandWindow(t, phase.Merging)
+			rank := "zz"
+			if holder {
+				root = ranked(t, fixtureIssue(t, "ACME-4", "06:00"), "z")
+				root.Timeline.Entries = entered(t, root.Key, "06:00")
+				w.Issues[root.Key] = root
+				inTree(t, w.Issues["ACME-2"], root.Key, "06:00")
+				rank = "0"
+			}
+			root.Rank = append(root.Rank, window.RankAt{At: at(t, "09:00"), Rank: rank})
+			requireSlotDemandCard(t, Score(w), 0.5, 2)
+		})
+	}
+}

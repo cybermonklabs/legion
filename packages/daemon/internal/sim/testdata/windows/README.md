@@ -40,7 +40,9 @@ That end comes after the work and the queue stays of the stage end, and after th
 `startedWithoutSlot` still counts every started issue before its review that holds no slot.
 `waitingPods.hours` counts the pod-hours of slotless waiting work only where its rule does not prove an exemption; a wait on another issue alone is not an exemption.
 Under `main`, merging work with no simulated approval binding needs no slot.
-The record does not hold binding or owed-start state, so a slotless past-review waiter recorded under `main` remains conservatively counted, with its unknown-binding issue-hours given as R3 metadata (assumption 33).
+The record does not hold binding or owed-start state, so a slotless past-review waiter recorded under `main` remains conservatively counted unless another recorded fact proves an exemption, with its unknown-binding issue-hours given as R3 metadata (assumption 33).
+Under a known recorded rule, a stopped tree exempts its members from slot demand until a real entry readmits the root.
+Ownership and root rank follow their recorded changes; flight, `startedWithoutSlot` and past-review occupancy keep their own definitions.
 In a run an issue in flight has a pod while a worker of it is in a turn and for the ten minutes of the idle release after its last turn ends, so a wait for a slot counts pod-hours only for its first ten minutes after a turn (assumption 11).
 These ten minutes are the default idle period of `runtime.kubernetes.idle_release` at every recorded release, and no window records another.
 Before the run released an idle pod, a run gave every issue in flight a pod to its done, and the values of `waitingPods.hours` that changed with it say below what they were.

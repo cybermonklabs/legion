@@ -221,7 +221,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	}
 
 	stood := phaseCourse(in)
-	var moments []time.Time
+	moments := recordTreeFacts(w, in, end)
 	for _, part := range w.Parts {
 		moments = append(moments, part.From)
 		if !part.To.IsZero() {
@@ -238,14 +238,13 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	for _, turn := range in.Timeline.Turns {
 		moments = append(moments, turn.Start, orEnd(turn.End, end))
 	}
-	// A segment's end, an entry and a move of an entry into another tree move where the line
-	// places the issue (recordPlace), with no stand of its own changing there.
+	// A segment's end moves where the line places the issue (recordPlace), with no
+	// stand of its own changing there.
 	for _, segment := range in.Timeline.Segments {
 		if !segment.End.IsZero() {
 			moments = append(moments, segment.End)
 		}
 	}
-	moments = append(moments, entryFacts(in)...)
 	for _, wait := range in.Timeline.Waits {
 		moments = append(moments, wait.Start, orEnd(wait.End, end))
 	}
@@ -260,12 +259,6 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 	}
 	for _, resolved := range in.ResolvedPriority {
 		moments = append(moments, resolved.At)
-	}
-	for _, rank := range in.Rank {
-		moments = append(moments, rank.At)
-	}
-	for _, parent := range in.Parents {
-		moments = append(moments, parent.From, orEnd(parent.To, end))
 	}
 	slices.SortFunc(moments, time.Time.Compare)
 	moments = slices.Compact(moments)
@@ -289,6 +282,51 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time, recorded map
 		course.add(at, stand)
 	}
 	return course
+}
+
+// recordTreeFacts collects the ownership, root lifecycle and root-rank boundaries read by
+// recordedDemand and recordPlace. Follow every possible fallback parent, only to treeAt's
+// depth bound, and collect each named root once; no unrelated issue needs scanning.
+func recordTreeFacts(w window.Window, in *window.Issue, end time.Time) []time.Time {
+	var moments []time.Time
+	roots := make(map[string]bool)
+	addRoot := func(key string) {
+		root := w.Issues[key]
+		if root == nil || roots[key] {
+			return
+		}
+		roots[key] = true
+		moments = append(moments, leaveFacts(root)...)
+		moments = append(moments, entryFacts(root)...)
+		for _, rank := range root.Rank {
+			moments = append(moments, rank.At)
+		}
+	}
+	type ancestor struct {
+		issue  *window.Issue
+		levels int
+	}
+	pending := []ancestor{{in, 1}}
+	seen := map[string]bool{in.Key: true}
+	for i := 0; i < len(pending); i++ {
+		above := pending[i]
+		addRoot(above.issue.Key)
+		for _, entry := range above.issue.Timeline.Entries {
+			addRoot(entry.Tree)
+			for _, moved := range entry.Trees {
+				addRoot(moved.Tree)
+			}
+		}
+		for _, parent := range above.issue.Parents {
+			moments = append(moments, parent.From, orEnd(parent.To, end))
+			addRoot(parent.Parent)
+			if next := w.Issues[parent.Parent]; next != nil && !seen[parent.Parent] && above.levels < raw.AncestorLevels {
+				seen[parent.Parent] = true
+				pending = append(pending, ancestor{next, above.levels + 1})
+			}
+		}
+	}
+	return moments
 }
 
 // add puts the stand the issue stood in from at on at the end of its course, leaving out a
