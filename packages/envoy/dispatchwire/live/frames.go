@@ -148,8 +148,10 @@ type LiveEventFrame struct {
 	Event json.RawMessage `json:"event"`
 }
 
-// LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
-// dropped its viewer ("dropped"). The page subscribes it again at once.
+// LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
+// an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
+// its session stops answering while the view holds its frames for a replay; or the relay dropped
+// its viewer ("dropped"). The page subscribes it again at once.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`

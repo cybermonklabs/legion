@@ -137,11 +137,13 @@ type LiveEnded = live.LiveEnded
 
 // liveEndedBehind is an ended frame's reason for a subscription that fell behind: an events
 // subscription the relay dropped, for a full buffer or a reset log, or one whose read failed; an
-// agent view whose buffer filled.
+// agent view whose buffer filled, or that was open when Dispatch's connection to the sessions was
+// lost, so the frames a session published until the connection came back never reached it, or
+// whose session stopped listening while the view held its frames for a replay that cannot come.
 const liveEndedBehind = "behind"
 
-// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed.
+// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection
+// lost on the way to the page does, or whose relay call failed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.
