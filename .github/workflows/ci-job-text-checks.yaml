@@ -117,8 +117,8 @@ jobs:
       # Each `harness-pool.sh start` step below queues its go test and returns: the call runs in
       # the step's own directory and environment, beside the others, and "Wait for the script
       # harnesses and judge them" is their verdict and prints each one's log. A call is queued as
-      # soon as what it needs has run: the tools module's tests after the jj install and the
-      # origin/main step, the other five after the Go and gotestsum installs.
+      # soon as what it needs has run: the tools module's tests after the jj install, Bun's setup
+      # and the origin/main step, the other five after the Go and gotestsum installs.
       - name: Check the text packages/envoy pins
         run: ../../.github/scripts/harness-pool.sh start text-envoy gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-envoy.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/envoy
@@ -164,7 +164,15 @@ jobs:
       # QUALITY_REQUIRE_TOOLS; the report's own run in the lint job reads the real tools on every
       # pull request. legion-carry's adapter and carry tests run jj checkouts, and on GitHub Actions
       # fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`), so
-      # jj is installed first. The checkout is one commit deep and holds no origin/main, so the
+      # jj is installed first. legion-carry's specifier pass reads TypeScript and JavaScript files
+      # with TypeScript's parser, which runs in Bun (tools/moves/internal/tsbridge), and its tests
+      # likewise fail rather than skip without Bun on GitHub Actions
+      # (`tools/moves/internal/testrepo/testrepo.go#RequireBun`), so Bun is set up first too. The
+      # bridge's TypeScript installs from tools/moves/internal/tsbridge/bun.lock into the cache, a
+      # read of npm's registry; test binaries run in parallel, and each one that starts a bridge
+      # before the cache holds the install runs its own `bun install --frozen-lockfile`, the
+      # rename keeping the first to finish.
+      # The checkout is one commit deep and holds no origin/main, so the
       # step before the tests points origin/main at the commit this run's tree lands onto.
       # The base script fetches
       # the first parent on a pull request, the merge base with main on a merge group and on a
@@ -172,10 +180,12 @@ jobs:
       # connects a shallow HEAD to the pinned migration-base.
       # On a manual main run the registry test checks each changed registry commit against its
       # own first parent, so an unrelated later commit does not become part of a move.
-      # Both are plain steps, and the tests are queued after them: a pooled call takes the PATH the
-      # steps before its own left, jj's among it, and TestRegistryMoves finds origin/main written.
+      # All three are plain steps, and the tests are queued after them: a pooled call takes the
+      # PATH the steps before its own left, jj's and Bun's among it, and TestRegistryMoves finds
+      # origin/main written.
       # The origin/main step's fetch, the job's one fetch with a depth, runs beside no other fetch.
       - uses: ./.github/actions/install-jj
+      - uses: ./.github/actions/setup-bun
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}

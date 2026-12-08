@@ -129,7 +129,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	if err != nil {
 		t.Fatalf("parse table: %v", err)
 	}
-	tableID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	tableID := tree.Children[0].ID()
 	op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
 	snapshot, marks, table, err := tableAnchorCheck(newBatchTree(tree), op)
 	if err != nil || !table || len(marks) != 0 {
@@ -139,7 +139,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	markText = func(node *pmdoc.Node) bool {
 		if node.Type == "text" && node.Text == "delete" {
 			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "comment-1", "by": "user:alice"},
+				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}},
 			})
 			return true
 		}
@@ -188,7 +188,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 		t.Fatalf("create resolved table comment: %v", err)
 	}
 	tree := liveTree(t, service, artifactID)
-	tableID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
 	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops)
 	if err != nil {
@@ -340,7 +340,7 @@ func TestApplyOperationRetypesAParagraphInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse source paragraph: %v", err)
 	}
-	blockID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := tree.Children[0].ID()
 
 	retyped, err := applyAlone(tree, model.EditOp{
 		Op:         "retype",
@@ -369,7 +369,7 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse source paragraph: %v", err)
 	}
-	blockID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := tree.Children[0].ID()
 	for _, test := range []struct {
 		name  string
 		op    model.EditOp
@@ -591,8 +591,11 @@ func wholeBudgetTable() *pmdoc.Node {
 			kind, row = "table_header", "table_header_row"
 		}
 		table.Children = append(table.Children, &pmdoc.Node{Type: row, Children: []*pmdoc.Node{{
-			Type:     kind,
-			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 801, "colwidth": nil, "rowspan": 1},
+			Type: kind,
+			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(801.0),
+				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
+			}},
 			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
 		}}})
 	}
@@ -637,8 +640,11 @@ func TestApplyOperationsInsertsBesideAStoredSpanTableSpendNoBatchBudget(t *testi
 func spannedTable(width, rows int) *pmdoc.Node {
 	cell := func(kind string, colspan int) *pmdoc.Node {
 		return &pmdoc.Node{
-			Type:     kind,
-			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": colspan, "colwidth": nil, "rowspan": 1},
+			Type: kind,
+			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(float64(colspan)),
+				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
+			}},
 			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
 		}
 	}
@@ -841,7 +847,7 @@ func TestApplyOperationDeletesABlockByID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listID, _ := tree.Children[2].Attrs[pmdoc.BlockIDAttr].(string)
+	listID := tree.Children[2].ID()
 	next, err := applyOperations(tree, []model.EditOp{
 		{Op: "delete", Block: "decision"},
 		{Op: "delete", Block: listID},
@@ -872,8 +878,8 @@ func TestApplyOperationsExplainsBlockCascadeWithinBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-	childID, _ := tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	parentID := tree.Children[0].ID()
+	childID := tree.Children[0].Children[0].ID()
 	valid, err := pmdoc.ValidateDocument(tree, "BlockDescendantIDs")
 	if err != nil {
 		t.Fatal(err)
@@ -1000,7 +1006,7 @@ func TestApplyOperationDeleteOfABulletWithOtherContentNamesTheItemBlock(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	itemID, _ := tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	itemID := tree.Children[0].Children[0].ID()
 	_, err = applyAlone(tree, model.EditOp{Op: "delete", Find: "Parent"})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "find" || !strings.Contains(invalid.Reason, `delete {block:"`+itemID+`"}`) {
@@ -1027,7 +1033,7 @@ func TestApplyOperationMovesABlockToAnAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	designID, _ := tree.Children[3].Attrs[pmdoc.BlockIDAttr].(string)
+	designID := tree.Children[3].ID()
 	for _, test := range []struct {
 		name string
 		op   model.EditOp
@@ -1127,7 +1133,7 @@ func TestApplyOperationRetypesATypedBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	headingID, _ := heading.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	headingID := heading.Children[0].ID()
 	_, err = applyAlone(heading, model.EditOp{Op: "retype", Block: headingID, Type: "callout"})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "block" {
@@ -1565,7 +1571,7 @@ func TestApplyOperationsInsertKeepsAnIDADeleteEarlierInTheBatchFreed(t *testing.
 	}
 	carriers := 0
 	for _, child := range batch.tree.Children {
-		if blockID, _ := child.Attrs[pmdoc.BlockIDAttr].(string); blockID == id {
+		if child.ID() == id {
 			carriers++
 		}
 	}
@@ -1741,7 +1747,7 @@ func TestApplyOperationRefusesCodeWithAPipeAfterABackslashInATableCell(t *testin
 			if !errors.As(err, &invalid) || invalid.Field != test.field {
 				t.Fatalf("%s = %v, want an invalid op on %s", test.op.Op, err, test.field)
 			}
-			for _, says := range []string{fmt.Sprintf("table %q %s", blockID(tree.Children[0]), test.says), "drop the backslash before the |, or end the code before the | and write the | as text"} {
+			for _, says := range []string{fmt.Sprintf("table %q %s", tree.Children[0].ID(), test.says), "drop the backslash before the |, or end the code before the | and write the | as text"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Errorf("%s refused with %q, want it to say %q", test.op.Op, invalid.Reason, says)
 				}
@@ -2402,14 +2408,14 @@ func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			held := blockID(tree.Children[0])
+			held := tree.Children[0].ID()
 			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
 			if err != nil {
 				t.Fatalf("replace with %q: %v", test.with, err)
 			}
 			t.Logf("the document held %v; replace with %q left %v", writtenBlockIDs(tree), test.with, writtenBlockIDs(next))
 			if test.holds >= 0 {
-				if keeper := blockID(next.Children[test.holds]); keeper != held {
+				if keeper := next.Children[test.holds].ID(); keeper != held {
 					t.Fatalf("block %d of %v carries %q, want the paragraph's %q", test.holds, writtenBlockIDs(next), keeper, held)
 				}
 			}
@@ -2418,7 +2424,7 @@ func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *test
 				if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
 					return true
 				}
-				id := blockID(node)
+				id := node.ID()
 				if id == "" {
 					t.Fatalf("a %s of %v carries no id, want every block the write left to carry one", node.Type, writtenBlockIDs(next))
 				}
@@ -2449,7 +2455,7 @@ func writtenBlockIDs(tree *pmdoc.Node) []string {
 		if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
 			return true
 		}
-		ids = append(ids, node.Type+":"+blockID(node))
+		ids = append(ids, node.Type+":"+node.ID())
 		return true
 	})
 	return ids
@@ -2492,7 +2498,7 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	t.Logf("the comment is pinned to %q; the document holds %v", pinned, writtenBlockIDs(live))
 	var holders []string
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if blockID(node) == pinned {
+		if node.ID() == pinned {
 			holders = append(holders, pmdoc.TextContent(node))
 		}
 		return true
@@ -2749,7 +2755,7 @@ func anchoredDocument(t *testing.T, markdown, quote string) *pmdoc.Node {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" && node.Text == quote {
 			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": anchoredCommentID, "by": "user:alice"},
+				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(anchoredCommentID), By: pmdoc.Some("user:alice")}},
 			})
 			marked = true
 		}
@@ -2770,7 +2776,7 @@ func blocksCarryingComment(tree *pmdoc.Node, id string) []string {
 	visit = func(node, block *pmdoc.Node) {
 		if node.Type == "text" {
 			for _, mark := range node.Marks {
-				if mark.Type == string(MarkComment) && mark.Attrs["id"] == id && !seen[block] {
+				if markID, held := mark.Attrs.ID().Get(); mark.Type == string(MarkComment) && held && markID == id && !seen[block] {
 					seen[block] = true
 					carrying = append(carrying, block.Type+":"+pmdoc.TextContent(block))
 				}
@@ -3067,7 +3073,7 @@ func TestApplyOperationQuoteAcrossTableCellsNamesTheCellsToQuote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intro, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	intro := tree.Children[0].ID()
 	const cells = `"Cut freezes run as build-pool pods", "MACH; worker PoolFreeze"`
 	const findAdvice = "one operation per cell in the same batch"
 	const anchorAdvice = "anchor on one cell's own text"
@@ -3672,7 +3678,7 @@ func TestAnEditCannotDropAnOpenAskBlockAndTheEditorsRemovalRetractsIt(t *testing
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		kept := make([]*pmdoc.Node, 0, len(tree.Children))
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == "decision" {
+			if child.ID() == "decision" {
 				continue
 			}
 			kept = append(kept, child)
@@ -3793,7 +3799,7 @@ func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 			var id string
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.Type == "paragraph" && pmdoc.TextContent(node) == "Body." {
-					id = blockID(node)
+					id = node.ID()
 				}
 				return true
 			})
@@ -3803,7 +3809,7 @@ func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 			}
 			var emptied *pmdoc.Node
 			pmdoc.Walk(next, func(node *pmdoc.Node) bool {
-				if blockID(node) == id {
+				if node.ID() == id {
 					emptied = node
 				}
 				return true
@@ -4257,8 +4263,8 @@ func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-			list, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+			first := tree.Children[0].ID()
+			list := tree.Children[1].ID()
 			ops := test.ops(first)
 			for index := range ops {
 				ops[index].After = strings.ReplaceAll(ops[index].After, "{list}", list)
@@ -4336,7 +4342,7 @@ func TestADeleteTakesTheBlocksAnEarlierReplaceWroteInsideItsBlock(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			first, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+			first := tree.Children[0].ID()
 			batch, err := applyOperations(tree, test.ops(first))
 			if err != nil {
 				t.Fatalf("replace, then delete = %v, want both applied", err)
@@ -4357,8 +4363,8 @@ func TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, _ := tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-	list, _ := tree.Children[2].Attrs[pmdoc.BlockIDAttr].(string)
+	item := tree.Children[0].Children[0].ID()
+	list := tree.Children[2].ID()
 	if item == "" || list == "" || tree.Children[2].Type != "bullet_list" {
 		t.Fatalf("the fixture parsed as %d blocks, item %q, list %q", len(tree.Children), item, list)
 	}
@@ -4387,10 +4393,10 @@ func TestAnOperationWhoseTargetAnEarlierOperationRemovedIsRefused(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := tree.Children[3].Attrs[pmdoc.BlockIDAttr].(string)
-	parent, _ := tree.Children[3].Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-	child, _ := tree.Children[3].Children[0].Children[1].Children[0].Attrs[pmdoc.BlockIDAttr].(string)
-	table, _ := tree.Children[4].Attrs[pmdoc.BlockIDAttr].(string)
+	list := tree.Children[3].ID()
+	parent := tree.Children[3].Children[0].ID()
+	child := tree.Children[3].Children[0].Children[1].Children[0].ID()
+	table := tree.Children[4].ID()
 	if tree.Children[3].Type != "bullet_list" || tree.Children[4].Type != "table" || child == "" {
 		t.Fatalf("the fixture parsed as %s, %s, child %q", tree.Children[3].Type, tree.Children[4].Type, child)
 	}
@@ -4483,8 +4489,7 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := func(index int) string {
-		blockID, _ := tree.Children[index].Attrs[pmdoc.BlockIDAttr].(string)
-		return blockID
+		return tree.Children[index].ID()
 	}
 	if len(tree.Children) != 14 || tree.Children[8].Type != "bullet_list" || tree.Children[11].Type != "paragraph" {
 		t.Fatalf("the fixture parsed as %d blocks", len(tree.Children))
@@ -4524,8 +4529,7 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	}
 	at := make(map[string]int, len(batch.tree.Children))
 	for index, block := range batch.tree.Children {
-		blockID, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-		at[blockID] = index
+		at[block.ID()] = index
 	}
 	last := -1
 	for _, index := range unnamed {

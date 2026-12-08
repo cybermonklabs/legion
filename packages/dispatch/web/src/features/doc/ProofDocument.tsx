@@ -56,6 +56,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -241,7 +242,7 @@ export interface ProofDocumentProps {
   showDiff: boolean;
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
-  onAskAnswered?(askId: string): void;
+  onAskAnswered?: AskAnswered;
   /** Called with the editor's view as the document constructs it, before its build draws a
    *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
    *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
@@ -631,8 +632,8 @@ export function ProofDocument({
   // attributes when the answer is that version's whole change (the server's
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
   // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback(
-    (askId: string) => {
+  const blockAnswered = useCallback<AskAnswered>(
+    (askId) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
       onAskAnswered?.(askId);
     },
@@ -1556,12 +1557,16 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionMarkdown === undefined ? (
+      ) : versionQuery.isPending ? (
         <p>Loading version…</p>
-      ) : showDiff ? (
+      ) : showDiff && versionMarkdown !== undefined ? (
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
+        // A version answered with no text, a stored file's bytes that a document keeps from the
+        // file it was before a Markdown upload made it one, has finished loading: `VersionView`
+        // reads the same answer and says it is no document version, where waiting on its
+        // markdown would say "Loading" for good.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}

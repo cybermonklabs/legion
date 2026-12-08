@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The workspace read is asked of the shim of the named role, over that claim's connection, and
+// The workspace read is asked of the shim of the named claim, over that claim's connection, and
 // only where the claim's recorded process runs in the issue's own running pod: a claim with no
 // process, one whose recorded pod is not the running one, and one with no connection are each a
 // refusal naming why, never an answer of no work, and no shim is asked. The answer the shim gives
@@ -50,7 +50,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 			if refusal.register {
 				g.conns.Register(workerToken, conn)
 			}
-			got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
+			got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 			if err == nil || !strings.Contains(err.Error(), refusal.says) {
 				t.Fatalf("WorkspaceWork = %+v, %v; want a refusal saying %q", got, err, refusal.says)
 			}
@@ -62,7 +62,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 
 	stored(&loc)
 	g.conns.Register(workerToken, conn)
-	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
+	got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, otherToken, nil)
 	if err != nil {
 		t.Fatalf("the read through the reviewer: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
 
-	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil || !work.Changed || work.Head != issueHead {
 		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's reading of the change at %s", work, err, issueHead)
 	}
@@ -127,12 +127,13 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	}
 }
 
-// A read through a role sends the merged heads it is given, which the reader leaves out with
-// their ancestors: through the tester, in the frame its own shim is sent (fake.WorkspaceWorkRead,
-// the stream's frame), and through the reviewer, in the frame the launcher of the reviewer's pod is
-// sent (launcherWorkspaceWork). More heads than shimwire.MaxWorkspaceWorkMergedHeads is the read's
-// error, the frame's own refusal, through either role, and neither the shim nor the launcher is
-// sent a frame. Dropping the heads on either path fails this test.
+// A read through a role's claim sends the merged heads it is given, which the reader leaves out
+// with their ancestors: through the tester, in the frame its own shim is sent
+// (fake.WorkspaceWorkRead, the stream's frame), and through the reviewer, in the frame the launcher
+// of the reviewer's pod is sent (launcherWorkspaceWork). More heads than
+// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, through either
+// role, and neither the shim nor the launcher is sent a frame. Dropping the heads on either path
+// fails this test.
 func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	issueHead := strings.Repeat("a", 40)
@@ -151,7 +152,7 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	g.conns.Register(otherToken, fake.NewConn())
 	heads := []string{strings.Repeat("b", 40), strings.Repeat("c", 40)}
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, heads)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, heads)
 	if err != nil || !work.Changed {
 		t.Fatalf("the read through the tester = %+v, %v; want its shim's change", work, err)
 	}
@@ -159,7 +160,7 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 		t.Fatalf("the tester's shim was asked %+v, want one read that carries the merged heads %q", reads, heads)
 	}
 
-	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, heads)
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, otherToken, heads)
 	if err != nil || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
 		t.Fatalf("the read through the reviewer = %+v, %v; want its pod's launcher's reading", work, err)
 	}
@@ -168,9 +169,9 @@ func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	}
 
 	over := headsOverTheBound()
-	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		if work, err := g.r.WorkspaceWork(g.ctx, testTree, role, over); !errors.Is(err, shimwire.ErrMalformedFrame) || work.HoldsWork() {
-			t.Fatalf("a read through the %s with %d merged heads = %+v, %v; want the frame's own refusal and no work", role, len(over), work, err)
+	for _, token := range []claim.Token{workerToken, otherToken} {
+		if work, err := g.r.WorkspaceWork(g.ctx, testTree, token, over); !errors.Is(err, shimwire.ErrMalformedFrame) || work.HoldsWork() {
+			t.Fatalf("a read through %s with %d merged heads = %+v, %v; want the frame's own refusal and no work", token, len(over), work, err)
 		}
 	}
 	if reads, sent := shim.WorkspaceWorkReads(), g.workspaceReadsSent(); len(reads) != 1 || len(sent) != 1 {
