@@ -363,7 +363,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
-	waits := append(append(append([]pulumi.Resource{}, data.mountTargets...), tsnet.mountTargets...), network.egress()...)
+	waits := append(append(data.ready(), tsnet.ready()...), network.egress()...)
 	waits = append(waits, groupRules...)
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs,
 		append(slices.Clip(child), pulumi.DependsOn(waits))...)
@@ -509,6 +509,13 @@ type fileSystem struct {
 	fileSystem   *efs.FileSystem
 	accessPoint  *efs.AccessPoint
 	mountTargets []pulumi.Resource
+	rules        []pulumi.Resource // the NFS rules between the mount targets' group and the task's
+}
+
+// ready is what a task that mounts the file system waits for: each mount target, and the NFS rules
+// without which the task's mount of it times out.
+func (f *fileSystem) ready() []pulumi.Resource {
+	return append(slices.Clip(f.mountTargets), f.rules...)
 }
 
 // newFileSystem registers <name>-<infix>, its mount targets' security group <name>-<infix>-sg, the
@@ -535,6 +542,7 @@ func newFileSystem(ctx *pulumi.Context, name, infix string, tags pulumi.StringMa
 	if err != nil {
 		return nil, err
 	}
+	result := &fileSystem{fileSystem: fs}
 	for _, rule := range []struct {
 		name, direction string
 		group, source   pulumi.StringInput
@@ -542,18 +550,19 @@ func newFileSystem(ctx *pulumi.Context, name, infix string, tags pulumi.StringMa
 		{shape.ruleNames[0], "ingress", group.ID(), place.taskGroup},
 		{shape.ruleNames[1], "egress", place.taskGroup, group.ID()},
 	} {
-		if _, err := ec2.NewSecurityGroupRule(ctx, rule.name, &ec2.SecurityGroupRuleArgs{
+		r, err := ec2.NewSecurityGroupRule(ctx, rule.name, &ec2.SecurityGroupRuleArgs{
 			Type:                  pulumi.String(rule.direction),
 			SecurityGroupId:       rule.group,
 			FromPort:              pulumi.Int(nfsPort),
 			ToPort:                pulumi.Int(nfsPort),
 			Protocol:              pulumi.String("tcp"),
 			SourceSecurityGroupId: rule.source,
-		}, child...); err != nil {
+		}, child...)
+		if err != nil {
 			return nil, err
 		}
+		result.rules = append(result.rules, r)
 	}
-	result := &fileSystem{fileSystem: fs}
 	for i, subnet := range place.subnets {
 		target, err := efs.NewMountTarget(ctx, prefix+"-mt-"+strconv.Itoa(i), &efs.MountTargetArgs{
 			FileSystemId:   fs.ID(),

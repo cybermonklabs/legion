@@ -524,18 +524,26 @@ func TestNatsServiceTagsEachChildWithItsService(t *testing.T) {
 	}
 }
 
+// The service mounts both file systems, so it waits for each mount target and for the NFS rules
+// between each file system's group and the task's, without which the mount times out.
 func TestNatsServiceECSServiceDependsOnEveryMountTarget(t *testing.T) {
 	m, _, err := run(t, exampleArgs(), true)
 	require.NoError(t, err)
 
-	var mountTargets []string
+	var mountTargets, nfsRules []string
 	for name := range childrenOf(t, m) {
-		if strings.Contains(name, "-mt-") {
+		switch {
+		case strings.Contains(name, "-mt-"):
 			mountTargets = append(mountTargets, "urn:pulumi:s::p::"+natsServiceType+"$"+mountTargetType+"::"+name)
+		case strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress"):
+			nfsRules = append(nfsRules, "urn:pulumi:s::p::"+natsServiceType+"$"+ruleType+"::"+name)
 		}
 	}
 	require.Len(t, mountTargets, 4)
-	require.Subset(t, m.One(t, ecsServiceType).RPC.GetDependencies(), mountTargets)
+	require.Len(t, nfsRules, 4)
+	deps := m.One(t, ecsServiceType).RPC.GetDependencies()
+	require.Subset(t, deps, mountTargets)
+	require.Subset(t, deps, nfsRules)
 }
 
 func TestNatsServiceWaitForSteadyState(t *testing.T) {
