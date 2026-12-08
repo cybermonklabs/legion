@@ -166,12 +166,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	var passed <-chan struct{}
 	if !expired {
 		fired := make(chan struct{}, 1)
-		timer := w.after(bound, func() {
-			select {
-			case fired <- struct{}{}:
-			default:
-			}
-		})
+		timer := w.after(bound, notify(fired))
 		defer timer.Stop()
 		passed = fired
 	}

@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,9 +24,9 @@ import (
 // that counts or fires its waits turns the stream probe off (kvwatch.WithStreamProbeInterval(0)),
 // whose waits it would otherwise record among them. A read's scan idle wait comes through its own
 // hook (idleFunc, kvwatch.WithScanIdleAfterFunc) and is kept apart (idles), since every read arms
-// one, and a discarded watcher's drain bound (kvwatch.AbandonedDrain) is not recorded: waits, asked
-// and fireIt count and fire the others, and fireIdle fires the last idle wait. A watcher armed
-// through an armed takes both hooks.
+// one, and a discarded watcher's drain bound (bus.AbandonedWatcherDrain) is not recorded: waits,
+// asked and fireIt count and fire the others, and fireIdle fires the last idle wait. A watcher
+// armed through an armed takes both hooks.
 type armed struct {
 	mu     sync.Mutex
 	delays []time.Duration
@@ -38,7 +39,7 @@ func (a *armed) afterFunc() kvwatch.AfterFunc {
 	return func(d time.Duration, f func()) kvwatch.Timer {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if d == kvwatch.AbandonedDrain {
+		if d == bus.AbandonedWatcherDrain {
 			return (*armedTimer)(a)
 		}
 		a.delays = append(a.delays, d)

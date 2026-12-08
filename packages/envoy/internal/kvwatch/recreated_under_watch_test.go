@@ -7,6 +7,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,7 +86,7 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 			// The read's idle waits use their own hook. Of the waits armed by WithAfterFunc, the
 			// probe is the newest apart from a re-read and a discarded watcher's drain bound.
 			// This checks the delay the watcher asked for, whatever its default.
-			probe := timers.lastBut(t, rereadNow, kvwatch.AbandonedDrain)
+			probe := timers.lastBut(t, rereadNow, bus.AbandonedWatcherDrain)
 			if probe.delay > recreateNoticeBound {
 				t.Fatalf("stream probe delay = %v, want at most %v", probe.delay, recreateNoticeBound)
 			}

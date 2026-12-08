@@ -142,14 +142,14 @@ func TestAnAbandonedWatchersDiscardEnds(t *testing.T) {
 
 			drainID := testwait.Receive(t, "the discarded watcher's reader to start", abandon.reading)
 			wait(t, abandon.stopping, "the discarded watcher's stop to start")
-			if waits := timers.armed(kvwatch.AbandonedDrain); len(waits) != 0 {
+			if waits := timers.armed(bus.AbandonedWatcherDrain); len(waits) != 0 {
 				t.Fatalf("the drain armed %d waits while the stop was still held, want none", len(waits))
 			}
 			release()
 			testwait.Receive(t, "the discarded watcher to be stopped", abandon.stopped)
 			drain := testwait.Until(t, "the discarded watcher's drain to arm its bound", func() (*pendingWait, bool) {
 				live := goroutinetest.Live(drainID)
-				waits := timers.armed(kvwatch.AbandonedDrain)
+				waits := timers.armed(bus.AbandonedWatcherDrain)
 				if len(waits) > 1 {
 					t.Fatalf("the drain armed %d bounds, want one", len(waits))
 				}
