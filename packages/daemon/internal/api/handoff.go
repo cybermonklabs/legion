@@ -333,9 +333,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// Fence the run this completion reports, not the role's nearest step where the
 	// task now stands: a later step's agent may report after the task moved back.
 	// Keep this before implementationPullRequest, so a refusal records nothing.
-	run := position.run(grant.Role, entry)
-	if run.row.StepTask != "" {
-		worker, err := position.stepWorker(s.project, grant.Role, run.entry)
+	stepRun := position.run(grant.Role, entry)
+	if stepRun.row.StepTask != "" {
+		worker, err := position.stepWorker(s.project, grant.Role, stepRun.entry)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 			return
@@ -352,7 +352,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// the role's step where the task stands for a completion of the phase the task stands in, and
 	// for one of a phase the task has left the step whose run raised the entry served, so a role at
 	// two steps is held to the step it reports.
-	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, run.entry.Entry.Entry, record.OtherRunEntry(position.entries, run.entry, entry), run.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
+	if refusal := intake.EntryFence(*issue, stands, grant.Role, entry, stepRun.entry.Entry.Entry, record.OtherRunEntry(position.entries, stepRun.entry, entry), stepRun.entry.Entry.MovedBack, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -452,8 +452,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), stands, counted, reported, req.Verdict)
 	// A role at two steps keeps its two completions distinct within one pass.
-	if run.place > 0 {
-		eventID += fmt.Sprintf(":p%d", run.place)
+	if stepRun.place > 0 {
+		eventID += fmt.Sprintf(":p%d", stepRun.place)
 	}
 	returnTo := 0
 	if req.ReturnTo != nil {

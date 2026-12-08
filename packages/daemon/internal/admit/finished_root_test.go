@@ -211,7 +211,18 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 					records.RaiseTold(context.Background(), tx, child, record.AudienceHolder, "", []record.NewsItem{{Step: record.DesignStepSpec, To: 1}}, fixedNow),
 				}
 				if tc.reviewed != "" {
-					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", ReviewedHead: tc.reviewed}))
+					// The row names the claim of the child's reviewer, which a hand-over keeps (a
+					// token is the issue's and the role's, claim.NewToken), so the promoted reviewer
+					// is the agent whose review the row carries (record.AgentRows).
+					project, err := claim.ProjectToken(testProject)
+					if err != nil {
+						t.Fatal(err)
+					}
+					reviewer, err := claim.NewToken(project, child, claim.RoleReviewer)
+					if err != nil {
+						t.Fatal(err)
+					}
+					puts = append(puts, records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: reviewer, ReviewedHead: tc.reviewed}))
 				}
 				for _, put := range puts {
 					if put != nil {

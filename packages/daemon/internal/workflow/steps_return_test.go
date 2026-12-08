@@ -645,8 +645,10 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); !row.Completed() || row.HandoffRecord != "test-1" {
-		t.Fatalf("the tester's row = %+v, want its late fail recorded, naming test-1", row)
+	// The fail reports the tester's run of step 2, so it is recorded on that step's row, the
+	// tester's one row: version 3 gives the tester no place, and no row of no step is added.
+	if rows := rolesRows(t, pool, root.Key, claim.RoleTester); len(rows) != 1 || !rows[rowStep{"a", 2}].Completed() || rows[rowStep{"a", 2}].HandoffRecord != "test-1" {
+		t.Fatalf("the tester's rows = %+v, want one, at step 2, with its late fail recorded, naming test-1", rows)
 	}
 }
 
