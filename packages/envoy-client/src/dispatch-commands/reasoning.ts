@@ -29,6 +29,7 @@ import {
   stringArg,
 } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /**
  * The commands that write and read the nodes a piece of work is reasoned about with, on
@@ -84,25 +85,28 @@ export async function lensCommand(context: CommandContext): Promise<DispatchTool
   }
   // The document renders a Go list as nullable, and Dispatch answers an empty one.
   const findings = lens.findings ?? [];
-  return {
-    text: [
-      `Invoked a ${lens.kind} lens on ${lens.on}: ${lens.address}${authorOnlyNote(lens.visibility)}, written by ${authorText(lens.author)}`,
-      ...(lens.triggered_by === null ? [] : [`Triggered by ${lens.triggered_by}`]),
-      ...(lens.verdict === null ? [] : [`Verdict: ${lens.verdict}`]),
-      ...findings.map(
-        (finding) =>
-          `- finding ${finding.address}${authorOnlyNote(finding.visibility)}: ${finding.text}`
-      ),
-    ].join("\n"),
-    details: {
-      issue: issueKey,
-      lens: lens.address,
-      kind: lens.kind,
-      on: lens.on,
-      visibility: lens.visibility,
-      findings: findings.map((finding) => finding.address),
+  return withWriteRecipients(
+    {
+      text: [
+        `Invoked a ${lens.kind} lens on ${lens.on}: ${lens.address}${authorOnlyNote(lens.visibility)}, written by ${authorText(lens.author)}`,
+        ...(lens.triggered_by === null ? [] : [`Triggered by ${lens.triggered_by}`]),
+        ...(lens.verdict === null ? [] : [`Verdict: ${lens.verdict}`]),
+        ...findings.map(
+          (finding) =>
+            `- finding ${finding.address}${authorOnlyNote(finding.visibility)}: ${finding.text}`
+        ),
+      ].join("\n"),
+      details: {
+        issue: issueKey,
+        lens: lens.address,
+        kind: lens.kind,
+        on: lens.on,
+        visibility: lens.visibility,
+        findings: findings.map((finding) => finding.address),
+      },
     },
-  };
+    lens
+  );
 }
 
 /** `dispatch finding`: one finding added to a lens, after every finding it holds. */
@@ -119,15 +123,18 @@ export async function findingCommand(context: CommandContext): Promise<DispatchT
   } catch (error) {
     throw refusalWithCode(error);
   }
-  return {
-    text: `Added a finding to ${finding.lens}: ${finding.address}${authorOnlyNote(finding.visibility)}`,
-    details: {
-      issue: issueKey,
-      lens: finding.lens,
-      finding: finding.address,
-      visibility: finding.visibility,
+  return withWriteRecipients(
+    {
+      text: `Added a finding to ${finding.lens}: ${finding.address}${authorOnlyNote(finding.visibility)}`,
+      details: {
+        issue: issueKey,
+        lens: finding.lens,
+        finding: finding.address,
+        visibility: finding.visibility,
+      },
     },
-  };
+    finding
+  );
 }
 
 /** `dispatch risk`: one risk under a pre-mortem lens of the issue. */
@@ -149,21 +156,24 @@ export async function riskCommand(context: CommandContext): Promise<DispatchTool
     throw refusalWithCode(error);
   }
   const preventedBy = risk.prevented_by ?? [];
-  return {
-    text: [
-      `Wrote a risk under ${risk.lens}: ${risk.address}${authorOnlyNote(risk.visibility)}`,
-      preventedBy.length === 0
-        ? "No check prevents it yet."
-        : `Prevented by ${preventedBy.join(", ")}`,
-    ].join("\n"),
-    details: {
-      issue: issueKey,
-      lens: risk.lens,
-      risk: risk.address,
-      prevented_by: preventedBy,
-      visibility: risk.visibility,
+  return withWriteRecipients(
+    {
+      text: [
+        `Wrote a risk under ${risk.lens}: ${risk.address}${authorOnlyNote(risk.visibility)}`,
+        preventedBy.length === 0
+          ? "No check prevents it yet."
+          : `Prevented by ${preventedBy.join(", ")}`,
+      ].join("\n"),
+      details: {
+        issue: issueKey,
+        lens: risk.lens,
+        risk: risk.address,
+        prevented_by: preventedBy,
+        visibility: risk.visibility,
+      },
     },
-  };
+    risk
+  );
 }
 
 /** A constraint's fields as one line names them: its standard and reference, or its measurement. */
@@ -192,10 +202,17 @@ export async function constraintCommand(context: CommandContext): Promise<Dispat
   } catch (error) {
     throw refusalWithCode(error);
   }
-  return {
-    text: `Wrote a constraint under ${issueKey}: ${constraint.address}${authorOnlyNote(constraint.visibility)} (${constraintFields(constraint)})`,
-    details: { issue: issueKey, constraint: constraint.address, visibility: constraint.visibility },
-  };
+  return withWriteRecipients(
+    {
+      text: `Wrote a constraint under ${issueKey}: ${constraint.address}${authorOnlyNote(constraint.visibility)} (${constraintFields(constraint)})`,
+      details: {
+        issue: issueKey,
+        constraint: constraint.address,
+        visibility: constraint.visibility,
+      },
+    },
+    constraint
+  );
 }
 
 /** `dispatch constraints`: the constraints under the issue the caller may see. */
@@ -251,17 +268,20 @@ export async function pointerCommand(context: CommandContext): Promise<DispatchT
       : written.action === "retract"
         ? `Retracted the ${written.kind} pointer of ${written.node.address} at ${written.to.address}`
         : `Appended a ${written.kind} pointer from ${written.node.address} to ${written.to.address}`;
-  return {
-    text: done,
-    details: {
-      issue: issueKey,
-      node: written.node.address,
-      kind: written.kind,
-      action: written.action,
-      to: written.to.address,
-      ...(written.from === null ? {} : { from: written.from.address }),
+  return withWriteRecipients(
+    {
+      text: done,
+      details: {
+        issue: issueKey,
+        node: written.node.address,
+        kind: written.kind,
+        action: written.action,
+        to: written.to.address,
+        ...(written.from === null ? {} : { from: written.from.address }),
+      },
     },
-  };
+    written
+  );
 }
 
 /** One lens as `dispatch lenses` lists it: its line, then its verdict, its triggers, its findings
@@ -341,21 +361,22 @@ export async function lensesCommand(context: SessionContext): Promise<DispatchTo
   };
 }
 
-/** What a write of a node's state answers: the line naming the node and the state it moved from
- *  and to, `verb` saying how it moved, and the two states. */
 function stateResult(
   issueKey: string,
   verb: string,
   written: NodeStateWritten
 ): DispatchToolResult {
   const { node, previous } = written;
-  return {
-    text:
-      previous === node.state
-        ? `${node.kind} ${node.address} is already ${node.state}; nothing was written`
-        : `${verb} ${node.kind} ${node.address}: ${previous} -> ${node.state}${authorOnlyNote(node.visibility)}`,
-    details: { issue: issueKey, node: node.address, state: node.state, previous },
-  };
+  return withWriteRecipients(
+    {
+      text:
+        previous === node.state
+          ? `${node.kind} ${node.address} is already ${node.state}; nothing was written`
+          : `${verb} ${node.kind} ${node.address}: ${previous} -> ${node.state}${authorOnlyNote(node.visibility)}`,
+      details: { issue: issueKey, node: node.address, state: node.state, previous },
+    },
+    written
+  );
 }
 
 /** `dispatch state`: one write of the state of a node of the issue. */
@@ -442,19 +463,22 @@ export async function premortemConvertCommand(
       preventedBy.length === 0 ? "prevented by nothing" : `prevented by ${preventedBy.join(", ")}`
     }`;
   };
-  return {
-    text: [report.summary, ...risks.map(riskLine)].join("\n"),
-    details: {
-      issue: issueKey,
-      document: report.document.address,
-      dry_run: report.dry_run,
-      already_converted: report.already_converted,
-      lens: report.lens.address,
-      risks: risks.map((risk) => ({
-        number: risk.number,
-        address: risk.address,
-        prevented_by: risk.prevented_by ?? [],
-      })),
+  return withWriteRecipients(
+    {
+      text: [report.summary, ...risks.map(riskLine)].join("\n"),
+      details: {
+        issue: issueKey,
+        document: report.document.address,
+        dry_run: report.dry_run,
+        already_converted: report.already_converted,
+        lens: report.lens.address,
+        risks: risks.map((risk) => ({
+          number: risk.number,
+          address: risk.address,
+          prevented_by: risk.prevented_by ?? [],
+        })),
+      },
     },
-  };
+    report
+  );
 }

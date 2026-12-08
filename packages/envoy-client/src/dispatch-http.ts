@@ -2628,7 +2628,7 @@ export class DispatchClient {
     repo: string,
     branch: string,
     actor: Actor
-  ): Promise<ArchitectureSource> {
+  ): Promise<WithWriteRecipients<ArchitectureSource>> {
     const [owner, name] = ownerAndName(repo);
     return this.#json(
       "PUT",
@@ -2641,13 +2641,22 @@ export class DispatchClient {
    *  project's architecture sources, with the components it projected; every other source's
    *  components stay. 404 SOURCE_NOT_FOUND when it is none. The route requires the actor, so the
    *  body carries it alone. */
-  async deleteArchitectureSource(project: string, repo: string, actor: Actor): Promise<void> {
+  async deleteArchitectureSource(
+    project: string,
+    repo: string,
+    actor: Actor
+  ): Promise<undefined | WriteValue<null>> {
     const [owner, name] = ownerAndName(repo);
-    await this.#json(
+    const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
       ["api", "v1", "projects", project, "architecture-sources", owner, name],
-      { actor }
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
+    return answer === "" ? undefined : answer;
   }
 
   /** `GET /api/v1/projects/{key}/spec-sources`: the repositories whose approved spec the project
@@ -3548,7 +3557,10 @@ export class DispatchClient {
 
   /** `POST /api/v1/issues/{key}/lenses`: one lens invoked on a node of the issue, with the
    *  findings it was written with; the answer names the lens's address and each finding's. */
-  async invokeLens(issue: string, input: LensInvocationInput): Promise<LensInvoked> {
+  async invokeLens(
+    issue: string,
+    input: LensInvocationInput
+  ): Promise<WithWriteRecipients<LensInvoked>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "lenses"],
@@ -3559,7 +3571,11 @@ export class DispatchClient {
 
   /** `POST /api/v1/issues/{key}/nodes/{id}/findings`: one finding added to the lens `lens`
    *  addresses, sent whole as the one path segment `{id}` is. */
-  async addLensFinding(issue: string, lens: string, input: LensFindingInput): Promise<LensFinding> {
+  async addLensFinding(
+    issue: string,
+    lens: string,
+    input: LensFindingInput
+  ): Promise<WithWriteRecipients<LensFinding>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
@@ -3569,7 +3585,7 @@ export class DispatchClient {
   }
 
   /** `POST /api/v1/issues/{key}/risks`: one risk under a pre-mortem lens of the issue. */
-  async writeRisk(issue: string, input: RiskInput): Promise<RiskWritten> {
+  async writeRisk(issue: string, input: RiskInput): Promise<WithWriteRecipients<RiskWritten>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
@@ -3579,7 +3595,10 @@ export class DispatchClient {
   }
 
   /** `POST /api/v1/issues/{key}/constraints`: one constraint under the issue. */
-  async writeConstraint(issue: string, input: ConstraintInput): Promise<ConstraintRead> {
+  async writeConstraint(
+    issue: string,
+    input: ConstraintInput
+  ): Promise<WithWriteRecipients<ConstraintRead>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
@@ -3601,7 +3620,11 @@ export class DispatchClient {
 
   /** `POST /api/v1/issues/{key}/nodes/{id}/pointers`: one pointer tuple out of the node `node`
    *  addresses, sent whole as the one path segment `{id}` is, appended, retracted or retargeted. */
-  async writePointer(issue: string, node: string, input: PointerInput): Promise<PointerWritten> {
+  async writePointer(
+    issue: string,
+    node: string,
+    input: PointerInput
+  ): Promise<WithWriteRecipients<PointerWritten>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
@@ -3622,7 +3645,7 @@ export class DispatchClient {
     issue: string,
     node: string,
     input: NodeStateInput
-  ): Promise<NodeStateWritten> {
+  ): Promise<WithWriteRecipients<NodeStateWritten>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
@@ -3633,7 +3656,11 @@ export class DispatchClient {
 
   /** `POST /api/v1/issues/{key}/nodes/{id}/settle`: the settle of the proposed node `node`
    *  addresses, sent whole as the one path segment `{id}` is. */
-  async settleNode(issue: string, node: string, input: ActorInput): Promise<NodeStateWritten> {
+  async settleNode(
+    issue: string,
+    node: string,
+    input: ActorInput
+  ): Promise<WithWriteRecipients<NodeStateWritten>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
@@ -3654,7 +3681,7 @@ export class DispatchClient {
     issue: string,
     slug: string,
     input: PremortemConvertInput
-  ): Promise<PremortemReport> {
+  ): Promise<WithWriteRecipients<PremortemReport>> {
     return this.#write(
       "POST",
       [

@@ -395,6 +395,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest === "architecture-sources/sync" && method === "POST")
       return response([architectureSource()]);
+    if (rest.startsWith("architecture-sources/") && method === "DELETE")
+      return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
     // `dispatch spec-source --action add`: the repository named a spec source on the branch the
     // call sent.
@@ -488,6 +490,7 @@ const writeCommands = [
   "dispatch_project",
   "dispatch_project_update",
   "dispatch_architecture_sync",
+  "dispatch_architecture_source",
   "dispatch_spec_source",
   "dispatch_ask",
   "dispatch_edit_ask",
@@ -512,6 +515,14 @@ const writeCommands = [
   "dispatch_deploy",
   "dispatch_artifact",
   "dispatch_handoff_write",
+  "dispatch_lens",
+  "dispatch_finding",
+  "dispatch_risk",
+  "dispatch_constraint",
+  "dispatch_pointer",
+  "dispatch_state",
+  "dispatch_settle",
+  "dispatch_premortem_convert",
   "dispatch_api",
 ] as const;
 
@@ -519,6 +530,10 @@ const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
   { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "off" } },
   { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
+  {
+    tool: "dispatch_architecture_source",
+    args: { project: "CORE", action: "remove", repo: "acme/infra" },
+  },
   { tool: "dispatch_spec_source", args: { project: "CORE", action: "remove", repo: "acme/app" } },
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },

@@ -3,6 +3,7 @@ import type { DispatchClient } from "../dispatch-http";
 import { documentLabel, documentTopicOf, issueTopic, type OwnerTopic } from "../dispatch-owner";
 import { ownerSubscribeLine } from "../dispatch-subscribe";
 import { type WriteRecipientRow, writeRecipientsRow } from "../dispatch-write-rows";
+import { printableLine } from "../runner-log";
 import type { DispatchToolResult, ExecuteDispatchToolInput, ResolvedArtifact } from "./context";
 
 export function documentTopic(artifact: Artifact): OwnerTopic {
@@ -226,7 +227,7 @@ export function withWriteRecipients(
       : `Recipients: ${names.join("; ")}.`;
   return {
     ...result,
-    text: options.json === true ? result.text : `${result.text}\n${line}`,
+    text: options.json === true ? result.text : `${result.text}\n${printableLine(line)}`,
     details: { ...result.details, write_recipients: recipients },
   };
 }
