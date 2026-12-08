@@ -2,8 +2,8 @@
 # Tests for the label terms of `.github/workflows/ci.yaml#changes` outputs, through ci_router_outputs.py, which
 # evaluates this repository's own ci.yaml as GitHub would, over the tool's answer (the outputs of
 # the changes job's select step, bazel/bazel-select.sh): on a pull request the slow suites' outputs
-# are false whatever the tool reached, a `lane:<output>` label turns on that one output and no
-# other, still only where the tool reached its job, and every other label, `full-ci` among them,
+# are false without their label. A `lane:<output>` label turns on its own output; modelled suites
+# also need graph reach, while complete native fallbacks do not. Every other label, `full-ci` among them,
 # turns on nothing, since a pull-request push no longer honours `full-ci`
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). On an
 # approval's pull_request_review run, the event .github/workflows/large-pr-lanes.yaml calls
@@ -74,6 +74,10 @@
 # passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
 # reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
 #
+# The browser and pgvector-textsearch image jobs are native whole-job checks instead: with no
+# graph unit or selected output, both run on a merge group even when no target was reached or
+# the selector failed, and ci-ok refuses a skip, failure or cancellation of either job.
+#
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -137,6 +141,8 @@ echo "case: exactly the sixteen slow suites' outputs are held back"
 gated='daemon_go_tests dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'
 check "the reader finds ${#held[@]}: ${held[*]}" "$(is "${#held[@]}" 16)"
 check "and they are the sixteen" "$(is "$(printf '%s\n' "${held[@]}" | sort | tr '\n' ' ')" "$gated ")"
+native_outputs=(test envoy_go envoy_go_race_docs)
+modelled_held=$((${#held[@]} - ${#native_outputs[@]}))
 
 echo "case: each of them is on for a merge group and for a push, where no label is read"
 check "a merge group leaves none off" \
@@ -192,11 +198,9 @@ for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_ext
   got=$(outputs --event pull_request --label "$label")
   check "$label keeps the ordinary pull-request lane" "$(is "$(value "$got" dispatch_browser_pr)" true)"
 done
-got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser_pr=false)
-check "the full lane does not need the subset reached" "$(is "$(value "$got" dispatch_browser)" true)"
-got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispatch_browser=false --verdict dispatch_browser_pr=false)
-check "neither lane runs when the tool reached neither" "$(is "$(value "$got" dispatch_browser)" false)"
-check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
+got=$(outputs --event pull_request --label lane:dispatch_browser --verdicts false)
+check "the full lane still needs a reached target" "$(is "$(value "$got" dispatch_browser)" false)"
+check "the native ask-card caller does not need a reached target" "$(is "$(value "$got" dispatch_browser_pr)" true)"
 
 echo "case: an answer for an output the select step does not write is refused"
 set +e
@@ -398,9 +402,11 @@ echo "case: each suite's line is its output, on each run this file starts"
 statement_of "$ci_yaml" pull_request
 check "a pull request with no label: the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
-check "  and all ${#held[@]} say the tool reached them and that they do not run on this head" \
-  "$(is "$(lines_with ": does not run on this head: the tool reached its targets, and the pull request does not carry lane:")" "${#held[@]}")"
-check "  in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
+check "  every modelled suite names its reached targets and lane hold" \
+  "$(is "$(lines_with ": does not run on this head: the tool reached its targets, and the pull request does not carry lane:")" "$modelled_held")"
+check "  modelled suites retain the queue's selection wording" "$(is "$(lines_with "$queue_text")" "$modelled_held")"
+check "  native suites name their complete merge-queue execution" \
+  "$(is "$(lines_with 'the merge queue runs this complete native suite')" "${#native_outputs[@]}")"
 check "  naming full-ci nowhere, since it runs nothing" "$(is "$(lines_with 'full-ci')" 0)"
 check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race
@@ -411,16 +417,22 @@ check "  and the race suite's says it runs under that label" \
 statement_of "$ci_yaml" pull_request --label full-ci
 check "a pull request with full-ci: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --label full-ci)")" "")"
-check "  and all ${#held[@]} say they do not run on this head, as without it" \
-  "$(is "$(lines_with ": does not run on this head: the tool reached its targets, and the pull request does not carry lane:")" "${#held[@]}")"
+check "  every modelled suite stays held back, as without it" \
+  "$(is "$(lines_with ": does not run on this head: the tool reached its targets, and the pull request does not carry lane:")" "$modelled_held")"
+check "  every native suite stays held back too" \
+  "$(is "$(lines_with 'the merge queue runs this complete native suite')" "${#native_outputs[@]}")"
 check "  naming full-ci nowhere" "$(is "$(lines_with 'full-ci')" 0)"
 statement_of "$ci_yaml" merge_group
 check "a merge group: every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  and all ${#held[@]} run there" "$(is "$(lines_with ': runs on this merge_group run: the tool reached its targets')" "${#held[@]}")"
+check "  every modelled suite names its reached targets" "$(is "$(lines_with ': runs on this merge_group run: the tool reached its targets')" "$modelled_held")"
+check "  every native suite names its graph-independent execution" \
+  "$(is "$(lines_with ': runs on this merge_group run: it runs the complete native suite independently of graph reach')" "${#native_outputs[@]}")"
 statement_of "$ci_yaml" pull_request --verdicts false
 check "a pull request the tool reached nothing of: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --verdicts false)")" "")"
-check "  and all ${#held[@]} are not selected" "$(is "$(lines_with ': not selected: the tool reached none of its targets')" "${#held[@]}")"
+check "  every modelled suite is not selected" "$(is "$(lines_with ': not selected: the tool reached none of its targets')" "$modelled_held")"
+check "  native suites retain their label hold, not a graph hold" \
+  "$(is "$(lines_with 'the merge queue runs this complete native suite')" "${#native_outputs[@]}")"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/main --verdicts false
 check "a dispatch of main: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event workflow_dispatch --ref refs/heads/main --verdicts false)")" "")"
@@ -450,11 +462,11 @@ jq -n --argjson map "$selected_by" \
 statement_of "$ci_yaml" merge_group --answer-file "$work/answer-whole.json"
 check "the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  and all ${#held[@]} say they run whole, and why" \
-  "$(is "$(lines_with ': runs on this merge_group run: it runs whole: this merge group changes .github/workflows/release.yaml')" "${#held[@]}")"
+check "  every modelled suite says it runs whole, and why" \
+  "$(is "$(lines_with ': runs on this merge_group run: it runs whole: this merge group changes .github/workflows/release.yaml')" "$modelled_held")"
 statement_of "$ci_yaml" pull_request --answer-file "$work/answer-whole.json"
-check "on a pull request with no label each says it runs whole and is held back" \
-  "$(is "$(lines_with ': does not run on this head: it runs whole: ')" "${#held[@]}")"
+check "on a pull request every modelled suite says it runs whole and is held back" \
+  "$(is "$(lines_with ': does not run on this head: it runs whole: ')" "$modelled_held")"
 
 echo "case: an answer that says the first job could not answer is named once"
 printf '{"mode": "failed", "whole": {}}\n' > "$work/answer-failed.json"
@@ -472,8 +484,10 @@ for pair in "no file:$work/no-such-answer.json" "a directory:$work" "a file that
   statement_of "$ci_yaml" pull_request --answer-file "$refused"
   check "$label: the script exits 1" "$(is "$said_status" 1)"
   check "  with one ::error:: naming the file" "$(is "$(grep -c "^::error::lane-verdicts.py: ANSWER_FILE $refused" <<<"$said" || true)" 1)"
-  check "  all ${#held[@]} say whether they run whole is UNKNOWN" \
-    "$(is "$(lines_with 'whether it runs whole is UNKNOWN')" "${#held[@]}")"
+  check "  modelled suites say whether they run whole is UNKNOWN" \
+    "$(is "$(lines_with 'whether it runs whole is UNKNOWN')" "$modelled_held")"
+  check "  native suites still name their complete execution" \
+    "$(is "$(lines_with 'the merge queue runs this complete native suite')" "${#native_outputs[@]}")"
   check "  and each still says what its output does" \
     "$(is "$(lines_hold "$baseline" | grep -c 'the line says' || true)" 0)"
 done
@@ -1013,6 +1027,78 @@ set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
+echo "case: interpolation keeps whole-expression types and joins embedded expressions as text"
+interpolated=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$repo/.github/actions/bazel-test/action.yml" <<'PY'
+import json
+from pathlib import Path
+import sys
+import yaml
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, Refused, evaluated_env, interpolate
+
+evaluator = Evaluator({
+    "runner": {"temp": "/runner/temp"},
+    "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"},
+})
+action = yaml.safe_load(Path(sys.argv[2]).read_text())
+step = next(step for step in action["runs"]["steps"]
+            if step.get("name") == "Keep each Go test target's test2json events")
+values = {
+    "env": evaluated_env(step, evaluator),
+    "adjacent": interpolate("${{ false }}${{ 0 }}${{ null }}", evaluator),
+    "mixed": interpolate("before-${{ 'a}}''b' }}-${{ true }}-after", evaluator),
+    "literal": interpolate("literal }} text", evaluator),
+}
+for name, expression in {
+    "boolean": "${{ false }}",
+    "number": "${{ 2.5 }}",
+    "null": "${{ null }}",
+    "array": "${{ fromJSON('[1,2]') }}",
+    "object": """${{ fromJSON('{"legs":[1,2]}') }}""",
+    "quoted": "${{ 'left}}''${{right' }}",
+    "format": "${{ format('{{{0}}}', 'item') }}",
+}.items():
+    values[name] = interpolate(expression, evaluator)
+try:
+    interpolate("prefix-${{ 'not closed }}", evaluator)
+    values["malformed_refused"] = False
+except Refused:
+    values["malformed_refused"] = True
+for name, result in values.items():
+    print(name + "=" + json.dumps(result, separators=(",", ":"), sort_keys=True))
+PY
+)
+check "the real Go-event step receives its complete OUT, UNIT and LEG" \
+  "$(is "$(value "$interpolated" env)" '{"LEG":"2","OUT":"/runner/temp/bazel-test/daemon-go-legs-2","UNIT":"legs"}')"
+check "adjacent expressions use GitHub's boolean, number and null text" "$(is "$(value "$interpolated" adjacent)" '"false0"')"
+check "mixed text preserves quoted closing delimiters and doubled quotes" "$(is "$(value "$interpolated" mixed)" "\"before-a}}'b-true-after\"")"
+check "literal closing braces stay literal" "$(is "$(value "$interpolated" literal)" '"literal }} text"')"
+check "a whole boolean stays a boolean" "$(is "$(value "$interpolated" boolean)" false)"
+check "a whole number stays a number" "$(is "$(value "$interpolated" number)" 2.5)"
+check "a whole null stays null" "$(is "$(value "$interpolated" null)" null)"
+check "a whole array stays an array" "$(is "$(value "$interpolated" array)" '[1,2]')"
+check "a whole object stays an object" "$(is "$(value "$interpolated" object)" '{"legs":[1,2]}')"
+check "quoted delimiters and expression openers stay inside one expression" "$(is "$(value "$interpolated" quoted)" "\"left}}'\${{right\"")"
+check "format still reads quoted doubled braces" "$(is "$(value "$interpolated" format)" '"{item}"')"
+check "a malformed embedded expression is refused, not left as literal text" "$(is "$(value "$interpolated" malformed_refused)" true)"
+
+echo "case: matrix properties and composite cache switches use the shared evaluator's native values"
+switches=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from ci_router_outputs import Evaluator, input_enabled, interpolate
+print("matrix=" + interpolate("${{ matrix.job }}-${{ matrix.leg }}", Evaluator({"matrix": {"job": "lint", "leg": 2}})))
+print("switches=" + json.dumps([input_enabled(value) for value in
+                               (False, "false", "FALSE", True, "true", "", None, " false ")],
+                              separators=(",", ":")))
+print("default=" + str(input_enabled()).lower())
+PY
+)
+check "matrix properties share interpolation and scalar conversion" "$(is "$(value "$switches" matrix)" lint-2)"
+check "only false, in either scalar spelling, disables a composite cache switch" \
+  "$(is "$(value "$switches" switches)" '[false,false,false,true,true,true,true,true]')"
+check "an omitted switch is enabled" "$(is "$(value "$switches" default)" true)"
+
 echo "case: format() writes its values in, reads a doubled brace as one, and refuses a brace it cannot read"
 mkdir -p "$work/format/.github/workflows" "$work/format-brace/.github/workflows"
 cat > "$work/format/.github/workflows/ci.yaml" <<'YAML'
@@ -1334,7 +1420,7 @@ echo "case: the statement step says what decided each slow suite on such a dispa
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
 check "  and envoy-go's says the labels run it" \
-  "$(contains "$said" '^envoy-go: runs on this head: the tool reached its targets, and the pull request this run selects as carries lane:envoy_go$')"
+  "$(contains "$said" '^envoy-go: runs on this head: it runs the complete native suite independently of graph reach, and the pull request this run selects as carries lane:envoy_go$')"
 
 echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
 for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \
@@ -1437,22 +1523,21 @@ for line in sys.argv[1].split("\n"):
 print(json.dumps(out))
 ' "$1"
 }
-# verdict_needs <outputs JSON> <worker-image result>: the NEEDS the ci-ok job hands ci-ok.sh with
+# verdict_needs <outputs JSON> <image result> [job]: the NEEDS the ci-ok job hands ci-ok.sh with
 # toJSON(needs), over the jobs its needs: names (ci_ok_needs, read below): changes succeeded with
-# those outputs, worker-image ended with the result given, and every other job succeeded. ci-ok
-# accepts a success whether changes selected the job or not, and the daily run and a dispatch of
-# main select every job, so a skip for the others would fail those runs on them; with their
-# success the verdict turns on worker-image alone.
+# those outputs, the named job (worker-image by default) ended with the result given, and every
+# other job succeeded, so the verdict turns on that image job alone.
 verdict_needs() {
-  jq -cn --argjson needs "$ci_ok_needs" --argjson outputs "$1" --arg image "$2" '
+  jq -cn --argjson needs "$ci_ok_needs" --argjson outputs "$1" --arg image "$2" --arg job "${3:-worker-image}" '
     {changes: {result: "success", outputs: $outputs}}
     + ([$needs[] | select(. != "changes")
-        | {key: ., value: {result: (if . == "worker-image" then $image else "success" end), outputs: {}}}]
+        | {key: ., value: {result: (if . == $job then $image else "success" end), outputs: {}}}]
        | from_entries)'
 }
 # The classes ci-ok-classes.sh reads off ci.yaml, as its --outputs lines, each handed to ci-ok.sh
 # under the name ci.yaml's verdict step gives the step output that carries it, one NAME=value
 # element each: a class that step hands on under no name reaches no verdict here either.
+ci_classes=$("$script_dir/ci-ok-classes.sh" "$ci" --outputs)
 mapfile -t verdict_env < <(python3 -c '
 import re, sys, yaml
 classes = dict(line.split("=", 1) for line in sys.argv[2].splitlines() if "=" in line)
@@ -1465,7 +1550,7 @@ for name, value in (verdict[0].get("env") or {}).items():
     if read:
         value = classes.get(read.group(1), "")
         print(f"{name}={value}")
-' "$ci" "$("$script_dir/ci-ok-classes.sh" "$ci" --outputs)")
+' "$ci" "$ci_classes")
 # ci-ok's needs:, read off ci.yaml once, as a JSON array.
 ci_ok_needs=$(python3 -c '
 import json, sys, yaml
@@ -1489,12 +1574,12 @@ case "$*" in
 esac
 GH
 chmod +x "$work/verdict-bin/gh"
-# image_verdict <EVENT> <outputs JSON> <worker-image result>: ci-ok.sh run as ci.yaml's verdict
+# image_verdict <EVENT> <outputs JSON> <image result> [job]: ci-ok.sh run as ci.yaml's verdict
 # step runs it with that EVENT (verdict_event's for the run), over verdict_needs; sets verdict_out
-# and verdict_status.
+# and verdict_status. The job defaults to worker-image.
 image_verdict() {
   local needs_json
-  needs_json=$(verdict_needs "$2" "$3")
+  needs_json=$(verdict_needs "$2" "$3" "${4:-worker-image}")
   : > "$work/verdict-summary"
   set +e
   verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$needs_json" \
@@ -1594,5 +1679,74 @@ echo "case: the worker-image job does not run on a merge group's second attempt"
 check "a second attempt of a merge group whose change reaches the image's target skips it" \
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
+
+echo "case: native CI image jobs run whole with no graph model and ci-ok requires their success"
+native_image_jobs=(browser-image pgvector-textsearch-image)
+for failed in false true; do
+  args=(--event merge_group --verdicts false --verdict "selector_failed=$failed")
+  got=$(outputs "${args[@]}")
+  native_jobs=$(outputs "${args[@]}" --ci-jobs)
+  check "selector_failed=$failed: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
+  check "  neither image has a selected output" \
+    "$(is "$(value "$got" browser_image)/$(value "$got" pgvector_textsearch_image)" "/")"
+  for job in "${native_image_jobs[@]}"; do
+    check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
+  done
+done
+got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+for job in "${native_image_jobs[@]}"; do
+  check "$job has always-run accounting" \
+    "$(is "$(jq --arg job "$job" 'index($job) != null' <<<"$(value "$ci_classes" always_run)")" true)"
+  image_verdict merge_group "$got_json" success "$job"
+  check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled; do
+    image_verdict merge_group "$got_json" "$result" "$job"
+    check "$job: ci-ok fails with the native job $result" "$(is "$verdict_status" 1)"
+  done
+done
+
+echo "case: complete native fallbacks are admitted independently of graph reach"
+for output in "${native_outputs[@]}"; do
+  job=$(jq -r --arg output "$output" 'to_entries[] | select(.value == $output) | .key' <<<"$selected_by")
+  for reach in false true; do
+    got=$(outputs --event merge_group --verdicts "$reach")
+    check "$job runs on a merge group with graph answer $reach" \
+      "$(is "$(value "$(outputs --event merge_group --verdicts "$reach" --ci-jobs)" "$job")" true)"
+    check "$output preserves native admission" "$(is "$(value "$got" "$output")" true)"
+  done
+  got_json=$(outputs_json "$(outputs --event merge_group --verdicts false)")
+  image_verdict merge_group "$got_json" success "$job"
+  check "$job: success satisfies ci-ok without any graph unit" "$(is "$verdict_status" 0)"
+  for result in skipped failure cancelled absent; do
+    image_verdict merge_group "$got_json" "$result" "$job"
+    check "$job: $result cannot satisfy ci-ok" "$(is "$verdict_status" 1)"
+  done
+  got=$(outputs --event pull_request --verdicts false)
+  check "$job retains the unlabelled PR hold" "$(is "$(value "$got" "$output")" false)"
+  image_verdict pull_request "$(outputs_json "$got")" skipped "$job"
+  check "$job's policy-held skip is accepted" "$(is "$verdict_status" 0)"
+  got=$(outputs --event pull_request --verdicts false --label "lane:$output")
+  check "$job's lane label admits the native suite with no reached target" \
+    "$(is "$(value "$got" "$output")" true)"
+  statement_of "$ci_yaml" pull_request --verdicts false --label "lane:$output"
+  check "$job's statement retains the real native reason" \
+    "$(contains "$said" "^$job: runs on this head: it runs the complete native suite independently of graph reach,")"
+  check "the statement succeeds" "$(is "$said_status" 0)"
+done
+
+echo "case: native ask-card keeps the PR lane's event policy without its graph gate"
+check "an unrelated PR starts the caller" \
+  "$(is "$(value "$(outputs --event pull_request --verdicts false --ci-jobs)" dispatch-browser-pr)" true)"
+check "a merge group does not start the PR-only caller" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
+check "the native ask-card job runs on that PR" \
+  "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
+got_json=$(outputs_json "$(outputs --event pull_request --verdicts false)")
+for result in skipped failure cancelled absent; do
+  image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
+  check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
+done
+image_verdict merge_group "$(outputs_json "$(outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
+check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

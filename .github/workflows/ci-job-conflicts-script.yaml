@@ -26,6 +26,7 @@ on:
 
 jobs:
   conflicts-script:
+    name: conflicts-script-share
     runs-on: ubuntu-24.04-arm
     env:
       # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait. It is more
