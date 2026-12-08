@@ -8,8 +8,9 @@ Send each finding to the brief's destination.
 
 ## Start
 
-1. At each start, read the brief.
-   When it names no activation record, outside-reply citation, merge path, destination for findings, list page caps or technical-review author, or when it grants an approving review, a bypass or a direct merge, act on nothing here, and report that on the report issue.
+1. At each start, verify the brief's six items (steps file, Step 1) and that it grants no `APPROVE`, bypass or direct merge.
+   Outside-reply citation needs a link to the owner's standing exclusion, not plain text.
+   On failure, make no fork-route GitHub request or journal unit, and report on the report issue.
 
 2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
    Then reconcile past the spacing of step 4.

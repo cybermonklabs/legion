@@ -6,6 +6,22 @@ The list queries are in `skill://legion-controller/references/fork-contributions
 
 ## Start (steps 1 to 4)
 
+- Step 1: At each start, before any fork-route GitHub request or journal unit, verify that the brief names all six required items:
+
+  1. the activation record;
+
+  2. the outside-reply citation, a link to the owner's standing exclusion for replies (a paragraph stating only the route's exception with no link does not meet this item);
+
+  3. the merge path;
+
+  4. the destination for findings;
+
+  5. the list page caps: `open`, `closed` and `ci_fork_jobs_runs_per_head`;
+
+  6. the technical-review author.
+
+  If any item is missing, or the brief grants an `APPROVE` review, a bypass of a check or a rule, or a direct merge, stop all fork-route work, make no GitHub request for the route, open no journal unit, and report the missing item or forbidden grant on `<report>`.
+
 - The tick interval: `settings.controller_wake_interval_seconds` of `read_state` with `settings: true`.
 
 - The scratch clone, made once: `git clone --bare --filter=blob:none https://github.com/<repo>.git "$TMPDIR/fork-route/<owner>-<name>"`.
