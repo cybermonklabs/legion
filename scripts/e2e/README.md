@@ -306,10 +306,11 @@ Each item below names a script, then what it proves.
 
   ```bash
   nats_store=$(mktemp -d "${TMPDIR:-/tmp}/hook-prompt-nats.XXXXXXXX")
-  go run github.com/nats-io/nats-server/v2@v2.15.1 -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
+  go run github.com/nats-io/nats-server/v2@v2.15.3 -a 127.0.0.1 -js -p 4222 -m 8222 -sd "$nats_store"
   ```
 
   The test empties that server's streams.
+  The server must be nats-server 2.15.3 or later: the daemon's `testnats` refuses an older one, naming the version its `/varz` reports.
   Never use a shared server or a local port forward to one.
   Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
 

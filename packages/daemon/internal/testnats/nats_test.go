@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,37 +232,6 @@ func TestAnExternalServerIsNamedByBothVariables(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A test's first create after URL's reset can meet nats-server still removing the account's
-// streams directory, and is answered with the store failure; CreateStream tries it again. Every
-// other answer is the test's own failure and must not be retried into a slower one or a pass.
-func TestRetryStreamStoreFailureRetriesOnlyTheStoreFailure(t *testing.T) {
-	storeFailure := &jetstream.APIError{Code: 500, ErrorCode: streamCreateErrorCode, Description: streamStoreFailed}
-	t.Run("store failure", func(t *testing.T) {
-		attempts := 0
-		err := retryStreamStoreFailure(func() error {
-			attempts++
-			if attempts < 3 {
-				return storeFailure
-			}
-			return nil
-		})
-		if err != nil || attempts != 3 {
-			t.Fatalf("err = %v after %d attempts, want nil after 3", err, attempts)
-		}
-	})
-	t.Run("any other error", func(t *testing.T) {
-		other := &jetstream.APIError{Code: 500, ErrorCode: streamCreateErrorCode, Description: "insufficient storage resources available"}
-		attempts := 0
-		err := retryStreamStoreFailure(func() error {
-			attempts++
-			return other
-		})
-		if err != other || attempts != 1 {
-			t.Fatalf("err = %v after %d attempts, want %v after 1", err, attempts, other)
-		}
-	})
 }
 
 // The package's tests share one server, and each gets it as a fresh container was: a stream, its
@@ -588,6 +558,8 @@ func onServersHost(t *testing.T, s *server, name string, args ...string) {
 // one. A stream whose range holds a deleted sequence names the stored messages after that gap and
 // counts the rest right: with more messages than the failure names one by one, the last of the
 // named ones is the message that far past the gap, and the remainder is the count of what is left.
+// A create the server answers with its store failure fails the test at once with that answer,
+// after one create.
 func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 	js := JetStream(t)
 	for _, row := range []struct {
@@ -647,9 +619,12 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			config := jetstream.StreamConfig{Name: row.stream, Subjects: []string{"full.>"}}
-			// The row before this one deleted its stream, the account's last, so this create can
-			// meet the store failure CreateStream retries (its doc says how): a direct create
-			// failed there with "err_code=10049 description=error creating store for stream".
+			// The row before this one deleted its stream, the account's last. On a server older
+			// than 2.15.3 that delete's cleanup could take the account's streams directory from
+			// under this create (CreateStream's doc says how), and a direct create failed there
+			// with "err_code=10049 description=error creating store for stream". Image and every
+			// external server the pool takes is 2.15.3 or later, whose delete starts no directory
+			// cleanup, so CreateStream makes this create once.
 			stream := CreateStream(t, js, config)
 			t.Cleanup(func() {
 				if err := js.DeleteStream(context.Background(), row.stream); err != nil {
@@ -676,6 +651,29 @@ func TestCreateStreamRefusesAStreamThatIsNotEmpty(t *testing.T) {
 			}
 		})
 	}
+	// A store failure the server answers is the test's own failure, made once: CreateStream tries
+	// no create again, so the test fails at once with the server's answer, and whether it passes no
+	// longer turns on a store failure clearing within a fixed wait. A server of 2.15.3, which the
+	// pool hands out, starts no cleanup that could cause one, so the failure is planted: the client
+	// answers its first create with it (storeFailsOnce). The plant is checked first, so a run in
+	// which CreateStream never reached it fails there and not at the check the row is for.
+	t.Run("a store failure the server answers once", func(t *testing.T) {
+		planted := &storeFailsOnce{JetStream: js}
+		again := &fatalRecorder{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			CreateStream(again, planted, jetstream.StreamConfig{Name: "PLANTED_STORE", Subjects: []string{"planted.>"}})
+		}()
+		<-done
+		creates := planted.creates.Load()
+		if creates == 0 {
+			t.Fatalf("the planted store failure was never answered: CreateStream made no create")
+		}
+		if creates != 1 || !strings.Contains(again.message, "error creating store for stream") {
+			t.Fatalf("CreateStream did not fail at once on the planted store failure: %d creates, recorded %q", creates, again.message)
+		}
+	})
 }
 
 // fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does.
@@ -688,6 +686,22 @@ func (f *fatalRecorder) Fatal(args ...any) { f.message = fmt.Sprint(args...); ru
 func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	f.message = fmt.Sprintf(format, args...)
 	runtime.Goexit()
+}
+
+// storeFailsOnce is a JetStream client of the server whose first CreateStream is answered with the
+// store failure a nats-server older than 2.15.3 could answer a create right after a delete with
+// (CreateStream's doc says how), err_code 10049 as jetstream.APIError carries it; every later
+// create goes to the server. creates counts the creates asked of it.
+type storeFailsOnce struct {
+	jetstream.JetStream
+	creates atomic.Int32
+}
+
+func (s *storeFailsOnce) CreateStream(ctx context.Context, config jetstream.StreamConfig) (jetstream.Stream, error) {
+	if s.creates.Add(1) == 1 {
+		return nil, &jetstream.APIError{Code: 500, ErrorCode: 10049, Description: "error creating store for stream"}
+	}
+	return s.JetStream.CreateStream(ctx, config)
 }
 
 // leakRecorder is t with Errorf and Fatalf recorded rather than failing the running test, and a

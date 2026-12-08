@@ -228,13 +228,20 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
-`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
-on ports no other role of the pod holds. That server's JetStream store must be on this host,
+(`go test -p 1`).
+A Legion issue pod carries `nats-server` v2.15.3:
+start it as `nats-server -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+or, on a host without one, as
+`go run github.com/nats-io/nats-server/v2@v2.15.3 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+on ports no other role of the pod holds.
+That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
+an older server's stream delete can start a cleanup of the account's directories after it answers,
+and a create that comes before that cleanup has run can lose its stream's directory to it.
+That server's JetStream store must be on this host,
 writable by the user running the tests, and named by an absolute path
 (`nats-server -js -sd /abs/path`): one `testnats` row
-plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
-an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
+plants a directory in the store the monitoring endpoint reports.
+Any nats-server an Envoy of your own runs against must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My
 Pi or Claude Code skip unless `LEGION_TEST_OMP` or `LEGION_TEST_CLAUDE` names the pinned binary, and
 the Bun ones print no line saying so; the Oh My Pi suites of `packages/pi-envoy` and

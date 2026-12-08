@@ -51,7 +51,7 @@ const FixedReleases = "v2.11.12, v2.12.4, or v2.14.0 and later"
 // release, and a version it cannot read, an empty one among them, since a server it cannot place is
 // not known to be fixed.
 func Refusal(serverVersion string) error {
-	major, minor, patch, prerelease, ok := parse(serverVersion)
+	major, minor, patch, prerelease, ok := Parse(serverVersion)
 	if !ok {
 		return fmt.Errorf("the NATS server reports version %q, which cannot be read; Envoy needs nats-server %s, whose scan of a consumer's stored messages reads every filter", serverVersion, FixedReleases)
 	}
@@ -84,9 +84,12 @@ func fixed(major, minor, patch int, prerelease bool) bool {
 	}
 }
 
-// parse reads major.minor.patch from version, a leading v dropped, and whether it is a prerelease:
-// a `-` after the patch's digits (-RC.1). Build metadata after a `+` is not a prerelease.
-func parse(version string) (major, minor, patch int, prerelease, ok bool) {
+// Parse reads major.minor.patch from version, a leading v dropped, and whether it is a prerelease:
+// a `-` after the patch's digits (-RC.1). Build metadata after a `+` is not a prerelease. ok is
+// false for a version it cannot read. Refusal reads a version with it, and so does the daemon's
+// test fixture (packages/daemon/internal/testnats), which refuses a server older than 2.15.3, so
+// the two read a server's version alike.
+func Parse(version string) (major, minor, patch int, prerelease, ok bool) {
 	fields := strings.SplitN(strings.TrimPrefix(version, "v"), ".", 3)
 	if len(fields) != 3 {
 		return 0, 0, 0, false, false
