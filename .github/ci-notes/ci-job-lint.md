@@ -51,11 +51,13 @@ held the report behind `check-ts-filters` would cover only the readers named tod
 ## Why the boundary step ends before the quality report starts
 
 The boundary step, "Dispatch reaches Envoy through public packages", installs golangci-lint with
-`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>" go install`, which writes the binary into
-that directory, and runs it. The quality report runs golangci-lint from the same directory
-(`tools/quality/internal/run/env.go#DefaultCache`), and where no binary is there it builds one in a
-staging directory, deletes the directory and renames the staging directory onto it
-(`tools/quality/internal/tools/golangci.go#golangciInstall`). So a report that started during the
+`GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-<version>-<goversion>" go install`, which writes
+the binary into that directory, and runs it. The quality report runs golangci-lint from the same
+directory, under its cache on a runner (`tools/quality/internal/run/env.go#DefaultCache`):
+`tools/quality/internal/tools/golangci.go#golangciInstall` names it by golangci-lint's version and
+by `go env GOVERSION`, read with `GOWORK=off` and an empty `GOFLAGS` outside any module, as the step
+reads `<goversion>`. Where no binary is there, the report builds one in a staging directory, deletes
+the directory and renames the staging directory onto it. So a report that started during the
 step's install could delete or replace the binary the step then runs, or run one the install had
 not finished writing. Each golangci-lint run also takes a lock, `golangci-lint.lock` in the
 temporary directory, and a second run that cannot take it within 5 seconds fails with "parallel

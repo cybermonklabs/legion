@@ -743,15 +743,18 @@ def legion_release_paths_runs():
 # release; DISPATCH_MODULES_MODE picks `check` or `check --exact`, and the step runs
 # `go run ./cmd/dispatch-modules` with it, its `prove` with the golangci-lint it installed, and
 # that golangci-lint with the envoy module's boundary configuration over the patterns of
-# BOUNDARY_PACKAGE_FILE that `patterns` prints. Its version read, its install and its run are
+# BOUNDARY_PACKAGE_FILE that `patterns` prints. Its version reads, its install and its run are
 # outside the simple form, so .github/ci-gates/lint.go_notices.py pins the step whole: one Run for
 # the dispatch-modules command, and one for what golangci-lint loads, BOUNDARY_PACKAGES without
 # their tests, since BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns
 # that cover a package, so those load no package the whole list does not. The install names a
 # version, so go builds golangci-lint outside the workspace and reads no file of this repository.
-# It installs into the directory the quality report later in the job installs that version into
-# (`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report finds the binary
-# there and builds none.
+# It installs into the directory the quality report later in the job installs that version into,
+# golangci-lint-<version>-<GOVERSION> (`tools/quality/internal/tools/golangci.go#golangciInstall`),
+# and reads GOVERSION as that function does, with GOWORK=off and an empty GOFLAGS outside any
+# module, so the report finds the binary there for the same Go and builds none. That go env, run
+# from $RUNNER_TEMP, compiles nothing and reads no file of this repository, so it adds no Run and
+# no read.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
 BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
@@ -761,7 +764,8 @@ DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 BOUNDARY_SCRIPT = r'''
 version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
+go_version=$(GOWORK=off GOFLAGS='' go -C "$RUNNER_TEMP" env GOVERSION)
+golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version-$go_version"
 GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
 golangci="$golangci_dir/golangci-lint"
 mode=$(../../.github/scripts/dispatch-modules-mode.sh)
