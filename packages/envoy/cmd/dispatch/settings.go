@@ -11,10 +11,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -269,6 +269,19 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
 	}
 	return caps, nil
+}
+
+// mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
+// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
+// start, naming the settings.
+func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return check, nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing

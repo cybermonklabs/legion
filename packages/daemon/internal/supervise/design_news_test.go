@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // queuedNews is what a reviewer's phase start carries of news of the approved design, as the start

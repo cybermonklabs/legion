@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 )
 
 // The display-tree cache is one of the two caches with a bound that check c28 of INFRA-1588 holds

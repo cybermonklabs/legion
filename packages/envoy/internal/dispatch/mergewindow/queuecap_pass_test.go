@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // newCapHarness is the harness with pull requests #1 (ACME-1 at P2), #2 (ACME-2 at P1) and #3
@@ -208,7 +209,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 		if x.loading != nil {
 			x.loading(repo)
 		}
-		s, err := delivery.LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
+		s, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(ctx, h.Store.Pool, mergewindowtest.Repo, now)
 		if err != nil {
 			return s, err
 		}

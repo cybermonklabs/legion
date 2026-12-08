@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/heavybodies"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // censusMark distinguishes outcomes from the child test runner's output.

@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/programbound"
 )
 
 // testDeadlineEnv names, to this package's test binary run as `legion` (TestMain), the deadline of

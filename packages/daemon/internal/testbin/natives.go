@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
 )
 
 // OMPHome puts in home, a fresh HOME a test runs omp under, the native module omp would otherwise

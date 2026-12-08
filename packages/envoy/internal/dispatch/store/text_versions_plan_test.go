@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // textVersionsUnwrittenMainQuery is main's textVersionsUnwrittenQuery at 6fe28d84be, frozen

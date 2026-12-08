@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 )
 
 // uv puts a package into a .venv from its cache, and with the two on one filesystem it hardlinks

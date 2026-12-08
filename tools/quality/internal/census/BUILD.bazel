@@ -6,7 +6,7 @@ go_library(
         "census.go",
         "classes.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/census",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/census",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/gitx"],
 )

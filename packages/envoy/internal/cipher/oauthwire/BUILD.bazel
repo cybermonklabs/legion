@@ -6,7 +6,7 @@ go_library(
         "connection.go",
         "oauthwire.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
 )

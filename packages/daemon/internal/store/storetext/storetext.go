@@ -50,7 +50,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 // replacement is what the rule writes for each NUL, each run of invalid bytes and each refused

@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/searchtest"
 )
 
 // A text whose whole search vector would pass Postgres's limit on one tsvector is written, and

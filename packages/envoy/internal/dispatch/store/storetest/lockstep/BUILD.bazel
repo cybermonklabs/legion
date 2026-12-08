@@ -6,7 +6,7 @@ go_library(
         "lockstep.go",
         "sites.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // SettlementClassification states whether a CI settlement can update a head's fence.

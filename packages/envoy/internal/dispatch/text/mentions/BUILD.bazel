@@ -6,7 +6,7 @@ go_library(
         "mentions.go",
         "runes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/text",
