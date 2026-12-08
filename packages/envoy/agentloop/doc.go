@@ -12,12 +12,11 @@
 // azure-anthropic run on Anthropic's, through agentloop/anthropicsdk (an AnthropicSDK), and
 // openai-responses on OpenAI's, through agentloop/responsessdk (a ResponsesSDK). A binary that
 // runs any of those three imports agentloop/protocols, whose init registers both (UseAnthropic,
-// UseResponses), as the broker's judge does: BROKER_JUDGE_MODEL_PROTOCOL may name any of the four
-// protocols Run serves. In a binary that does not, Run refuses a request on one of the three with
-// an error naming it, before any model call. openai-chat and systemone run on neither SDK, so
-// Dispatch's server, whose answers run on openai-chat and whose decisions are systemone's,
-// cmd/going-eval, whose judge runs on openai-chat, and cmd/going-bakeoff, which makes systemone
-// decisions alone, link neither.
+// UseResponses). Dispatch's reviewer imports it for Rewrite and Define's Anthropic model groups.
+// The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
+// Without the required SDK registered, Run refuses the request before any model call.
+// The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither
+// SDK.
 //
 // Nothing here comes from the environment: neither a base URL nor a key, and none of the
 // organization, the project and the custom headers a vendor client would otherwise read for

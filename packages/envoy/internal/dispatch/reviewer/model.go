@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
+	// Rewrite and Define support Anthropic model groups, whose SDK this registers (agentloop/doc.go).
+	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 

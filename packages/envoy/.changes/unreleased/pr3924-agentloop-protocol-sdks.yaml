@@ -1,11 +1,9 @@
 kind: Changed
 body: |-
-  Dispatch's server links no model SDK for a protocol it never calls: `agentloop` itself imports
-  neither Anthropic's SDK nor OpenAI's `openai-go`, so `envoy-dispatch`, whose command bar runs on
-  `openai-chat` and `systemone`, compiles and ships without them. A binary that runs Anthropic's
-  Messages API (`anthropic-messages`), Claude on Azure Foundry (`azure-anthropic`) or OpenAI's
-  Responses API (`openai-responses`) imports `agentloop/protocols`, which registers those SDKs
-  (`agentloop/anthropicsdk`, `agentloop/responsessdk`); the secrets broker's judge does. In a
-  binary that does not, `agentloop.Run` refuses a request on one of those three protocols with an
-  error naming it and the package, before any model call. Every binary that ran one of them runs it
-  as before.
+  The `agentloop` package imports neither Anthropic's SDK nor OpenAI's `openai-go`.
+  A binary that runs `anthropic-messages`, `azure-anthropic` or `openai-responses` imports
+  `agentloop/protocols`, which registers both SDKs (`agentloop/anthropicsdk`, `agentloop/responsessdk`).
+  Dispatch's reviewer imports it for Rewrite and Define's Anthropic model groups.
+  The secrets broker's judge imports it for its configurable protocol.
+  Without the required SDK registered, `agentloop.Run` refuses the request before any model call.
+  The error names its protocol and the registration package.
