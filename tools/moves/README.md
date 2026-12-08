@@ -79,14 +79,14 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
 
-- `symbols` is for references written relative to a module, as in the package arguments of `.github/workflows/ci-job-envoy-go-race-api.yaml` (`./internal/dispatch/api/`).
+- `symbols` is for references written relative to a module, as in the package argument of `.github/workflows/ci-job-envoy-go-race-api.yaml` (`internal/dispatch/api`).
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
   A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
   In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
   A `#` comment line at column 0 ends no section: it stays in the section above it.
-  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+  In the module-keyed example below, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml
   packages/daemon:
