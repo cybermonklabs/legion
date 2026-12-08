@@ -181,9 +181,9 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 // PendingTraversal is what one Pending call read of the broker's pending list, which a relay
 // writes on its request's line. Every count is what the broker answered.
 type PendingTraversal struct {
-	// Rows is how many rows the list Dispatch holds after its last successful page: the sum of the
-	// explicit pages' rows, or the rows of an old broker's complete answer, which replaces any
-	// prefix read before it.
+	// Rows is how many rows Dispatch decoded from the pages Pages counts, an old broker's complete
+	// answer and any explicit prefix it replaces both included: it counts neither unique ids nor
+	// the rows of the list Pending returns.
 	Rows int
 	// Pages is how many broker pages Dispatch read and decoded in this call. An empty list is one
 	// page; a first page that fails is none.
@@ -197,10 +197,10 @@ type PendingTraversal struct {
 // Pending returns the complete list of pending and undismissed expired requests,
 // following every explicit broker page with the same approver and states, and
 // what it read to build it. An old broker's unmarked complete answer replaces any
-// prefix already read. Empty continuations terminate even a full final page. Any
-// later-page error fails the whole read, with the caller's cancellation and
-// per-call timeout: the body is then nil, and the traversal still counts the
-// pages read before the failure.
+// prefix already read in the body, and the traversal counts the rows of both.
+// Empty continuations terminate even a full final page. Any later-page error
+// fails the whole read, with the caller's cancellation and per-call timeout: the
+// body is then nil, and the traversal still counts the pages read before the failure.
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, PendingTraversal, error) {
 	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}, "limit": {"100"}}
 	var entries []json.RawMessage
@@ -216,16 +216,16 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 		}
 		cursor, explicit := answer["next_after"]
 		if !explicit {
-			// An older replica answers the complete list, not the continuation.
-			// Replace the accumulated prefix, including during a rollback: the
-			// list Dispatch holds is that answer's rows, none where it lists none.
+			// An older replica answers the complete list, not the continuation. Its
+			// rows replace the accumulated prefix, even during a rollback, none where it
+			// lists none; the traversal adds them to the prefix rows it already counted.
 			var complete []json.RawMessage
 			if listed, ok := answer["pending"]; ok {
 				if err := json.Unmarshal(listed, &complete); err != nil {
 					return nil, traversal, fmt.Errorf("agent-secrets: decode pending rows: %w", err)
 				}
 			}
-			return body, PendingTraversal{Rows: len(complete), Pages: traversal.Pages + 1}, nil
+			return body, PendingTraversal{Rows: traversal.Rows + len(complete), Pages: traversal.Pages + 1}, nil
 		}
 		var after string
 		if len(cursor) == 0 || cursor[0] != '"' {

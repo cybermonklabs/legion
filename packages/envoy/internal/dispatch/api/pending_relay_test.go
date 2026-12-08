@@ -214,7 +214,12 @@ func TestPendingRelaysRecordActualTraversal(t *testing.T) {
 			if calls := broker.calls(); calls != test.calls {
 				t.Errorf("broker received %d calls, want %d", calls, test.calls)
 			}
-			requirePendingRelayFields(t, pendingRelayText(t, record), len(broker.rows), test.calls, false, response.Code)
+			decoded := len(broker.rows)
+			if test.mode == "new_then_old_complete" {
+				// The client also decoded the 100-row explicit page that the complete answer replaced.
+				decoded += 100
+			}
+			requirePendingRelayFields(t, pendingRelayText(t, record), decoded, test.calls, false, response.Code)
 			if test.name == "v1" {
 				v1Record = record.Clone()
 			}

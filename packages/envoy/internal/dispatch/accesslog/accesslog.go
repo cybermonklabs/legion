@@ -15,12 +15,13 @@
 // no cut carries no cut field. The line never carries the time of the cut.
 //
 // A relay of the secrets broker's pending list records what it read of the broker
-// (NotePendingTraversal): pending_rows, the rows of the list it holds after its last page;
-// pending_pages, the broker pages it read and decoded; and pending_continuation_left, true where
-// the last of those pages named a continuation the relay did not follow, because the page after
-// it failed or the request ended. They are two counts and a flag, and carry no id, no login and
-// no part of a body. A request that noted them carries all three, zeros included, after the four
-// timings; one that noted nothing carries none.
+// (NotePendingTraversal): pending_rows, the rows of every broker page it read and decoded, an
+// explicit prefix that an older broker's complete answer replaced included, so neither a count of
+// unique ids nor of the rows it answered; pending_pages, the broker pages it read and decoded;
+// and pending_continuation_left, true where the last of those pages named a continuation the
+// relay did not follow, because the page after it failed or the request ended. They are two
+// counts and a flag, and carry no id, no login and no part of a body. A request that noted them
+// carries all three, zeros included, after the four timings; one that noted nothing carries none.
 //
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
@@ -569,11 +570,12 @@ func NoteCut(ctx context.Context, source CutSource) {
 }
 
 // NotePendingTraversal records on its request's line what a relay of the broker's pending list
-// read: rows, the rows of the list it holds after its last page, as pending_rows; pages, the
-// broker pages it read and decoded, as pending_pages; and continuationLeft, whether the last of
-// them named a continuation it did not follow, as pending_continuation_left. The line writes all
-// three once noted, zeros and false included; a later call replaces the earlier. A context with
-// no recorder, or one Detached masks, does nothing.
+// read: rows, the rows of every broker page it read and decoded, an explicit prefix that an older
+// broker's complete answer replaced included, as pending_rows; pages, the broker pages it read
+// and decoded, as pending_pages; and continuationLeft, whether the last of them named a
+// continuation it did not follow, as pending_continuation_left. The line writes all three once
+// noted, zeros and false included; a later call replaces the earlier. A context with no recorder,
+// or one Detached masks, does nothing.
 func NotePendingTraversal(ctx context.Context, rows, pages int, continuationLeft bool) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

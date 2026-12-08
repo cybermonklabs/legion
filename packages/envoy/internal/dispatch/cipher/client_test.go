@@ -105,8 +105,8 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 // Pending follows every explicit page, lets an old broker's complete answer replace what it read
 // before, and fails the whole read on a page that fails, the caller's cancel among them. The
 // traversal it returns beside the body counts what the broker answered: the pages it read and
-// decoded, the rows of the list it holds after the last of them, and whether that page named a
-// continuation it did not follow.
+// decoded, every row it decoded from them, the prefix an old broker's complete answer replaces
+// included, and whether the last of those pages named a continuation it did not follow.
 func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T) {
 	t.Parallel()
 	entries := make([]map[string]any, 251)
@@ -118,7 +118,7 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 	traversals := map[string]PendingTraversal{
 		"new_new_new":           {Rows: 251, Pages: 3},
 		"old_complete":          {Rows: 251, Pages: 1},
-		"new_then_old_complete": {Rows: 251, Pages: 2},
+		"new_then_old_complete": {Rows: 351, Pages: 2},
 		"full_terminal_100":     {Rows: 100, Pages: 1},
 		"empty":                 {Rows: 0, Pages: 1},
 		"first_failure":         {},

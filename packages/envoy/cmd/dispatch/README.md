@@ -6913,7 +6913,9 @@ Each item below names a field of the line, then what it holds.
 - `pending_rows`, `pending_pages` and `pending_continuation_left`
 
   Only on the lines of `GET /api/v1/credential-requests` and `GET /api/v2/credential-requests`, both relays of the broker's pending list, and on both the same three facts of what Dispatch read from the broker for that one request (`cipher.PendingTraversal`).
-  `pending_rows` is the rows of the list Dispatch held after its last broker page, `pending_pages` the broker pages it read and decoded, and `pending_continuation_left` is `true` where the last of those pages named a `next_after` Dispatch did not follow, because the next page failed or the request ended.
+  `pending_rows` is the rows of every broker page Dispatch read and decoded, `pending_pages` the broker pages it read and decoded, and `pending_continuation_left` is `true` where the last of those pages named a `next_after` Dispatch did not follow, because the next page failed or the request ended.
+  An older broker's complete answer replaces the explicit pages Dispatch read before it, and `pending_rows` still counts their rows: an explicit page of 100 rows followed by a complete answer of 251 reads `351` and `2`, though Dispatch answers the 251 rows alone.
+  So `pending_rows` counts decoded rows, not unique ids and not the rows Dispatch answered.
   A `/api/v2` line reports the whole broker read, which each of its offset pages repeats, and not the rows of the page it answered; a `/api/v1` line of a Dispatch with no broker reads `0`, `0` and `false` beside its `null` answer.
   The three carry no id, no login and no part of a body.
   A healthy relay of a configured broker that answers `200` names at least one page and `false`; `scripts/e2e/pending-relay-predicate.sh` at the repository root reads them (`scripts/e2e/README.md`).
