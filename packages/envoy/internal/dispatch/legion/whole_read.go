@@ -12,6 +12,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,11 +140,21 @@ type wholeRead struct {
 // (ErrNoDispatchURL, ErrNoStateSeq, ErrStateSeqZero, ErrNoStateID, judged in that order), is a
 // failed read. A daemon that runs no workflow is judged by its settings first, whatever stateSeq it
 // serves: it commits no state event, so it serves stateSeq 0 too. The read's start is started, the
-// intake's clock before the call, and its time now's once the daemon has answered. A call presents
-// no credential: `GET /legion/v1/state` authenticates nobody. Every Client shares the default
-// transport, so a client per read still reuses the connection the last read left; options are the
-// Client's (Intake.stateOptions), none in a program.
-func fetchWhole(ctx context.Context, setting Settings, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+// intake's clock before the call, and its time now's once the daemon has answered. The call
+// presents the read-only bearer Dispatch holds for the setting's project in tokenDir
+// (DISPATCH_LEGION_STATE_TOKEN_DIR, stateToken), which a daemon requires of every state read
+// (daemon API contract entry 20261130025255); a token the read cannot use fails it before the
+// daemon is called. Every Client shares the default transport, so a client per read still reuses
+// the connection the last read left; options are the Client's (Intake.stateOptions), none in a
+// program.
+func fetchWhole(ctx context.Context, setting Settings, tokenDir string, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+	token, err := stateToken(tokenDir, setting.Project)
+	if err != nil {
+		return &wholeRead{stateURL: setting.StateURL, started: started, at: now().UTC(), failure: err}
+	}
+	if token != "" {
+		options = append(slices.Clone(options), WithBearer(token))
+	}
 	call := time.Now()
 	state, bytes, err := New(setting.StateURL, options...).State(ctx)
 	read := &wholeRead{stateURL: setting.StateURL, bytes: bytes, started: started, at: now().UTC(), took: time.Since(call)}
@@ -180,16 +193,49 @@ func fetchWhole(ctx context.Context, setting Settings, started time.Time, now fu
 	return read
 }
 
+// StateTokenDirVariable names the directory that holds, for each project whose daemon Dispatch
+// reads, the read-only bearer that daemon's state_token_file holds, in a file named by the
+// project's key.
+const StateTokenDirVariable = "DISPATCH_LEGION_STATE_TOKEN_DIR"
+
+// stateToken is the read-only bearer a whole read of project's daemon presents: the trimmed
+// contents of the file of project's key in dir, read at each read. A Secret Manager mount that is
+// not rotated in place, as the envoy-infra component's is not, holds the version of its pod's
+// start, so a rotation needs a Dispatch restart. It is "" for no directory and for a directory
+// that holds no file for the project, and the read then presents nothing, which a daemon from
+// before daemon API contract entry 20261130025255 still answers. A file that cannot be read, or
+// holds nothing, is an error naming the setting and the project, never the file's contents.
+func stateToken(dir, project string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	contents, err := os.ReadFile(filepath.Join(dir, project))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %s holds no readable state reader token for %s: %v", ErrUnavailable, StateTokenDirVariable, project, errors.Unwrap(err))
+	}
+	token := strings.TrimSpace(string(contents))
+	if token == "" {
+		return "", fmt.Errorf("%w: %s holds an empty state reader token for %s", ErrUnavailable, StateTokenDirVariable, project)
+	}
+	return token, nil
+}
+
 // ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
 // and on Dispatch's wall clock, for a caller that is not on the project's runner. It is the test
 // seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
 // api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
 // through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable (newIntake). Its record clears every reason the project's
-// cursor owes as it begins, as the record of a read the read rule makes does (owedRead.clears). It
-// answers readWhole's error, or the error of the cursor it could not read (position).
+// with every map, but for the durable and with no directory of read-only bearers (newIntake), so
+// its read presents no bearer: a daemon that has daemon API contract entry 20261130025255 refuses
+// it with 403, which the read records as a failed read. Its record clears every reason the
+// project's cursor owes as it begins, as the record of a read the read rule makes does
+// (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
+// (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil)
+	in := newIntake(pool, nil, "")
 	_, current, _, err := in.position(ctx, setting.Project)
 	if err != nil {
 		return err
@@ -234,7 +280,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		}
 		in.reads(owed.setting.Project, &started)
 		defer in.reads(owed.setting.Project, nil)
-		read = fetchWhole(ctx, owed.setting, started, in.clock.Now, in.stateOptions...)
+		read = fetchWhole(ctx, owed.setting, in.stateTokenDir, started, in.clock.Now, in.stateOptions...)
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).

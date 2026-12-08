@@ -981,6 +981,13 @@ What each part is for:
   finds no session to resume, so the claim starts a fresh agent without that conversation. A kept
   volume does not change this: a reset or a suspension of the issue deletes that volume. Name the
   store and its key, and have the database reachable from the pods, before the daemon boots.
+- **`state_token_file`** (optional) names the file of the read-only bearer Dispatch presents when it
+  reads this daemon's state whole. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
+  answer only a credential of the daemon: the operator's bearer, a registered session's secret with
+  its claim in `Legion-Claim`, or this bearer, which opens no other route. Make it a long random
+  string of its own, never the operator's, and give Dispatch the same value for this project
+  (`DISPATCH_LEGION_STATE_TOKEN_DIR`). Without it no service reads the state. A file that cannot be
+  read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected

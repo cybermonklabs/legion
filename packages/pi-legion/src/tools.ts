@@ -29,6 +29,7 @@ import {
   type DaemonRestartRetry,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
+  type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import type { HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
@@ -64,10 +65,13 @@ export interface LegionClaimToolSession extends ClaimCapability {
 }
 
 /** The controller's session: no tree, no issue; its grants are minted with its registration's
- * secret (`controllerGrant`, the `/grants` controller-session form). */
+ * secret (`controllerGrant`, the `/grants` controller-session form), and its state reads present
+ * `reader`, the controller's claim token and that secret (daemon API contract entry
+ * 20261130025255). */
 export interface LegionControllerToolSession {
   readonly kind: "controller";
   readonly sessionID: string;
+  readonly reader: StateReader;
 }
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
@@ -1342,7 +1346,8 @@ export function createLegionTool(deps: {
           if (operation === "read_build") {
             return jsonSuccess(await readBuild({ daemon: client, build: BUILD }));
           }
-          if (operation === "read_state") return readState(await client.state(), parameters);
+          if (operation === "read_state")
+            return readState(await client.state(active.reader), parameters);
           if (isAgentAction(operation)) {
             // Validated whole before its grant is minted with the registration's secret. The
             // daemon decides which agents it reaches.
