@@ -9,9 +9,9 @@ suggestions, artifacts, and durable event history. The Go server in
 
 `AuthGate` requests `GET /auth/whoami` and sends unauthenticated visitors to the
 Google sign-in flow. All application requests are same-origin. React Router serves
-the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
-settings page at `/settings`; TanStack Query and the live socket's events
-feed keep the issue, Inbox, documents, and sidebar current.
+the Inbox at `/`, the Issues list across projects at `/issues`, an issue workspace at
+`/issues/:key/*`, and settings at `/settings`; TanStack Query and live-socket events
+keep the issue, Inbox, documents, sidebar and loaded list pages current.
 
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
@@ -46,6 +46,27 @@ too: the refresh scheduler judges a failed fetch's check on what the failure lea
 a first load is no data, so the event's own check decides by the read's address.
 It also refreshes the issue's coverage, results and decisions, whose links depend on indexed
 blocks.
+
+## Issues across projects
+
+`/issues` lists issues from the projects the reader can see.
+Mine, Triage, Pinned and All select the view.
+The address also holds the project, status, priority, label and assignee filters, grouping and order.
+The server applies them before returning each bounded page and its exact total.
+The list uses the total only to decide whether another page follows.
+
+Roots only includes an issue whose parent the reader cannot see.
+Parent selects either Direct children or the Whole subtree, without passing through a hidden issue.
+Choosing Roots only clears Parent, and choosing Parent clears Roots only.
+Label and assignee options come from loaded rows and the selected address values.
+
+In board order, drag a row or focus it and press `Shift+J` or `Shift+K` to move it.
+The move names the shown neighbours in the one order across projects.
+A grouped move stays inside its group.
+Other orders disable rank moves.
+Each project's board keeps that project's relative order.
+
+The browser checks and fixture-capture commands are documented in `e2e/README.md`.
 
 ## Code in Markdown
 

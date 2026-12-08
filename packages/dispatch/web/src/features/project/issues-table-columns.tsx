@@ -20,6 +20,7 @@ import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
+import { RankMark } from "../issues-list/RankMark";
 import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -193,6 +194,7 @@ const renderings = (
             {row.original.issue.title}
           </span>
         </Link>
+        {across ? <RankMark issueKey={row.original.issue.key} /> : null}
         {across ? null : (
           <span className="flex flex-wrap items-center gap-1">
             {row.original.issue.open_asks > 0 ? (

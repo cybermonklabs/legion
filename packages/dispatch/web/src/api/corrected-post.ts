@@ -296,6 +296,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "issues pinned": "the reader's pinned issues",
   "issues project": "a project's issue list",
   "issues-list": "server-paged issue summaries: no comment or message body",
+  "issues-list-rank": "delivery-rank sources, blocked_by chains and stack lending: no post body",
   "known-session": "whether Dispatch holds any record of a session, and its title: no post",
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":

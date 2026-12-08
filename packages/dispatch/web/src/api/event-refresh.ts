@@ -5,6 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { issuesListRefreshTargets } from "../features/issues-list/list-refresh";
+import { issuesListRankRefreshTargets } from "../features/issues-list/list-rank";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -2373,6 +2374,9 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   targets.push(...issuesListRefreshTargets(event, signedInLogin));
+  targets.push(
+    ...issuesListRankRefreshTargets(event, issueChanges(event), payloadStrings(event, "blocked_by"))
+  );
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

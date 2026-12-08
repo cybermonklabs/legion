@@ -22,6 +22,7 @@ import { defaultListAddress, issuesListQueryKey, type ListAddress } from "./list
 import { ListMoveRows, type ListMoves, useListMoves } from "./list-moves";
 import type { ListIssue } from "./list-order";
 import { issueListPageQuery } from "./list-pages";
+import rankFixture from "./testdata/list-rank.json";
 
 const restores: (() => void)[] = [];
 afterEach(() => {
@@ -183,6 +184,7 @@ function drawPage(initialEntry = "/issues") {
   }
   const source = rows(10);
   const read = spyOn(api, "listIssuesV2").mockResolvedValue(page(source, 0, 10));
+  const ranks = spyOn(api, "readDeliveryRank").mockResolvedValue(rankFixture.unread);
   const gate = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockImplementation(() => gate.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -201,6 +203,7 @@ function drawPage(initialEntry = "/issues") {
     view.unmount();
     client.clear();
     read.mockRestore();
+    ranks.mockRestore();
     patch.mockRestore();
   });
   const drawn = () =>

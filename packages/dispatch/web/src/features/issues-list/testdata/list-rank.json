@@ -1,0 +1,74 @@
+{
+  "provenance": "schema-derived from public PR #7693 and the delivery-rank contract for blocked-by inheritance and dated stack lending; not a capture",
+  "page_keys": [
+    ["BRAVO-61", "ALPHA-1", "BRAVO-76"],
+    ["ALPHA-6"]
+  ],
+  "answers": [
+    {
+      "order": [
+        {
+          "issue": "ALPHA-1",
+          "inherits": true,
+          "rank_source": "BRAVO-6",
+          "rank_chain": [
+            { "issue": "BRAVO-6", "blocked_by": "ALPHA-81" },
+            { "issue": "ALPHA-81", "blocked_by": "ALPHA-1" }
+          ],
+          "rank_inputs": ["ALPHA-81", "BRAVO-6"],
+          "done_boundary": ["BRAVO-171"]
+        },
+        {
+          "issue": "BRAVO-76",
+          "inherits": false,
+          "rank_chain": [],
+          "rank_inputs": [],
+          "done_boundary": []
+        },
+        {
+          "issue": "BRAVO-61",
+          "inherits": false,
+          "rank_chain": [],
+          "rank_inputs": [],
+          "done_boundary": []
+        }
+      ],
+      "stack_lending": [
+        {
+          "issue": "BRAVO-61",
+          "pull_request": { "repository": "example/lower", "number": 21 },
+          "lender": "ALPHA-10",
+          "lender_pull_request": { "repository": "example/lower", "number": 22 },
+          "stack": { "repository": "example/lower", "number": 7, "trunk": "main" },
+          "pass_at": "2026-12-08T00:30:00.123456Z"
+        },
+        {
+          "issue": "BRAVO-61",
+          "pull_request": { "repository": "example/other", "number": 31 },
+          "lender": "ALPHA-11",
+          "lender_pull_request": { "repository": "example/other", "number": 32 },
+          "stack": { "repository": "example/other", "number": 9, "trunk": "release/next" },
+          "pass_at": "2026-12-08T00:30:00.12Z"
+        }
+      ],
+      "read_at": "2026-12-08T00:40:00Z"
+    },
+    {
+      "order": [
+        {
+          "issue": "ALPHA-6",
+          "inherits": false,
+          "rank_chain": [],
+          "rank_inputs": [],
+          "done_boundary": []
+        }
+      ],
+      "stack_lending": [],
+      "read_at": "2026-12-08T00:40:00Z"
+    }
+  ],
+  "unread": {
+    "unread": { "code": "RANK_BOUND", "reason": "The rank graph exceeds the read bound." },
+    "read_at": "2026-12-08T00:40:00Z"
+  }
+}

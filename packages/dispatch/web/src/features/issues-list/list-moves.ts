@@ -32,7 +32,7 @@ import { type RankMoveAdapter, type RankMovePlan, useRankMove } from "../issue/r
 import { ISSUE_ROW_ATTRIBUTE } from "../project/issues-table-model";
 import { closeRefPreview } from "../refs/RefPreview";
 import { useKeymap } from "../shell/keymap";
-import { issuesListQueryKey, type ListAddress } from "./list-declaration";
+import { issuesListQueryKey, type ListAddress, listParameters } from "./list-declaration";
 import { ISSUES_KEYS } from "./list-keys";
 import { type ListIssue, listGroupValue } from "./list-order";
 
@@ -131,7 +131,7 @@ export function useListMoves(
       read: () =>
         client
           .getQueriesData<ListIssuesV2Page>({
-            queryKey: issuesListQueryKey(address, 0).slice(0, 2),
+            queryKey: ["issues-list", listParameters(address)],
             type: "active",
           })
           .flatMap(([key, page]) => (page === undefined ? [] : [{ key, page }]))

@@ -46,6 +46,8 @@ import { ISSUES_KEYS } from "../issues-list/list-keys";
 import { ListMoveRows, SortableListRow, useListMoves } from "../issues-list/list-moves";
 import { type ListIssue, listGroupValue } from "../issues-list/list-order";
 import { useIssueListPages } from "../issues-list/list-pages";
+import { useIssueListRanks } from "../issues-list/list-rank";
+import { RankMarksContext } from "../issues-list/RankMark";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
@@ -1044,6 +1046,8 @@ function AcrossIssuesTable({
 }): ReactNode {
   const name = label ?? "Issues";
   const pages = useIssueListPages(listing.across);
+  const ranks = useIssueListRanks(pages.pages);
+  const openedRanks = useOpenedGroups();
   const text = useAgentText();
   const openedLabels = useOpenedGroups();
   const columnsLayout = issueTableLayout(
@@ -1111,43 +1115,45 @@ function AcrossIssuesTable({
       {pages.state === "loading" ? <LoadingSkeleton label="Loading issues" /> : null}
       {held || pages.state === "empty" ? (
         <OpenedLabelsContext.Provider value={openedLabels}>
-          <ListMoveRows moves={moves}>
-            <DataTable
-              empty={empty ?? "No issues match these filters."}
-              filterCounts={EMPTY_FACETS}
-              hasMore={pages.hasMore}
-              label={`${name} table`}
-              model={model}
-              noun={ISSUE_TABLE_NOUN}
-              onNearEnd={pages.loadNext}
-              onOpenFilterChange={KEEP_NOTHING}
-              openFilter={undefined}
-              // The server groups the rows, and the table draws each group's name itself
-              // (`serverOrder`), so no line of it is a group of the client's.
-              renderGroup={() => null}
-              renderRow={({ row, index, measure }) => {
-                const props = {
-                  across: true,
-                  busy: false,
-                  index,
-                  measure,
-                  moved: NOTHING_MOVED,
-                  onStartNext: undefined,
-                  row,
-                };
-                return moves.enabled ? (
-                  <SortableListRow issueKey={row.id} measure={measure}>
-                    {(drag) => <IssueRow {...props} drag={drag} />}
-                  </SortableListRow>
-                ) : (
-                  <IssueRow {...props} />
-                );
-              }}
-              scrollTestId="issues-table-scroll"
-              size="compact"
-              stackColumn="title"
-            />
-          </ListMoveRows>
+          <RankMarksContext.Provider value={{ marks: ranks, opened: openedRanks }}>
+            <ListMoveRows moves={moves}>
+              <DataTable
+                empty={empty ?? "No issues match these filters."}
+                filterCounts={EMPTY_FACETS}
+                hasMore={pages.hasMore}
+                label={`${name} table`}
+                model={model}
+                noun={ISSUE_TABLE_NOUN}
+                onNearEnd={pages.loadNext}
+                onOpenFilterChange={KEEP_NOTHING}
+                openFilter={undefined}
+                // The server groups the rows, and the table draws each group's name itself
+                // (`serverOrder`), so no line of it is a group of the client's.
+                renderGroup={() => null}
+                renderRow={({ row, index, measure }) => {
+                  const props = {
+                    across: true,
+                    busy: false,
+                    index,
+                    measure,
+                    moved: NOTHING_MOVED,
+                    onStartNext: undefined,
+                    row,
+                  };
+                  return moves.enabled ? (
+                    <SortableListRow issueKey={row.id} measure={measure}>
+                      {(drag) => <IssueRow {...props} drag={drag} />}
+                    </SortableListRow>
+                  ) : (
+                    <IssueRow {...props} />
+                  );
+                }}
+                scrollTestId="issues-table-scroll"
+                size="compact"
+                stackColumn="title"
+              />
+            </ListMoveRows>
+          </RankMarksContext.Provider>
         </OpenedLabelsContext.Provider>
       ) : null}
     </section>

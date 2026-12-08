@@ -198,3 +198,21 @@ export function listPageParameters(address: ListAddress, offset: number): ListPa
 export function issuesListQueryKey(address: ListAddress, offset: number) {
   return ["issues-list", listParameters(address), offset] as const;
 }
+
+/** R8's rank marks describe the delivery-rank answer, never a client-computed place. */
+export const rankWords = {
+  own: "Own rank",
+  inherited: "Rank from",
+  blockedBy: "blocked_by",
+  chain: "rank links",
+  lent: "Rank lent by",
+  stack: "stack",
+  trunk: "trunk",
+  pass: "pass",
+  lending: "stack loans",
+  notRead: "Rank not read",
+  missing: "The rank read did not include this issue.",
+  failed: "Could not read ranks.",
+  invalidAnswer: "Dispatch returned an unreadable rank answer.",
+  retry: "Retry",
+} as const;

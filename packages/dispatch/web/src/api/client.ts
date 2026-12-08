@@ -1466,6 +1466,21 @@ export class DispatchApiClient {
   listIssuesV2(query: ListIssuesV2Query, init: RequestInit = {}): Promise<ListIssuesV2Page> {
     return this.json<ListIssuesV2Page>(routeUrl("/api/v2/issues", {}, query), init);
   }
+
+  /** The delivery-rank POST read (#7693), before its route is in the generated contracts.
+   *  It is a read, not a keyed write; its caller validates the unknown answer. */
+  readDeliveryRank(issues: readonly string[], signal?: AbortSignal): Promise<unknown> {
+    return this.json(
+      "/api/v2/delivery-rank",
+      {
+        method: "POST",
+        body: JSON.stringify({ issues }),
+        headers: { "Content-Type": "application/json" },
+        signal,
+      },
+      REQUEST_DEADLINE_MS
+    );
+  }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to
    *  rank, count and page, one `kind=` per entry; with none named every kind the index holds is

@@ -1396,9 +1396,9 @@ const UNKEYED_POSTS = new Set(["/auth/logout"]);
  * method is called with one argument that stands for any of them: a string where a path wants one
  * (`owner/repo`, which a repository path also takes), an empty JSON object where a body does, and
  * the press's bounds - its key, its login and the `sent` hook every write tells as it goes out.
- * Every request that is not a GET must have gone out through `send` (it told `sent`), carry the
- * presser's login (`Dispatch-Login`), and carry the key when it is a `POST` or a `PATCH` and none
- * when it is a `PUT` or a `DELETE`.
+ * Every request that is not a GET or the delivery-rank POST read must have gone out through
+ * `send` (it told `sent`), carry the presser's login (`Dispatch-Login`), and carry the key when
+ * it is a `POST` or a `PATCH` and none when it is a `PUT` or a `DELETE`.
  */
 test("every write method of the client goes through the one keyed path", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1429,9 +1429,11 @@ test("every write method of the client goes through the one keyed path", async (
     const before = stub.requests.length;
     try {
       const args =
-        name === "getAgentStreamHistory"
-          ? [anything, anything, new AbortController().signal]
-          : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+        name === "readDeliveryRank"
+          ? [["CORE-1"], new AbortController().signal]
+          : name === "getAgentStreamHistory"
+            ? [anything, anything, new AbortController().signal]
+            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
@@ -1459,6 +1461,12 @@ test("every write method of the client goes through the one keyed path", async (
   const problems: string[] = [];
   for (const [name, writes] of writers) {
     for (const { key, login, method, path } of writes) {
+      if (name === "readDeliveryRank" && method === "POST" && path === "/api/v2/delivery-rank") {
+        expect(key).toBeNull();
+        expect(login).toBeNull();
+        expect(told).not.toContain(`${method} ${path}`);
+        continue;
+      }
       const keyed = method === "POST" || method === "PATCH";
       if (UNKEYED_POSTS.has(path)) continue;
       if (!told.includes(`${method} ${path}`)) {
