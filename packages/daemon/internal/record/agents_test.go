@@ -383,9 +383,9 @@ func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
 // The first form of the migration that added plan_steps.agent, 20261128145833, left every row it
 // found at the empty string, and a row that holds no name now reads as no name
 // (PlanStep.AgentName), so a database that ran that form holds such rows of steps that are not
-// the owner's. A step named "" has no claim token (PlaceClaim). The control: rows that hold names
-// still give them to the steps at their places. The fault: pass 3 gave each step at the place of
-// such a row the empty name.
+// the owner's. The start's claim rule (StepRunClaim) must still name a valid token. The control:
+// rows that hold names still give them to the steps at their places. The fault: pass 3 gave each
+// step at the place of such a row the empty name.
 func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -411,12 +411,9 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 				t.Fatalf("the names = %q, want %q", agentNames(got), tc.want)
 			}
 			for _, step := range got {
-				// The claim a start runs the step on is the token of the name PlaceAgents gives it, and
-				// the role's own token where that name is "" (workflow's stepRunsOn).
-				if _, name := PlaceAgents(step, true, claim.Role(step.Role)); name != "" {
-					if _, err := claim.AgentToken("legion", "LEGION-209", name); err != nil {
-						t.Errorf("step %d, %s, has no claim token: %v", step.Position, step.Role, err)
-					}
+				// Exercise the start's own claim rule, including its fallback for an empty name.
+				if _, err := StepRunClaim("legion", "LEGION-209", PlaceRole(PlaceStep, step), step, true); err != nil {
+					t.Errorf("step %d, %s, has no claim token: %v", step.Position, step.Role, err)
 				}
 			}
 		})
@@ -531,19 +528,13 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 }
 
 // The claim a start runs a planned step on is the token of the name PlaceAgents gives its claim
-// (workflow's stepRunsOn): the agent's own name where it is of the step's role — the role's own
+// (StepRunClaim): the agent's own name where it is of the step's role — the role's own
 // name or a numbered name of it — and the step's role's own name where the agent is of another role
 // (a keyed agent's step of another role) or a name outside the agent grammar, so a keyed agent's
 // steps of two roles are two claims and a second agent of a role is one of its own. The key owner's
 // step names no agent, so it runs on the role's own token, which for the accepting place is the
 // issue's own architect's (record.OwnerClaim).
 func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {
-	startClaim := func(role claim.Role, step PlanStep) (claim.Token, error) {
-		if _, name := PlaceAgents(step, true, role); name != "" {
-			return claim.AgentToken("legion", "LEGION-209", name)
-		}
-		return claim.NewToken("legion", "LEGION-209", role)
-	}
 	for _, tc := range []struct {
 		role claim.Role
 		step PlanStep
@@ -555,14 +546,14 @@ func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *te
 		{claim.RoleReviewer, PlanStep{Task: "t", Position: 4, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
 		{claim.RoleArchitect, PlanStep{Task: "t", Position: 5, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
 	} {
-		got, err := startClaim(tc.role, tc.step)
+		got, err := StepRunClaim("legion", "LEGION-209", tc.role, tc.step, true)
 		if err != nil || got != tc.want {
 			t.Errorf("the start's claim of step %d = %q, %v; want %q", tc.step.Position, got, err, tc.want)
 		}
 	}
 	// A name outside the agent grammar is of no role (claim.AgentOfRole), so the step runs on its
 	// role's own claim, as a keyed agent of another role does, and the step's token is well-formed.
-	if got, err := startClaim(claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}); err != nil || got != "legion-legion-legion-209-implementer" {
+	if got, err := StepRunClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true); err != nil || got != "legion-legion-legion-209-implementer" {
 		t.Errorf("the start's claim of a step named outside the agent grammar = %q, %v; want the role's own token, as an agent of no role", got, err)
 	}
 }

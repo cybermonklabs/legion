@@ -50,7 +50,7 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).sendOwedEntry": "a phase worker's entry, whose task its transition composed from the " +
 		"phase (workflow's task and Engine.ResumeTask) and which names no person's review; a root architect's entry is sent by " +
 		"workflow.Engine.SendArchitectStart, which sends none of it",
-	senderModule + "workflow.entryWork": "StopForChildren reads only a phase worker's entry for the held start; " +
+	"(*" + senderModule + "workflow.Engine).entryWork": "StopForChildren reads only a phase worker's entry for the held start; " +
 		"acceptance uses a separate builder and no architect entry with a person's answered wait comes through here",
 	"(*" + senderModule + "workflow.Engine).enter": "the raise of a root architect's entry, which writes the task its caller " +
 		"composed on the architect's row and reads it back only to hand it to its caller, which (workflow.Engine.EnterArchitect) " +

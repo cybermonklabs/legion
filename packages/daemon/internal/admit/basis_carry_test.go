@@ -109,7 +109,12 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	opened := fixedNow.Add(-time.Minute).Truncate(time.Microsecond)
 	merge := record.Merge{Number: 42, SHA: "carried-merge", Base: "main", Repo: "acme/widgets", MergedAt: opened}
 	seedCarry(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if _, err := tx.Exec(ctx, `update issues set phase = 'verifying', status = 'testing' where key = $1`, carryChild); err != nil {
+		issue, err := records.Issue(ctx, tx, carryChild)
+		if err != nil {
+			return err
+		}
+		issue.Status = "testing"
+		if _, err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
 			return err
 		}
 		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {

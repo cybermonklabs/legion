@@ -41,12 +41,12 @@ func holderRecords(t *testing.T, pool *pgxpool.Pool, tree, issue string) map[cla
 // Engine.baselineTold), under the name agentOf gives the agent of the accepting step's place: the
 // name of the claim the issue's running step there carries (record.RunningStep.RunsAsAgent) and the
 // one the gate's opening settles for it (acceptingStepAgent). On the default plan, which the seed
-// at reviewing writes (seedAt), that is the architect's own name, the role record.TodaysRole
-// answers at accepting, and its record is written from the issue's own record at version 3, since
-// no step of the task ran before it under an agent with a record of its own. agentOf is never
-// asked at admitted, where no step stands (TestAnIssueAtAdmittedRunsNoStep). A record written
-// under the accepting step's own role, acceptance, would leave the architect's step reading the
-// issue's own record, which every agent with no record of its own reads and credits too.
+// at reviewing writes (seedAt) as the step-run upgrade backfills it (spec R21), the accepting step
+// is the planned key owner's (acceptance:owner), whose agent has no name on the issue
+// (record.PlaceAgents): its record is the issue's own, which keeps version 3, and no record of
+// another name is written beside it. The step is still the issue's own architect's: its open run
+// runs on that architect's claim (record.OwnerClaim). agentOf is never asked at admitted, where no
+// step stands (TestAnIssueAtAdmittedRunsNoStep).
 func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -72,14 +72,33 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 		issue, err = record.NewStore().Issue(t.Context(), tx, key)
 		return err
 	})
-	architect := claim.Agent(claim.RoleArchitect)
-	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != architect {
-		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
-			key, agent, issue.Running, architect)
+	if agent := acceptingStepAgent(*issue); agent != "" || len(issue.Running) != 1 || issue.Running[0].RunsAsAgent != "" {
+		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the key owner's step, which names no agent",
+			key, agent, issue.Running)
 	}
-	if got, held := holderRecords(t, pool, key, key)[architect]; !held || !reflect.DeepEqual(got.Versions, took3) {
-		t.Fatalf("the record of %s's architect after the move into accepting = %v (held %t), want its own at %v: the issue's own record",
-			key, got.Versions, held, took3)
+	owner, err := record.OwnerClaim(*issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepting []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		open, err := record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		for _, run := range open {
+			if at, ok := run.Phase(); ok && at == phase.Accepting {
+				accepting = append(accepting, run)
+			}
+		}
+		return err
+	})
+	if len(accepting) != 1 || accepting[0].Claim != owner || accepting[0].Role != claim.RoleArchitect {
+		t.Fatalf("%s's open accepting runs = %+v, want one run of its own architect's claim %s", key, accepting, owner)
+	}
+	records := holderRecords(t, pool, key, key)
+	if got, held := records[""]; !held || !reflect.DeepEqual(got.Versions, took3) {
+		t.Fatalf("the issue's own record of %s after the move into accepting = %v (held %t), want it at %v", key, got.Versions, held, took3)
+	}
+	if got, held := records[claim.Agent(claim.RoleArchitect)]; held {
+		t.Fatalf("%s holds a record of the architect's name %+v beside its own, want none: the key owner's step keeps the issue's own", key, got)
 	}
 }
 

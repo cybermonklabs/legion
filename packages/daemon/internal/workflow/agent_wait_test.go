@@ -429,7 +429,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		// k's steps are the implementer's, and k is no name of that role, so they run on the
-		// implementer's own claim (record.PlanStep.RunsAsAgent): the step-worker fence takes only the
+		// implementer's own claim (record.StepRunClaim): the step-worker fence takes only the
 		// claim that runs the step, so k's completion comes from that claim.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 			Claim: agentClaim(t, root.Key, "implementer"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}

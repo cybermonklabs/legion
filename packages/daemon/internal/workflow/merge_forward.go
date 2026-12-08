@@ -250,7 +250,7 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, issue record.Iss
 // askAgainAtLaunch sends the record's ask again at the ready of a launch of the asked role's claim
 // (askAgain). The ready is a fact (intake.ClaimReady) the daemon applies once for each launch of a
 // claim (claimReady), and it names the role the claim's step has now. token is the claim of the
-// worker on the role the ready names (roleWorker over runs, the issue's open runs), which
+// worker on the role the ready names (RoleWorker over runs, the issue's open runs), which
 // claimReady reads. askAgain sends the ask only where token is also the claim of the asked role's
 // worker, so the ready of a claim no merge forward asks sends nothing.
 //
@@ -301,7 +301,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // daemon withdraws them, so their rows do not end for this cause.
 //
 // The launch is the merger's claim as the claim store holds it (record.RoleClaim.Launch,
-// claims.generation), under the claim of the worker on the merger's step (roleWorker, the claim of
+// claims.generation), under the claim of the worker on the merger's step (RoleWorker, the claim of
 // the merger's open run), the one the daemon addresses the merger by (addressRoles), and it is the
 // launch whose session gets the row. The move runs in a fact's transaction, which holds
 // the fact lock (intake.SerializeFacts) at READ COMMITTED, so the read sees every claim write
@@ -339,7 +339,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if err != nil {
 		return err
 	}
-	token, err := roleWorker(project, issue.Key, claim.RoleMerger, runs)
+	token, err := RoleWorker(project, issue.Key, claim.RoleMerger, runs)
 	if err != nil {
 		return err
 	}
@@ -377,7 +377,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // never held (heldWorker), and a pull request that is not open holds nobody
 // (record.OpenMergeForward). runs is the issue's open runs where the caller read them (the
 // ready's, claimReady), nil for none, which the hold then reads: the worker a hold reaches, the
-// claim of the worker on role's step (roleWorker) and the hold (holdStartedWorker) each take that
+// claim of the worker on role's step (RoleWorker) and the hold (holdStartedWorker) each take that
 // one read. The pull request is that of the task of the run that role's worker runs (agentTask,
 // over the claim of the worker on role's step, on stored, the plan of issue's run: the plan of the
 // scope of the task its caller sends, and claimReady's one read), not that of the task that merges,
@@ -404,7 +404,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err != nil {
 			return err
 		}
-		if token, err = roleWorker(project, issue.Key, role, runs); err != nil {
+		if token, err = RoleWorker(project, issue.Key, role, runs); err != nil {
 			return err
 		}
 	}
@@ -425,7 +425,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // row of that ask is queued for that role and head (queueAsk). token is
 // the claim of role's worker. Where role is the role asked, that is the claim the ask goes to.
 // Where role is another, the ask goes only where token is also the claim of the worker on the
-// asked role's step (roleWorker, the claim of the open run the asked role works): one agent works
+// asked role's step (RoleWorker, the claim of the open run the asked role works): one agent works
 // both steps, so a launch of that claim is a launch of the asked role's. The row names the asked
 // role and carries launch (record.MergeForwardMessage.SentLaunch), and the record's ask is left as
 // it is: the launch is recorded only once a row of the ask is delivered (MergeForwardAskEnded), and
@@ -435,7 +435,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // Launch 0 is no launch: a claim that failed or retired, or one the daemon holds none of, is asked
 // at the ready of its next launch. A pull request that is not open and a tree that lingers tell
 // nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into merging
-// (askMergerAtEntry), each with the claim of the worker on role's step (roleWorker) and the issue's
+// (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and the issue's
 // open runs that claim was read from (runs), which the asked role's worker is read from too, and
 // the end of a row of the ask (MergeForwardAskEnded), with the row's role and the claim the
 // executor's row reached and no runs, which askAgain then reads where it needs them; the executor
@@ -471,7 +471,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 				return nil, err
 			}
 		}
-		if owner, err := roleWorker(project, issue.Key, asked.Asked(), runs); err != nil || owner != token {
+		if owner, err := RoleWorker(project, issue.Key, asked.Asked(), runs); err != nil || owner != token {
 			return nil, err
 		}
 	}
@@ -490,7 +490,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // (record.SuperviseClaimNamed), and carries launch (record.MergeForwardMessage.SentLaunch), and its
 // delivery tells no launch below that one. Its callers are askAgain, which sends at a known launch
 // of token, the claim of the worker on the asked role's step, and askAtReopen, which reads that
-// claim from the issue's open runs (roleWorker) and sends at the launch after the one last told.
+// claim from the issue's open runs (RoleWorker) and sends at the launch after the one last told.
 // It writes through store, as askAgain must.
 func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token,
 	launch uint64, now time.Time) (bool, error) {
@@ -522,7 +522,7 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // launch of the asked role: the re-send at a launch's ready sends nothing to a pull request that
 // is not open (askAgain), and the delivery of a row of the ask refuses one (leftMergeForwardAt).
 // So the ask is queued once for the asked role (queueAsk), naming the claim of the worker on its
-// step as the issue's open runs give it (roleWorker). The workflow knows no launch of that
+// step as the issue's open runs give it (RoleWorker). The workflow knows no launch of that
 // claim, so the row is sent at the launch after the one the record's ask was last delivered
 // to (record.MergeForward.SentLaunch): the first launch it may tell. Its delivery, which reads the
 // launch, tells no launch below it (the daemon's mergeForwardMessage). A live launch told before
@@ -548,7 +548,7 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return err
 	}
-	token, err := roleWorker(project, issue.Key, asked.Asked(), runs)
+	token, err := RoleWorker(project, issue.Key, asked.Asked(), runs)
 	if err != nil {
 		return err
 	}
@@ -836,7 +836,7 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // oneAgent says whether one agent works the steps of the roles a and b of issue now: the claim of
-// the worker on each one's step (roleWorker, over runs, one read of the issue's open runs, under the
+// the worker on each one's step (RoleWorker, over runs, one read of the issue's open runs, under the
 // project's token) is one claim. A role that works no open run is its own claim's, so two roles
 // none of whose steps runs are two agents. Three readers of a merge forward's hold decide by it, as
 // the ask does (askAgain): the hold decision of a start and of the asked role's failure notice
@@ -844,11 +844,11 @@ func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.
 // (mergedForwardRefusalOf). The owed answer (api's owedBy) and the idle view's record of each claim
 // (record.FillIdleClaims) still read the hold by role (record.MergeForwardHolds).
 func oneAgent(project, issue string, runs []record.Run, a, b claim.Role) (bool, error) {
-	first, err := roleWorker(project, issue, a, runs)
+	first, err := RoleWorker(project, issue, a, runs)
 	if err != nil {
 		return false, err
 	}
-	second, err := roleWorker(project, issue, b, runs)
+	second, err := RoleWorker(project, issue, b, runs)
 	return err == nil && first == second, err
 }
 

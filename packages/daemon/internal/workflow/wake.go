@@ -633,7 +633,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
 	// The claim a role's wake brings back is the claim of the worker on that role's step, the claim
-	// of the open run the role works (roleWorker, over one read of the issue's open runs), which for
+	// of the open run the role works (RoleWorker, over one read of the issue's open runs), which for
 	// the architect, which works no run but its acceptance, is its own. A claim that works the steps
 	// of two of the roles is woken once.
 	project, err := claim.ProjectToken(issue.Project)
@@ -646,7 +646,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	}
 	var woke, asked []claim.Token
 	for _, role := range roles {
-		worker, err := roleWorker(project, issue.Key, role, runs)
+		worker, err := RoleWorker(project, issue.Key, role, runs)
 		if err != nil {
 			return nil, err
 		}

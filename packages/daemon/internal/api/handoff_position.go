@@ -107,26 +107,24 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 }
 
 // stepWorker is the claim of the agent that works role's step where the task stands, in project:
-// the claim of the run whose start raised the entry role stands on there (roleEntry), where it names
-// a claim of project (record.Run.ClaimOf), as the workflow's fence reads it (entryWorker); and for a
-// step no run of which has started, the claim its start will run it on, by the start's rule
-// (workflow's stepRunsOn): the claim of the agent record.PlaceAgents names for the plan step at
-// role's place there (record.RunPlaceAt, record.StepOfPlace) — a second agent of the role on its
-// own numbered claim, a keyed agent of another role on that role's own claim — and role's own token
-// (claim.NewToken) where it names none. So a step's worker is the same claim before its run starts
-// and after. p holds an issue.
+// the claim of the run whose start raised the entry role stands on there (roleEntry), where it is
+// of the issue's generation and names a claim of project (record.Run.ClaimOf), as the workflow's
+// fence reads it (entryWorker); and for a step no run of which has started at this generation,
+// the claim its start will run it on (record.StepRunClaim), at role's own place there
+// (record.RunPlaceAt). An earlier generation's entry supplies the number to raise, not the claim.
+// So a step's worker is the same claim before its run starts and after. p holds an issue.
 func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
-	if worker, ours := p.roleEntry(role).ClaimOf(project); ours {
-		return worker, nil
-	}
-	if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
-		if step, planned := record.StepOfPlace(p.steps, record.TaskPlace{Kind: place.Kind, Position: place.Place}); planned {
-			if _, agent := record.PlaceAgents(step, planned, role); agent != "" {
-				return claim.AgentToken(project, p.issue.Key, agent)
-			}
+	if entry := p.roleEntry(role); entry.Ref.Generation() == p.issue.Generation {
+		if worker, ours := entry.ClaimOf(project); ours {
+			return worker, nil
 		}
 	}
-	return claim.NewToken(project, p.issue.Key, role)
+	var step record.PlanStep
+	var planned bool
+	if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
+		step, planned = record.StepOfPlace(p.steps, record.TaskPlace{Kind: place.Kind, Position: place.Place})
+	}
+	return record.StepRunClaim(project, p.issue.Key, role, step, planned)
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the claim of

@@ -978,12 +978,9 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 // the role's open run does its work. Its role is the claim's own (pods.IdleClaim.Role).
 func checkClaim(view pods.IdleView, live []claim.Role) pods.IdleClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		worker, works := view.Runs[step.Role]
-		if of, named := worker.Project(); !works || !named || of != view.Project {
-			var err error
-			if worker, err = claim.NewToken(view.Project, view.Issue, step.Role); err != nil {
-				continue
-			}
+		worker, err := view.WorkerOf(step.Role)
+		if err != nil {
+			continue
 		}
 		if i := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() && c.Token == worker }); i >= 0 {
 			return view.Claims[i]

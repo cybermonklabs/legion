@@ -3101,34 +3101,17 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 
 // roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
 // project token, claim.ProjectToken), read in tx from the issue's open runs
-// (record.Store.OpenRuns) by roleWorkerIn's rule, for the daemon's readers that hold an issue's key
-// and no read of its runs: the merge queue's message (workerToken), the bound of a look after a
-// pause (lookBoundAfterPause), the pause stop's backstop (projectPause.stopTx), the release's arm
-// of a backstop (armBackstop) and the store's backstop cancel and take (store.WorkerClaimReader,
-// attachIdleRelease).
+// (record.Store.OpenRuns) by workflow.RoleWorker's rule, for the daemon's readers that hold an
+// issue's key and no read of its runs: the merge queue's message (workerToken), the bound of a
+// look after a pause (lookBoundAfterPause), the pause stop's backstop (projectPause.stopTx), the
+// release's arm of a backstop (armBackstop) and the store's backstop cancel and take
+// (store.WorkerClaimReader, attachIdleRelease).
 func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
 	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
 		return "", fmt.Errorf("read the open runs of %s: %w", issue, err)
 	}
-	return roleWorkerIn(runs, project, issue, role)
-}
-
-// roleWorkerIn is the claim of the agent that works role's step of issue now, in project, read
-// from runs, the issue's open runs: the claim of the open run role works (record.RunOfRole, by the
-// role the run stores, record.Run.Role), where it is a claim of project (record.Run.ClaimOf), a
-// second agent of the role on its own numbered claim and a keyed agent of another role among them;
-// and where role works no open run, or the run names another project's claim, the role's own claim
-// (claim.NewToken), the claim a start of the role runs under. It is the rule of the workflow's
-// roleWorker; a reader that asks it of several roles of one issue reads the runs once
-// (supervision.openPhaseWorker).
-func roleWorkerIn(runs []record.Run, project, issue string, role claim.Role) (claim.Token, error) {
-	if run, works := record.RunOfRole(runs, issue, role); works {
-		if token, ours := run.ClaimOf(project); ours {
-			return token, nil
-		}
-	}
-	return claim.NewToken(project, issue, role)
+	return workflow.RoleWorker(project, issue, role, runs)
 }
 
 // publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for

@@ -411,27 +411,21 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	reviewerHeld.Claim = seededClaim(t, claim.RoleReviewer)
 	for _, tc := range []struct {
 		name string
-		row  record.PhaseRow
 		// tester is the claim of the open run of the tester's step.
 		tester claim.Token
 		want   []record.MergeForwardMessage
 	}{
-		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2},
+		{name: "another claim on the tester's open run",
 			tester: seededClaim(t, claim.RoleReviewer), want: []record.MergeForwardMessage{both[0], reviewerHeld}},
-		{name: "the implementer's claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer), StepTask: "b", StepPlace: 2},
+		{name: "the implementer's claim on the tester's open run",
 			tester: seededClaim(t, claim.RoleImplementer), want: both[:1]},
-		{name: "the tester's own claim, on no step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer)},
+		{name: "the tester's own claim on its open run",
 			tester: seededClaim(t, claim.RoleTester), want: both},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 			places := todaysPlaces()
 			rerunsUnder(t, pool, "LEGION-208", 1, plan.DefaultTask, places[claim.RoleTester], tc.tester)
-			// The tester stands on entry 1, which its run raised (seedConflictIssue); its row names
-			// the claim and the step of each case.
-			row := tc.row
-			row.Issue, row.Role = "LEGION-208", claim.RoleTester
-			seedPhase(t, pool, row)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {

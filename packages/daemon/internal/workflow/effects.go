@@ -480,9 +480,8 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
 // role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
 // suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim
-// (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's own suspend, which
-// the executor finds no claim for and finishes.
+// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
+// own suspend, which the executor finds no claim for and finishes.
 func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
 	targets, err := e.claimTargets(ctx, tx, issue)
 	if err != nil {
@@ -1013,17 +1012,17 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // with (record.RunEntry.Task), which the release before stored as it was composed for every role
 // but the reviewer, since it adds no base-merge sentence. It stored the reviewer's with the two
 // sentences of its round, which the return names again for an entry of its own, so the reviewer's
-// hold is the phase's resume task at the standing at (resumeText), as is the hold of a run a
-// generation's clear left with no task, which a claim behind its entry is sent too
-// (sendOwedEntry). The resume task is composed with no base-merge sentence.
-func entryWork(issue record.Issue, run record.Run, at Standing) string {
-	if given, ok := run.GivenFor(issue.Generation); ok {
-		return given
+// hold is the phase's undecorated resume task (resumeTaskOn), as is the hold of a run a
+// generation's clear left with no task. This uses the same default-plan resume as ResumeTask,
+// without adding the base-merge sentence or the review round's sentences.
+func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, error) {
+	if given, ok := run.GivenFor(s.issue.Generation); ok {
+		return given, nil
 	}
 	if run.Entry.Task != "" && run.Role != claim.RoleReviewer {
-		return run.Entry.Task
+		return run.Entry.Task, nil
 	}
-	return resumeText(issue, at)
+	return e.resumeTaskOn(ctx, tx, s, nil)
 }
 
 // StartPromotedWorker starts the phase worker of a mid-phase member a re-admitted tree's first run
@@ -1162,8 +1161,8 @@ type startMarks struct {
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
 // leaves unmarked. The start names the claim of the worker on role's step of s's task, the claim
 // of that task's open run the role works (taskWorkerNamed, taskWorker: the run its entry opened on
-// the claim the start's rule chose, stepRunsOn), which the executor reaches where it is not the
-// role's own token.
+// the claim the start's rule chose, record.StepRunClaim), which the executor reaches where it is
+// not the role's own token.
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
@@ -1657,13 +1656,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	sent = namingTheReviewRound(sent, role, works, row.ReviewedHead, named)
 	// The claim the step's run opens on, chosen before that run exists by the start's one rule
-	// (stepRunsOn, over the plan step at the place the task stands in, stepOf): a second agent of a
-	// role runs its step on its own numbered claim, and a keyed agent that works a step of another
-	// role runs it on that role's own claim. The run names that claim from the step's entry on, so
-	// every read of the worker on the step reaches it (StepWorker), and a completion from another
-	// claim of the role is no report of the step. agent is the name of that claim's agent, under
-	// which the step's record of the design news is kept (agentOf). A record key that is no issue
-	// key names no claim (recordsSteps).
+	// (record.StepRunClaim, over the plan step at the place the task stands in, stepOf): a second
+	// agent of a role runs its step on its own numbered claim, and a keyed agent that works a step
+	// of another role runs it on that role's own claim. The run names that claim from the step's
+	// entry on, so every read of the worker on the step reaches it (StepWorker), and a completion
+	// from another claim of the role is no report of the step. agent is the name of that claim's
+	// agent, under which the step's record of the design news is kept (agentOf). A record key that is
+	// no issue key names no claim (recordsSteps).
 	var token claim.Token
 	agent := claim.Agent(role)
 	place, placed := w.placeIn(works)
@@ -1683,7 +1682,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		if placed {
 			planStep, planned = stepOf(w, place)
 		}
-		if token, err = stepRunsOn(issue, role, planStep, planned); err != nil {
+		if token, err = record.StepRunClaim(issue.Project, issue.Key, role, planStep, planned); err != nil {
 			return 0, "", err
 		}
 		if before, err = issueRoleWorker(ctx, e.store, tx, issue, role); err != nil {
@@ -1989,7 +1988,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
 // tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
 // start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeText), which the return decorates once.
+// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
@@ -2013,9 +2012,17 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
-// of a send's decorations. rows is the issue's phases rows where the caller read them, nil for
-// none (standingPart).
+// of a send's decorations. Default steps keep the generic phase resume: their stored rows
+// identify the worker, but no owner supplied a task block. rows is the issue's phases rows where
+// the caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+	if s.walk.Version.Source == record.PlanSourceDefault {
+		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
+		if err != nil {
+			return "", err
+		}
+		return resumeText(s.issue, at), nil
+	}
 	at, err := e.standingPart(ctx, tx, s, rows)
 	if err != nil {
 		return "", err

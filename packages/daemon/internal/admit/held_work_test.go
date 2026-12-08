@@ -130,6 +130,10 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		stopByOwner(t, pool, admission, engine, heldTesting)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
 		holdForChildren(t, pool, inRetro)
+		holds := map[string]record.Hold{}
+		for _, key := range []string{heldTesting, inRetro} {
+			holds[key] = *issue(t, pool, key).Hold
+		}
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
 
@@ -146,8 +150,10 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			if n := workStarts(t, pool, held.key); n != 0 {
 				t.Errorf("the promotion wrote %d starts carrying work for %s, want none", n, held.key)
 			}
-			if got := issue(t, pool, held.key); got.Phase != phase.Held || got.Hold == nil || *got.Hold != (record.Hold{From: held.from, Reason: held.reason}) {
-				t.Errorf("%s after the promotion = %s with hold %+v, want held from %s for %s still", held.key, got.Phase, got.Hold, held.from, held.reason)
+			want := holds[held.key]
+			if got := issue(t, pool, held.key); got.Phase != phase.Held || got.Hold == nil ||
+				got.Hold.From != held.from || got.Hold.Reason != held.reason || !sameHoldSince(got.Hold.Since, want.Since) {
+				t.Errorf("%s after the promotion = %s with hold %+v, want held from %s for %s still, begun at %v", held.key, got.Phase, got.Hold, held.from, held.reason, want.Since)
 			}
 		}
 	})
@@ -163,4 +169,13 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 			t.Fatalf("the promotion started %s's implementer in retro %d times, want once", inRetro, n)
 		}
 	})
+}
+
+// sameHoldSince is whether two holds began at one instant (record.Hold.Since), or neither names
+// when it began: each read of an issue makes its own pointer, so the pointers are never equal.
+func sameHoldSince(got, want *time.Time) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return got.Equal(*want)
 }

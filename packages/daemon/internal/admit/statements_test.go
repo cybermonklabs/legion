@@ -97,9 +97,9 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // that stays stalled beside it.
 //
 // It holds too where beside each root a slotted issue works the step of a plan
-// (seedSlottedWorker): the pass names each one's phase worker from one read of all their phases
-// rows and one of all their plans (readSlotHolders, over record.Store.PhasesOf and PlansOf), so a
-// slotted issue at work costs no statement of its own.
+// (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
+// runs (readSlotHolders, over record.Store.OpenRuns), so a slotted issue at work costs no statement
+// of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	t.Parallel()
 	facts := []struct {

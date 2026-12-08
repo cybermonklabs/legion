@@ -84,9 +84,8 @@ func (s TaskScope) workPhase() phase.Phase {
 }
 
 // stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say (record.Issue.StepIsOf, over s's standing): at phase.Step, every role the deployment
-// defines runs as the one phase, so only the role of a running step there (RunsAt) works it. At
-// every other phase it answers true.
+// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
+// role of a running step there (RunsAt) works it. At every other phase it answers true.
 func (s TaskScope) stepIsOf(role claim.Role) bool {
 	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
 }
@@ -722,8 +721,7 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
 // it names or the one task there (actScopeWith); a phase worker's on the task its route names
 // (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
-// plan's task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The
-// owner's
+// plan's task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
 // move that names no task while none stands at accepting is read on the task that merges, whose
 // phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
 // issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused

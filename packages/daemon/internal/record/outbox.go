@@ -477,11 +477,11 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim is the claim a controller notice of a kind that stands per claim speaks for
-	// (NoticePerClaim), where it is not Role's own token (SuperviseClaimNamed): the
-	// provider-errors notice of a numbered agent of Role on its step (Run.Claim). A notice that names none
-	// speaks for Role's own claim, as every row the release before wrote does. Every other kind
-	// names none, and so does every architect's notice, which is refused with one. A release
-	// before this field refuses a row that carries it (DisallowUnknownFields).
+	// (NoticePerClaim), where it is not Role's own token (SuperviseClaimNamed): the provider-errors
+	// notice of a numbered agent of Role on its step (Run.Claim). A notice that names none speaks
+	// for Role's own claim, as every row the release before wrote does. Every other kind names
+	// none, and so does every architect's notice, which is refused with one. A release before
+	// this field refuses a row that carries it (DisallowUnknownFields).
 	Claim   claim.Token `json:"claim,omitempty"`
 	Phase   phase.Phase `json:"phase,omitempty"`
 	Summary string      `json:"summary,omitempty"`
@@ -1415,8 +1415,8 @@ type ArchitectStall struct {
 // ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
 // claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
 // architect and its worker fail their turns in the same outage, and two claims can hold one role
-// (record.Run.Claim) — so neither the issue
-// nor the issue and the role is the key: the claim is the rest of it.
+// (record.Run.Claim) — so neither the issue nor the issue and the role is the key: the claim is the
+// rest of it.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -2995,9 +2995,9 @@ func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 type UpdateAsk struct {
 	Role claim.Role `json:"role"`
 	// Claim is the claim the round's sweep asked, which records the round, where it is not Role's
-	// own token (SuperviseClaimNamed): a numbered agent of Role on its step (Run.Claim). A row that names none asks
-	// Role's own claim (ClaimOrOwn), as a row the release before wrote does. A release before this
-	// field refuses a row that carries it (DisallowUnknownFields).
+	// own token (SuperviseClaimNamed): a numbered agent of Role on its step (Run.Claim). A row that
+	// names none asks Role's own claim (ClaimOrOwn), as a row the release before wrote does. A
+	// release before this field refuses a row that carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Round string      `json:"round"`
 	Pod   string      `json:"pod,omitempty"`

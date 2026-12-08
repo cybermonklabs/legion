@@ -268,7 +268,7 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 // Every role the deployment defines runs as the phase step, so the phase alone does not say whose
 // step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role of
 // the deployment that runs no step of the task, is of no step the task stands at
-// (record.Issue.StepIsOf). It is refused HANDOFF_NOT_CURRENT_PHASE and moves nothing. The control
+// (TaskScope.stepIsOf). It is refused HANDOFF_NOT_CURRENT_PHASE and moves nothing. The control
 // is the checker's own pass, which moves the task to its retro.
 func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	t.Parallel()

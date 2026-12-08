@@ -205,9 +205,9 @@ func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
 	})
 }
 
-// movesTheTesterStep writes the tester's row of LEGION-209 as a later entry of its step leaves it
-// when another agent, `…-reviewer`, works that step: the fact that overtakes a route between its
-// read of the step's claim and its act on that claim.
+// movesTheTesterStep starts the tester's next run of LEGION-209's task a under another agent,
+// `…-reviewer`, at entry 3: the fact that overtakes a route between its read of the step's claim
+// and its act on that claim.
 func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	later, err := claim.NewToken(testProject, "LEGION-209", claim.RoleReviewer)
@@ -215,27 +215,43 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 		t.Fatal(err)
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: later,
-			StepTask: "a", StepPlace: 2, Entry: 3})
+		records := record.NewStore()
+		run, found, err := records.OpenRunOfRole(ctx, tx, "LEGION-209", claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		if !found {
+			t.Fatal("the tester has no open run to move")
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			return err
+		}
+		at := run.StartedAt.Add(time.Microsecond)
+		_, err = records.StartRun(ctx, tx, run.Ref.Task(), record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()},
+			record.RunStart{Claim: later, StartedAt: at, Entry: record.RunEntry{Entry: 3},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Agent: string(later), Generation: 1, StartedAt: &at}
+				}})
+		return err
 	}); err != nil {
 		t.Fatalf("move the tester's step of LEGION-209 to %s: %v", later, err)
 	}
 	return later
 }
 
-// phasesReadTwice is the record a spawn reads the step's claim from, which answers an issue's
-// phases rows twice, to the route's read and to the judgment under the machine's lock
+// runsReadTwice is the record a spawn reads the step's claim from, which answers the role's
+// open run twice, to the route's read and to the judgment under the machine's lock
 // (supervise.Standing), and fails every read after them.
-type phasesReadTwice struct {
+type runsReadTwice struct {
 	record.Store
 	reads *int
 }
 
-func (p phasesReadTwice) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
+func (p runsReadTwice) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.Run, bool, error) {
 	if *p.reads++; *p.reads > 2 {
-		return nil, errors.New("the record did not answer")
+		return record.Run{}, false, errors.New("the record did not answer")
 	}
-	return p.Store.Phases(ctx, tx, issue)
+	return p.Store.OpenRunOfRole(ctx, tx, issue, role)
 }
 
 // An operator's spawn of (LEGION-209, tester) acts on the claim that works the tester's step, and
@@ -270,7 +286,7 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 				h.handler = NewServer("127.0.0.1", 8437, Options{
 					Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 					Log:  slog.New(slog.NewTextHandler(h.serverLog, nil)),
-					Pool: h.store.Pool(), Record: phasesReadTwice{Store: record.NewStore(), reads: new(int)}, Releaser: h.runtime, Trees: h.store,
+					Pool: h.store.Pool(), Record: runsReadTwice{Store: record.NewStore(), reads: new(int)}, Releaser: h.runtime, Trees: h.store,
 				}).Handler
 			}
 			spawns := len(h.runtime.CallsOf("Spawn"))
@@ -348,32 +364,23 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 }
 
 // A completion from a claim that does not work its role's step is refused before the route reads
-// GitHub (intake.StepWorkerFence). The implementer's row of LEGION-208 runs a step of the plan and
-// names key a's agent, `…-planner`, and the implementer's own claim, of an earlier version of the
-// plan, completes while its branch has an open pull request the daemon has not recorded: the
+// GitHub (intake.StepWorkerFence). The implementer's run of LEGION-208 names `…-planner`.
+// The implementer's own claim, of an earlier plan version, completes while its branch has an open
+// pull request the daemon has not recorded: the
 // completion is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request
 // is recorded. Refused by the workflow alone, after the route's read of GitHub, the completion
 // would leave that pull request recorded behind an answer that it changed nothing.
 func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.writeHandoff("implement", 2)
 	worker, err := claim.NewToken(testProject, "LEGION-208", claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
-	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
-		row = *stored
-	}
-	row.Claim, row.StepTask, row.StepPlace = worker, "a", 1
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, row)
-	}); err != nil {
-		t.Fatalf("name %s on the implementer's step of LEGION-208: %v", worker, err)
-	}
+	runsStep(t, h, "LEGION-208", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, worker, 2)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.writeHandoff("implement", 2)
 
 	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 2})
 
@@ -384,13 +391,12 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 	refused(t, recorder, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
 }
 
-// A completion from a numbered agent of a role whose step row names no claim is refused before the
-// route reads GitHub (intake.StepWorkerFence). The implementer's row of LEGION-208 runs a step of
-// the plan with Claim "", as enter writes it until the first handoff, so the step's worker is the
-// role's own claim (record.WorkerClaim). The numbered agent `…-implementer-2` completes while the
-// branch has an open pull request the daemon has not recorded: the completion is refused
-// HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded. A route
-// that read the row's raw Claim ("") would find no worker and record the pull request.
+// A completion from a numbered agent of a role whose phases row names no claim is refused before
+// the route reads GitHub (intake.StepWorkerFence). The implementer's run of LEGION-208 names the
+// role's own claim, while its phases row has Claim "". The numbered agent `…-implementer-2`
+// completes while the branch has an open pull request the daemon has not recorded: the completion
+// is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded.
+// A route that read the row's raw Claim would find no worker and record the pull request.
 func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -402,11 +408,12 @@ func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *
 	}
 	second := liveClaimOnRole(t, h, "LEGION-208", numbered, claim.RoleImplementer)
 	written := second.writeHandoff("implement", 2)
+	run := seedEntryRun(t, h, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 2})
 	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
 	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
 		row = *stored
 	}
-	row.Claim, row.StepTask, row.StepPlace = "", "a", 1
+	row.Claim, row.StepTask, row.StepPlace = "", run.Ref.Task().String(), run.Ref.Position()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, row)
 	}); err != nil {

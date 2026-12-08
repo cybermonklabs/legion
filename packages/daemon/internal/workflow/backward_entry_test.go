@@ -73,7 +73,7 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 }
 
 // Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
-// tester's phases row names on step 2, and the tester's own claim. A move back is the step's
+// tester's open run names on step 2, and the tester's own claim. A move back is the step's
 // worker's decision (intake.BackwardMove.By on a phase worker's move): the tester's own claim
 // asking one is refused BACKWARD_REFUSED, unspent, and the task stays at step 2. Key a's agent's
 // move, and a move that names no claim (from a route before the claim was carried), send the
@@ -99,9 +99,7 @@ func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			keyed := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 			own := wakeTokenOf(t, root.Key, claim.RoleTester)
-			if _, err := pool.Exec(t.Context(), "update phases set claim = $1 where issue = $2 and role = 'tester'", string(keyed), root.Key); err != nil {
-				t.Fatalf("name key a's agent on the tester's step: %v", err)
-			}
+			nameClaimOnRoleRuns(t, pool, root.Key, claim.RoleTester, string(keyed))
 
 			by := tc.by(keyed, own)
 			result := applyFacts(t, pool, engine)("tester-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleTester, To: phase.Implementing,

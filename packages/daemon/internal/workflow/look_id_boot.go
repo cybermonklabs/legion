@@ -141,8 +141,8 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // another check of the issue (no check at that opening) counts for neither: it gives no id of the
 // current look, and the release before writes a look's task only for the current look of the
 // check (its start fence), so such a task changes nothing of what the claim holds of the current
-// look. A claim the store does not hold holds no task, and a key that names no claim has no claim
-// (checkWorker answers none), as admission's resumeSlottedWorkers passes one over.
+// look. A claim the store does not hold holds no task. A key or role that cannot name a claim has
+// no pending task to read, as admission's resumeSlottedWorkers passes one over.
 func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (bool, error) {
 	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
 	if err != nil {
@@ -155,6 +155,9 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 			return false, nil
 		}
 		other = other || record.LookGivesAnotherID(issue, check, look, start.LookID)
+	}
+	if !claim.IsRole(check.Role) {
+		return other, nil
 	}
 	// The claim the check's looks run on (checkWorker): the claim of the checking role's run at the
 	// check's generation, an ended one after a merge included, which holds the look's task.

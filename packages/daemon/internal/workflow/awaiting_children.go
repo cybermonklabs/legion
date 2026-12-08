@@ -583,12 +583,12 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	role := s.walk.endingRole(stands)
 	w := s.walk
-	at, err := e.standingPart(ctx, tx, s, nil)
-	if err != nil {
-		return false, err
-	}
 	hold := childrenHold{Start: stands, Open: open}
 	if stands == phase.Accepting {
+		at, err := e.standingPart(ctx, tx, s, nil)
+		if err != nil {
+			return false, err
+		}
 		accepted, err := acceptedRoleOn(issue, w)
 		if err != nil {
 			return false, err
@@ -599,7 +599,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
-		hold.Task = entryWork(issue, entry, at)
+		if hold.Task, err = e.entryWork(ctx, tx, s, entry); err != nil {
+			return false, err
+		}
 		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, s, role); err != nil {
 			return false, err
 		}

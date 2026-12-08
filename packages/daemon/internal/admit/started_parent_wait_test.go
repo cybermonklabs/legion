@@ -319,7 +319,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 	})
 
 	// The worker of the implementer's step is the agent of a key, `…-tester`, whose claim the
-	// implementer's phases row names on the step: the stopped phase's task retires from that claim,
+	// implementer's open run names on the step: the stopped phase's task retires from that claim,
 	// which the retirement names since it is not the implementer's own token. A retirement naming
 	// none would reach the implementer's own claim, which holds no task of the phase.
 	t.Run("a keyed agent mid-phase has its task retired from its own claim", func(t *testing.T) {
@@ -328,8 +328,13 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		keyed := roleToken(t, spParent, claim.RoleTester)
 		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 3,
-			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3,
+			Task: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing."}, fixedNow.Add(-time.Hour))
+		tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1
+			where issue = $2 and run = 'open' and role = 'implementer'`, string(keyed), spParent)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("name the keyed agent on the implementer's open run: %d rows, %v; want one", tag.RowsAffected(), err)
+		}
 		seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 		spPass(t, pool, admission)

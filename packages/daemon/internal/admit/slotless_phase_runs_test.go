@@ -145,7 +145,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	// The retro's own worker reports it finished, which starts the merger.
 	runStart(t, pool, accepted)
 	applyFact(t, pool, admission, "retro-complete", intake.HandoffComplete{Issue: accepted, Role: claim.RoleImplementer,
-		Generation: 1, Claim: "claim-" + accepted, Commit: "retro-head"})
+		Generation: 1, Claim: roleToken(t, accepted, claim.RoleImplementer), Commit: "retro-head"})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Merging {
 		t.Fatalf("the accepted issue = %#v, want it merging: its retro completion moves it there", got)

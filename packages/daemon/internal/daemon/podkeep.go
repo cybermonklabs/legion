@@ -237,8 +237,8 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 // and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
 // worker of a step is a claim, not a role: two claims of one issue can hold the role (a numbered
 // agent `<role>-<n>` of it beside the role's own claim) — and only the claim of the open run the
-// role works runs the role's step (roleWorkerIn over the issue's open runs, read in a transaction
-// of its own).
+// role works runs the role's step (workflow.RoleWorker over the issue's open runs, read in a
+// transaction of its own).
 func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
 	keep pods.StepStanding) (supervise.Claim, bool, error) {
 	workers := workflow.OpenWorkers(record.IssueStanding(issue, keep))
@@ -254,7 +254,7 @@ func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group [
 		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 	}
 	for _, role := range workers {
-		worker, err := roleWorkerIn(runs, s.plan.project, issue, role)
+		worker, err := workflow.RoleWorker(s.plan.project, issue, role, runs)
 		if err != nil {
 			return supervise.Claim{}, false, fmt.Errorf("the %s of %s: %w", role, issue, err)
 		}

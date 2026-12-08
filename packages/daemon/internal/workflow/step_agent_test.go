@@ -185,7 +185,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 
 // seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does,
 // with its one task a running at place, so the issue reads the step at that place as its running
-// step (record.Issue.Running) and a reader of the issue's phase finds that step's worker.
+// step; its open run names that step's worker, and standAsRows writes the issue's standing.
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -202,6 +202,10 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
+	role := claim.Role(steps[place-1].Role)
+	seedRunAt(t, pool, key, generation, record.StepPlace{Task: task.Task, Kind: record.PlaceStep, Place: place},
+		claim.Token(treeRoleToken(t, key, role)), record.RunEntry{}, stepClock, true)
+	standAsRows(t, pool, key)
 }
 
 // seedSuspendedClaim records role's claim of key suspended by the daemon, as the idle release or

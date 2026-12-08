@@ -148,7 +148,7 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 // keeps one owner for each open step (admit's phaseWorkersOf, resumeSlottedWorkers); the boot's
 // resume of a suspended claim (workflow's suspendedPhaseOwners); the silence repair of a claim
 // (workflow's phaseWorkerRecord); and the open of a run no start counted (workflow's upgradedStart),
-// which names the claim the step's start runs on (stepRunsOn). The stored state is
+// which names the claim the step's start runs on (record.StepRunClaim). The stored state is
 // twoReviewerSteps': the reviewer's newest entry is b's run's, on reviewer-2, and the role's first
 // open step is task a's, on the reviewer's own claim. The first three repairs reach reviewer-2,
 // behind b's entry, and each sends it b's start: task b, reviewer-2, b's entry 5 and the work b's

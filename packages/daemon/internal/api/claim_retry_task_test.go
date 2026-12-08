@@ -86,14 +86,32 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 		if err := records.PutPlan(ctx, tx, v, tasks, seed.steps); err != nil {
 			return err
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
 		for _, at := range seed.at {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
+			task := storedTaskID(t, tx, records, key, 1, at.task)
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: at.place}
+			if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+				return err
+			}
+			step, _ := record.StepAt(stored.Steps[at.task], place)
+			worker, err := record.StepRunClaim(testProject, key, claim.Role(step.Role), step, true)
+			if err != nil {
+				return err
+			}
+			if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: worker, StartedAt: v.GivenAt,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: at.task, Step: at.place,
+						Kind: record.PlaceStep, Role: step.Role, Agent: string(worker), Generation: 1, StartedAt: &v.GivenAt}
+				}}); err != nil {
 				return err
 			}
 			if !at.held {
 				continue
 			}
-			if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), ""); err != nil {
+			if err := records.HoldTask(ctx, tx, task, ""); err != nil {
 				return err
 			}
 		}

@@ -560,7 +560,7 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 }
 
 // The start of the retro after a close carries the agent of the run's last implementation step
-// (retro.go, stepAgent): the identity a workflow start names its step's worker by. A run with an
+// (retro.go, retroAgentID): the identity a workflow start names its step's worker by. A run with an
 // implementation step of its own, a root run to implementing then a person's done, names it; a
 // parent that never ran a phase of its own names none, which is why the agent is not asserted in
 // the shared assertOneRetroStart. The fault, the control: the enqueue naming no agent.

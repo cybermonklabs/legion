@@ -17,9 +17,8 @@ import (
 )
 
 // countedClaim is the implementer's own claim of the issue these tests count: the claim that works
-// its step, named on the row for an issue with no plan rows and read as the role's own token off
-// the "" enter writes for a step the role's own agent runs (record.WorkerClaim). It is seeded on
-// the phases row and live in the state they project, so the state shows the implementer's view.
+// its step (record.Run.Claim). It is live in the state they project, so the state shows the
+// implementer's view.
 func countedClaim(t *testing.T) claim.Token {
 	return wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 }

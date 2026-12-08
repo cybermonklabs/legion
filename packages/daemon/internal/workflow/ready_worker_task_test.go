@@ -81,7 +81,7 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
-// A ready of a role is answered from the run of the claim that works the role's step (roleWorker:
+// A ready of a role is answered from the run of the claim that works the role's step (RoleWorker:
 // the claim of the open run of that step). Here the open run of the tester's step names
 // `…-reviewer`, beside the tester's own claim: the step's worker is given the phase's resume task
 // where it holds nothing, whatever the tester's own claim holds, and nothing where it holds a task,
@@ -143,6 +143,8 @@ func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			agent := seedPhaseWorker(t, pool, "LEGION-209", tc.agent, "")
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+			standAsRows(t, pool, "LEGION-209")
 			ready := intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}
 			var want claim.Token
 			if tc.keyed {

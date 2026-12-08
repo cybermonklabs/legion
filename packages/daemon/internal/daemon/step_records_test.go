@@ -258,10 +258,10 @@ var stepRecordsSeven = []stepWant{
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest release first, as the guide gives them (docs/kubernetes.md), whatever their stamps: the
-// three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
-// claim's step suspension first of all (rollBackClaimTokens), since their releases reached main
-// after every other this rollback undoes; then the production check of each merge's, the claim
-// launch failure times' (rollBackClaimLaunchFailureTimes), the release holds'
+// step runs' (rollBackStepRuns), then the three that mark a release's claims by their tokens,
+// key a pod resume by its claim and mark a claim's step suspension (rollBackClaimTokens), then
+// the production check of each merge's, the claim launch failure times'
+// (rollBackClaimLaunchFailureTimes), the release holds'
 // (rollBackReleaseCyberPolicyHolds), the starting time's (rollBackClaimStartingSince), the stacked
 // merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's
 // (rollBackDeliveryBranch), the waited starts' and the step wait's (rollBackStepWaits), the held

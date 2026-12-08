@@ -443,7 +443,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 // pending on the numbered claim. Where that task's delivery holds no look id, the boot gives the
 // look a new id and a new start on the numbered claim. The control is the same task giving the
 // look's own id, which changes nothing. The fault it catches is a read of the role's open run
-// (roleWorker over the open runs), which after the merge finds none and reads the role's own
+// (RoleWorker over the open runs), which after the merge finds none and reads the role's own
 // claim, which holds no task, so the first case gives the look no new id.
 func TestTheBootReadsTheLookTaskOfTheChecksEndedNumberedRun(t *testing.T) {
 	t.Parallel()
@@ -597,4 +597,25 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The look-task repair passes over a role that cannot hold an issue claim. Replacing its old
+// open-run reader with checkWorker must not turn that case into a failed boot.
+func TestTheBootReadsNoTaskOfARoleThatCannotHoldAnIssueClaim(t *testing.T) {
+	t.Parallel()
+	rig := newCheckRig(t)
+	issue, check := lookBootChild(), lookBootOwnIDOf(lookBootCheck())
+	check.Role = claim.RoleController
+	seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
+	seedAt(t, rig.pool, issue, phase.Done)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		other, err := rig.engine.lookTaskGivesAnotherID(t.Context(), tx, &issue, &check)
+		if err != nil {
+			return err
+		}
+		if other {
+			t.Fatal("the controller has no issue claim, so it holds no look task to replace")
+		}
+		return nil
+	})
 }

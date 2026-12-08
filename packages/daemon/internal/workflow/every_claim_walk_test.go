@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,33 +60,72 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 }
 
 // capPromptReachesSecondClaim gives the task two stored implementer claims and prompts each
-// step's own worker. Its rows may stand, be absent or have been cleared by a generation; repeated
-// steps of one agent still prompt that claim only once.
+// step's own worker, from an open or ended run where recorded and otherwise from its planned
+// claim. Repeated steps of one agent still prompt that claim only once.
 func capPromptReachesSecondClaim(t *testing.T) {
 	t.Parallel()
-	for _, rows := range []string{"each step's row", "no rows", "a cleared row"} {
-		t.Run(rows, func(t *testing.T) {
+	for _, state := range []string{"recorded open run", "recorded ended runs", "no recorded runs"} {
+		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
 			root := stepRoot(t, pool, phase.Admitted)
 			second := seedTwoImplementerClaims(t, pool, engine, root)
+			plannedSecond := claim.Agent("implementer-2")
+			if state != "no recorded runs" {
+				// Recorded workers must override the plan's different pre-run claim.
+				plannedSecond = "implementer"
+			}
 			seedPlanSteps(t, pool, root.Key, root.Generation, []record.PlanStep{
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "first", Agent: "implementer"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
-				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: "implementer-2"},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
+				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: "implementer", Type: plan.TypeImplementation, AgentKey: "second", Agent: plannedSecond},
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 4, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 5, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
 			})
 			own := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
-			switch rows {
-			case "each step's row":
+			if state != "no recorded runs" {
 				for i, token := range []claim.Token{own, second, second} {
-					seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: i + 1, Entry: int64(i + 1), Claim: token})
+					seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1},
+						token, record.RunEntry{Entry: int64(i + 1)}, stepClock.Add(time.Duration(i)*time.Minute), state == "recorded open run" && i == 2)
 				}
-			case "a cleared row":
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second})
 			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				runs, err := engine.store.Runs(t.Context(), tx, []string{root.Key})
+				if err != nil {
+					return err
+				}
+				if state == "no recorded runs" {
+					if len(runs) != 0 {
+						t.Fatalf("the pre-run fixture holds runs %+v, want none", runs)
+					}
+					return nil
+				}
+				if len(runs) != 3 {
+					t.Fatalf("the recorded fixture holds runs %+v, want all three implementer steps", runs)
+				}
+				for i, token := range []claim.Token{own, second, second} {
+					place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: i + 1}
+					found := false
+					for _, run := range runs {
+						if run.Ref.Place() != place {
+							continue
+						}
+						found = true
+						wantMark := record.RunEnded
+						if state == "recorded open run" && i == 2 {
+							wantMark = record.RunOpen
+						}
+						if run.Ref.Generation() != root.Generation || run.Claim != token || run.Mark != wantMark {
+							t.Fatalf("run of %+v = %+v, want generation %d, claim %s, mark %s", place, run, root.Generation, token, wantMark)
+						}
+					}
+					if !found {
+						t.Fatalf("the fixture holds no run of %+v", place)
+					}
+				}
+				return nil
+			})
 			w := readOnlyWalk(t, pool, engine, root.Key)
 			for range 3 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -247,7 +287,9 @@ func stepStopReachesSecondClaim(t *testing.T) {
 
 // lookLifeSecondAgent seeds a merging child (LEGION-209) whose ended tester run names its numbered
 // agent, then applies its merge and close to open a production check. The look's start, retirement
-// and check close must each reach that ended run's claim, not the tester's own token.
+// and check close must each reach that ended run's claim, not the tester's own token. The numbered
+// run is the latest run of the tester's place: it starts after the runs the merging seed wrote
+// (recordtest.SeedAt starts them minutes before now), as a later start of a place always does.
 func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 	t.Helper()
 	rig := newCheckRig(t)
@@ -258,7 +300,7 @@ func lookLifeSecondAgent(t *testing.T) (checkRig, claim.Token) {
 		t.Fatal("the default plan has no testing step")
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), want,
-		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, checkOpened, false)
+		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	rig.closeChild()
 	return rig, want
@@ -425,7 +467,7 @@ func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 		t.Fatal("the default plan has no testing step")
 	}
 	seedRunAt(t, rig.pool, "LEGION-209", 7, place.StepPlace(plan.DefaultTask), own,
-		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, checkOpened, false)
+		record.RunEntry{Entry: 2, Task: "Test the change.", Given: "Test the change."}, time.Now().UTC().Truncate(time.Microsecond), false)
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	rig.closeChild()
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {

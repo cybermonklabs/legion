@@ -2127,11 +2127,11 @@ type capAgent struct {
 // type. They come in the order of the steps, once for each worker claim, each resolved at that
 // step's own place: the claim of the step's latest run at the issue's generation (record.Store.Runs,
 // record.Run.ClaimOf), and for a step no run of which has started the claim its start will run it
-// on (stepRunsOn, the start's own rule). Two agents of one role are both prompted; two steps one
-// claim works prompt it once. The owner's acceptance is a step of the type review whose agent is
-// the owner, which the cap's pr-blocked notice tells, so it is not prompted; a step of any other
-// type is not, and neither is the merger, which works no step of a task. An agent whose claim
-// cannot be named is logged and left out, and the move goes on (logUnnamable).
+// on (record.StepRunClaim, the start's own rule). Two agents of one role are both prompted; two
+// steps one claim works prompt it once. The owner's acceptance is a step of the type review whose
+// agent is the owner, which the cap's pr-blocked notice tells, so it is not prompted; a step of
+// any other type is not, and neither is the merger, which works no step of a task. An agent whose
+// claim cannot be named is logged and left out, and the move goes on (logUnnamable).
 func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
 	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -2146,7 +2146,7 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 		role := claim.Role(step.Role)
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}.StepPlace(w.Task)
-		token, err := stepRunsOn(issue, role, step, true)
+		token, err := record.StepRunClaim(issue.Project, issue.Key, role, step, true)
 		if at := slices.IndexFunc(runs, func(run record.Run) bool {
 			return run.Ref.Generation() == issue.Generation && run.Ref.Place() == place
 		}); at >= 0 && projectErr == nil {

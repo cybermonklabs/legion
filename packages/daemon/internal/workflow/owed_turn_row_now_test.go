@@ -12,7 +12,7 @@ import (
 )
 
 // A role's row now is the row of the step of the run whose start raised the role's highest entry
-// (roleRowNow, record.RoleRowNow over the issue's entry runs), and a worker weighed on that row
+// (record.RoleRowNow over the issue's entry runs, read by rowNowOf), and a worker weighed on that row
 // (PhaseWorkerOwedTurn) is owed a turn by its completion alone: a completion recorded on any other
 // row of the role is no completion of the entry the worker serves. The tester works the three
 // steps of task a; its run at step 2 raised entry 3, above its runs at step 1 (entry 1) and at
@@ -81,13 +81,11 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				}
 				return nil
 			})
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				ctx, records := t.Context(), record.NewStore()
-				for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-					row, err := roleRowNow(ctx, records, tx, root, role)
-					if err != nil {
-						t.Fatalf("roleRowNow(%s): %v", role, err)
-					}
+			for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+				row := rowNowOf(t, pool, root.Key, role)
+				row.Issue, row.Role = root.Key, role
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					ctx, records := t.Context(), record.NewStore()
 					owed, err := PhaseWorkerOwedTurn(ctx, records, tx, root, row)
 					if err != nil {
 						t.Fatalf("PhaseWorkerOwedTurn(%s): %v", role, err)
@@ -99,9 +97,9 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 					case role == claim.RoleReviewer && !owed:
 						t.Fatalf("PhaseWorkerOwedTurn(reviewer) on its row now %+v = owed %t; want the empty row of %s's reviewer, owed its turn", row, owed, root.Key)
 					}
-				}
-				return nil
-			})
+					return nil
+				})
+			}
 		})
 	}
 }

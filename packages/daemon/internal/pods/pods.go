@@ -506,6 +506,15 @@ type IdleView struct {
 	RetroHolds bool
 }
 
+// WorkerOf is the claim of role's open run where it belongs to Project, else the role's own token.
+func (v *IdleView) WorkerOf(role claim.Role) (claim.Token, error) {
+	worker, works := v.Runs[role]
+	if of, named := worker.Project(); works && named && of == v.Project {
+		return worker, nil
+	}
+	return claim.NewToken(v.Project, v.Issue, role)
+}
+
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
 // holds: the children of a root that waits on a person are released like any other issue.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }

@@ -174,12 +174,12 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 // unnamed implementer start, a start naming the implementer's own token, and a start naming a second
 // agent (`implementer-2`) are two waiting starts — the implementer's own claim, from the unnamed and
 // the own-named rows merged at the oldest row's place (the unnamed row, enqueued first) with the
-// earliest wait, and the second agent's — even where a phases row names another agent on the step. The
-// unnamed row's wait is the later of the two, so the merge takes the earlier date from the newer
-// own-named row. The controls are the merge, without which the own-named row is a third entry; the
-// earlier-date update, without which the merged start keeps the unnamed row's later wait; and the
-// resolution rule: WorkerClaimOf, which the completion handler can write from `implementer-2`, would
-// name the unnamed start by that agent's claim.
+// earliest wait, and the second agent's — even when the current open implementer run belongs to
+// the second agent. The unnamed row's wait is the later of the two, so the merge takes the earlier
+// date from the newer own-named row. The controls are the merge, without which the own-named row
+// is a third entry; the earlier-date update, without which the merged start keeps the unnamed
+// row's later wait; and the claim rule: an unnamed queued start still uses the role's own claim,
+// not the second agent's claim on the current run.
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -195,10 +195,19 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
-		// A phases row that names the second agent on the implementer's step, the row WorkerClaimOf
-		// reads: the served read must not take the unnamed start's claim from it.
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: podWaitIssue, Role: claim.RoleImplementer, Claim: second, StepTask: "the step"}))
+		seeded := seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
+		// The current implementer run belongs to the second agent; queued unnamed starts still
+		// act on the role's own claim, independently of that run.
+		open, err := records.OpenRuns(ctx, tx, []string{seeded.Key})
+		must(t, err)
+		current, found := RunOfRole(open, seeded.Key, claim.RoleImplementer)
+		if !found {
+			t.Fatal("the seed holds no open implementer run")
+		}
+		end(t, tx, current.Ref)
+		_, err = records.StartRun(ctx, tx, current.Ref.Task(),
+			TaskPlace{Kind: current.Ref.Kind(), Position: current.Ref.Position()}, runStart(current.Ref.Place(), second, at))
+		must(t, err)
 		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
 		must(t, err)
 		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,

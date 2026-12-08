@@ -512,7 +512,7 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // runs, a keyed agent of two tasks, answers the one whose start came last.
 //
 // A run token runs is one that names token (Run.Claim): a start runs its step on the claim the
-// plan's agent of that step works under (workflow's stepRunsOn, PlaceAgents), a second agent of a
+// plan's agent of that step works under (StepRunClaim, PlaceAgents), a second agent of a
 // role on its own numbered claim and a keyed agent of another role on that role's own claim, so
 // the claim a run stores is the claim that reports it. A plan step's agent name is no claim: a
 // keyed agent of the implementer named on a tester step runs that step on the tester's claim.

@@ -24,7 +24,7 @@ import (
 // is not the role's own token, which reaches a claim that comes up after the walk. A walk that
 // leaves out the claim the production check's own close reaches, which names that check's role,
 // leaves it out by name and by role: the leave hands it the claim of the worker on the role's step
-// (roleWorker, the claim of its open run), here `…-implementer`. The test proves which rows are
+// (RoleWorker, the claim of its open run), here `…-implementer`. The test proves which rows are
 // queued and what each reads back as, the claim the executor acts on.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()

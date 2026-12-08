@@ -292,7 +292,10 @@ func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-100", "A")
 	// The member stands in held, where the hold put it; the start its implementer was owed names
 	// the phase it stood in before, which the fence repair ends.
-	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Held, "in_progress", "A1")
+	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Implementing, "in_progress", "A1")
+	held := issue(t, pool, "LEGION-101")
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+	putIssue(t, pool, held)
 	oweMemberStart(t, pool, "LEGION-100", "LEGION-101", phase.Implementing)
 	if owed := owedStarts(t, pool, "LEGION-101"); len(owed) != 1 {
 		t.Fatalf("the starts LEGION-101 owes before the pass = %#v, want the one its fixture wrote", owed)

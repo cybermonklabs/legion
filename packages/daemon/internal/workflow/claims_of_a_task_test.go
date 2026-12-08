@@ -107,8 +107,9 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 
 // The worker of a task's step is one claim before that step's own run starts, for each reader of
 // it: the step-worker fence of a completion and a move back (entryWorker over entryRunOn), the
-// start (placeClaim, the start's own rule, stepRunsOn) and the holder of the step's design news
-// (record.PhaseHolder) each name the claim the step's run will open on (record.PlaceAgents). Task
+// start (placeClaim, the start's own rule, record.StepRunClaim) and the holder of the step's
+// design news (record.PhaseHolder) each name the claim the step's run will open on
+// (record.PlaceAgents). Task
 // a of LEGION-208, `implementer reviewer implementer` with the last step's agent implementer-2,
 // stands at that third step before its entry, its first two steps' runs ended; in a second issue
 // at its retro, which the agent of its last step of the type implementation runs, before the
@@ -182,7 +183,7 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if entry.Entry.Entry != 0 && !earlier || earlier != (tc.generation > 1) {
 					return fmt.Errorf("the implementer's entry where a stands = %+v, want none of generation %d: the case's premise", entry, s.issue.Generation)
 				}
-				fence, err := entryWorker(s, entry)
+				fence, err := entryWorker(s, claim.RoleImplementer, entry)
 				if err != nil {
 					return err
 				}

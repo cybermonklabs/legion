@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -736,7 +735,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 
 const planVersionColumns = `issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers`
 
-// planRetroBesideMerge is the run's line, which Plan and PlansOf both read, so they cannot drift.
+// planRetroBesideMerge is the run's line, read by Plan from its row of run_retros.
 const planRetroBesideMerge = `coalesce((select run_retros.retro_beside_merge from run_retros
 	where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)`
 
@@ -799,94 +798,6 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return plan, nil
-}
-
-// PlansOf is the plan of each of issues at the issue's own generation (the issues row's), by issue,
-// as Plan answers it — its highest version, every task and every step, no task for a version whose
-// plan holds none, and the line the run walks (StoredPlan.RetroBesideMerge), read from the run's
-// row of run_retros as Plan reads it — in one statement whatever the number of issues, for a caller
-// that must read the plans of many issues and may make no read for each (admit's phaseWorkers and
-// readSlotHolders). An issue with no plan rows at its generation has no entry. No issues reads
-// nothing: the query is not made. An error names how many issues the read was of and the first of
-// them.
-func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error) {
-	plans := make(map[string]*StoredPlan, len(issues))
-	if len(issues) == 0 {
-		return plans, nil
-	}
-	describe := "read the plan of " + issues[0]
-	if len(issues) > 1 {
-		describe = fmt.Sprintf("read the plans of %d issues from %s", len(issues), issues[0])
-	}
-	// One row for each task of each issue's highest version at its generation, with the steps of
-	// the task (planStepArrays), and one row of no task for a version that holds none, which the
-	// last column, no_task, marks, so the versions, the tasks and the steps are one statement. The
-	// version's row carries the line its run walks, its run's retro_beside_merge (false for a run
-	// with no row of run_retros), as the last column of v.
-	rows, err := tx.Query(ctx, `select v.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
-		from (select distinct on (issue) `+planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge
-			from issue_plans
-			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
-			order by issue, version desc) v
-		left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
-		cross join lateral (select `+planStepArrays+`
-			from plan_steps s where s.issue = plan_tasks.issue and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps
-		order by v.issue, plan_tasks.task`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	defer rows.Close()
-	// no_task is found by its name, on the first row, so a column added or moved before it moves
-	// nothing it is read from. Each row's marker is read first, alone: the row of a version that
-	// holds no task has every task column null, so it is read for its version and its marker alone
-	// (pgx skips a column scanned into nil).
-	var noTask bool
-	var marker []any
-	for rows.Next() {
-		if marker == nil {
-			columns := rows.FieldDescriptions()
-			at := slices.IndexFunc(columns, func(column pgconn.FieldDescription) bool { return column.Name == "no_task" })
-			if at < 0 {
-				return nil, fmt.Errorf("%s: the statement selects no column no_task", describe)
-			}
-			marker = make([]any, len(columns))
-			marker[at] = &noTask
-		}
-		if err := rows.Scan(marker...); err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		var version planVersionScan
-		var besideMerge bool
-		var task planTaskScan
-		var steps planStepsScan
-		tasks := task.targets()
-		if noTask {
-			tasks = make([]any, len(tasks))
-		}
-		// The marker, read above, is scanned into nothing here.
-		if err := rows.Scan(slices.Concat(version.targets(), []any{&besideMerge}, tasks, steps.targets(), []any{nil})...); err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		read := version.version()
-		stored := plans[read.Issue]
-		if stored == nil {
-			stored = &StoredPlan{Version: read, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
-			plans[read.Issue] = stored
-		}
-		if noTask {
-			continue
-		}
-		planned, err := task.task()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		stored.Tasks = append(stored.Tasks, planned)
-		steps.addTo(stored.Steps, planned.Issue, planned.Generation, planned.Task)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return plans, nil
 }
 
 // PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its agent,
@@ -1036,7 +947,7 @@ func (s *planTaskScan) task() (PlanTask, error) {
 
 // planStepArrays is the steps of one task of a plan, selected from plan_steps s grouped to that
 // task: each column of its steps an array in place order, and the empty array for a task of no
-// step, in the order planStepsScan reads them. Plan and PlansOf both select a plan's steps so.
+// step, in the order planStepsScan reads them. Plan selects a plan's steps so.
 const planStepArrays = `coalesce(array_agg(s.position order by s.position), '{}') positions,
 	coalesce(array_agg(s.role order by s.position), '{}') roles, coalesce(array_agg(s.type order by s.position), '{}') types,
 	coalesce(array_agg(s.agent_key order by s.position), '{}') keys, coalesce(array_agg(s.agent order by s.position), '{}') agents`

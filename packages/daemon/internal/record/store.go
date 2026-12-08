@@ -1525,40 +1525,6 @@ func (s *Postgres) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []str
 	return entries, nil
 }
 
-// PhasesOf is every phases row of each of issues, by issue, in one statement whatever the number
-// of issues: each issue's rows are the rows Phases answers for it, in the same order (by role, task
-// and place), every column among them, for a caller that must read the rows of many issues and may
-// make no read for each (admit's phaseWorkers and readSlotHolders). An issue with no row has no
-// entry, which reads as the empty list Phases answers for it, and no issues reads nothing: the
-// query is not made. An error names how many issues the read was of and the first of them.
-func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
-	phases := make(map[string][]PhaseRow, len(issues))
-	if len(issues) == 0 {
-		return phases, nil
-	}
-	describe := "list the phases of " + issues[0]
-	if len(issues) > 1 {
-		describe = fmt.Sprintf("list the phases of %d issues from %s", len(issues), issues[0])
-	}
-	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases
-		where issue = any($1) order by issue, role, step_task, step_place`, issues)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		phase, err := scanPhase(rows)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", describe, err)
-		}
-		phases[phase.Issue] = append(phases[phase.Issue], phase)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return phases, nil
-}
-
 // PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace), the
 // key of a phases row, so the run of each step a role runs keeps a row of its own.
 //
@@ -3036,7 +3002,21 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	if err != nil {
+		return nil, err
+	}
+	// The root has opened its next generation; its earlier task rows are history. Members keep
+	// their own generation on a tree's return, so only those current task rows count anew.
+	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
+		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
+		where member.tree = $1 and member.key <> $1 and task.issue = member.key and task.generation = member.generation
+		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reset its returning members' counts: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return emptied, nil
 }
 
 // clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
@@ -3277,8 +3257,9 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
-// root's architect rows, every one of them, as they stand (ClearChangeGeneration). A pull request
-// that is not open is the clear's to delete first (clearPullRequests).
+// root's architect rows, every one of them, as they stand (ClearChangeGeneration). Task counts
+// belong to their plan generation and stay there; only a tree's returning members reset their
+// current task rows (ClearTreeGeneration). A pull request that is not open is cleared first.
 func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
@@ -3329,8 +3310,6 @@ func runStatements(where, phases string) []string {
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
 		// again on the run it starts.
 		"update step_starts set entry_task = '', given_task = '' where " + where + " and (entry_task <> '' or given_task <> '')",
-		"update plan_tasks set rounds = 0, conflict_rounds = 0, backward_moves = '{}'::jsonb, cap_told = 0 where " + where +
-			" and (rounds <> 0 or conflict_rounds <> 0 or backward_moves <> '{}'::jsonb or cap_told <> 0)",
 		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
 		// a resume kept on the entry, with the task it was about, and the step each row ran
 		// (step_task, step_place), a step of the last generation's plan, whose task ids the new

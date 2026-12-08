@@ -301,15 +301,15 @@ func pnHeldStarts(t *testing.T) []pnHeldStart {
 			fact:  intake.BackwardMove{Issue: spParent, Requester: claim.RoleArchitect, To: phase.Planning, Reason: replan},
 			cause: "moved back to planning by the architect: " + replan},
 		{start: phase.Implementing, from: phase.Testing, source: "api",
-			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: "the empty list panics",
+			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "the empty list panics",
 				Verdict: "fail", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
 			cause: "the tester completed testing"},
 		{start: phase.Testing, from: phase.Implementing, source: "api",
-			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer",
+			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer),
 				Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1},
 			cause: "the implementer completed implementing"},
 		{start: phase.Reviewing, from: phase.Testing, source: "api",
-			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: "every check passed",
+			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed",
 				Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
 			cause: "the tester completed testing"},
 		{start: phase.Accepting, from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) }, source: "github",
@@ -468,7 +468,8 @@ type pnTestingPath struct {
 // task (sendOwedEntry's resume task).
 // Each is driven here through the fact or the pass the daemon drives it with: the engine handles
 // the ready, the silence and the boot as facts.
-func pnTestingPaths() []pnTestingPath {
+func pnTestingPaths(t *testing.T) []pnTestingPath {
+	t.Helper()
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 		spSeedParent(t, pool, spParent, at, record.MainRule.PhaseKeepsSlot(at), nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
@@ -482,7 +483,7 @@ func pnTestingPaths() []pnTestingPath {
 		seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Testing)}, fixedNow.Add(-time.Hour))
 		return token
 	}
-	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer",
+	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer),
 		Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1}
 	returned := func(merged bool) func(*testing.T, *pgxpool.Pool) *Admission {
 		return func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -654,7 +655,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		// The plan record the planner completed with, and the implementer at work on its third
 		// entry after one review round and one move back, its tester's claim beside it.
-		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: "planner", Summary: "planned", HandoffCommit: "head-41",
+		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned", HandoffCommit: "head-41",
 			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour)}
 		spSeedPhase(t, pool, plan)
 		seedEntryRun(t, pool, spParent, claim.RolePlanner, record.RunEntry{Entry: 1, Task: "Continue LEGION-300. Issue: LEGION-300. Phase: planning."},
@@ -876,10 +877,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 	// The other returns, each from a move the engine makes.
 	tested := func(verdict, summary string) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: summary,
+		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: summary,
 			Verdict: verdict, Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1}
 	}
-	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer",
+	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer),
 		Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1}
 	merged := pnMergedChildren(spParent, pnMerged(spChild, 51))
 
@@ -927,7 +928,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedMirrorChild(t, pool, parked, "todo", spParent)
 
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer,
-			Claim: "implementer", Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2})
+			Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2})
 		wait := pwHeld(t, pool, spParent, phase.Testing, "the implementer completed implementing",
 			spChild+" (todo)", iceboxed+" (todo)", parked+" (todo)")
 
@@ -980,7 +981,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// (pnTestingPaths), run for a parent that waited, for a parent whose children all finished before
 	// its first phase, and for an issue with no child, and each return for a parent that waited.
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
-		paths, kinds, rows := pnTestingPaths(), pnParentKinds(), 0
+		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
 		if len(paths) != 12 {
 			t.Fatalf("the paths that write a testing task = %d, want the 12 there are", len(paths))
 		}
@@ -1074,7 +1075,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnAsksNoForwardMerge(t, "the planner's task", starts[0].task)
 
 		pwApplied(t, pool, admission, "api", "planned", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RolePlanner,
-			Claim: "planner", Summary: "planned again", Commit: "head-42", HandoffRecord: "plan-2", HandoffVersion: 2})
+			Claim: pwRoleToken(t, spParent, claim.RolePlanner), Summary: "planned again", Commit: "head-42", HandoffRecord: "plan-2", HandoffVersion: 2})
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
 			t.Fatalf("the parent after its planner's completion = phase %s, want implementing", got.Phase)
@@ -1087,13 +1088,13 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			at   phase.Phase
 		}{
 			{what: "the first testing task after the wait", at: phase.Testing, fact: intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleImplementer, Claim: "implementer", Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2}},
+				Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-2", HandoffVersion: 2}},
 			{what: "the implementing task after the tester's fail", at: phase.Implementing, fact: intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleTester, Claim: "tester", Summary: "the empty list panics", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-2", HandoffVersion: 2}},
+				Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "the empty list panics", Verdict: "fail", Commit: "head-42", HandoffRecord: "test-2", HandoffVersion: 2}},
 			{what: "the testing task of the next round", at: phase.Testing, fact: intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleImplementer, Claim: "implementer", Summary: "the empty list handled", Commit: "head-42", HandoffRecord: "implement-3", HandoffVersion: 3}},
+				Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "the empty list handled", Commit: "head-42", HandoffRecord: "implement-3", HandoffVersion: 3}},
 			{what: "the reviewing task once the tester passes the round", at: phase.Reviewing, fact: intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleTester, Claim: "tester", Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-3", HandoffVersion: 3}},
+				Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-3", HandoffVersion: 3}},
 		} {
 			pwApplied(t, pool, admission, "api", round.what, round.fact)
 			if got := issue(t, pool, spParent); got.Phase != round.at {
@@ -1261,13 +1262,13 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedPullRequest(t, pool, grandparent, 43, record.PullRequestOpen)
 		seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 		seedMirrorChild(t, pool, grandchild, "todo", parent)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: "implementer"})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, parent, claim.RoleImplementer)})
 		seedEntryRun(t, pool, parent, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: pwTask(parent, phase.Implementing)}, fixedNow.Add(-time.Hour))
 
 		// The grandparent's implementer completes while its child is open; the pass that fact runs
 		// stops the child's own implementing, since a child of it is open too.
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: grandparent, Role: claim.RoleImplementer,
-			Claim: "implementer", Summary: "implemented", Commit: "head-43", HandoffRecord: "implement-1", HandoffVersion: 1})
+			Claim: pwRoleToken(t, grandparent, claim.RoleImplementer), Summary: "implemented", Commit: "head-43", HandoffRecord: "implement-1", HandoffVersion: 1})
 		for key, start := range map[string]phase.Phase{grandparent: phase.Testing, parent: phase.Implementing} {
 			if got := issue(t, pool, key); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != start {
 				t.Fatalf("%s = phase %s, held start %+v; want awaiting_children holding %s", key, got.Phase, got.ChildrenWait, start)
@@ -1365,7 +1366,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				spSeedParent(t, pool, spParent, phase.Testing, true, nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
-					Claim: "tester", Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
+					Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
 				named := reviewround.Sentences("", reviewing.Entry)
 				if !strings.HasSuffix(reviewing.Task, named) {
@@ -1445,7 +1446,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer"}),
+				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {
 				if put != nil {

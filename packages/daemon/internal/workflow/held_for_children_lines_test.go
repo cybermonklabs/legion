@@ -808,7 +808,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					token, err := roleWorker(project, issue.Key, role, runs)
+					token, err := RoleWorker(project, issue.Key, role, runs)
 					if err != nil {
 						return nil, err
 					}

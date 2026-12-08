@@ -107,17 +107,16 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 // tree's design gate, the worker's run and its step's open run. It answers nil where there is
 // nothing to do: no such issue, another run of it, a role that works none of its steps that take
 // work (OpenStepsOf), a key that names no claim (recordsSteps), no step of the role whose worker
-// is the
-// claim the fact names, or a worker owed no turn (PhaseWorkerOwedTurn). The two cheap refusals
-// come before the other reads because the sweep cannot make them: a supervise.Claim carries no
-// phase. swept is the claim the sweep read the fact off (intake.WorkerSilent.Claim), "" for a fact
-// that names none. The worker's step is the role's first open step whose worker swept is, the
-// claim of that step's open run (StepWorker, the role's own claim where its run is not open), and
-// the role's first open step for a fact that names no claim: two claims of one issue can hold one
-// role, and a fact of a claim that works none of the role's steps says nothing of any worker's
-// quiet. The scope it answers is that of the worker's step's task, which stands at the phase that
-// step runs as (ScopeOfStep), for an issue of one task the issue's own, and the worker is weighed
-// on that step's row (phaseRowOn on that scope).
+// is the claim the fact names, or a worker owed no turn (PhaseWorkerOwedTurn). The two cheap
+// refusals come before the other reads because the sweep cannot make them: a supervise.Claim
+// carries no phase. swept is the claim the sweep read the fact off (intake.WorkerSilent.Claim),
+// "" for a fact that names none. The worker's step is the role's first open step whose worker
+// swept is, the claim of that step's open run (StepWorker, the role's own claim where its run is
+// not open), and the role's first open step for a fact that names no claim: two claims of one
+// issue can hold one role, and a fact of a claim that works none of the role's steps says nothing
+// of any worker's quiet. The scope it answers is that of the worker's step's task, which stands
+// at the phase that step runs as (ScopeOfStep), for an issue of one task the issue's own, and the
+// worker is weighed on that step's row (phaseRowOn on that scope).
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

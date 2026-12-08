@@ -883,11 +883,11 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
 // provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
 // own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
-// another claim's still waited would never be sent. Two claims of one issue, an architect and its
-// worker, or a role's second claim (a second agent of the role on its own numbered claim), are two such claims,
-// which is why the role and the claim are part of the key. The tree-stalled notice is keyed the
-// same way with no role and no claim at all, which keys it by its issue alone: a role and a claim
-// that are empty are terms the pending read leaves out.
+// another claim's still waited would never be sent. Two claims of one issue, an architect and
+// its worker, or a role's second claim (a second agent of the role on its own numbered claim),
+// are two such claims, which is why the role and the claim are part of the key. The tree-stalled
+// notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
+// a role and a claim that are empty are terms the pending read leaves out.
 //
 // It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
 // controller is registered, and the controller that registers next reads the project's state at
@@ -4549,31 +4549,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if held {
 			continue
 		}
-		for _, other := range standing.roles {
-			// No claim row, so the claim has never run: there is no session to bring back and no
-			// task this start could carry, and the one it would make could only ever be woken by a
-			// message. The phase worker's own claim comes back through StartPromotedWorker above.
-			// Each start is the re-admission's, which a person's or the controller's todo made, so
-			// it names the root's re-admission and starts the hour of the claim's failed launches
-			// over once (record.SuperviseRequest.Readmission). It names no phase, as a wake's start
-			// names none (workflow's wakeRow): it brings back a session and carries no work of a
-			// step, and the fence of a start that names a phase, which asks whether the claim's run
-			// of that phase still stands (record.Store.StepStands), would finish it unrun for a
-			// claim that runs none. The generation fence holds it to the member's run.
-			if other.owner || runs[other.token].Claim == nil {
-				continue
-			}
-			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
-			// none for the role's own token, so the role runs read it back as that claim's.
-			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
-			if err != nil {
-				return err
-			}
-			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}, now); err != nil {
-				return err
-			}
-		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
 		// phase worker's start above began its run already, and accepting's (whose agent is the
 		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
@@ -4587,8 +4562,71 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}
+		// The member's open runs, read once the step's start above wrote its run and only for a
+		// member with a stored claim to bring back.
+		var open []record.Run
+		readOpen := false
+		for _, other := range standing.roles {
+			// No claim row, so the claim has never run: there is no session to bring back and no
+			// task this start could carry, and the one it would make could only ever be woken by a
+			// message. The phase worker's own claim comes back through StartPromotedWorker above.
+			// Each start is the re-admission's, which a person's or the controller's todo made, so
+			// it names the root's re-admission and starts the hour of the claim's failed launches
+			// over once (record.SuperviseRequest.Readmission). It carries no work of a step. It names
+			// the phase of the step the member stands at only where the claim runs that step's open
+			// run (standingRunPhase), as the member's own architect runs its acceptance's: the fence
+			// of a start that names a phase asks whether the claim's run of that phase still stands
+			// (record.Store.StepStands), so it holds the start to that run. Every other start names
+			// none, as a wake's start names none (workflow's wakeRow), since that fence would finish
+			// it unrun for a claim that runs no step. The generation fence holds it to the member's run.
+			if other.owner || runs[other.token].Claim == nil {
+				continue
+			}
+			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
+			// none for the role's own token, so the role runs read it back as that claim's.
+			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
+			if err != nil {
+				return err
+			}
+			if !readOpen {
+				if open, err = a.store.OpenRuns(ctx, tx, []string{member.Key}); err != nil {
+					return err
+				}
+				readOpen = true
+			}
+			start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
+				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}
+			start.Phase = standingRunPhase(open, member, other.token, start.Generation)
+			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// standingRunPhase is the phase of the open run that token runs of member at generation, where that
+// run is of the step member stands at (record.StandsAt, read from the run's stored role and place,
+// record.Run.Phase) and its current step is not held (Issue.Running); and "" where token runs no
+// such run. Another task can keep the issue running while this run's own task is held.
+func standingRunPhase(open []record.Run, member record.Issue, token claim.Token, generation uint64) phase.Phase {
+	stands := record.StandsAt(member)
+	if member.Phase != stands {
+		return ""
+	}
+	for _, run := range open {
+		if run.Claim != token || run.Ref.Generation() != generation {
+			continue
+		}
+		if at, ok := run.Phase(); ok && at == stands {
+			for _, step := range member.Running {
+				if !step.Held && step.Place.StepPlace(step.Task) == run.Ref.Place() {
+					return at
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // promotedWorker is the claim the promotion's start of role on member names (startMidPhaseMembers):
@@ -4837,9 +4875,9 @@ type slotReading struct {
 }
 
 // readSlotHolders is the reading owedEntryRoles weighs, over its domain: every slot of the
-// project, then each issue of the project in accepting, retro or merging in a tree that runs, then the architect
-// of each root of the project released for a wait in a tree that runs. Only the role of each
-// candidate's current phase is held, and a root's own architect.
+// project, then each issue of the project in accepting, retro or merging in a tree that runs,
+// then the architect of each root of the project released for a wait in a tree that runs. Only
+// the role of each candidate's current phase is held, and a root's own architect.
 //
 // Which role of a candidate the rule reaches is two questions, because two roles can stand on
 // one issue. The phase's own worker is held where a worker of that issue has work where it
@@ -4859,13 +4897,13 @@ type slotReading struct {
 // a row (releaseSlots clears it), and the loop asks the same two terms the past-review half asks,
 // so a parked root, or one whose tree left the workflow, is weighed by nothing here.
 //
-// It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or merging and the
-// roots released for a wait, which the cap does not bound, through one batched read of the
-// candidates' architect rows (record.Store.ArchitectEntries): the entry each root's architect row
-// names with the moment it was raised, the zero entry where the record holds no such row; and one
-// batched read of their open runs (record.Store.OpenRuns), whose claims are the claims that work
-// each step and whose starts raised the entry each phase worker stands on (phaseWorkersOf), so the
-// candidates are gathered before any is held. Then one batched
+// It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or
+// merging and the roots released for a wait, which the cap does not bound, through one batched
+// read of the candidates' architect rows (record.Store.ArchitectEntries): the entry each root's
+// architect row names with the moment it was raised, the zero entry where the record holds no
+// such row; and one batched read of their open runs (record.Store.OpenRuns), whose claims are the
+// claims that work each step and whose starts raised the entry each phase worker stands on
+// (phaseWorkersOf), so the candidates are gathered before any is held. Then one batched
 // record.RoleRuns read rather than a read per holder. Each is one statement for the whole pass:
 // every root's architect of the domain is weighed beside its phase's workers on every pass of the
 // project, and a statement a candidate is hundreds of round trips a pass for a project running

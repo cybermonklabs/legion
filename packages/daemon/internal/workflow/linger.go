@@ -86,12 +86,12 @@ import (
 // it). Admission's release reads the project's live issues alone (admit's releaseSlots), and a
 // child this function parks at phase.Done is in neither half of that read
 // (record.Postgres.LiveIssues) and may never see its tree re-admitted, so without this write
-// nothing would ever clear it. Left standing, a person's later todo would
-// re-enter the issue carrying it, and the line would stand it among the issues whose work came
-// back, at a moment from before the leave, rather than among the issues whose first phase can
-// start, which are ordered by Dispatch rank (record.Waiting). The write is made whatever the
-// record in hand says, because that copy may have been read before the release wrote the mark,
-// and a departure is rare enough that one statement costs nothing.
+// nothing would ever clear it. Left standing, a person's later todo would re-enter the issue
+// carrying it, and the line would stand it among the issues whose work came back, at a moment
+// from before the leave, rather than among the issues whose first phase can start, which are
+// ordered by Dispatch rank (record.Waiting). The write is made whatever the record in hand says,
+// because that copy may have been read before the release wrote the mark, and a departure is
+// rare enough that one statement costs nothing.
 //
 // Nor does the pull request of any of its tasks keep a merge forward (clearMergeForward): the ask
 // and its landing are of the run that is leaving, which ends the work of every task, and a run that

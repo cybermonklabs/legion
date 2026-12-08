@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -166,29 +165,6 @@ func closedIssueFixture(key string, generation uint64) Issue {
 	issue.Phase, issue.Status, issue.DispatchStatus, issue.Generation = phase.Done, "done", "done", generation
 	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
 	return issue
-}
-
-// queryCountingTx counts each statement its caller sends, so a test of this package can hold a
-// read to the one query it promises. record_test keeps its own (plan_test.go): each reads the
-// count from the struct, which another package cannot.
-type queryCountingTx struct {
-	pgx.Tx
-	statements int
-}
-
-func (tx *queryCountingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	tx.statements++
-	return tx.Tx.Query(ctx, sql, args...)
-}
-
-func (tx *queryCountingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	tx.statements++
-	return tx.Tx.QueryRow(ctx, sql, args...)
-}
-
-func (tx *queryCountingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tx.statements++
-	return tx.Tx.Exec(ctx, sql, args...)
 }
 
 // forgetNothing is the forget a clear of a generation is required to be handed (KeptForget),

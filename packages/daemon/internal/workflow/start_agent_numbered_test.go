@@ -16,8 +16,8 @@ import (
 // numberedStepIssue seeds LEGION-208 standing at the implementer's step of a plan `implementer
 // tester reviewer` whose step 1 a numbered agent of the role, `implementer-2`, works (its plan step
 // is named for that agent), and answers the issue and the numbered agent's claim token. The step's
-// own claim (stepRunsOn, record.PlaceAgents) is the numbered agent's, `…-implementer-2`, which
-// differs from the role's own token `…-implementer`.
+// own claim (record.StepRunClaim, record.PlaceAgents) is the numbered agent's,
+// `…-implementer-2`, which differs from the role's own token `…-implementer`.
 func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -33,11 +33,11 @@ func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record
 }
 
 // The start of a step a numbered agent of the role works names that step's own claim, the numbered
-// agent's `…-implementer-2` (stepRunsOn, record.PlaceAgents), not the role's own
+// agent's `…-implementer-2` (record.StepRunClaim, record.PlaceAgents), not the role's own
 // `…-implementer`: startAgent reads the planned non-owner step's token for a step whose agent is not
 // the role's own.
-// The control, stepRunsOn returning claim.NewToken for every step, names the role's own token
-// and fails here.
+// The control, record.StepRunClaim returning claim.NewToken for every step, names the role's own
+// token and fails here.
 func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,10 +62,10 @@ func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {
 
 // The boot's open of a run of the implementer's step no start counted reads the agent and the
 // moment its start would have named: the numbered agent's claim `…-implementer-2` the step's start
-// runs on (placeClaim, stepRunsOn over the plan step's agent) and the moment the release before
-// raised that step's entry on its phases row (releaseBeforeEntry). The control, upgradedStart's
-// read back to claim.NewToken(project, issue.Key, worker), names the role's own token and fails
-// here.
+// runs on (placeClaim, record.StepRunClaim over the plan step's agent) and the moment the release
+// before raised that step's entry on its phases row (releaseBeforeEntry). The control,
+// upgradedStart's read back to claim.NewToken(project, issue.Key, worker), names the role's own
+// token and fails here.
 func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -102,7 +102,7 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 
 // movedWorkerIssue seeds LEGION-208 at the implementer's step 1, whose plan now names the role's
 // own agent, with an open run still naming its numbered agent. Entering the step ends that run
-// and opens the next under the role's own claim (stepRunsOn, issueRoleWorker).
+// and opens the next under the role's own claim (record.StepRunClaim, issueRoleWorker).
 func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -165,7 +165,7 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 // Entering merging uses the merger's own claim, even with a numbered merger's run left open from
 // the previous generation. Both the current and last-worker readers must reach the new merge
 // run, while the old run keeps its numbered claim as history. The negative control makes enter
-// reuse its before claim instead of the claim stepRunsOn chose for the new start.
+// reuse its before claim instead of the claim record.StepRunClaim chose for the new start.
 func TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

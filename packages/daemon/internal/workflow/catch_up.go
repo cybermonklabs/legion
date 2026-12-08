@@ -48,7 +48,7 @@ import (
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
 // work of the claim that works the role's step, the claim of the open run the role works
-// (roleWorker), read once here for both, so the worker on a step is asked and given its task by the
+// (RoleWorker), read once here for both, so the worker on a step is asked and given its task by the
 // claim its run names.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
@@ -278,7 +278,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
 // work is this claim's (readyStep) - token, the claim of the worker on the role the ready names
-// (roleWorker, the claim of the open run the role works), and rows, the issue's phases rows, which
+// (RoleWorker, the claim of the open run the role works), and rows, the issue's phases rows, which
 // claimReady read once for the ready - its tree does not linger, and its phase's own terminating
 // fact has not arrived (PhaseFinished) —
 // a root whose pull request merged into another issue's branch stands in merging, since that
@@ -453,7 +453,7 @@ func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 // role, the ready of each step's claim is that step's own; and whether ready is the worker. stepped
 // says it found such a step. Where role has open steps and none of their workers is ready, ready
 // is no worker. Where role has no open step, ready is the worker where it is the claim of the open
-// run the role works, else the role's own (roleWorker), which the ready's conflict notice, ask and
+// run the role works, else the role's own (RoleWorker), which the ready's conflict notice, ask and
 // hold read there.
 func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, runs []record.Run) (scope TaskScope, stepped, works bool, err error) {
 	project, err := claim.ProjectToken(issue.Project)
@@ -480,7 +480,7 @@ func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role,
 	if open {
 		return TaskScope{}, false, false, nil
 	}
-	token, err := roleWorker(project, issue.Key, role, runs)
+	token, err := RoleWorker(project, issue.Key, role, runs)
 	return TaskScope{}, false, err == nil && token == ready, err
 }
 

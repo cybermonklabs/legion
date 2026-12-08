@@ -881,12 +881,9 @@ func idlePhaseOpen(view pods.IdleView, open []record.RunningStep, c pods.IdleCla
 	if _, ok := openStepIn(open, c.Role); !ok {
 		return false
 	}
-	worker, works := view.Runs[c.Role]
-	if of, named := worker.Project(); !works || !named || of != view.Project {
-		var err error
-		if worker, err = claim.NewToken(view.Project, view.Issue, c.Role); err != nil {
-			return false
-		}
+	worker, err := view.WorkerOf(c.Role)
+	if err != nil {
+		return false
 	}
 	return worker == c.Token
 }

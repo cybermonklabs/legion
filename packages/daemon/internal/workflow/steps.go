@@ -442,10 +442,10 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // is an earlier visit's. Its moment is unknown too. Where GitHub had already made that merge it
 // answers "" (startAgent), for a merge that runs no step and starts no run (startNamedStep), so the
 // boot opens none there (OpenUncountedRuns); otherwise its run names the claim the step's start
-// runs on (placeClaim, the start's own rule, stepRunsOn): a second agent of a role its own numbered
-// claim, the merger its own, since every run names a claim. The worker is the role of the step at
-// s's task's place (Walk.endingRole), so at step, where every role of the deployment runs, it is
-// never another task's role.
+// runs on (placeClaim, the start's own rule, record.StepRunClaim): a second agent of a role its
+// own numbered claim, the merger its own, since every run names a claim. The worker is the role
+// of the step at s's task's place (Walk.endingRole), so at step, where every role of the
+// deployment runs, it is never another task's role.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) (claim.Token, time.Time, error) {
 	issue, w, at := s.issue, s.walk, step.at
 	worker := w.endingRole(at)
@@ -475,8 +475,8 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody ("") for a merge
 // GitHub has already made, where no merger starts and no run is started (startNamedStep, which
 // writes its record whole: recordMadeMerge), and otherwise the claim the step at s's task's place
-// runs on, of the role of that step (placeClaim, stepRunsOn), never another task's at the same
-// phase.
+// runs on, of the role of that step (placeClaim, record.StepRunClaim), never another task's at the
+// same phase.
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -500,14 +500,14 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 }
 
 // placeClaim is the claim a start of the step at s's task's place at at runs on, of the role of
-// that step (Walk.endingRole): the claim stepRunsOn chooses for the plan step there (stepOf), and
-// the role's own claim where the walk holds no place at at.
+// that step (Walk.endingRole): the claim record.StepRunClaim chooses for the plan step there
+// (stepOf), and the role's own claim where the walk holds no place at at.
 func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)
 	if place, ok := w.placeIn(at); ok {
 		step, planned := stepOf(w, place)
-		return stepRunsOn(s.issue, worker, step, planned)
+		return record.StepRunClaim(s.issue.Project, s.issue.Key, worker, step, planned)
 	}
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
@@ -520,29 +520,6 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	at, _ := record.StepAt(w.Steps, place)
 	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRole(place.Kind, at))
 	return claimAgent
-}
-
-// stepRunsOn is the claim the step a role enters runs on, chosen before any run of the step
-// exists, in issue's project: for a planned step, the token of the name record.PlaceAgents gives
-// the claim of that step (its claimAgent) — a second agent of a role on its own numbered claim, a
-// keyed agent of another role on that role's own claim, and at the retro the agent of the task's
-// last step of the type implementation — and role's own token (claim.NewToken) where that name is
-// "", the key owner's step, and for a place no plan step works: the merge, a retro no such step
-// runs and every place of a run with no plan rows. step and planned are stepOf's read of the place
-// the role stands at. It is the one rule of the claim a start runs a step on (startAgent,
-// placeClaim) and an entry's run opens on (enter); once the step's run is open, its worker is the
-// claim that run names (StepWorker).
-func stepRunsOn(issue record.Issue, role claim.Role, step record.PlanStep, planned bool) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	if planned {
-		if _, agent := record.PlaceAgents(step, planned, role); agent != "" {
-			return claim.AgentToken(project, issue.Key, agent)
-		}
-	}
-	return claim.NewToken(project, issue.Key, role)
 }
 
 // stepOf is the plan step whose agent works place on w, and whether the walk holds one

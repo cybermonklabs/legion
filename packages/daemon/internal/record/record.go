@@ -1390,7 +1390,7 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 // issue's own architect (OwnerClaim). Every place no plan step works gives both names role's own,
 // as PlaceAgent names it, the accepting place among them, where that role is the architect
 // (OwnerClaim). It is the one rule of the claim a start runs a step on, chosen before any run of
-// the step exists (workflow's stepRunsOn: the token of claimAgent, else the role's own token), and
+// the step exists (StepRunClaim: the token of claimAgent, else the role's own token), and
 // of the name the step's design news is kept under, so the claim and the record never drift; a
 // reader of the worker of a step whose run has not started reads this same rule.
 func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
@@ -1406,6 +1406,31 @@ func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgen
 		return agent, named
 	}
 	return agent, claim.RoleAgentName(stepRole)
+}
+
+// StepRunClaim is the claim the step a role enters runs on, chosen before any run of the step
+// exists, in project: for a planned step, the token of the name PlaceAgents gives the claim of
+// that step (its claimAgent) — a second agent of a role on its own numbered claim, a keyed agent
+// of another role on that role's own claim, and at the retro the agent of the task's last step of
+// the type implementation — and role's own token (claim.NewToken) where that name is "", the key
+// owner's step, and for a place no plan step works: the merge, a retro no such step runs and every
+// place of a run with no plan rows. step and planned are StepOfPlace's read of the place the role
+// stands at (the workflow's stepOf). It lives in record, beside PlaceAgents, as the one rule the
+// workflow's start and the completion route's pre-run worker share: the claim a start runs a step
+// on (startAgent, placeClaim) and an entry's run opens on (enter), and the worker the completion
+// route reads for a step no run of which has started (api's completionPosition.stepWorker). Once
+// the step's run is open, its worker is the claim that run names (workflow.StepWorker).
+func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
+	project, err := claim.ProjectToken(project)
+	if err != nil {
+		return "", err
+	}
+	if planned {
+		if _, agent := PlaceAgents(step, planned, role); agent != "" {
+			return claim.AgentToken(project, issue, agent)
+		}
+	}
+	return claim.NewToken(project, issue, role)
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding): its running
@@ -1513,16 +1538,6 @@ func TodaysRole(p phase.Phase) claim.Role {
 	}
 	step, _ := StepAt(TodaysSteps, place)
 	return PlaceRole(place.Kind, step)
-}
-
-// StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it, and a report of another such role is of a step no
-// task stands at. At every other phase it answers true, and the caller's own comparison of the
-// phase decides there. It reads Issue.Phase, not StandsAt, so an issue held from step answers true
-// for every role.
-func (i Issue) StepIsOf(role claim.Role) bool {
-	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
 }
 
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
@@ -1802,14 +1817,6 @@ type PhaseEntry struct {
 	// every phase that carries a run but awaiting_person, where the answer to the new wait raises
 	// an entry of its own.
 	Resumed bool
-}
-
-// EntryOfRow is the PhaseEntry of row, read from the row itself: its entry, the moment that entry
-// was raised and whether a resume raised it. Of the architect's own row (ArchitectRow) it is what
-// ArchitectEntries answers for that issue; a phase worker's entry is its run's (RunEntry), never
-// its row's.
-func EntryOfRow(row PhaseRow) PhaseEntry {
-	return PhaseEntry{Entry: row.Entry, RaisedAt: row.EntryRaisedAt, Resumed: row.EntryAwaiting != nil}
 }
 
 // ReviewDecision is what one review decided: its state (changes_requested or approved), its body,
@@ -3594,12 +3601,6 @@ type Store interface {
 	// admit's Admission.Apply). An issue whose architect has no row is absent from the answer,
 	// which reads as the zero entry.
 	ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PhaseEntry, error)
-	// PhasesOf is every phases row of each of issues, by issue, read in one statement whatever the
-	// number of issues: each issue's rows are what Phases answers for it, in the same order, and an
-	// issue with no row has no entry. A reader of many issues' rows reads them so (admission's
-	// repairs over phase workers, admit's readSlotHolders), where a read an issue would cost a
-	// round trip a candidate on every pass.
-	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 	// PutPhase writes phase as the row of its issue, its role and its step (StepTask, StepPlace).
 	// The entry facts it writes on the architect's row alone: a phase worker's entry is its run's,
 	// and a worker's row keeps the entry columns as they stand (Postgres.PutPhase).
@@ -4210,11 +4211,6 @@ type Store interface {
 	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
 	// no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
-	// PlansOf is the plan of each of issues at the issue's own generation, by issue, as Plan
-	// answers it, a plan that holds no task among them, read in one statement whatever the number of
-	// issues; an issue with no plan rows at its generation has no entry. It is read beside PhasesOf
-	// for the same callers.
-	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
 	// PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.

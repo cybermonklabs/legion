@@ -1304,8 +1304,9 @@ type AssignmentView struct {
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
 // which declares its fields. An answered root then stands in admission's waiting line as well,
 // within its band of Dispatch's delivery rank, among the issues whose work came back, oldest
-// first, until the pass that resumes it (record.Waiting). The state's `waitingOn` and a state event's are the same value read
-// two ways (record.ObservationOf), and the view is declared once, under both.
+// first, until the pass that resumes it (record.Waiting). The state's `waitingOn` and a state
+// event's are the same value read two ways (record.ObservationOf), and the view is declared once,
+// under both.
 type WaitingOnView = record.WaitingOnView
 
 // PriorityView is a Dispatch priority on this wire, as Dispatch sends one: its number, 0 for P0
@@ -1656,8 +1657,8 @@ func CapabilityReportViewOf(report capabilities.Report) *CapabilityReportView {
 
 // StartWaitView is one start that waits for its issue's pod (Issue.StartWaitsForPod): the role of the
 // start's step and the token of the claim it acts on, which the outbox starts when the pod is
-// replaced (record.SuperviseRequest.ClaimOf). The role alone does not name it, since a second agent of the role
-// names its own claim (ClaimNameInIssue says why).
+// replaced (record.SuperviseRequest.ClaimOf). The role alone does not name it, since a second
+// agent of the role names its own claim (ClaimNameInIssue says why).
 //
 // asRole is set on each entry of the copy the state route serves a caller below startWaitTokenContract
 // (withoutStartWaitTokens): that caller reads the list as the roles of the starts, a list of

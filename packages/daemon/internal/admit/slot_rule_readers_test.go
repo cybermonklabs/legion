@@ -296,6 +296,14 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				var waiting func(*record.Issue)
+				if stands == phase.Step {
+					runAtCheckerStep(t, pool, key, 1)
+				}
+				if stands == phase.Held {
+					waiting = func(issue *record.Issue) {
+						issue.Hold = &record.Hold{From: phase.Implementing}
+					}
+				}
 				if stands == phase.AwaitingChildren {
 					// The phase's shape check holds its held start beside it, and an open child
 					// keeps the parent waiting through the pass, which would otherwise take it back.
@@ -306,6 +314,9 @@ func slotRuleReaders() []slotRuleReader {
 					openChild(t, pool, "ACME-11", key)
 				}
 				acmeRoot(t, pool, key, stands, statusIn(stands), "a", nil, waiting)
+				if stands == phase.Held {
+					namelessHold(t, pool, key)
+				}
 				bindReaderSlot(t, pool, seed)
 				takeSlot(t, pool, key)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
@@ -423,7 +434,7 @@ func slotRuleReaders() []slotRuleReader {
 				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
 				acmeRoot(t, pool, accepted, phase.Accepting, "needs_review", "b", nil, nil)
 				approvedGate(t, pool, accepted)
-				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, accepted))
+				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, pool, accepted))
 				return phaseWord(t, pool, accepted) + "; " + startsWord(accepted, startsOfForProject(t, pool, acmeProject, accepted)) + "; " +
 					owedWord(t, pool, accepted)
 			},
@@ -731,6 +742,33 @@ func slotRuleReaders() []slotRuleReader {
 	return append(rows, signalRuleReaders()...)
 }
 
+// namelessHold stands key's record in held with no phase for its hold (held_from null), the one
+// hold StandsAt reads at held, as the step-run upgrade leaves an issue the release before held
+// with none: it writes the issue's default task held at no act, with no open run, and leaves the
+// issue's own row as it was (20261207052831_step_runs.up.sql, step_runs_unplanned). key stands
+// held from implementing first (acmeRoot), which writes that default plan.
+func namelessHold(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			t.Fatalf("read the open runs of %s: %v", key, err)
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				t.Fatalf("end run %+v of %s: %v", run.Ref, key, err)
+			}
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{}, record.TaskHeld); err != nil {
+			t.Fatalf("hold the default task of %s at no act: %v", key, err)
+		}
+		if _, err := tx.Exec(ctx, `update issues set phase = 'held', held_from = null, hold_reason = null where key = $1`, key); err != nil {
+			t.Fatalf("stand %s in held with no phase for its hold: %v", key, err)
+		}
+	})
+}
+
 // silent is a logger that writes nowhere, for the rows that read records and outbox rows alone.
 func silent() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -857,14 +895,18 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
-// signOffOf is the sign-off of key's own architect, as the route writes it: its claim, the
-// generation these fixtures seed (1) and the run of the step the issue stands in, which is the
-// zero entry for a root no step record of this fixture holds. The workflow judges all three again
-// under the fact lock (intake.ArchitectRequest), so a sign-off that named none of them would be
-// refused as one of an architect outside the tree.
-func signOffOf(t *testing.T, key string) intake.SignOff {
+// signOffOf is the sign-off of key's own architect, naming the stored run its route reads.
+func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 	t.Helper()
-	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1}
+	var entry record.StepEntry
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		entry, err = record.NewStore().OpenStep(t.Context(), tx, key)
+		if err != nil {
+			t.Fatalf("read the acceptance run of %s: %v", key, err)
+		}
+	})
+	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: entry}
 }
 
 // approvedGate registers root's design gate with a person's approval on its document's current
