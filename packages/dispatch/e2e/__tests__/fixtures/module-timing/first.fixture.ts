@@ -1,16 +1,12 @@
 import { setTimeout } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
 import { shared } from "./shared";
-import { witness } from "./witness";
+import { heavySourceURL, witness } from "./witness";
 
-await witness("top-level-300ms", () => setTimeout(300));
-const heavyFile =
-  process.env.TEST_WORKER_INDEX === undefined
-    ? process.env.MODULE_TIMING_HEAVY
-    : process.env.MODULE_TIMING_WORKER_HEAVY;
-if (!heavyFile) throw new Error("Module timing heavy source path is required");
-const heavy = await import(pathToFileURL(heavyFile).href);
+await witness("top-level-300ms", async () => {
+  if (process.env.MODULE_TIMING_SLEEPS === "1") await setTimeout(300);
+});
+const heavy = await import(heavySourceURL());
 
 test("first row excludes module loading", async () => {
   await witness("first-row", () => {

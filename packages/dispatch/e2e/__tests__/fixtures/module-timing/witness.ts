@@ -1,6 +1,16 @@
 /** Independent monotonic witnesses: the proof compares these with the printed collector. */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export function heavySourceURL(): string {
+  const file =
+    process.env.TEST_WORKER_INDEX === undefined
+      ? process.env.MODULE_TIMING_HEAVY
+      : process.env.MODULE_TIMING_WORKER_HEAVY;
+  if (!file) throw new Error("Module timing heavy source path is required");
+  return pathToFileURL(file).href;
+}
 
 export async function witness<T>(name: string, work: () => T | Promise<T>): Promise<T> {
   const entryNs = process.hrtime.bigint().toString();

@@ -1,16 +1,11 @@
 import "../../../tools/module-timing";
 import { channel } from "node:diagnostics_channel";
 import { registerHooks } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
-import { event } from "./witness";
+import { event, heavySourceURL } from "./witness";
 
-const heavyFile =
-  process.env.TEST_WORKER_INDEX === undefined
-    ? process.env.MODULE_TIMING_HEAVY
-    : process.env.MODULE_TIMING_WORKER_HEAVY;
-if (!heavyFile) throw new Error("Module timing heavy source path is required");
-const heavyURL = pathToFileURL(heavyFile).href;
+const heavyURL = heavySourceURL();
 registerHooks({
   load(url, context, next) {
     if (url !== heavyURL) return next(url, context);

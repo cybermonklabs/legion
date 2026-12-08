@@ -6,11 +6,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { valuesTakenAt } from "../playwright-argv";
 import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
-import {
+  ciKeys,
   formatTimingBlock,
   type ModuleTimingBlock,
   type ModuleTimingRecord,
@@ -23,8 +22,10 @@ const config = fileURLToPath(
   new URL("./fixtures/module-timing/playwright.config.ts", import.meta.url)
 );
 const reader = fileURLToPath(new URL("../tools/module-timing-records.ts", import.meta.url));
-const standardRoot = temporaryDirectory("module-timing-standard");
-const makeDirectory = temporaryDirectories("module-timing-case");
+const root = temporaryDirectory("module-timing");
+const standardRoot = join(root, "standard");
+const transformRoot = join(root, "transform");
+const actionsRoot = join(root, "actions");
 let invocation = 0;
 
 interface Witness {
@@ -72,6 +73,34 @@ async function fixtureRun(
     writeFileSync(workerHeavy, source);
   }
   const report = join(directory, "report.json");
+  const childEnv = {
+    ...process.env,
+    CI: undefined,
+    JEST_WORKER_ID: undefined,
+    FORCE_COLOR: "0",
+    NO_COLOR: undefined,
+    TEST_WORKER_INDEX: undefined,
+    TEST_PARALLEL_INDEX: undefined,
+    GITHUB_ACTIONS: "false",
+    DISPATCH_E2E_MODULE_TIMING: "1",
+    DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
+    GITHUB_RUN_ID: "module-timing-proof",
+    GITHUB_RUN_ATTEMPT: "2",
+    GITHUB_JOB: "no-browser-proof",
+    RUNNER_NAME: "proof-runner",
+    GITHUB_SHA: "0123456789abcdef",
+    TMPDIR: directory,
+    PWTEST_CACHE_DIR: join(root, "transform-cache"),
+    MODULE_TIMING_HEAVY: heavy,
+    MODULE_TIMING_WORKER_HEAVY: workerHeavy,
+    MODULE_TIMING_WITNESSES: witnesses,
+    MODULE_TIMING_OUTPUT: join(directory, "output"),
+    MODULE_TIMING_REPORT: report,
+    MODULE_TIMING_FAIL: undefined,
+    MODULE_TIMING_BROKEN: undefined,
+    MODULE_TIMING_SLEEPS: undefined,
+    ...env,
+  };
   const run = await runBounded({
     argv: [
       join(dispatchPackage, "node_modules/.bin/playwright"),
@@ -82,33 +111,7 @@ async function fixtureRun(
     ],
     bound: "short",
     cwd: dispatchPackage,
-    env: {
-      ...process.env,
-      CI: undefined,
-      JEST_WORKER_ID: undefined,
-      FORCE_COLOR: "0",
-      NO_COLOR: undefined,
-      TEST_WORKER_INDEX: undefined,
-      TEST_PARALLEL_INDEX: undefined,
-      GITHUB_ACTIONS: "false",
-      DISPATCH_E2E_MODULE_TIMING: "1",
-      DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
-      GITHUB_RUN_ID: "module-timing-proof",
-      GITHUB_RUN_ATTEMPT: "2",
-      GITHUB_JOB: "no-browser-proof",
-      RUNNER_NAME: "proof-runner",
-      GITHUB_SHA: "0123456789abcdef",
-      TMPDIR: directory,
-      PWTEST_CACHE_DIR: join(root, "transform-cache"),
-      MODULE_TIMING_HEAVY: heavy,
-      MODULE_TIMING_WORKER_HEAVY: workerHeavy,
-      MODULE_TIMING_WITNESSES: witnesses,
-      MODULE_TIMING_OUTPUT: join(directory, "output"),
-      MODULE_TIMING_REPORT: report,
-      MODULE_TIMING_FAIL: undefined,
-      MODULE_TIMING_BROKEN: undefined,
-      ...env,
-    },
+    env: childEnv,
     from: import.meta.url,
   });
   writeFileSync(join(directory, "stdout.log"), run.stdout);
@@ -119,9 +122,15 @@ async function fixtureRun(
       .split("\n")
       .map((line) => JSON.parse(line) as Witness)
   );
+  let listing = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index];
+    if (word === "--") break;
+    if (word === "--list") listing = true;
+    index += valuesTakenAt(args, index);
+  }
   const enabled =
-    !args.includes("--list") &&
-    (env.DISPATCH_E2E_MODULE_TIMING !== "0" || env.GITHUB_ACTIONS === "true");
+    !listing && (childEnv.GITHUB_ACTIONS === "true" || childEnv.DISPATCH_E2E_MODULE_TIMING === "1");
   const blocks = enabled ? readModuleTimingRecords(run.stderr) : [];
   if (enabled) expect(blocks).toHaveLength(1);
   return {
@@ -135,6 +144,21 @@ async function fixtureRun(
 }
 
 let standard: FixtureRun;
+let fresh: FixtureRun;
+let warm: FixtureRun;
+let coldCache: Record<string, string>;
+let primedCache: Record<string, string>;
+let warmCache: Record<string, string>;
+let replacement: FixtureRun;
+let off: FixtureRun;
+let unset: FixtureRun;
+let listing: FixtureRun;
+let jsonStdout: FixtureRun;
+let actions: FixtureRun;
+let failedImport: FixtureRun;
+let grepList: FixtureRun;
+let afterSeparator: FixtureRun;
+let configImport: Pick<FixtureRun, "code" | "stdout" | "stderr">;
 
 function block(run: FixtureRun): ModuleTimingBlock {
   const value = run.blocks[0];
@@ -172,10 +196,9 @@ function reportedRows(
 
 function cacheEvidence(directory: string): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) Object.assign(result, cacheEvidence(path));
-    else if (entry.name.endsWith(".js")) {
+  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".js")) {
+      const path = join(entry.parentPath, entry.name);
       const text = readFileSync(path, "utf8");
       if (text.includes("value4999"))
         result[path] = createHash("sha256").update(text).digest("hex");
@@ -184,10 +207,84 @@ function cacheEvidence(directory: string): Record<string, string> {
   return result;
 }
 
-beforeAll(async () => {
-  standard = await fixtureRun(standardRoot);
-  expect(standard.code).toBe(0);
-}, rowLimit("short"));
+beforeAll(
+  async () => {
+    const configOnly = join(root, "config-only");
+    mkdirSync(configOnly);
+    // Run fixture subprocesses serially to bound their runner/worker memory.
+    standard = await fixtureRun(standardRoot, { MODULE_TIMING_SLEEPS: "1" });
+    expect(standard.code).toBe(0);
+    expect(existsSync(join(transformRoot, "transform-cache"))).toBe(false);
+    fresh = await fixtureRun(transformRoot);
+    coldCache = cacheEvidence(join(transformRoot, "transform-cache"));
+    // Playwright persists transforms only in the runner. Prime the worker's distinct source
+    // through a real runner import before measuring warm loads.
+    const primed = await fixtureRun(transformRoot, {
+      MODULE_TIMING_HEAVY: join(transformRoot, "worker-heavy.mts"),
+    });
+    expect(primed.code).toBe(0);
+    primedCache = cacheEvidence(join(transformRoot, "transform-cache"));
+    warm = await fixtureRun(transformRoot);
+    warmCache = cacheEvidence(join(transformRoot, "transform-cache"));
+    // The dynamic import lets the probe count exit hooks before the real config loads.
+    configImport = await runBounded({
+      argv: [
+        "bun",
+        "--eval",
+        `const hooks = process.listenerCount("exit"); await import(${JSON.stringify(join(dispatchPackage, "e2e/playwright.config.ts"))}); console.log(JSON.stringify({ handoff: process.env.DISPATCH_E2E_MODULE_TIMING_HANDOFF ?? null, exitHooks: process.listenerCount("exit") - hooks }));`,
+      ],
+      bound: "short",
+      cwd: dispatchPackage,
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        TEST_WORKER_INDEX: undefined,
+        DISPATCH_E2E_MODULE_TIMING_HANDOFF: undefined,
+        TMPDIR: configOnly,
+      },
+      from: import.meta.url,
+    });
+    replacement = await fixtureRun(join(root, "replacement"), { MODULE_TIMING_FAIL: "1" });
+    off = await fixtureRun(join(root, "off"), { DISPATCH_E2E_MODULE_TIMING: "0" });
+    unset = await fixtureRun(join(root, "unset"), {
+      DISPATCH_E2E_MODULE_TIMING: undefined,
+    });
+    listing = await fixtureRun(join(root, "listing"), { GITHUB_ACTIONS: "true" }, [
+      "--list",
+      "--reporter=json",
+    ]);
+    jsonStdout = await fixtureRun(join(root, "json-stdout"), { GITHUB_ACTIONS: "true" }, [
+      "--reporter=json",
+    ]);
+    actions = await fixtureRun(actionsRoot, {
+      GITHUB_ACTIONS: "true",
+      DISPATCH_E2E_MODULE_TIMING: undefined,
+    });
+    failedImport = await fixtureRun(join(root, "failed-import"), { MODULE_TIMING_BROKEN: "1" });
+    grepList = await fixtureRun(join(root, "grep-list"), {}, ["--grep", "--list"]);
+    afterSeparator = await fixtureRun(join(root, "after-separator"), {}, [
+      "--",
+      "first.fixture.ts",
+      "--list",
+    ]);
+  },
+  rowLimit(
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short",
+    "short"
+  )
+);
 
 test(
   "records runner collection and every worker with execution and CI identities",
@@ -240,25 +337,12 @@ test(
 
 test(
   "contains real TypeScript transformation with fresh and warm caches in both processes",
-  async () => {
-    const root = makeDirectory("transform");
-    expect(existsSync(join(root, "transform-cache"))).toBe(false);
-    const fresh = await fixtureRun(root);
+  () => {
     expect(fresh.code).toBe(0);
-    const coldCache = cacheEvidence(join(root, "transform-cache"));
-    // Playwright deliberately persists transforms only in the runner (common/index.js,
-    // getFromCompilationCache). The cold worker transforms its distinct source but writes no
-    // cache entry. Prime that source through a real runner import before measuring warm loads.
-    expect(Object.keys(coldCache)).toHaveLength(1);
-    const primed = await fixtureRun(root, {
-      MODULE_TIMING_HEAVY: join(root, "worker-heavy.mts"),
-    });
-    expect(primed.code).toBe(0);
-    const cache = cacheEvidence(join(root, "transform-cache"));
-    expect(Object.keys(cache)).toHaveLength(2);
-    const warm = await fixtureRun(root);
     expect(warm.code).toBe(0);
-    expect(cacheEvidence(join(root, "transform-cache"))).toEqual(cache);
+    expect(Object.keys(coldCache)).toHaveLength(1);
+    expect(Object.keys(primedCache)).toHaveLength(2);
+    expect(warmCache).toEqual(primedCache);
     for (const [temperature, run] of [
       ["fresh", fresh],
       ["warm", warm],
@@ -281,7 +365,7 @@ test(
       }
     }
   },
-  rowLimit("short", "short", "short")
+  rowLimit()
 );
 
 test(
@@ -336,8 +420,8 @@ test(
 
 test(
   "records replacement workers after a row fails, with distinct pids and indexes",
-  async () => {
-    const run = await fixtureRun(makeDirectory("replacement"), { MODULE_TIMING_FAIL: "1" });
+  () => {
+    const run = replacement;
     expect(run.code).toBe(1);
     const workers = block(run).records.filter((item) => item.role === "worker");
     const repeated = workers.filter((item) => item.testFile.endsWith("first.fixture.ts"));
@@ -349,7 +433,7 @@ test(
     expect(reportedRows(run.report).filter((row) => row.status === "passed")).toHaveLength(2);
     console.log("module timing replacement", JSON.stringify(workers));
   },
-  rowLimit("short")
+  rowLimit()
 );
 
 test(
@@ -359,12 +443,16 @@ test(
     for (const pid of new Set(records.map((item) => item.pid))) {
       const processRecords = records.filter((item) => item.pid === pid);
       expect(processRecords).toHaveLength(2);
-      for (let i = 1; i < processRecords.length; i++) {
-        const previous = processRecords[i - 1];
-        const current = processRecords[i];
-        if (!previous || !current) throw new Error("Missing process interval");
-        expect(BigInt(previous.exitNs)).toBeLessThanOrEqual(BigInt(current.entryNs));
-      }
+      const first = processRecords[0];
+      if (!first) throw new Error("Missing process interval");
+      expect(() =>
+        readModuleTimingRecords(
+          formatTimingBlock(block(standard), [
+            first,
+            { ...first, entryNs: first.entryNs, exitNs: first.exitNs },
+          ])
+        )
+      ).toThrow("overlapping process spans");
     }
   },
   rowLimit()
@@ -427,26 +515,24 @@ test(
 
 test(
   "off subscribes to nothing and emits no timing record",
-  async () => {
-    const run = await fixtureRun(makeDirectory("off"), { DISPATCH_E2E_MODULE_TIMING: "0" });
-    expect(run.code).toBe(0);
-    expect(run.stdout).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
-    expect(run.stderr).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
-    const subscriptions = run.events.filter((event) => event.name === "subscriptions");
-    expect(subscriptions).toHaveLength(2);
-    expect(subscriptions.every((event) => event.subscribed === false)).toBe(true);
-    expect(() => readModuleTimingRecords(run.stderr)).toThrow("no timing block");
+  () => {
+    for (const run of [off, unset]) {
+      expect(run.code).toBe(0);
+      expect(run.stdout).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
+      expect(run.stderr).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
+      const subscriptions = run.events.filter((event) => event.name === "subscriptions");
+      expect(subscriptions).toHaveLength(2);
+      expect(subscriptions.every((event) => event.subscribed === false)).toBe(true);
+    }
+    expect(() => readModuleTimingRecords(off.stderr)).toThrow("no timing block");
   },
-  rowLimit("short")
+  rowLimit()
 );
 
 test(
   "a listing never activates the collector and keeps JSON reporter stdout parseable",
-  async () => {
-    const run = await fixtureRun(makeDirectory("listing"), { GITHUB_ACTIONS: "true" }, [
-      "--list",
-      "--reporter=json",
-    ]);
+  () => {
+    const run = listing;
     expect(run.code).toBe(0);
     expect(run.stdout).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
     expect(run.stderr).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
@@ -455,21 +541,19 @@ test(
     expect(subscriptions).toHaveLength(1);
     expect(subscriptions.every((event) => event.subscribed === false)).toBe(true);
   },
-  rowLimit("short")
+  rowLimit()
 );
 
 test(
   "a non-list run keeps timing off stdout and leaves JSON reporter stdout parseable",
-  async () => {
-    const run = await fixtureRun(makeDirectory("json-stdout"), { GITHUB_ACTIONS: "true" }, [
-      "--reporter=json",
-    ]);
+  () => {
+    const run = jsonStdout;
     expect(run.code).toBe(0);
     expect(run.stdout).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
     expect(reportedRows(JSON.parse(run.stdout) as ReportSuite)).toHaveLength(3);
     expect(block(run).records).toHaveLength(4);
   },
-  rowLimit("short")
+  rowLimit()
 );
 
 test(
@@ -490,7 +574,7 @@ test(
     delete withoutCI.ci;
     expect(() =>
       readModuleTimingRecords(formatTimingBlock(evidence, [withoutCI as ModuleTimingRecord]))
-    ).toThrow();
+    ).toThrow("ci");
     expect(() => readModuleTimingRecords(formatTimingBlock(evidence, []))).toThrow(
       "no test-file observations"
     );
@@ -505,11 +589,7 @@ test(
 test(
   "GitHub Actions activates it without an entry script and the CLI reads multiple prefixed blocks",
   async () => {
-    const root = makeDirectory("actions");
-    const run = await fixtureRun(root, {
-      GITHUB_ACTIONS: "true",
-      DISPATCH_E2E_MODULE_TIMING: undefined,
-    });
+    const run = actions;
     expect(run.code).toBe(0);
     expect(block(run).records).toHaveLength(4);
     const timestamped = [standard.stderr, run.stderr]
@@ -517,7 +597,7 @@ test(
       .split("\n")
       .map((line) => `browser\tRun Playwright\t2026-12-08T12:00:00.000Z ${line}`)
       .join("\n");
-    const log = join(root, "job.log");
+    const log = join(actionsRoot, "job.log");
     writeFileSync(log, timestamped);
     const cli = await runBounded({
       argv: ["bun", reader, log],
@@ -528,13 +608,13 @@ test(
     expect(cli.code).toBe(0);
     expect(JSON.parse(cli.stdout)).toEqual([block(standard), block(run)]);
   },
-  rowLimit("short", "short")
+  rowLimit("short")
 );
 
 test(
   "a rejected test-file evaluation records a failed worker import",
-  async () => {
-    const run = await fixtureRun(makeDirectory("failed-import"), { MODULE_TIMING_BROKEN: "1" });
+  () => {
+    const run = failedImport;
     expect(run.code).toBe(1);
     const records = block(run).records;
     expect(records).toHaveLength(2);
@@ -542,5 +622,92 @@ test(
     expect(records.find((item) => item.role === "worker")?.outcome).toBe("failed");
     console.log("module timing failed import", JSON.stringify(records));
   },
-  rowLimit("short")
+  rowLimit()
+);
+
+test(
+  "a config-only import creates no timing handoff, directory, exit hook or block",
+  () => {
+    expect(configImport.code).toBe(0);
+    expect(JSON.parse(configImport.stdout)).toEqual({ handoff: null, exitHooks: 0 });
+    expect(configImport.stderr).not.toContain("DISPATCH_E2E_MODULE_TIMING_");
+    expect(readdirSync(join(root, "config-only"))).toEqual([]);
+  },
+  rowLimit()
+);
+
+test(
+  "--list as an option value or after -- does not disable a row run",
+  () => {
+    expect(grepList.code).toBe(0);
+    expect(reportedRows(grepList.report)).toHaveLength(1);
+    expect(block(grepList).records.some((item) => item.role === "worker")).toBe(true);
+    expect(afterSeparator.code).toBe(0);
+    expect(block(afterSeparator).records.some((item) => item.role === "worker")).toBe(true);
+  },
+  rowLimit()
+);
+
+test(
+  "the reader requires a complete non-empty CI identity or an all-null local identity",
+  () => {
+    const evidence = block(standard);
+    const first = evidence.records[0];
+    if (!first) throw new Error("No record to corrupt");
+    for (const key of ciKeys) {
+      for (const invalid of [null, ""]) {
+        const ci = { ...evidence.ci, [key]: invalid };
+        expect(() =>
+          readModuleTimingRecords(formatTimingBlock({ ...evidence, ci }, [{ ...first, ci }]))
+        ).toThrow(key);
+        expect(() =>
+          readModuleTimingRecords(formatTimingBlock(evidence, [{ ...first, ci }]))
+        ).toThrow(key);
+      }
+    }
+    const ci = Object.fromEntries(ciKeys.map((key) => [key, null])) as ModuleTimingBlock["ci"];
+    expect(
+      readModuleTimingRecords(formatTimingBlock({ ...evidence, ci }, [{ ...first, ci }]))[0]?.ci
+    ).toEqual(ci);
+  },
+  rowLimit()
+);
+
+test(
+  "the reader refuses malformed block structure and inconsistent record identities",
+  () => {
+    const evidence = block(standard);
+    const first = evidence.records[0];
+    if (!first) throw new Error("No record to corrupt");
+    const lines = formatTimingBlock(evidence, [first]).trimEnd().split("\n");
+    const [begin, record, end] = lines;
+    if (!begin || !record || !end) throw new Error("Missing timing block line");
+    expect(() => readModuleTimingRecords(`${begin}\n${begin}\n`)).toThrow("nested block");
+    expect(() => readModuleTimingRecords(record)).toThrow("record outside block");
+    expect(() => readModuleTimingRecords(end)).toThrow("end outside block");
+    expect(() =>
+      readModuleTimingRecords([begin, record, end.replace('"records":1', '"records":2')].join("\n"))
+    ).toThrow("record count");
+    expect(() =>
+      readModuleTimingRecords(`${begin}\nDISPATCH_E2E_MODULE_TIMING_UNKNOWN {}\n`)
+    ).toThrow("unknown structured line");
+    expect(() =>
+      readModuleTimingRecords([begin, record, "DISPATCH_E2E_MODULE_TIMING_END null"].join("\n"))
+    ).toThrow("footer");
+    const corruptions: [Partial<ModuleTimingRecord>, string][] = [
+      [
+        { pid: first.role === "runner" ? evidence.runnerPid + 1 : evidence.runnerPid },
+        "process role",
+      ],
+      [{ argv: ["different command"] }, "invocation argv"],
+      [{ ci: { ...first.ci, GITHUB_JOB: "different job" } }, "invocation GITHUB_JOB"],
+      [{ entryNs: "2", exitNs: "1" }, "monotonic interval"],
+    ];
+    for (const [change, message] of corruptions) {
+      expect(() =>
+        readModuleTimingRecords(formatTimingBlock(evidence, [{ ...first, ...change }]))
+      ).toThrow(message);
+    }
+  },
+  rowLimit()
 );

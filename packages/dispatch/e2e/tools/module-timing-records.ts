@@ -14,12 +14,15 @@ export const ciKeys = [
 
 type CIIdentity = Record<(typeof ciKeys)[number], string | null>;
 
+export const moduleTimingVersion = 1;
+export const moduleTimingBoundary = "module.import:start:asyncEnd";
+
 export interface TimingInvocation {
-  version: 1;
+  version: typeof moduleTimingVersion;
   invocationId: string;
   runnerPid: number;
   nodeVersion: string;
-  boundary: "module.import:start:asyncEnd";
+  boundary: typeof moduleTimingBoundary;
   argv: string[];
   ci: CIIdentity;
 }
@@ -43,9 +46,15 @@ export interface ModuleTimingBlock extends TimingInvocation {
 }
 
 const prefix = "DISPATCH_E2E_MODULE_TIMING_";
-const begin = `${prefix}BEGIN `;
-const record = `${prefix}RECORD `;
-const end = `${prefix}END `;
+const beginPrefix = `${prefix}BEGIN `;
+const recordPrefix = `${prefix}RECORD `;
+const endPrefix = `${prefix}END `;
+
+function digestOf(payloads: string[]): string {
+  return createHash("sha256")
+    .update(`${payloads.join("\n")}\n`)
+    .digest("hex");
+}
 
 /** The digest covers the exact JSON payloads, each followed by LF, including the invocation. */
 export function formatTimingBlock(
@@ -53,13 +62,10 @@ export function formatTimingBlock(
   records: ModuleTimingRecord[]
 ): string {
   const payloads = [JSON.stringify(invocation), ...records.map((item) => JSON.stringify(item))];
-  const digest = createHash("sha256")
-    .update(`${payloads.join("\n")}\n`)
-    .digest("hex");
   return [
-    `${begin}${payloads[0]}`,
-    ...payloads.slice(1).map((payload) => `${record}${payload}`),
-    `${end}${JSON.stringify({ sha256: digest, records: records.length })}`,
+    `${beginPrefix}${payloads[0]}`,
+    ...payloads.slice(1).map((payload) => `${recordPrefix}${payload}`),
+    `${endPrefix}${JSON.stringify({ sha256: digestOf(payloads), records: records.length })}`,
     "",
   ].join("\n");
 }
@@ -68,8 +74,8 @@ function requireField(condition: unknown, field: string): asserts condition {
   if (!condition) throw new Error(`Invalid module timing evidence: ${field}`);
 }
 
-function object(value: unknown): Record<string, unknown> {
-  requireField(value !== null && typeof value === "object" && !Array.isArray(value), "object");
+function object(value: unknown, field: string): Record<string, unknown> {
+  requireField(value !== null && typeof value === "object" && !Array.isArray(value), field);
   return value as Record<string, unknown>;
 }
 
@@ -84,9 +90,13 @@ function identity(value: Record<string, unknown>): void {
       value.argv.every((v) => typeof v === "string"),
     "argv"
   );
-  const ci = object(value.ci);
+  const ci = object(value.ci, "ci");
+  const claimsCI = ciKeys.some((key) => ci[key] !== null);
   for (const key of ciKeys) {
-    requireField(ci[key] === null || typeof ci[key] === "string", key);
+    requireField(
+      claimsCI ? typeof ci[key] === "string" && ci[key].length > 0 : ci[key] === null,
+      key
+    );
   }
 }
 
@@ -95,17 +105,17 @@ function nonnegative(value: unknown): value is number {
 }
 
 function readInvocation(value: unknown): TimingInvocation {
-  const item = object(value);
+  const item = object(value, "invocation");
   identity(item);
-  requireField(item.version === 1, "version");
+  requireField(item.version === moduleTimingVersion, "version");
   requireField(nonnegative(item.runnerPid) && item.runnerPid > 0, "runnerPid");
   requireField(typeof item.nodeVersion === "string" && item.nodeVersion.length > 0, "nodeVersion");
-  requireField(item.boundary === "module.import:start:asyncEnd", "boundary");
+  requireField(item.boundary === moduleTimingBoundary, "boundary");
   return item as unknown as TimingInvocation;
 }
 
 function readRecord(value: unknown, invocation: TimingInvocation): ModuleTimingRecord {
-  const item = object(value);
+  const item = object(value, "record");
   identity(item);
   requireField(item.invocationId === invocation.invocationId, "record invocationId");
   requireField(item.role === "runner" || item.role === "worker", "role");
@@ -131,7 +141,7 @@ function readRecord(value: unknown, invocation: TimingInvocation): ModuleTimingR
   );
   requireField(item.outcome === "settled" || item.outcome === "failed", "outcome");
   requireField(JSON.stringify(item.argv) === JSON.stringify(invocation.argv), "invocation argv");
-  const ci = object(item.ci);
+  const ci = object(item.ci, "ci");
   for (const key of ciKeys) requireField(ci[key] === invocation.ci[key], `invocation ${key}`);
   return item as unknown as ModuleTimingRecord;
 }
@@ -145,19 +155,16 @@ export function readModuleTimingRecords(log: string): ModuleTimingBlock[] {
     const position = line.indexOf(prefix);
     if (position < 0) continue;
     const structured = line.slice(position);
-    if (structured.startsWith(begin)) {
+    if (structured.startsWith(beginPrefix)) {
       requireField(payloads === undefined, "nested block");
-      payloads = [structured.slice(begin.length)];
-    } else if (structured.startsWith(record)) {
+      payloads = [structured.slice(beginPrefix.length)];
+    } else if (structured.startsWith(recordPrefix)) {
       requireField(payloads !== undefined, "record outside block");
-      payloads.push(structured.slice(record.length));
-    } else if (structured.startsWith(end)) {
+      payloads.push(structured.slice(recordPrefix.length));
+    } else if (structured.startsWith(endPrefix)) {
       requireField(payloads !== undefined, "end outside block");
-      const footer = object(JSON.parse(structured.slice(end.length)));
-      const digest = createHash("sha256")
-        .update(`${payloads.join("\n")}\n`)
-        .digest("hex");
-      requireField(footer.sha256 === digest, "sha256 mismatch");
+      const footer = object(JSON.parse(structured.slice(endPrefix.length)), "footer");
+      requireField(footer.sha256 === digestOf(payloads), "sha256 mismatch");
       requireField(footer.records === payloads.length - 1, "record count");
       const invocation = readInvocation(JSON.parse(payloads[0] ?? "null"));
       const records = payloads

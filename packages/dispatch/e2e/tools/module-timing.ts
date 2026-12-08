@@ -8,10 +8,13 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { valuesTakenAt } from "../playwright-argv";
 import {
   ciKeys,
   formatTimingBlock,
   type ModuleTimingRecord,
+  moduleTimingBoundary,
+  moduleTimingVersion,
   type TimingInvocation,
 } from "./module-timing-records";
 
@@ -31,25 +34,8 @@ const handoffVariable = "DISPATCH_E2E_MODULE_TIMING_HANDOFF";
 function collect(): void {
   const worker = process.env.TEST_WORKER_INDEX !== undefined;
   const inherited = process.env[handoffVariable];
-  const handoff: Handoff = worker
-    ? JSON.parse(inherited ?? "null")
-    : {
-        directory: mkdtempSync(join(tmpdir(), "dispatch-module-timing-")),
-        invocation: {
-          version: 1,
-          invocationId: randomUUID(),
-          runnerPid: process.pid,
-          nodeVersion: process.version,
-          boundary: "module.import:start:asyncEnd",
-          argv: [...process.argv],
-          ci: Object.fromEntries(
-            ciKeys.map((key) => [key, process.env[key] ?? null])
-          ) as TimingInvocation["ci"],
-        },
-      };
-  if (!handoff) throw new Error("Module timing worker has no runner handoff");
-  if (!worker) process.env[handoffVariable] = JSON.stringify(handoff);
-  const { directory, invocation } = handoff;
+  let handoff: Handoff | undefined = worker ? JSON.parse(inherited ?? "null") : undefined;
+  if (worker && !handoff) throw new Error("Module timing worker has no runner handoff");
   const records: ModuleTimingRecord[] = [];
   const root = fileURLToPath(new URL("..", import.meta.url));
   const pending = new Map<ImportContext, { testFile: string; entryNs: string }>();
@@ -67,12 +53,15 @@ function collect(): void {
     const testFile = fileURLToPath(context.url);
     if (!testFile.startsWith(root)) return;
     if (!/\.(?:e2e|fixture)\.[cm]?[jt]sx?$/.test(testFile)) return;
-    pending.set(context, { testFile, entryNs: process.hrtime.bigint().toString() });
+    const entryNs = process.hrtime.bigint().toString();
+    handoff ??= startRunner();
+    pending.set(context, { testFile, entryNs });
   });
   channel.asyncEnd.subscribe((message) => {
     const context = message as ImportContext;
     const span = pending.get(context);
-    if (!span) return;
+    if (!span || !handoff) return;
+    const { directory, invocation } = handoff;
     const exitNs = process.hrtime.bigint().toString();
     pending.delete(context);
     const item: ModuleTimingRecord = {
@@ -93,32 +82,59 @@ function collect(): void {
       appendFileSync(join(directory, `${process.pid}.jsonl`), `${JSON.stringify(item)}\n`);
     else records.push(item);
   });
-  if (worker) return;
-  process.once("exit", () => {
-    for (const name of readdirSync(directory).sort()) {
-      const text = readFileSync(join(directory, name), "utf8");
-      for (const line of text.trimEnd().split("\n")) {
-        if (line) records.push(JSON.parse(line) as ModuleTimingRecord);
+
+  function startRunner(): Handoff {
+    const directory = mkdtempSync(join(tmpdir(), "dispatch-module-timing-"));
+    const invocation: TimingInvocation = {
+      version: moduleTimingVersion,
+      invocationId: randomUUID(),
+      runnerPid: process.pid,
+      nodeVersion: process.version,
+      boundary: moduleTimingBoundary,
+      argv: [...process.argv],
+      ci: Object.fromEntries(
+        ciKeys.map((key) => [key, process.env[key] ?? null])
+      ) as TimingInvocation["ci"],
+    };
+    const created = { directory, invocation };
+    process.env[handoffVariable] = JSON.stringify(created);
+    process.once("exit", () => {
+      for (const name of readdirSync(directory).sort()) {
+        const text = readFileSync(join(directory, name), "utf8");
+        for (const line of text.trimEnd().split("\n")) {
+          if (line) records.push(JSON.parse(line) as ModuleTimingRecord);
+        }
       }
-    }
-    const block = Buffer.from(formatTimingBlock(invocation, records));
-    // Exit handlers cannot drain an asynchronous stderr write. Pipes may short-write or return
-    // EAGAIN, so finish this one block synchronously without losing its footer on a large run.
-    const writePause = new Int32Array(new SharedArrayBuffer(4));
-    for (let offset = 0; offset < block.length; ) {
-      try {
-        offset += writeSync(2, block, offset, block.length - offset);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
-        Atomics.wait(writePause, 0, 0, 1);
+      const block = Buffer.from(formatTimingBlock(invocation, records));
+      // Exit handlers cannot drain an asynchronous stderr write. Pipes may short-write or return
+      // EAGAIN, so finish this one block synchronously without losing its footer on a large run.
+      const writePause = new Int32Array(new SharedArrayBuffer(4));
+      for (let offset = 0; offset < block.length; ) {
+        try {
+          offset += writeSync(2, block, offset, block.length - offset);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+          Atomics.wait(writePause, 0, 0, 1);
+        }
       }
-    }
-    rmSync(directory, { recursive: true });
-  });
+      rmSync(directory, { recursive: true });
+    });
+    return created;
+  }
+}
+
+function listing(argv: readonly string[]): boolean {
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = argv[index];
+    if (word === "--") break;
+    if (word === "--list") return true;
+    index += valuesTakenAt(argv, index);
+  }
+  return false;
 }
 
 if (
-  !process.argv.includes("--list") &&
+  !listing(process.argv) &&
   (process.env.GITHUB_ACTIONS === "true" || process.env.DISPATCH_E2E_MODULE_TIMING === "1")
 ) {
   collect();

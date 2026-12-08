@@ -177,8 +177,6 @@ its stack's database before every row. A worker finds its stack by
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
 
-On GitHub Actions (`GITHUB_ACTIONS=true`), `e2e/tools/module-timing.ts`, imported by the configuration, records each test file's module loading in the runner and every worker, including replacement workers. `DISPATCH_E2E_MODULE_TIMING=1` enables the same collector locally; otherwise it subscribes to nothing and prints nothing. Listings (`--list`) never activate it, even when either switch is set: Playwright runs no row, and the browser lanes do not use listings. Node's `module.import` start and async-end events bracket resolution, Playwright's TypeScript transform, parsing and awaited evaluation; only Playwright's outer `.e2e.*` or `.fixture.*` import under `e2e/` is charged, so shared dependencies cost once per process, nested imports are not added twice, and row-time imports are not charged again. The collector leaves both module and transform caches intact. Workers write observations into a temporary directory the runner names; at exit the runner prints one `DISPATCH_E2E_MODULE_TIMING_BEGIN` / `RECORD` / `END` block to stderr with a SHA-256 over its JSON payloads, leaving reporter stdout unchanged. Every browser lane keeps stderr in its job log: the shard and alone suites merge it into `2>&1 | tee`, while `visual-run.sh` and the multiprocess and embedder steps leave it to the step's log. Each observation keeps its role, pid, worker and parallel indexes (null in the runner), absolute test-file path, `process.hrtime.bigint()` entry and exit in nanoseconds, settled or failed outcome, invocation argv and the CI identity (`GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME`, `GITHUB_SHA`; null when unset). The invocation also records its own id, runner pid, Node version and boundary. These monotonic timestamps share one machine's clock, not a wall-clock epoch. `bun e2e/tools/module-timing-records.ts <job-log-file>` reads raw or timestamp-prefixed job logs, checks each block's digest, fields and non-overlapping process intervals, and prints JSON; missing, empty, truncated or corrupt evidence is an error, never zero cost. A killed runner may leave no block, and a worker killed during an import may leave no settled observation: compare the observations with the run's files and worker attempts before measuring. The no-browser proof is `bun test e2e/__tests__/module-timing.test.ts`; repeat its boundary proof when upgrading Node or Playwright.
-
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
@@ -481,6 +479,30 @@ server for every row of its stack, so the project sets `default: false`, `worker
 ## The Playwright configuration
 
 Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.
+
+`e2e/tools/module-timing.ts`:
+On GitHub Actions (`GITHUB_ACTIONS=true`), the configuration's import enables module timing in the runner and every worker, including replacement workers.
+`DISPATCH_E2E_MODULE_TIMING=1` enables the same collector locally; otherwise it subscribes to nothing and prints nothing.
+Listings (`--list`, but not an option value such as `--grep --list`) never activate it.
+The collector times the outer import of each `.e2e.*` or `.fixture.*` file under `e2e/` through Playwright's `requireOrImport`, from Node's `module.import` start to async-end.
+That interval contains resolution, Playwright's TypeScript transform, parsing and awaited evaluation of the file and every not-yet-loaded dependency.
+It does not separately observe nested imports, and it does not observe the configuration's own static import graph, global setup and teardown, reporters, or imports in rows.
+Shared dependencies cost once per process, and both module and transform caches stay intact.
+The first accepted test-file import creates the runner's temporary directory, sets the worker handoff and registers the exit handler; Playwright loads every test file before it forks workers.
+A process that only imports the configuration, including `dispatch-ui-harness`'s Bun tests, creates no timing directory or handoff and prints no timing block.
+Workers persist observations as imports settle; at exit the runner prints one `DISPATCH_E2E_MODULE_TIMING_BEGIN` / `RECORD` / `END` block to stderr with a SHA-256 over its JSON payloads, leaving reporter stdout unchanged.
+Every browser lane keeps stderr in its job log: the shard and alone suites merge it into `2>&1 | tee`, while `visual-run.sh` and the multiprocess and embedder steps leave it to the step's log.
+The visual launcher forwards `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`, and translates the host's `GITHUB_ACTIONS=true` into `DISPATCH_E2E_MODULE_TIMING=1` in the container.
+Its existing `DISPATCH_E2E_*` forwarding also preserves local opt-in, so timing is enabled in the container exactly when it is enabled on the host.
+It does not forward `GITHUB_ACTIONS`, which would also change Playwright's CI metadata and color handling.
+Each observation keeps its role, pid, worker and parallel indexes (null in the runner), absolute test-file path, `process.hrtime.bigint()` entry and exit in nanoseconds, settled or failed outcome, invocation argv and those five CI identity fields (null when unset).
+An identity with any non-null CI field claims CI provenance and must contain a non-empty string in all five fields; an all-null local identity is accepted.
+The invocation also records its own id, runner pid, Node version and boundary.
+These monotonic timestamps share one machine's clock, not a wall-clock epoch.
+`bun e2e/tools/module-timing-records.ts <job-log-file>` reads raw or timestamp-prefixed job logs, checks each block's digest, fields and non-overlapping process intervals, and prints JSON.
+Missing, empty, truncated, corrupt or partial evidence is unknown, never zero cost.
+A killed runner may leave no block, and a worker killed during an import may leave no settled observation: compare the observations with the run's files and worker attempts before measuring.
+The no-browser proof is `bun test e2e/__tests__/module-timing.test.ts`; repeat its boundary proof when upgrading Node or Playwright.
 
 `plainHttpSpecs`:
 The plain-HTTP project's origin is a proxy on PLAIN_HTTP_PORT, reached by a host name Chromium
