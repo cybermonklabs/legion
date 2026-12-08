@@ -22,7 +22,10 @@ body: |-
   A version that declares a schema version this build does not read is refused before any parse, as
   an element this build does not know: the version read with blocks, the blocks and text read at a
   cut, the change set and the checks at a cut answer `409 DOC_NEWER_CONTENT`, a rebuild over it is
-  refused, and the block index leaves its document owed. The change set and the checks at a cut now
+  refused, and the block index leaves its document owed. A Define of a decision block's words at
+  such a version reads no wording from it and sends no side question, and a Rewrite of a decision
+  block over it keeps the ask's own wording and fails, because the block cannot be read in its
+  document. The change set and the checks at a cut now
   answer `409 DOC_NEWER_CONTENT` for an element this build does not know where they answered `500`,
   and the text read of a document whose history does not decode answers it where it answered
   `DOCUMENT_UNLOADABLE`.
