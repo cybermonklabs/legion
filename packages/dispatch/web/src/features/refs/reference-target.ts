@@ -1070,11 +1070,14 @@ export function useReferenceTarget(
   } else if (kind === "component") {
     // A component is named by its architecture row, and says what it is in its own prose, which
     // the architecture read answers with Go's reading of it (`prose_tree`), as the component's
-    // own page draws it (`ComponentDetails`).
+    // own page draws it (`ComponentDetails`). A component with no prose, or only blank prose,
+    // has no description, so its card draws nothing under its title.
+    const prose =
+      component !== undefined && component.prose.trim() !== "" ? component.prose : undefined;
     shown = {
       title: component?.title,
-      description: component?.prose,
-      descriptionTree: component?.prose_tree,
+      description: prose,
+      descriptionTree: prose === undefined ? undefined : component?.prose_tree,
       picture: undefined,
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
