@@ -48,6 +48,8 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 	t.Helper()
 	relay.Arm(1)
 	began := time.Now()
+	// The numerical distinction is the subject: an 8 s request bound, a reconnect within
+	// 2 s (a quarter), and operation completion before 4 s (half), not at the request bound.
 	ctx, cancel := context.WithTimeout(context.Background(), leaderReadLostBound)
 	defer cancel()
 	type answer struct {
@@ -59,21 +61,20 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		err := call(ctx)
 		answers <- answer{err: err, at: time.Now()}
 	}()
+	// These 8 s setup guards test whether the subject applies, not an unrelated delivery
+	// deadline. A send this late already violates the <=2 s reconnect premise from began.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
 	before := conn.Stats().Reconnects
 	relay.Drop()
+	// A reconnect observed this late likewise violates the <=2 s premise; the check below
+	// rejects it even when this wider observation guard saw the reconnect.
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the connection to reconnect through the relay", func() bool { return conn.Stats().Reconnects > before })
 	reconnected := time.Now()
 	if took := reconnected.Sub(began); took > leaderReadLostBound/4 {
 		t.Fatalf("the connection reconnected %s after %s began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
 			took.Round(time.Millisecond), what, leaderReadLostBound)
 	}
-	var got answer
-	select {
-	case got = <-answers:
-	case <-time.After(leaderReadLostBound + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after it began", what, leaderReadLostBound+time.Second)
-	}
+	got := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	if took := got.at.Sub(began); !errors.Is(got.err, bus.ErrRequestLostWithConnection) || took >= leaderReadLostBound/2 {
 		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
 			what, got.err, took.Round(time.Millisecond), got.at.Sub(reconnected).Round(time.Millisecond), bus.ErrRequestLostWithConnection, leaderReadLostBound)

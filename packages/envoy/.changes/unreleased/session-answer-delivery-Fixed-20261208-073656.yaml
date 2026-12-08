@@ -1,0 +1,5 @@
+kind: Fixed
+body: Session tests wait for late-write and connection-loss answers until the test deadline, while preserving caller cancellation, negative assertions, and operation completion bounds.
+time: 2026-12-08T07:36:56Z
+custom:
+    Issue: session-answer-delivery
