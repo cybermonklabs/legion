@@ -27,9 +27,9 @@ var storeOpenFuncs = map[string][]string{
 // a Go test source file, including nested functions. It reports "<file>:<line>: <why>" and the enclosing
 // function names. It does not discover aliased opener functions or package initializers.
 // A stop must be registered after the open's error guard and before later fatal-capable setup:
-// a method-value Cleanup or defer, or an unconditional straight-line literal capturing the
-// original local binding. A checked helper may instead hand its store back for the runtime
-// inventory (handsBack). Unsupported stop forms are diagnosed, not assumed safe.
+// a method-value Cleanup or defer, or an unconditional straight-line literal capturing a
+// variable declared by the open and never rebound. A checked helper may instead hand its store
+// back for the runtime inventory (handsBack). Unsupported stop forms are diagnosed, not assumed safe.
 func unstoppedStoreOpensIn(t *testing.T, path string, checked map[string]bool) (unstopped, openers []string) {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -118,7 +118,10 @@ func leftRunning(fn *ast.FuncDecl, stack []ast.Node, call *ast.CallExpr, checked
 		return ""
 	}
 	v := types.ExprString(kept)
-	return fmt.Sprintf("keeps its store in %s and neither registers the stop of its watchers (t.Cleanup(%[1]s.StopWatch), defer %[1]s.StopWatch(), or a cleanup that calls %[1]s.StopWatch()) nor hands it back from a helper TestTheRigsStopTheWatchersOfTheStoresTheyOpen runs", v)
+	return fmt.Sprintf("keeps its store in %[1]s. It neither registers the stop of its watchers in a proven form nor returns a covered store. "+
+		"Register t.Cleanup(%[1]s.StopWatch) or defer %[1]s.StopWatch() after the open's error check, before later calls. "+
+		"A cleanup literal must stop the open-declared variable unconditionally, without later rebinding. "+
+		"Returned stores need a helper checked by TestTheRigsStopTheWatchersOfTheStoresTheyOpen.", v)
 }
 
 // assignedTo is the target of lhs that value, one of rhs, is assigned to: the first of lhs when
@@ -206,14 +209,15 @@ func stopRegisteredAfter(after []ast.Stmt, body ast.Node, open *ast.CallExpr, ke
 				return true, false // A method value captures its receiver now, not at cleanup time.
 			}
 			if literal, ok := callback.(*ast.FuncLit); ok && straightLineStop(literal.Body, kept) {
-				// A literal captures the variable. It must still hold the opened store when
-				// the literal runs, including writes in later or other registered closures.
-				return !storeRebound(body, kept, open.End()), true
+				// The open must declare the variable anew each time it runs (in a loop or
+				// repeated closure call). It must still hold the opened store at cleanup,
+				// including writes in later or other registered closures.
+				return declaredByOpen(kept, open) && !storeRebound(body, kept, open.End()), true
 			}
-			if storeRebound(stmt, kept, open.End()) {
+			if storeRebound(stmt, kept, open.End()) || canEndBeforeStop(callback) {
 				return false, true
 			}
-			continue // An unrelated cleanup registers no immediate test-ending call.
+			continue // A function value or literal with no call computing it runs nothing now.
 		}
 		if idx == 0 && allowGuard {
 			if guard, ok := stmt.(*ast.IfStmt); ok && openErrorGuard(guard, open, openErr) {
@@ -260,6 +264,17 @@ func isStoreStop(expr ast.Expr, kept ast.Expr) bool {
 	return ok && method.Sel.Name == "StopWatch" && sameStoreBinding(method.X, kept)
 }
 
+// declaredByOpen requires the open's own statement to declare kept, so a captured cleanup
+// cannot read an outer variable that the open reassigns on each loop iteration or closure call.
+func declaredByOpen(kept ast.Expr, open *ast.CallExpr) bool {
+	ident, ok := kept.(*ast.Ident)
+	if !ok || ident.Obj == nil {
+		return false
+	}
+	decl, ok := ident.Obj.Decl.(ast.Node)
+	return ok && decl.Pos() <= open.Pos() && open.End() <= decl.End()
+}
+
 // sameStoreBinding compares local objects, and field paths rooted in those objects. Spelling
 // alone cannot distinguish a captured variable from one shadowed in a child block.
 func sameStoreBinding(a, b ast.Expr) bool {
@@ -284,11 +299,19 @@ func storeRebound(node ast.Node, kept ast.Expr, after token.Pos) bool {
 		if found {
 			return false
 		}
-		assignment, ok := node.(*ast.AssignStmt)
-		if !ok || assignment.Pos() <= after {
+		if node == nil || node.Pos() <= after {
 			return true
 		}
-		for _, target := range assignment.Lhs {
+		var targets []ast.Expr
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			targets = node.Lhs
+		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				targets = []ast.Expr{node.Key, node.Value}
+			}
+		}
+		for _, target := range targets {
 			for value := kept; value != nil; {
 				if sameStoreBinding(target, value) {
 					found = true
@@ -490,6 +513,14 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 			source string
 			want   int
 		}{
+			{"a registration after a cleanup argument calls setup now", imports + "func TestA(t *testing.T) {\n\tr, err := store.Open(t.Context(), nil)\n\tif err != nil { t.Fatal(err) }\n\tt.Cleanup(laterSetup(t))\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a registration after a deferred target calls setup now", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tdefer laterSetup(t)()\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a registration after a cleanup method receiver calls setup now", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(getRig(t).Close)\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a captured outer store reopened by a loop", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tfor range 2 { r, _ = store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n}\n", 1},
+			{"a captured outer store reopened by repeated closure calls", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\topen := func() { r, _ = store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n\topen()\n\topen()\n}\n", 1},
+			{"a captured store rebound by range assignment", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r.StopWatch() })\n\tfor _, r = range others {}\n}\n", 1},
+			{"a parent's same-named variable after its child's own open", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { r, _ := store.Open(t.Context(), nil); _ = r })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a parent's same-named selector root after its child's own open", imports + "func TestA(t *testing.T) {\n\tvar d deps\n\tt.Run(\"a\", func(t *testing.T) { var d deps; d.registry, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(d.registry.StopWatch)\n}\n", 1},
 			{"a rebound store in a cleanup literal", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r = other; r.StopWatch() })\n}\n", 1},
 			{"a store rebound before method capture", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tr = other\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
 			{"a captured store rebound after registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r.StopWatch() })\n\tr = other\n}\n", 1},
@@ -505,6 +536,11 @@ func TestEveryStoreAListenerTestOpensStopsItsWatchers(t *testing.T) {
 			{"a shadowed binding inside a cleanup", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r := other; r.StopWatch() })\n}\n", 1},
 			{"a shadowed selector inside a cleanup", imports + "func TestA(t *testing.T) {\n\tvar d deps\n\td.registry, _ = store.Open(t.Context(), nil)\n\tt.Cleanup(func() { d := other; d.registry.StopWatch() })\n}\n", 1},
 			{"a parent capturing before its parallel child opens", imports + "func TestA(t *testing.T) {\n\tvar r *store.Registry\n\tt.Run(\"a\", func(t *testing.T) { t.Parallel(); r, _ = store.Open(t.Context(), nil) })\n\tt.Cleanup(r.StopWatch)\n}\n", 1},
+			{"a captured store declared anew inside a loop", imports + "func TestA(t *testing.T) {\n\tfor range 2 { r, _ := store.Open(t.Context(), nil); t.Cleanup(func() { r.StopWatch() }) }\n}\n", 0},
+			{"an unrelated method value before the stop registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(other.Close)\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
+			{"an unrelated cleanup literal before the stop registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { unrelated() })\n\tt.Cleanup(r.StopWatch)\n}\n", 0},
+			{"an unrelated closure before the stop in a cleanup", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { _ = func() { unrelated() }; r.StopWatch() })\n}\n", 0},
+			{"an unrelated closure between the open and its registration", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tlater := func() { unrelated() }\n\tt.Cleanup(r.StopWatch)\n\t_ = later\n}\n", 0},
 			{"a safe rebind after method capture", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(r.StopWatch)\n\tr = other\n}\n", 0},
 			{"a cleanup beside an unrelated closure", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tt.Cleanup(func() { r.StopWatch(); _ = func() { unrelated() } })\n}\n", 0},
 			{"a safe rebind after deferred method capture", imports + "func TestA(t *testing.T) {\n\tr, _ := store.Open(t.Context(), nil)\n\tdefer r.StopWatch()\n\tr = other\n}\n", 0},
