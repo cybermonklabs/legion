@@ -306,12 +306,13 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 	axisMinutes := map[string][]float64{}
 	components := map[countKey]*Component{}
 	for _, spec := range componentSpecs {
-		components[countKey{spec.Axis, spec.Name}] = &Component{Name: spec.Name, CountMark: spec.CountMark, TimingMark: spec.TimingMark, Basis: spec.Basis, Source: spec.Source}
+		components[countKey{spec.Axis, spec.Name}] = &Component{Name: spec.Name, CountMark: spec.CountMark, TimingMark: spec.TimingMark, Basis: spec.Basis, Source: spec.Source, UsedInputs: []UsedInput{}}
 	}
 	for _, axis := range CIAxes {
 		axisMinutes[axis] = make([]float64, minutes)
 	}
 	samples := map[string]*sizeSample{}
+	sizeInputs := map[string][]UsedInput{}
 	for _, installation := range population.Installations {
 		state, ok := saved[installation.ID]
 		if !ok {
@@ -451,13 +452,15 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 			}
 			for _, axis := range CIAxes {
 				merged := map[int]float64{}
-				repoAxis := RepoAxis{Components: map[string]RepoPart{}}
+				repoAxis := RepoAxis{Components: map[string]RepoPart{}, UsedInputs: []UsedInput{}}
 				for _, spec := range componentSpecs {
 					if spec.Axis != axis {
 						continue
 					}
 					key := countKey{axis, spec.Name}
-					part := RepoPart{CountMark: spec.CountMark, Records: counts.records[key]}
+					part := RepoPart{Records: counts.records[key], UsedInputs: counts.uses[key].public(ids, repo.Name)}
+					part.CountMark = componentMark(part.UsedInputs, false, spec.CountMark)
+					repoAxis.UsedInputs = mergeUsedInputs(repoAxis.UsedInputs, part.UsedInputs)
 					var own map[int]float64
 					if t := counts.parts[key]; t != nil {
 						own = t.minutes
@@ -471,10 +474,12 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 					}
 					components[key].Count += stats.total
 					components[key].Records += part.Records
+					components[key].UsedInputs = mergeUsedInputs(components[key].UsedInputs, part.UsedInputs)
 				}
 				stats := periodStats(w, merged)
 				repoAxis.Total, repoAxis.Daily, repoAxis.MeanPerSecond, repoAxis.PeakHour, repoAxis.BusiestMinute = stats.total, stats.daily, stats.total/seconds, stats.peak, stats.minute
 				out.Axes[axis] = repoAxis
+				sizeInputs[axis] = mergeUsedInputs(sizeInputs[axis], counts.sizeUses[axis].public(ids, repo.Name))
 				if sample := counts.sizes[axis]; sample != nil {
 					if samples[axis] == nil {
 						samples[axis] = &sizeSample{}
@@ -524,13 +529,17 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 				continue
 			}
 			component := *components[countKey{axis, spec.Name}]
+			component.CountMark = componentMark(component.UsedInputs, false, spec.CountMark)
+			component.TimingMark = componentMark(component.UsedInputs, true, spec.TimingMark)
 			a.Components = append(a.Components, component)
-			if component.CountMark == Model && (component.Count > 0 || component.Records > 0) {
-				a.Mark = Model
-			}
-			if !slices.Contains(sources, spec.Source) {
+			a.UsedInputs = mergeUsedInputs(a.UsedInputs, component.UsedInputs)
+			if len(component.UsedInputs) > 0 && !slices.Contains(sources, spec.Source) {
 				sources = append(sources, spec.Source)
 			}
+		}
+		a.Mark = inputMark(a.UsedInputs, true, true, false)
+		if len(sources) == 0 {
+			sources = append(sources, "No applicable count or timing input was reconstructed; consult the repository read status and incompleteness causes. Missing evidence is not a measured absence.")
 		}
 		a.Source = strings.Join(sources, "; ")
 		inv.Axes[axis] = a
@@ -564,15 +573,33 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 			entry.Body, entry.Stored = sizeTriple(sample.body), sizeTriple(sample.stored)
 			storedMean[axis] = entry.Stored.Mean
 		}
+		entry.UsedInputs = mergeUsedInputs(inv.Axes[axis].UsedInputs, sizeInputs[axis])
+		entry.UsedInputs = mergeUsedInputs(entry.UsedInputs, []UsedInput{
+			{ID: ids.id("input", axis+"#raw-body-basis"), Purpose: "raw-body representation", SizeOrWeightUse: true, Mark: Model, Reason: entry.Basis, Sources: inputSources(entry.UsedInputs)},
+			{ID: ids.id("input", axis+"#stored-basis"), Purpose: "stored-framing", SizeOrWeightUse: true, Mark: Model, Reason: StoredBasis, Sources: inputSources(entry.UsedInputs)},
+		})
+		entry.Mark, entry.StoredMark = inputMark(entry.UsedInputs, true, true, true), inputMark(entry.UsedInputs, true, true, true)
 		inv.Sizes = append(inv.Sizes, entry)
 	}
 	inv.DistinctSubjects = ValueStatement{Value: new(float64(len(subjects))), Mark: Model, Basis: "subjects notifications.ci.<owner>.<repo>.<kind> with at least one counted delivery in the window; the subject form is INFRA-8063's contract"}
+	inv.DistinctSubjects.UsedInputs = []UsedInput{}
+	for _, axis := range CIAxes {
+		inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, inv.Axes[axis].UsedInputs)
+	}
+	inv.DistinctSubjects.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs, []UsedInput{{ID: ids.id("input", "distinct-subjects#subject-form"), Purpose: "subject form", SizeOrWeightUse: true, Mark: Model, Reason: inv.DistinctSubjects.Basis, Sources: inputSources(inv.DistinctSubjects.UsedInputs)}})
 	for _, kind := range []string{"workflow_job", "check_run", "workflow_run"} {
 		retained := RetainedKind{Kind: kind}
 		messages, bytes, known := 0.0, 0.0, true
+		countUses, byteUses := []UsedInput{}, []UsedInput{}
 		for _, axis := range CIAxes {
 			if !strings.HasPrefix(axis, kind+".") {
 				continue
+			}
+			countUses = mergeUsedInputs(countUses, inv.Axes[axis].UsedInputs)
+			for _, entry := range inv.Sizes {
+				if entry.Kind == kind && entry.Action == inv.Axes[axis].Action {
+					byteUses = mergeUsedInputs(byteUses, entry.UsedInputs)
+				}
 			}
 			rate := inv.Axes[axis].MeanPerSecond
 			messages += 259200 * rate
@@ -585,8 +612,8 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 			}
 			bytes += 259200 * rate * *storedMean[axis]
 		}
-		retained.Messages = ValueStatement{Value: new(messages), Mark: Model, Basis: "259,200 seconds times the kind's 7-day mean rate"}
-		retained.Bytes = ValueStatement{Mark: Model, Basis: "259,200 seconds times each action's 7-day mean rate times its mean stored size; " + StoredBasis}
+		retained.Messages = ValueStatement{Value: new(messages), Mark: inputMark(countUses, true, true, false), Basis: "259,200 seconds times the kind's 7-day mean rate", UsedInputs: countUses}
+		retained.Bytes = ValueStatement{Mark: inputMark(byteUses, true, true, true), Basis: "259,200 seconds times each action's 7-day mean rate times its mean stored size; " + StoredBasis, UsedInputs: byteUses}
 		if known {
 			retained.Bytes.Value = new(bytes)
 		}
@@ -632,6 +659,10 @@ func BuildInventory(o SummaryOptions) (*Summary, error) {
 		inv.Sweep = sweep
 	}
 
+	inv.Evidence.UsedInputs = mergeUsedInputs(inv.DistinctSubjects.UsedInputs)
+	for _, entry := range inv.Sizes {
+		inv.Evidence.UsedInputs = mergeUsedInputs(inv.Evidence.UsedInputs, entry.UsedInputs)
+	}
 	slices.SortFunc(inv.Causes, func(a, b Cause) int {
 		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.Installation, b.Installation), cmp.Compare(a.Repository, b.Repository), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Detail, b.Detail))
 	})

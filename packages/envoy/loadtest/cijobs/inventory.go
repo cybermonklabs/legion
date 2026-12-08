@@ -2,6 +2,7 @@ package cijobs
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -131,17 +133,19 @@ type Axis struct {
 	Daily             []float64     `json:"daily"`
 	Hourly            []float64     `json:"hourly"`
 	Components        []Component   `json:"components"`
+	UsedInputs        []UsedInput   `json:"used_inputs"`
 }
 
 // Component keeps count and timing provenance apart where one is read and the other modelled.
 type Component struct {
-	Name       string  `json:"name"`
-	Count      float64 `json:"count"`
-	Records    int     `json:"records"`
-	CountMark  string  `json:"count_mark"`
-	TimingMark string  `json:"timing_mark"`
-	Basis      string  `json:"basis"`
-	Source     string  `json:"source"`
+	Name       string      `json:"name"`
+	Count      float64     `json:"count"`
+	Records    int         `json:"records"`
+	CountMark  string      `json:"count_mark"`
+	TimingMark string      `json:"timing_mark"`
+	Basis      string      `json:"basis"`
+	Source     string      `json:"source"`
+	UsedInputs []UsedInput `json:"used_inputs"`
 }
 
 type Period struct {
@@ -171,13 +175,15 @@ type RepoAxis struct {
 	PeakHour      *Period             `json:"peak_hour"`
 	BusiestMinute *Period             `json:"busiest_minute"`
 	Components    map[string]RepoPart `json:"components"`
+	UsedInputs    []UsedInput         `json:"used_inputs"`
 }
 
 type RepoPart struct {
-	Total     float64   `json:"total"`
-	Daily     []float64 `json:"daily"`
-	Records   int       `json:"records"`
-	CountMark string    `json:"count_mark"`
+	Total      float64     `json:"total"`
+	Daily      []float64   `json:"daily"`
+	Records    int         `json:"records"`
+	CountMark  string      `json:"count_mark"`
+	UsedInputs []UsedInput `json:"used_inputs"`
 }
 
 // RepoCopies is the other-App check-run model: H frame heads, S sampled heads read.
@@ -212,15 +218,16 @@ type WaitingModel struct {
 }
 
 type SizeEntry struct {
-	Kind        string     `json:"kind"`
-	Action      string     `json:"action"`
-	Mark        string     `json:"mark"`
-	Template    string     `json:"template"`
-	Basis       string     `json:"basis"`
-	Body        SizeTriple `json:"body"`
-	Stored      SizeTriple `json:"stored"`
-	StoredMark  string     `json:"stored_mark"`
-	StoredBasis string     `json:"stored_basis"`
+	Kind        string      `json:"kind"`
+	Action      string      `json:"action"`
+	Mark        string      `json:"mark"`
+	Template    string      `json:"template"`
+	Basis       string      `json:"basis"`
+	Body        SizeTriple  `json:"body"`
+	Stored      SizeTriple  `json:"stored"`
+	StoredMark  string      `json:"stored_mark"`
+	StoredBasis string      `json:"stored_basis"`
+	UsedInputs  []UsedInput `json:"used_inputs"`
 }
 
 // A nil percentile is an empty sample, not a zero-byte payload.
@@ -233,9 +240,10 @@ type SizeTriple struct {
 }
 
 type ValueStatement struct {
-	Value *float64 `json:"value"`
-	Mark  string   `json:"mark"`
-	Basis string   `json:"basis"`
+	Value      *float64    `json:"value"`
+	Mark       string      `json:"mark"`
+	Basis      string      `json:"basis"`
+	UsedInputs []UsedInput `json:"used_inputs"`
 }
 
 type RetainedKind struct {
@@ -280,6 +288,7 @@ type InventoryEvidence struct {
 	SweepReadingsSHA256 string          `json:"sweep_readings_sha256"`
 	ProducerProofSHA256 string          `json:"producer_proof_sha256"`
 	States              []StateEvidence `json:"states"`
+	UsedInputs          []UsedInput     `json:"used_inputs"`
 }
 
 type StateEvidence struct {
@@ -294,6 +303,93 @@ type PartEvidence struct {
 	SHA256 string `json:"sha256"`
 	First  uint64 `json:"seq_from"`
 	Last   uint64 `json:"seq_to"`
+}
+
+// UsedInput is a logical dependency applied during replay, even when it selected no
+// in-window messages. Count and timing uses are separate from size/weight uses.
+type UsedInput struct {
+	ID              string        `json:"id"`
+	Purpose         string        `json:"purpose"`
+	CountUse        bool          `json:"count_use"`
+	TimingUse       bool          `json:"timing_use"`
+	SizeOrWeightUse bool          `json:"size_or_weight_use"`
+	Mark            string        `json:"mark"`
+	Reason          string        `json:"reason"`
+	Sources         []InputSource `json:"sources"`
+}
+
+// InputSource identifies saved evidence, not a represented message. Part and record
+// names are opaque in the inventory; the private map retains their original names.
+type InputSource struct {
+	Part   string `json:"part"`
+	SHA256 string `json:"sha256"`
+	Seq    uint64 `json:"answer_seq"`
+	Record string `json:"record_id"`
+}
+
+func compareInputSource(a, b InputSource) int {
+	return cmp.Or(cmp.Compare(a.Part, b.Part), cmp.Compare(a.SHA256, b.SHA256), cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.Record, b.Record))
+}
+
+func inputMark(uses []UsedInput, count, timing, size bool) string {
+	for _, use := range uses {
+		if use.Mark == Model && (count && use.CountUse || timing && use.TimingUse || size && use.SizeOrWeightUse) {
+			return Model
+		}
+	}
+	return Measured
+}
+
+// componentMark derives a component's count (or timing) mark from its applied inputs of that
+// use. With none of that use, no input shows the value measured, so the rule's own mark stands.
+func componentMark(uses []UsedInput, timing bool, rule string) string {
+	mark := rule
+	for _, use := range uses {
+		if timing && use.TimingUse || !timing && use.CountUse {
+			if use.Mark == Model {
+				return Model
+			}
+			mark = Measured
+		}
+	}
+	return mark
+}
+
+// mergeUsedInputs combines logical dependencies without expanding represented weights.
+// Its inputs have already been aggregated by replay; sorting also fixes publication order.
+func mergeUsedInputs(groups ...[]UsedInput) []UsedInput {
+	byID := map[string]UsedInput{}
+	for _, group := range groups {
+		for _, use := range group {
+			if old, ok := byID[use.ID]; ok {
+				use.Sources = append(slices.Clone(old.Sources), use.Sources...)
+			}
+			byID[use.ID] = use
+		}
+	}
+	out := make([]UsedInput, 0, len(byID))
+	for _, use := range byID {
+		slices.SortFunc(use.Sources, compareInputSource)
+		use.Sources = slices.Compact(use.Sources)
+		out = append(out, use)
+	}
+	slices.SortFunc(out, func(a, b UsedInput) int { return cmp.Compare(a.ID, b.ID) })
+	return out
+}
+
+func inputSources(uses []UsedInput) []InputSource {
+	set := map[InputSource]struct{}{}
+	for _, use := range uses {
+		for _, source := range use.Sources {
+			set[source] = struct{}{}
+		}
+	}
+	out := make([]InputSource, 0, len(set))
+	for source := range set {
+		out = append(out, source)
+	}
+	slices.SortFunc(out, compareInputSource)
+	return out
 }
 
 // PrivateInventory names what the public document keeps opaque. It stays on the issue volume.
@@ -364,7 +460,8 @@ var inventorySchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return compiler.Compile("urn:cijobs:ci-inventory-v1")
 })
 
-// ValidateInventory checks an encoded inventory against ci-inventory-v1.schema.json.
+// ValidateInventory checks archival and extended inventories against ci-inventory-v1.schema.json.
+// An absent used_inputs field is archival, never evidence that a rule was unused.
 func ValidateInventory(raw []byte) error {
 	schema, err := inventorySchema()
 	if err != nil {
@@ -380,8 +477,8 @@ func ValidateInventory(raw []byte) error {
 	return nil
 }
 
-// ReadInventory loads an inventory only if it matches the schema, so every reader of the file
-// refuses the same malformed documents.
+// ReadInventory loads an archival or extended inventory only if it matches the schema.
+// Readers must distinguish absent use evidence (nil) from an explicit empty use list.
 func ReadInventory(path string) (Inventory, []byte, error) {
 	var inventory Inventory
 	raw, err := os.ReadFile(path)

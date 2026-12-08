@@ -28,6 +28,7 @@ type replayer struct {
 	phase    string
 	evidence *repoEvidence
 	run      int64
+	part     Part
 }
 
 func runFamily(purpose string) bool {
@@ -58,6 +59,7 @@ func (r *replayer) answer(a Answer) error {
 	if !step.Accepted {
 		return nil
 	}
+	r.evidence.source = InputSource{Part: r.part.Name, SHA256: r.part.SHA256, Seq: a.Seq, Record: "answer"}
 	return r.evidence.observe(r.w, step.Request, a, r.ev.repos[step.Repo])
 }
 func (r *replayer) flushRun() {
@@ -107,6 +109,7 @@ func replayParts(dir string, saved State, w ReadingWindow, discovery time.Time, 
 			break
 		}
 		var first, last uint64
+		r.part = part
 		err := walkRawPart(filepath.Join(dir, part.Name), func(a Answer) error {
 			if first == 0 {
 				first = a.Seq

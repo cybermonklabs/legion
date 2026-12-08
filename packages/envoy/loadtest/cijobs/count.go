@@ -78,6 +78,56 @@ var componentSpecs = []componentSpec{
 
 type countKey struct{ Axis, Component string }
 
+type componentRule struct {
+	componentSpec
+	countID, timingID string
+}
+
+var componentRules = func() map[countKey]componentRule {
+	rules := make(map[countKey]componentRule, len(componentSpecs))
+	for _, spec := range componentSpecs {
+		id := spec.Axis + "#" + spec.Name
+		rules[countKey{spec.Axis, spec.Name}] = componentRule{spec, id + "#count", id + "#timing"}
+	}
+	return rules
+}()
+
+type replayUse struct {
+	UsedInput
+	sources map[InputSource]struct{}
+}
+
+type replayUses map[string]*replayUse
+
+func (uses replayUses) add(id, purpose, mark, reason string, count, timing, size bool, sources []InputSource) {
+	use := uses[id]
+	if use == nil {
+		use = &replayUse{UsedInput: UsedInput{ID: id, Purpose: purpose, Mark: mark, Reason: reason, CountUse: count, TimingUse: timing, SizeOrWeightUse: size}, sources: map[InputSource]struct{}{}}
+		uses[id] = use
+	}
+	for _, source := range sources {
+		use.sources[source] = struct{}{}
+	}
+}
+
+func (uses replayUses) public(ids *opaqueIDs, repository string) []UsedInput {
+	out := make([]UsedInput, 0, len(uses))
+	for _, saved := range uses {
+		use := saved.UsedInput
+		use.ID = ids.id("input", repository+"#"+use.ID)
+		use.Sources = make([]InputSource, 0, len(saved.sources))
+		for source := range saved.sources {
+			source.Part = ids.id("part", source.Part)
+			source.Record = ids.id("record", repository+"#"+source.Record)
+			use.Sources = append(use.Sources, source)
+		}
+		slices.SortFunc(use.Sources, compareInputSource)
+		out = append(out, use)
+	}
+	slices.SortFunc(out, func(a, b UsedInput) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
 type runCause struct {
 	Code, Text string
 	Run        int64
@@ -98,21 +148,38 @@ type repoCounts struct {
 	records map[countKey]int
 	sizes   map[string]*sizeSample
 	// byCreated counts the job axes at created_at alone, the mistake the verifier names.
-	byCreated      map[string]float64
-	runs, attempts int
-	early          []earlyRun
-	waiting        []waitingRecord
-	entries        int
-	runCauses      []runCause
-	copies         *RepoCopies
-	refused        []DeploymentRefusal
-	calls          []PrivateCall
+	byCreated        map[string]float64
+	runs, attempts   int
+	early            []earlyRun
+	waiting          []waitingRecord
+	entries          int
+	runCauses        []runCause
+	copies           *RepoCopies
+	refused          []DeploymentRefusal
+	calls            []PrivateCall
+	uses             map[countKey]replayUses
+	sizeUses         map[string]replayUses
+	sources          []InputSource
+	repositorySource InputSource
+	frameSources     []InputSource
 }
 
 func newRepoCounts() *repoCounts {
-	return &repoCounts{parts: map[countKey]*tally{}, records: map[countKey]int{}, sizes: map[string]*sizeSample{}, byCreated: map[string]float64{}}
+	return &repoCounts{parts: map[countKey]*tally{}, records: map[countKey]int{}, sizes: map[string]*sizeSample{}, byCreated: map[string]float64{}, uses: map[countKey]replayUses{}, sizeUses: map[string]replayUses{}}
+}
+
+func (c *repoCounts) useRule(axis, component string) {
+	key := countKey{axis, component}
+	if c.uses[key] == nil {
+		c.uses[key] = replayUses{}
+	}
+	spec := componentRules[key]
+	c.uses[key].add(spec.countID, "count", spec.CountMark, spec.Basis, true, false, false, c.sources)
+	c.uses[key].add(spec.timingID, "timing", spec.TimingMark, spec.Basis, false, true, false, c.sources)
 }
 func (c *repoCounts) add(w ReadingWindow, axis, component string, at time.Time, n float64) bool {
+	// Selection and window placement use their inputs even if no tally entry survives.
+	c.useRule(axis, component)
 	k := countKey{axis, component}
 	t := c.parts[k]
 	if t == nil {
@@ -130,6 +197,20 @@ func (c *repoCounts) size(template, axis string, record, repository int, subject
 	if err != nil {
 		return
 	}
+	if c.sizeUses[axis] == nil {
+		c.sizeUses[axis] = replayUses{}
+	}
+	uses := c.sizeUses[axis]
+	if uses[template] == nil {
+		uses.add(template, "payload-template", Model, "Rebuild the payload with octokit/webhooks@"+OctokitCommit+" template "+template+" and the collected record and repository.", false, false, true, nil)
+	}
+	for _, source := range c.sources {
+		uses[template].sources[source] = struct{}{}
+	}
+	if c.repositorySource.Seq != 0 {
+		uses[template].sources[c.repositorySource] = struct{}{}
+	}
+	uses.add("stored-framing", "stored-framing", Model, StoredBasis, false, false, true, c.sources)
 	s := c.sizes[axis]
 	if s == nil {
 		s = &sizeSample{}
@@ -142,11 +223,13 @@ type jobEvidence struct {
 	created, started, completed time.Time
 	conclusion                  string
 	sizes                       recordSizes
+	source                      InputSource
 }
 type attemptEvidence struct {
 	started, updated time.Time
 	status           string
 	size             int
+	source           InputSource
 }
 type runEvidence struct {
 	attempt                   int
@@ -156,39 +239,49 @@ type runEvidence struct {
 	jobs                      map[int64]jobEvidence
 	attempts                  map[int]attemptEvidence
 	approvals                 []approvalEntry
+	source                    InputSource
 }
 type approvalEntry struct {
-	names []string
-	ids   []int64
+	names  []string
+	ids    []int64
+	source InputSource
 }
 type deploymentEvidence struct {
 	environment string
 	created     time.Time
+	source      InputSource
 }
 type statusEvidence struct {
 	deployment int64
 	urls       [2]string
+	source     InputSource
 }
 type checkEvidence struct {
 	app                string
 	started, completed time.Time
 	size               int
+	source             InputSource
 }
 
 // repoEvidence is what one repository's raw answers hold, kept only as long as a rule needs it.
 type repoEvidence struct {
-	name        string
-	repository  int
-	runs        map[int64]*runEvidence
-	envIDs      map[string]int64
-	deployments map[int64]deploymentEvidence
-	statuses    []statusEvidence
-	checks      map[int64]checkEvidence
-	scratch     bytes.Buffer
+	name         string
+	repository   int
+	runs         map[int64]*runEvidence
+	envIDs       map[string]int64
+	deployments  map[int64]deploymentEvidence
+	statuses     []statusEvidence
+	checks       map[int64]checkEvidence
+	scratch      bytes.Buffer
+	source       InputSource
+	inputs       []InputSource
+	envSources   []InputSource
+	joinSources  []InputSource
+	enumerations map[string][]InputSource
 }
 
 func newRepoEvidence(name string) *repoEvidence {
-	return &repoEvidence{name: name, runs: map[int64]*runEvidence{}, envIDs: map[string]int64{}, deployments: map[int64]deploymentEvidence{}, checks: map[int64]checkEvidence{}}
+	return &repoEvidence{name: name, runs: map[int64]*runEvidence{}, envIDs: map[string]int64{}, deployments: map[int64]deploymentEvidence{}, checks: map[int64]checkEvidence{}, enumerations: map[string][]InputSource{}}
 }
 
 func parseTime(raw *string) time.Time {
@@ -204,6 +297,9 @@ func parseTime(raw *string) time.Time {
 
 // observe keeps what the counting rules read from one answer the collection cursor accepted.
 func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCounts) error {
+	if q.Purpose == "deployments" || q.Purpose == "deployment-statuses" {
+		r.joinSources = append(r.joinSources, r.source)
+	}
 	if a.Status < 200 || a.Status >= 300 || a.Error != "" {
 		if q.Purpose == "deployments" || q.Purpose == "deployment-statuses" {
 			var body struct {
@@ -219,8 +315,12 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 		}
 		return nil
 	}
+	// Keep successful enumeration answers as the basis of empty-frame/sample decisions.
+	r.inputs = append(r.inputs, r.source)
+	r.enumerations[q.Purpose] = append(r.enumerations[q.Purpose], r.source)
 	switch q.Purpose {
 	case "environments":
+		r.envSources = append(r.envSources, r.source)
 		var b struct {
 			Environments []struct {
 				ID   int64  `json:"id"`
@@ -259,6 +359,8 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 					return err
 				}
 				r.repository = n
+				c.repositorySource = r.source
+				c.repositorySource.Record = fmt.Sprintf("run:%d:repository", run.ID)
 			}
 			updated := parseTime(run.Updated)
 			if updated.Before(w.From) {
@@ -268,7 +370,9 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			if err != nil {
 				return err
 			}
-			r.runs[run.ID] = &runEvidence{attempt: max(run.Attempt, 1), created: parseTime(run.Created), started: parseTime(run.Started), updated: updated, status: run.Status, size: size, jobs: map[int64]jobEvidence{}, attempts: map[int]attemptEvidence{}}
+			source := r.source
+			source.Record = fmt.Sprintf("run:%d", run.ID)
+			r.runs[run.ID] = &runEvidence{attempt: max(run.Attempt, 1), created: parseTime(run.Created), started: parseTime(run.Started), updated: updated, status: run.Status, size: size, jobs: map[int64]jobEvidence{}, attempts: map[int]attemptEvidence{}, source: source}
 		}
 	case "jobs", "attempt-jobs":
 		var b struct {
@@ -297,6 +401,8 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 				return err
 			}
 			e := jobEvidence{created: parseTime(job.Created), started: parseTime(job.Started), completed: parseTime(job.Completed), sizes: sizes}
+			e.source = r.source
+			e.source.Record = fmt.Sprintf("job:%d", job.ID)
 			if job.Conclusion != nil {
 				e.conclusion = *job.Conclusion
 			}
@@ -316,7 +422,9 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			return err
 		}
 		if run := r.runs[q.RunID]; run != nil {
-			run.attempts[q.Attempt] = attemptEvidence{started: parseTime(b.Started), updated: parseTime(b.Updated), status: b.Status, size: size}
+			source := r.source
+			source.Record = fmt.Sprintf("run:%d:attempt:%d", q.RunID, q.Attempt)
+			run.attempts[q.Attempt] = attemptEvidence{started: parseTime(b.Started), updated: parseTime(b.Updated), status: b.Status, size: size, source: source}
 		}
 	case "approvals":
 		var rows []struct {
@@ -332,8 +440,9 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 		if run == nil {
 			return fmt.Errorf("approval history names run %d that discovery did not list", q.RunID)
 		}
-		for _, row := range rows {
-			var e approvalEntry
+		for i, row := range rows {
+			e := approvalEntry{source: r.source}
+			e.source.Record = fmt.Sprintf("run:%d:approval:%d", q.RunID, i)
 			for _, env := range row.Environments {
 				e.names = append(e.names, env.Name)
 				e.ids = append(e.ids, env.ID)
@@ -354,7 +463,9 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			if env == "" {
 				env = q.Environment
 			}
-			r.deployments[row.ID] = deploymentEvidence{environment: env, created: parseTime(row.Created)}
+			source := r.source
+			source.Record = fmt.Sprintf("deployment:%d", row.ID)
+			r.deployments[row.ID] = deploymentEvidence{environment: env, created: parseTime(row.Created), source: source}
 		}
 	case "deployment-statuses":
 		var rows []struct {
@@ -364,8 +475,10 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 		if err := json.Unmarshal(a.Body, &rows); err != nil {
 			return err
 		}
-		for _, row := range rows {
-			r.statuses = append(r.statuses, statusEvidence{deployment: q.DeploymentID, urls: [2]string{row.LogURL, row.TargetURL}})
+		for i, row := range rows {
+			source := r.source
+			source.Record = fmt.Sprintf("deployment:%d:status:%d", q.DeploymentID, i)
+			r.statuses = append(r.statuses, statusEvidence{deployment: q.DeploymentID, urls: [2]string{row.LogURL, row.TargetURL}, source: source})
 		}
 	case "suite-check-runs":
 		var b struct {
@@ -390,7 +503,9 @@ func (r *repoEvidence) observe(w ReadingWindow, q Request, a Answer, c *repoCoun
 			if err != nil {
 				return err
 			}
-			r.checks[check.ID] = checkEvidence{app: check.App.Slug, started: parseTime(check.Started), completed: parseTime(check.Completed), size: size}
+			source := r.source
+			source.Record = fmt.Sprintf("check:%d", check.ID)
+			r.checks[check.ID] = checkEvidence{app: check.App.Slug, started: parseTime(check.Started), completed: parseTime(check.Completed), size: size, source: source}
 		}
 	}
 	return nil
@@ -439,6 +554,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 	inWindow := false
 	for _, jobID := range slices.Sorted(maps.Keys(run.jobs)) {
 		job := run.jobs[jobID]
+		c.sources = []InputSource{job.source, run.source}
 		if c.add(w, "workflow_job.queued", jobRecords, job.created, 1) {
 			inWindow = true
 			c.size("workflow_job.queued", "workflow_job.queued", job.sizes.withoutSteps, r.repository, jobSubject)
@@ -454,6 +570,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 		}
 		switch {
 		case job.started.IsZero():
+			c.useRule("workflow_job.in_progress", "never-started job records")
 			if w.holds(job.created) {
 				c.records[countKey{"workflow_job.in_progress", "never-started job records"}]++
 			}
@@ -485,6 +602,7 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 	}
 	// P11: requested for the first attempt alone; every attempt's own start and completion.
 	runEvent := false
+	c.sources = []InputSource{run.source}
 	if c.add(w, "workflow_run.requested", "first attempts", run.created, 1) {
 		runEvent = true
 		c.size("workflow_run.requested", "workflow_run.requested", run.size, r.repository, runSubject)
@@ -498,6 +616,10 @@ func (r *repoEvidence) flushRun(w ReadingWindow, id int64, state *RunState, keep
 				continue
 			}
 			started, updated, status, size = a.started, a.updated, a.status, a.size
+			c.sources = []InputSource{a.source, run.source}
+		}
+		if n == run.attempt {
+			c.sources = []InputSource{run.source}
 		}
 		if c.add(w, "workflow_run.in_progress", "attempt records", started, 1) {
 			runEvent = true
@@ -526,7 +648,10 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 	for _, env := range environments {
 		reviewer[env] = true
 	}
-	type join struct{ job, deployment int64 }
+	type join struct {
+		job, deployment int64
+		source          InputSource
+	}
 	joins := map[int64][]join{}
 	named := map[int64]map[string]int64{}
 	for _, s := range r.statuses {
@@ -547,7 +672,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 				named[runID][d.environment] = s.deployment
 			}
 			if _, ok := run.jobs[jobID]; ok {
-				joins[runID] = append(joins[runID], join{jobID, s.deployment})
+				joins[runID] = append(joins[runID], join{jobID, s.deployment, s.source})
 			}
 		}
 	}
@@ -587,6 +712,7 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 					continue
 				}
 				counted[j.job] = true
+				c.sources = append([]InputSource{entry.source, run.source, run.jobs[j.job].source, d.source, j.source}, r.envSources...)
 				if c.add(w, "workflow_job.waiting", waitingJoined, d.created, 1) {
 					subjects[jobSubject] = true
 					c.size("workflow_job.waiting", "workflow_job.waiting", run.jobs[j.job].sizes.withoutSteps, r.repository, jobSubject)
@@ -597,9 +723,11 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 			}
 			names := slices.Sorted(maps.Keys(envs))
 			model := WaitingModel{Environment: names[0], CountMark: Model, TimingMark: Model, Reason: "no deployment status names a collected job of this run in the entry's environment"}
+			timeSource := run.source
 			for _, env := range names {
 				if d, ok := named[id][env]; ok && model.Field == "" {
 					model.Field, model.At = "deployment.created_at", r.deployments[d].created
+					timeSource = r.deployments[d].source
 				}
 				if reason, ok := refusal[env]; ok {
 					model.Reason = reason + ", so no deployment could join this entry to a job"
@@ -611,16 +739,55 @@ func (r *repoEvidence) finishWaiting(w ReadingWindow, environments []string, c *
 			if model.Field == "" {
 				model.Field, model.At = "run.created_at", run.created
 			}
+			c.sources = append([]InputSource{entry.source, timeSource}, r.envSources...)
+			c.sources = append(c.sources, r.joinSources...)
+			key := countKey{"workflow_job.waiting", waitingUnjoined}
+			if c.uses[key] == nil {
+				c.uses[key] = replayUses{}
+			}
+			c.uses[key].add(key.Axis+"#"+key.Component+"#"+model.Field, "timing: "+model.Field, Model, "An unjoined approval entry uses "+model.Field+" as its waiting-time proxy; the repository's waiting_models retain the join failure.", false, true, false, c.sources)
 			if model.InWindow = c.add(w, "workflow_job.waiting", waitingUnjoined, model.At, 1); model.InWindow {
 				subjects[jobSubject] = true
 				if len(run.jobs) > 0 {
 					first := slices.Min(slices.Collect(maps.Keys(run.jobs)))
+					c.sources = append(c.sources, run.jobs[first].source)
 					c.size("workflow_job.waiting", "workflow_job.waiting", run.jobs[first].sizes.withoutSteps, r.repository, jobSubject)
 				}
 			}
 			c.waiting = append(c.waiting, waitingRecord{WaitingModel: model, run: id})
 		}
 	}
+	// Successful list answers also explain measured absences; unused MODEL branches
+	// receive no use merely because their component exists in the catalogue.
+	for _, spec := range componentSpecs {
+		if spec.CountMark != Measured || spec.TimingMark != Measured {
+			continue
+		}
+		var refs []InputSource
+		switch spec.Source {
+		case sourceJobs:
+			refs = slices.Concat(r.enumerations["runs"], r.enumerations["jobs"], r.enumerations["attempt-jobs"])
+		case sourceRuns:
+			refs = slices.Concat(r.enumerations["runs"], r.enumerations["run-attempt"])
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		key := countKey{spec.Axis, spec.Name}
+		if c.uses[key] == nil {
+			c.uses[key] = replayUses{}
+		}
+		c.uses[key].add(spec.Axis+"#"+spec.Name+"#enumeration", "record-enumeration", Measured, "Successful retained record lists decide which records and absent actions contribute.", true, true, false, refs)
+	}
+	approvalSources := slices.Concat(r.envSources, r.enumerations["approvals"])
+	if len(approvalSources) > 0 {
+		key := countKey{"workflow_job.waiting", waitingJoined}
+		if c.uses[key] == nil {
+			c.uses[key] = replayUses{}
+		}
+		c.uses[key].add(key.Axis+"#approval-enumeration", "approval-enumeration", Measured, "Environment and approval-history answers decide whether a positive approval entry exists; an empty history provides no waiting evidence.", true, true, false, approvalSources)
+	}
+	c.frameSources = slices.Clone(r.enumerations["runs"])
 	r.runs, r.statuses, r.deployments = map[int64]*runEvidence{}, nil, map[int64]deploymentEvidence{}
 }
 
@@ -642,6 +809,9 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 	switch {
 	case frame == 0:
 		c.copies.Model = "empty frame: no retained ref, run head, pull-request head or history; no division and no other-App check-run estimate"
+		if state.Stage == "done" && losses == 0 {
+			r.useCheckAbsence(c, "empty-frame", c.copies.Model)
+		}
 	case sampled == 0:
 		c.copies.Model = "no sampled head could be read; the other-App estimate is unknown"
 	default:
@@ -649,8 +819,11 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 		c.copies.Model = fmt.Sprintf("each sampled other-App check run is weighted H/S = %d/%d", frame, sampled)
 	}
 	checkSubject, _ := ciSubject(r.name, "check_run")
+	hasOther := false
 	for _, id := range slices.Sorted(maps.Keys(r.checks)) {
 		check := r.checks[id]
+		c.sources = []InputSource{check.source}
+		hasOther = hasOther || check.app != "github-actions"
 		created := check.started
 		if created.IsZero() {
 			created = check.completed
@@ -679,5 +852,30 @@ func (r *repoEvidence) finishChecks(w ReadingWindow, state *RepoState, c *repoCo
 			subjects[checkSubject] = true
 		}
 	}
+	if sampled > 0 && state.Stage == "done" && !hasOther && losses == 0 {
+		r.useCheckAbsence(c, "sampled-none", "Successful sampled heads contain no other-App check runs; H/S applied to that absence gives zero other-App actions.")
+	}
+	if c.copies.Weight != nil && (hasOther || state.Stage == "done" && losses == 0) {
+		for _, axis := range []string{"check_run.created", "check_run.completed"} {
+			key := countKey{axis, otherApps}
+			if c.uses[key] == nil {
+				c.uses[key] = replayUses{}
+			}
+			c.uses[key].add(axis+"#"+otherApps+"#weight", "H/S weight", Model, c.copies.Model, true, false, true, slices.Concat(c.frameSources, r.inputs))
+		}
+	}
 	r.checks = map[int64]checkEvidence{}
+}
+
+func (r *repoEvidence) useCheckAbsence(c *repoCounts, purpose, reason string) {
+	for _, axis := range []string{"check_run.created", "check_run.completed"} {
+		key := countKey{axis, otherApps}
+		if c.uses[key] == nil {
+			c.uses[key] = replayUses{}
+		}
+		c.uses[key].add(axis+"#"+otherApps+"#"+purpose, purpose, Model, reason, true, false, true, slices.Concat(c.frameSources, r.inputs))
+		if axis == "check_run.created" {
+			c.uses[key].add(axis+"#"+otherApps+"#"+purpose+"#timing", purpose+" timing", Model, reason, false, true, false, slices.Concat(c.frameSources, r.inputs))
+		}
+	}
 }

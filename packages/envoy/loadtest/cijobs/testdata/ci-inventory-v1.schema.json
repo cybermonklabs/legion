@@ -124,6 +124,7 @@
       "additionalProperties": false,
       "required": ["population_sha256", "sweep_readings_sha256", "producer_proof_sha256", "states"],
       "properties": {
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
         "population_sha256": {"$ref": "#/$defs/sha256"},
         "sweep_readings_sha256": {"$ref": "#/$defs/optional_sha256"},
         "producer_proof_sha256": {"$ref": "#/$defs/optional_sha256"},
@@ -165,6 +166,43 @@
     }
   ],
   "$defs": {
+    "used_inputs": {
+      "description": "Applied logical dependencies, including modelled zero and out-of-window decisions. Omission is archival missing information, not unused.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "purpose", "count_use", "timing_use", "size_or_weight_use", "mark", "reason", "sources"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^input-[0-9a-f]{12}$"},
+          "purpose": {"type": "string", "minLength": 1},
+          "count_use": {"type": "boolean"},
+          "timing_use": {"type": "boolean"},
+          "size_or_weight_use": {"type": "boolean"},
+          "mark": {"$ref": "#/$defs/mark"},
+          "reason": {"type": "string", "minLength": 1},
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["part", "sha256", "answer_seq", "record_id"],
+              "properties": {
+                "part": {"type": "string", "pattern": "^part-[0-9a-f]{12}$"},
+                "sha256": {"$ref": "#/$defs/sha256"},
+                "answer_seq": {"type": "integer", "minimum": 1},
+                "record_id": {"type": "string", "pattern": "^record-[0-9a-f]{12}$"}
+              }
+            }
+          }
+        },
+        "anyOf": [
+          {"properties": {"count_use": {"const": true}}},
+          {"properties": {"timing_use": {"const": true}}},
+          {"properties": {"size_or_weight_use": {"const": true}}}
+        ]
+      }
+    },
     "time": {"type": "string", "format": "date-time", "minLength": 20},
     "optional_time": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -210,6 +248,7 @@
       "additionalProperties": false,
       "required": ["name", "count", "records", "count_mark", "timing_mark", "basis", "source"],
       "properties": {
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
         "name": {"type": "string", "minLength": 1},
         "count": {"$ref": "#/$defs/count"},
         "records": {"type": "integer", "minimum": 0},
@@ -224,6 +263,7 @@
       "additionalProperties": false,
       "required": ["kind", "action", "total", "mark", "window", "source", "command", "mean_per_second", "peak_hour", "busiest_minute", "one_times_per_second", "one_times_basis", "daily", "hourly", "components"],
       "properties": {
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
         "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
         "action": {"type": "string", "minLength": 1},
         "total": {"$ref": "#/$defs/count"},
@@ -260,6 +300,7 @@
             "additionalProperties": false,
             "required": ["total", "daily", "mean_per_second", "peak_hour", "busiest_minute", "components"],
             "properties": {
+              "used_inputs": {"$ref": "#/$defs/used_inputs"},
               "total": {"$ref": "#/$defs/count"},
               "daily": {"$ref": "#/$defs/daily"},
               "mean_per_second": {"$ref": "#/$defs/count"},
@@ -272,6 +313,7 @@
                   "additionalProperties": false,
                   "required": ["total", "daily", "records", "count_mark"],
                   "properties": {
+                    "used_inputs": {"$ref": "#/$defs/used_inputs"},
                     "total": {"$ref": "#/$defs/count"},
                     "daily": {"$ref": "#/$defs/daily"},
                     "records": {"type": "integer", "minimum": 0},
@@ -354,6 +396,7 @@
       "additionalProperties": false,
       "required": ["kind", "action", "mark", "template", "basis", "body", "stored", "stored_mark", "stored_basis"],
       "properties": {
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
         "kind": {"enum": ["workflow_job", "check_run", "workflow_run"]},
         "action": {"type": "string", "minLength": 1},
         "mark": {"const": "MODEL"},
@@ -370,6 +413,7 @@
       "additionalProperties": false,
       "required": ["value", "mark", "basis"],
       "properties": {
+        "used_inputs": {"$ref": "#/$defs/used_inputs"},
         "value": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
         "mark": {"$ref": "#/$defs/mark"},
         "basis": {"type": "string", "minLength": 1}

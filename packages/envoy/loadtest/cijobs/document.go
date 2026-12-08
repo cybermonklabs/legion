@@ -228,6 +228,21 @@ func (s *Summary) Document() string {
 		}
 		line("")
 	}
+	line("## Used inputs")
+	line("")
+	line("A mark follows the count, timing and size/weight inputs actually applied, including modelled zero and out-of-window decisions. An unused catalogue branch changes no mark. A component's count or timing with no applied input of that use keeps its rule's mark.")
+	if inv.Evidence.UsedInputs == nil {
+		line("This archival inventory has no used-input evidence. Missing information does not mean unused; re-summarize its saved uploaded parts with the previous private key before projecting from it.")
+	} else {
+		line("The [inventory JSON](%s) retains each source part's opaque name and SHA-256, answer sequence and record id. The private map resolves part and record names. References are deduplicated, never expanded by message weight.", InventoryFile)
+		line("")
+		line("| Input | Purpose | Count use | Timing use | Size/weight use | Mark | Source references | Reason |")
+		line("| --- | --- | --- | --- | --- | --- | --- | --- |")
+		for _, use := range inv.Evidence.UsedInputs {
+			line("| %s | %s | %t | %t | %t | %s | %d | %s |", use.ID, use.Purpose, use.CountUse, use.TimingUse, use.SizeOrWeightUse, use.Mark, len(use.Sources), use.Reason)
+		}
+	}
+	line("")
 	line("## By repository")
 	line("")
 	line("| Repository | Read | Kind and action | Total | Mean /s | Peak hour | Busiest minute |")

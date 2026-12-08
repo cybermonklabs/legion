@@ -343,6 +343,59 @@ func componentOf(t *testing.T, a Axis, name string) Component {
 	return Component{}
 }
 
+// synthUseWorld isolates applied zero models from skipped and never-started jobs, and gives
+// worlds with no joined waiting job (an empty approval history) or no placed check time.
+func synthUseWorld(kind string) []synthRepo {
+	repo := synthRepo{name: "owner-a/repo-0001"}
+	run := synthRun{id: 101, attempt: 1, created: "2026-12-02T10:00:00Z", started: "2026-12-02T10:01:00Z", updated: "2026-12-02T10:20:00Z", status: "completed", sha: "sha-101",
+		jobs: []synthJob{{1001, 1, "2026-12-02T10:00:10Z", "2026-12-02T10:01:00Z", "2026-12-02T10:20:00Z", "success"}}}
+	switch kind {
+	case "empty-frame":
+	case "sampled-none":
+		repo.heads = []string{"sha-empty"}
+	case "positive-time-zero", "all-time-zero":
+		repo.heads = []string{"sha-check"}
+		repo.checks = map[string][]map[string]any{"sha-check": {{"id": 9001, "app": map[string]any{"slug": "app-other"}, "started_at": "2026-11-30T23:00:00Z", "completed_at": "2026-11-30T23:30:00Z"}}}
+		if kind == "positive-time-zero" {
+			repo.runs = []synthRun{run}
+		}
+	case "waiting-zero", "waiting-positive-zero":
+		repo.environments = map[string]string{"environment-review": "required_reviewers"}
+		run.created, run.started = "2026-11-30T23:00:00Z", "2026-11-30T23:01:00Z"
+		run.approvals = []string{"environment-review"}
+		repo.runs = []synthRun{run}
+		if kind == "waiting-positive-zero" {
+			positive := run
+			positive.id, positive.created, positive.started = 102, "2026-12-02T10:00:00Z", "2026-12-02T10:01:00Z"
+			positive.jobs = []synthJob{{1002, 1, "2026-12-02T10:00:10Z", "2026-12-02T10:01:00Z", "2026-12-02T10:20:00Z", "success"}}
+			repo.runs = append(repo.runs, positive)
+			repo.deployments = map[string][]map[string]any{"environment-review": {{"id": 501, "created_at": "2026-12-02T10:00:20Z", "environment": "environment-review"}}}
+			repo.statuses = map[string][]map[string]any{"501": {{"log_url": "https://github.com/owner-a/repo-0001/actions/runs/102/job/1002"}}}
+		}
+	case "waiting-time-zero":
+		run.approvals = []string{"environment-review"}
+		repo.environments = map[string]string{"environment-review": "required_reviewers"}
+		repo.runs = []synthRun{run}
+		repo.deployments = map[string][]map[string]any{"environment-review": {{"id": 501, "created_at": "2026-11-30T23:59:00Z", "environment": "environment-review"}}}
+		repo.statuses = map[string][]map[string]any{"501": {{"log_url": "https://github.com/owner-a/repo-0001/actions/runs/101/job/1001"}}}
+	case "empty-history":
+		repo.environments = map[string]string{"environment-review": "required_reviewers"}
+		repo.runs = []synthRun{run}
+	case "unplaced-check":
+		repo.heads = []string{"sha-check"}
+		repo.checks = map[string][]map[string]any{"sha-check": {{"id": 9001, "app": map[string]any{"slug": "app-other"}}}}
+	default:
+		if kind == "never-started" {
+			run.jobs[0].started = ""
+		}
+		if kind == "skipped" {
+			run.jobs[0].conclusion = "skipped"
+		}
+		repo.runs = []synthRun{run}
+	}
+	return []synthRepo{repo}
+}
+
 // syntheticFixture is the synthetic collection the command-line proofs run on: the collector's
 // own population, state and parts over the synthetic world, with its sweep reading and proof.
 const syntheticFixture = "testdata/synthetic-collection"

@@ -131,10 +131,104 @@ func TestTheSummaryGivesEveryActionAndRepositoryItsThreeStatistics(t *testing.T)
 	}
 }
 
+func inventoryObject(t *testing.T, value any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err = json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// archivalComponentMarks are the fixed count and timing marks the original writer published for
+// each component whatever the evidence, as its own output shows. The extended writer derives
+// them from the inputs it applied, so an archival copy must carry these, not the derived ones.
+var archivalComponentMarks = map[string][2]string{
+	"workflow_job.queued/job records":                            {"MEASURED", "MEASURED"},
+	"workflow_job.waiting/approval entries joined to jobs":       {"MEASURED", "MODEL"},
+	"workflow_job.waiting/approval entries without a joined job": {"MODEL", "MODEL"},
+	"workflow_job.in_progress/started job records":               {"MEASURED", "MEASURED"},
+	"workflow_job.in_progress/skipped job records":               {"MODEL", "MEASURED"},
+	"workflow_job.in_progress/never-started job records":         {"MODEL", "MODEL"},
+	"workflow_job.completed/job records":                         {"MEASURED", "MEASURED"},
+	"check_run.created/Actions jobs":                             {"MEASURED", "MEASURED"},
+	"check_run.created/other Apps' sampled heads":                {"MODEL", "MODEL"},
+	"check_run.completed/Actions jobs":                           {"MEASURED", "MEASURED"},
+	"check_run.completed/other Apps' sampled heads":              {"MODEL", "MEASURED"},
+	"workflow_run.requested/first attempts":                      {"MEASURED", "MEASURED"},
+	"workflow_run.in_progress/attempt records":                   {"MEASURED", "MEASURED"},
+	"workflow_run.completed/attempt records":                     {"MEASURED", "MEASURED"},
+}
+
+func archivalMarks(axis, component string) [2]string {
+	marks, ok := archivalComponentMarks[axis+"/"+component]
+	if !ok {
+		panic("the original writer published no component " + axis + "/" + component)
+	}
+	return marks
+}
+
+// archivalInventory turns an extended document into the original writer's: no used inputs, and
+// that writer's fixed component marks with the axis marks and sources they gave.
+func archivalInventory(value any) {
+	switch value := value.(type) {
+	case map[string]any:
+		delete(value, "used_inputs")
+		for _, child := range value {
+			archivalInventory(child)
+		}
+		if axes, ok := value["axes"].(map[string]any); ok {
+			for name, raw := range axes {
+				axis := raw.(map[string]any)
+				if parts, ok := axis["components"].(map[string]any); ok {
+					for component, raw := range parts {
+						raw.(map[string]any)["count_mark"] = archivalMarks(name, component)[0]
+					}
+					continue
+				}
+				components, ok := axis["components"].([]any)
+				if !ok {
+					continue
+				}
+				axis["mark"] = Measured
+				sources := []string{}
+				for _, raw := range components {
+					component := raw.(map[string]any)
+					marks := archivalMarks(name, component["name"].(string))
+					component["count_mark"], component["timing_mark"] = marks[0], marks[1]
+					if component["count_mark"] == Model && (component["count"].(float64) > 0 || component["records"].(float64) > 0) {
+						axis["mark"] = Model
+					}
+					source := component["source"].(string)
+					if !slices.Contains(sources, source) {
+						sources = append(sources, source)
+					}
+				}
+				axis["source"] = strings.Join(sources, "; ")
+			}
+		}
+		if retained, ok := value["retained_72h"].([]any); ok {
+			for _, raw := range retained {
+				row := raw.(map[string]any)
+				row["messages"].(map[string]any)["mark"] = Model
+				row["bytes"].(map[string]any)["mark"] = Model
+			}
+		}
+	case []any:
+		for _, child := range value {
+			archivalInventory(child)
+		}
+	}
+}
 func TestTheSummaryMarksEveryValueMeasuredOrModelWithWindowSourceAndCommand(t *testing.T) {
 	t.Parallel()
 	_, s := synthInventory(t)
 	inv := s.Inventory
+
 	for _, row := range []struct {
 		name, axis, component string
 		count, timing         string
@@ -173,6 +267,125 @@ func TestTheSummaryMarksEveryValueMeasuredOrModelWithWindowSourceAndCommand(t *t
 	if inv.Axes["workflow_job.queued"].Mark != Measured || inv.Axes["workflow_job.waiting"].Mark != Model {
 		t.Fatal("an axis with a model component is not marked MODEL")
 	}
+	for _, row := range []struct {
+		world, axis, component string
+		total                  float64
+		mark, purpose          string
+		timing                 string // the component's timing mark, where the row states one
+	}{
+		{"positive-zero", "check_run.completed", otherApps, 1, Model, "sampled-none", ""},
+		{"sampled-none", "check_run.completed", otherApps, 0, Model, "sampled-none", ""},
+		{"empty-frame", "check_run.completed", otherApps, 0, Model, "empty-frame", ""},
+		{"positive-zero", "check_run.created", otherApps, 1, Model, "sampled-none", ""},
+		{"sampled-none", "check_run.created", otherApps, 0, Model, "sampled-none", ""},
+		{"positive-time-zero", "check_run.created", otherApps, 1, Model, "timing", ""},
+		{"all-time-zero", "check_run.created", otherApps, 0, Model, "timing", ""},
+		{"waiting-positive-zero", "workflow_job.waiting", waitingUnjoined, 1, Model, "count", ""},
+		{"waiting-zero", "workflow_job.waiting", waitingUnjoined, 0, Model, "timing", ""},
+		{"waiting-time-zero", "workflow_job.waiting", waitingJoined, 0, Model, "timing", ""},
+		{"unused-model", "workflow_job.in_progress", "never-started job records", 1, Measured, "", ""},
+		{"never-started", "workflow_job.in_progress", "never-started job records", 0, Model, "count", ""},
+		{"skipped", "workflow_job.in_progress", "skipped job records", 1, Model, "count", ""},
+		// The H/S weight is a count input and no check time was placed: no timing input
+		// applies, so the timing mark is the rule's MODEL, never MEASURED.
+		{"unplaced-check", "check_run.created", otherApps, 0, Model, "H/S weight", Model},
+	} {
+		t.Run("isolated/"+row.world+"/"+row.axis, func(t *testing.T) {
+			_, isolated := summarized(t, synthUseWorld(row.world))
+			a := isolated.Inventory.Axes[row.axis]
+			c := componentOf(t, a, row.component)
+			if a.Total != row.total || a.Mark != row.mark {
+				t.Errorf("%s total=%g mark=%s; want total=%g mark=%s", row.axis, a.Total, a.Mark, row.total, row.mark)
+			}
+			if row.timing != "" && c.TimingMark != row.timing {
+				t.Errorf("%s %s timing_mark=%s; want %s", row.axis, row.component, c.TimingMark, row.timing)
+			}
+			uses := c.UsedInputs
+			if uses == nil {
+				t.Fatal("component has no replay-derived used_inputs")
+			}
+			if row.purpose == "" {
+				if len(uses) != 0 {
+					t.Fatalf("unused catalogue branch has inputs: %+v", uses)
+				}
+				for _, retained := range isolated.Inventory.Retained {
+					if retained.Kind == "workflow_job" && (retained.Messages.Mark != Measured || retained.Bytes.Mark != Model) {
+						t.Errorf("a size-only model tainted the count or lost its own mark: %+v", retained)
+					}
+				}
+				return
+			}
+			found := false
+			var usedID string
+			for _, use := range uses {
+				if use.Mark == Model && strings.Contains(use.Purpose, row.purpose) {
+					found, usedID = true, use.ID
+					if len(use.Sources) == 0 {
+						t.Errorf("used model has no raw source reference: %+v", use)
+					}
+					for _, source := range use.Sources {
+						if source.Part == "" || len(source.SHA256) != 64 || source.Seq == 0 || source.Record == "" {
+							t.Errorf("incomplete raw source reference: %+v", source)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Errorf("no applied MODEL %s input: %+v", row.purpose, uses)
+			}
+			if row.component == otherApps || strings.HasPrefix(row.world, "waiting") {
+				if c.Count != 0 || c.Records != 0 {
+					t.Errorf("the model-zero control is masked by positive records: %+v", c)
+				}
+			}
+			if !strings.Contains(isolated.Document(), usedID) {
+				t.Error("document omits the applied model's logical input id")
+			}
+			for _, size := range isolated.Inventory.Sizes {
+				if size.Kind+"."+size.Action == row.axis && (size.Mark != Model || size.StoredMark != Model || len(size.UsedInputs) == 0) {
+					t.Errorf("size statistic lost its mark or used inputs: %+v", size)
+				}
+				if (row.world == "empty-frame" || row.world == "sampled-none" || row.world == "all-time-zero") && size.Kind+"."+size.Action == row.axis {
+					if size.Body.N != 0 || size.Body.Mean != nil || size.Body.P50 != nil || size.Body.Max != nil || size.Stored.Mean != nil {
+						t.Errorf("an empty model population became a numeric size: %+v", size)
+					}
+				}
+			}
+			for _, retained := range isolated.Inventory.Retained {
+				if strings.HasPrefix(row.axis, retained.Kind+".") && (len(retained.Messages.UsedInputs) == 0 || len(retained.Bytes.UsedInputs) == 0 || retained.Bytes.Mark != Model) {
+					t.Errorf("retained value lost its used inputs: %+v", retained)
+				}
+				if (row.world == "empty-frame" || row.world == "sampled-none" || row.world == "all-time-zero") && retained.Kind == "check_run" {
+					if retained.Messages.Value == nil || *retained.Messages.Value != 0 || retained.Bytes.Value == nil || *retained.Bytes.Value != 0 || retained.Messages.Mark != Model {
+						t.Errorf("model-zero retained totals lost their exact zero or mark: %+v", retained)
+					}
+				}
+			}
+		})
+	}
+	t.Run("positive frame without a successful sample remains unknown", func(t *testing.T) {
+		world := synthUseWorld("sampled-none")
+		r := newSynthRig(t, world)
+		r.reply = func(call string) Answer {
+			if strings.Contains(call, "/check-suites") {
+				return Answer{Status: 403, Body: json.RawMessage(`{"message":"refused"}`)}
+			}
+			return synthReply(world, call)
+		}
+		r.synthPopulation()
+		r.finish()
+		if err := r.engine.Upload(t.Context(), UploadOptions{Dir: r.dir, Installation: synthInstallation, Flush: true}); err != nil {
+			t.Fatal(err)
+		}
+		isolated, err := BuildInventory(SummaryOptions{Dir: r.dir, Key: make([]byte, 32), Command: []string{"ci-jobs", "summarize"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies := isolated.Inventory.Repositories[0].Copies
+		if isolated.Inventory.Status != StatusIncomplete || copies == nil || copies.Frame != 1 || copies.Sampled != 0 || copies.Weight != nil || !strings.Contains(copies.Model, "unknown") {
+			t.Fatalf("failed samples became zero evidence: %+v", copies)
+		}
+	})
 }
 
 func TestTheSummaryOutputValidatesAgainstTheInventorySchema(t *testing.T) {
@@ -201,6 +414,28 @@ func TestTheSummaryOutputValidatesAgainstTheInventorySchema(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(doc), "COMPLETE: ") || !strings.Contains(string(doc), "owner-a/repo-excluded") {
 		t.Fatalf("document %v:\n%.300s", err, doc)
 	}
+	d := inventoryObject(t, inv)
+	axis := d["axes"].(map[string]any)["check_run.created"].(map[string]any)
+	if _, ok := axis["used_inputs"].([]any); !ok {
+		t.Error("new writer omits the axis used_inputs array")
+	}
+	evidence := d["evidence"].(map[string]any)
+	if uses, ok := evidence["used_inputs"].([]any); !ok || len(uses) == 0 {
+		t.Error("new writer omits the evidence used_inputs")
+	}
+	archivalInventory(d)
+	archived, _ := json.Marshal(d)
+	if err := ValidateInventory(archived); err != nil {
+		t.Fatalf("archival inventory no longer validates: %v", err)
+	}
+	archivePath := filepath.Join(out, "archival-inventory.json")
+	if err := os.WriteFile(archivePath, archived, 0600); err != nil {
+		t.Fatal(err)
+	}
+	archive, _, err := ReadInventory(archivePath)
+	if err != nil || archive.Evidence.UsedInputs != nil || archive.Axes["check_run.created"].UsedInputs != nil {
+		t.Fatalf("archive lost the distinction between missing and unused: %v", err)
+	}
 	for _, mutate := range []func(map[string]any){
 		func(d map[string]any) { d["status"] = "PARTIAL" },
 		func(d map[string]any) { d["supports_enablement"] = false },
@@ -209,6 +444,13 @@ func TestTheSummaryOutputValidatesAgainstTheInventorySchema(t *testing.T) {
 		},
 		func(d map[string]any) { d["sizes"] = []any{} },
 		func(d map[string]any) { d["repositories"].([]any)[0].(map[string]any)["id"] = "owner-a/repo-0001" },
+		func(d map[string]any) { d["evidence"].(map[string]any)["used_inputs"] = nil },
+		func(d map[string]any) {
+			d["evidence"].(map[string]any)["used_inputs"].([]any)[0].(map[string]any)["id"] = "not-an-input"
+		},
+		func(d map[string]any) {
+			d["evidence"].(map[string]any)["used_inputs"].([]any)[0].(map[string]any)["count_use"] = "true"
+		},
 	} {
 		var d map[string]any
 		if err := json.Unmarshal(raw, &d); err != nil {

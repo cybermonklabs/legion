@@ -81,6 +81,23 @@ func TestTheRereadComparesOneDayOfTwoRepositories(t *testing.T) {
 	if err != nil || !state.Done || !state.WindowStart.Equal(day) || !state.DiscoveryStart.Equal(day.AddDate(0, 0, -65)) || !strings.HasPrefix(state.Parts[0].Name, "ci-reread-") {
 		t.Fatalf("re-read state %+v %v", state.Parts, err)
 	}
+	t.Run("an archival inventory keeps the numerical reread comparison", func(t *testing.T) {
+		dir := copyDir(t, r.dir)
+		path := filepath.Join(dir, InventoryFile)
+		editJSON(t, path, func(d map[string]any) { archivalInventory(d) })
+		archive, _, err := ReadInventory(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range CompareReread(archive, day, result.Counts) {
+			if !c.Agree {
+				t.Fatalf("archival numerical reread disagrees: %+v", c)
+			}
+		}
+		if archive.Evidence.UsedInputs != nil {
+			t.Fatal("archival missing provenance became an explicit unused list")
+		}
+	})
 
 	t.Run("a halved count disagrees past 5%", func(t *testing.T) {
 		dir := copyDir(t, r.dir)

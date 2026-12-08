@@ -31,8 +31,9 @@ type Finding struct {
 }
 
 type verifier struct {
-	findings []Finding
-	names    map[string]string
+	findings    []Finding
+	names       map[string]string
+	useEvidence bool
 }
 
 func (v *verifier) fail(code, format string, args ...any) {
@@ -65,6 +66,27 @@ func Verify(o VerifyOptions) ([]Finding, error) {
 		return nil, err
 	}
 	var private PrivateInventory
+	v.useEvidence = got.Evidence.UsedInputs != nil || got.DistinctSubjects.UsedInputs != nil
+	for _, axis := range got.Axes {
+		v.useEvidence = v.useEvidence || axis.UsedInputs != nil
+		for _, component := range axis.Components {
+			v.useEvidence = v.useEvidence || component.UsedInputs != nil
+		}
+	}
+	for _, repository := range got.Repositories {
+		for _, axis := range repository.Axes {
+			v.useEvidence = v.useEvidence || axis.UsedInputs != nil
+			for _, component := range axis.Components {
+				v.useEvidence = v.useEvidence || component.UsedInputs != nil
+			}
+		}
+	}
+	for _, size := range got.Sizes {
+		v.useEvidence = v.useEvidence || size.UsedInputs != nil
+	}
+	for _, retained := range got.Retained {
+		v.useEvidence = v.useEvidence || retained.Messages.UsedInputs != nil || retained.Bytes.UsedInputs != nil
+	}
 	praw, err := os.ReadFile(o.Private)
 	if err != nil {
 		return nil, err
@@ -343,11 +365,13 @@ func (v *verifier) repositories(built *Summary, want, got Inventory) {
 		}
 		for _, axis := range CIAxes {
 			ga, wa := g.Axes[axis], w.Axes[axis]
+			v.usedInputs(where+" "+axis, wa.UsedInputs, ga.UsedInputs)
 			if !near(ga.Total, wa.Total) {
 				v.fail("count", "%s: %s counts %.6g; the records at each action's own timestamp give %.6g%s", where, axis, ga.Total, wa.Total, v.explain(built, w, axis, ga.Total, wa))
 			}
 			for name, wp := range wa.Components {
 				gp := ga.Components[name]
+				v.usedInputs(where+" "+axis+" "+name, wp.UsedInputs, gp.UsedInputs)
 				if !near(gp.Total, wp.Total) && near(ga.Total, wa.Total) {
 					v.fail("count", "%s: %s %s counts %.6g; the evidence gives %.6g", where, axis, name, gp.Total, wp.Total)
 				}
@@ -397,6 +421,32 @@ func (v *verifier) explain(built *Summary, w RepositoryInventory, axis string, g
 func (v *verifier) axes(want, got Inventory) {
 	for _, axis := range CIAxes {
 		ga, wa := got.Axes[axis], want.Axes[axis]
+		v.usedInputs(axis, wa.UsedInputs, ga.UsedInputs)
+		if !v.useEvidence {
+			// Archival inventories retain their original catalogue-based mark/source
+			// contract. They make no claim to have reconstructed use evidence, so each
+			// component keeps its rule's fixed marks, not the marks its used inputs give.
+			wa.Mark = Measured
+			sources := []string{}
+			for _, spec := range componentSpecs {
+				if spec.Axis != axis {
+					continue
+				}
+				for i, c := range wa.Components {
+					if c.Name != spec.Name {
+						continue
+					}
+					wa.Components[i].CountMark, wa.Components[i].TimingMark = spec.CountMark, spec.TimingMark
+					if spec.CountMark == Model && (c.Count > 0 || c.Records > 0) {
+						wa.Mark = Model
+					}
+				}
+				if !slices.Contains(sources, spec.Source) {
+					sources = append(sources, spec.Source)
+				}
+			}
+			wa.Source = strings.Join(sources, "; ")
+		}
 		if !near(ga.Total, wa.Total) {
 			v.fail("count", "%s totals %.6g; its records give %.6g", axis, ga.Total, wa.Total)
 		}
@@ -413,6 +463,7 @@ func (v *verifier) axes(want, got Inventory) {
 				continue
 			}
 			gc := ga.Components[i]
+			v.usedInputs(axis+" "+wc.Name, wc.UsedInputs, gc.UsedInputs)
 			if gc.CountMark != wc.CountMark || gc.TimingMark != wc.TimingMark {
 				v.fail("mark", "%s %s is marked count %s, time %s; its rule makes it count %s, time %s", axis, wc.Name, gc.CountMark, gc.TimingMark, wc.CountMark, wc.TimingMark)
 			}
@@ -433,6 +484,31 @@ func (v *verifier) axes(want, got Inventory) {
 }
 
 func (v *verifier) rest(want, got Inventory) {
+	v.usedInputs("evidence", want.Evidence.UsedInputs, got.Evidence.UsedInputs)
+	if !v.useEvidence {
+		for i := range want.Sizes {
+			want.Sizes[i].UsedInputs = nil
+		}
+		want.DistinctSubjects.UsedInputs = nil
+		for i := range want.Retained {
+			want.Retained[i].Messages.UsedInputs, want.Retained[i].Bytes.UsedInputs = nil, nil
+			want.Retained[i].Messages.Mark, want.Retained[i].Bytes.Mark = Model, Model
+		}
+	}
+	if v.useEvidence {
+		for i, entry := range want.Sizes {
+			if i < len(got.Sizes) {
+				v.usedInputs(entry.Kind+"."+entry.Action+" sizes", entry.UsedInputs, got.Sizes[i].UsedInputs)
+			}
+		}
+		v.usedInputs("distinct subjects", want.DistinctSubjects.UsedInputs, got.DistinctSubjects.UsedInputs)
+		for i, retained := range want.Retained {
+			if i < len(got.Retained) {
+				v.usedInputs(retained.Kind+" retained messages", retained.Messages.UsedInputs, got.Retained[i].Messages.UsedInputs)
+				v.usedInputs(retained.Kind+" retained bytes", retained.Bytes.UsedInputs, got.Retained[i].Bytes.UsedInputs)
+			}
+		}
+	}
 	if !reflect.DeepEqual(want.Sizes, got.Sizes) {
 		v.fail("sizes", "the sizes differ from those the rebuilt payloads give")
 	}
@@ -451,6 +527,19 @@ func (v *verifier) rest(want, got Inventory) {
 	if want.PercentileRule != got.PercentileRule || want.DeliveryBasis != got.DeliveryBasis || !strings.EqualFold(want.Schema, got.Schema) {
 		v.fail("provenance", "the inventory's percentile rule or delivery basis differs")
 	}
+}
+
+func (v *verifier) usedInputs(where string, want, got []UsedInput) {
+	if !v.useEvidence || reflect.DeepEqual(want, got) {
+		return
+	}
+	for i, use := range want {
+		if i >= len(got) || !reflect.DeepEqual(use, got[i]) {
+			v.fail("used-inputs", "%s: used input %s (%s), including its source references, differs from replayed evidence", where, use.ID, use.Purpose)
+			return
+		}
+	}
+	v.fail("used-inputs", "%s: the inventory has extra used inputs not applied by replay", where)
 }
 
 // sweepModel holds the document's own sweep values to P12's rule: each failed sweep counts the

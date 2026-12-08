@@ -149,6 +149,57 @@ func TestTheVerifierFailsEachNegativeControl(t *testing.T) {
 		t.Fatalf("the clean synthetic inventory fails: %+v %+v", f, s.Inventory.Causes)
 	}
 	id := func(name string) string { return s.ids.id("repository", name) }
+	t.Run("an archival inventory remains verifiable without claiming use evidence", func(t *testing.T) {
+		for _, world := range []struct {
+			name, kind string
+			// changed is a component whose derived marks differ from the original writer's.
+			changed [2]string
+		}{
+			{"synthetic world", "", [2]string{}},
+			{"empty approval history", "empty-history", [2]string{"workflow_job.waiting", waitingJoined}},
+			{"empty frame", "empty-frame", [2]string{"workflow_job.waiting", waitingJoined}},
+			{"unplaced check time", "unplaced-check", [2]string{"workflow_job.waiting", waitingJoined}},
+		} {
+			t.Run(world.name, func(t *testing.T) {
+				from, extended := r, s
+				if world.kind != "" {
+					from, extended = summarized(t, synthUseWorld(world.kind))
+				}
+				if axis, name := world.changed[0], world.changed[1]; axis != "" {
+					c := componentOf(t, extended.Inventory.Axes[axis], name)
+					if [2]string{c.CountMark, c.TimingMark} == archivalMarks(axis, name) {
+						t.Fatalf("%s %s keeps the original writer's marks, so this world restores none", axis, name)
+					}
+				}
+				for _, relabel := range []bool{false, true} {
+					dir := copyDir(t, from.dir)
+					editJSON(t, filepath.Join(dir, InventoryFile), func(d map[string]any) {
+						archivalInventory(d)
+						if !relabel {
+							return
+						}
+						for _, value := range d["axes"].(map[string]any)["workflow_job.waiting"].(map[string]any)["components"].([]any) {
+							if c := value.(map[string]any); c["name"] == waitingJoined {
+								c["timing_mark"] = Measured
+							}
+						}
+					})
+					sum, err := fileSHA256(filepath.Join(dir, InventoryFile))
+					if err != nil {
+						t.Fatal(err)
+					}
+					editJSON(t, filepath.Join(dir, PrivateInventoryFile), func(d map[string]any) { d["inventory_sha256"] = sum })
+					f := findings(t, verifyOptions(dir))
+					if !relabel && len(f) != 0 {
+						t.Fatalf("archival inventory fails its original contract:\n%s", describeFindings(f))
+					}
+					if relabel && !named(f, "mark", waitingJoined) {
+						t.Fatalf("an archival waiting time relabelled MEASURED passes:\n%s", describeFindings(f))
+					}
+				}
+			})
+		}
+	})
 	setAxis := func(repo map[string]any, axis string, total float64, component string) {
 		a := repo["axes"].(map[string]any)[axis].(map[string]any)
 		delta := total - a["total"].(float64)
@@ -302,6 +353,53 @@ func TestTheVerifierFailsEachNegativeControl(t *testing.T) {
 			if !named(f, "complete-mark", "beside the cause "+variant.code) {
 				t.Fatalf("%s: %s", variant.name, describeFindings(f))
 			}
+		}
+	})
+	t.Run("used model-zero dependencies", func(t *testing.T) {
+		r, _ := summarized(t, synthUseWorld("positive-zero"))
+		for _, control := range []string{"clear dependency", "remove source", "relabel measured"} {
+			t.Run(control, func(t *testing.T) {
+				dir := copyDir(t, r.dir)
+				editJSON(t, filepath.Join(dir, InventoryFile), func(d map[string]any) {
+					a := d["axes"].(map[string]any)["check_run.completed"].(map[string]any)
+					for _, value := range a["components"].([]any) {
+						c := value.(map[string]any)
+						if c["name"] != otherApps {
+							continue
+						}
+						uses, ok := c["used_inputs"].([]any)
+						if !ok || len(uses) == 0 {
+							t.Fatal("model-zero component has no replay-derived used inputs")
+						}
+						switch control {
+						case "clear dependency":
+							c["used_inputs"] = []any{}
+						case "remove source":
+							uses[0].(map[string]any)["sources"] = []any{}
+						case "relabel measured":
+							a["mark"], c["count_mark"] = Measured, Measured
+						}
+					}
+				})
+				// Refresh the exact-byte binding so it cannot be the rejecting control.
+				sum, err := fileSHA256(filepath.Join(dir, InventoryFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				editJSON(t, filepath.Join(dir, PrivateInventoryFile), func(d map[string]any) { d["inventory_sha256"] = sum })
+				raw, err := os.ReadFile(filepath.Join(dir, InventoryFile))
+				if err != nil || ValidateInventory(raw) != nil {
+					t.Fatalf("control is not validly shaped: %v", err)
+				}
+				f := findings(t, verifyOptions(dir))
+				code := "used-inputs"
+				if control == "relabel measured" {
+					code = "mark"
+				}
+				if !named(f, code, "check_run.completed") || named(f, "schema", "") || named(f, "private-map", "") {
+					t.Fatalf("no semantic %s rejection:\n%s", code, describeFindings(f))
+				}
+			})
 		}
 	})
 }

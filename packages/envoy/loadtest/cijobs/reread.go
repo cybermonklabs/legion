@@ -103,6 +103,8 @@ func (e *Engine) Reread(ctx context.Context, o RereadOptions) (Batch, *RereadRes
 		return Batch{Exit: 2}, nil, err
 	}
 	var private PrivateInventory
+	// ReadInventory accepts both explicit use evidence and archival absence. This
+	// comparison remains numerical; it does not certify either inventory's provenance.
 	raw, err := os.ReadFile(o.Private)
 	if err == nil {
 		err = json.Unmarshal(raw, &private)
