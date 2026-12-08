@@ -60,11 +60,10 @@ func (b codeBreak) end() int { return b.at + b.width + b.form }
 
 // codeJoin is a code span's text that an inline run wrote with a line ending of it as a space: the
 // run's number among those of the render holding a code line ending (codeRuns), the child's index in
-// it, the child the run was given, and its text as written.
+// it, the child the run was given, and the child it wrote in that child's place.
 type codeJoin struct {
-	run, child int
-	node       *Node
-	text       string
+	run, child   int
+	node, joined *Node
 }
 
 // codeLineReach is how much of a line made of more than one line of code a probe reads past the
@@ -76,7 +75,7 @@ const codeLineReach = 256
 // holdsCodeLineEnding reports whether nodes hold a code span whose text holds a line ending.
 func holdsCodeLineEnding(nodes []*Node) bool {
 	for _, node := range nodes {
-		if node.Type == "text" && strings.ContainsAny(node.Text, "\r\n") && HasMark(node, "inlineCode") {
+		if node.Type == "text" && HasMark(node, "inlineCode") && strings.ContainsAny(node.Text, "\r\n") {
 			return true
 		}
 	}
@@ -105,8 +104,8 @@ func codeHoldsBlankLine(text string) bool {
 // run's node index, recording each CR in it that ends a line alone (codeBreak) where record says
 // so: the CR at its end is a CRLF's where crlf says a line feed follows it.
 func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, record bool) {
-	if record {
-		for at := range len(text) {
+	if first := strings.IndexByte(text, '\r'); record && first >= 0 {
+		for at := first; at < len(text); at++ {
 			if text[at] == '\r' && (at+1 < len(text) || !crlf) {
 				r.codeBreaks = append(r.codeBreaks, codeBreak{at: r.b.Len() + at, width: 1, node: index, offset: offset + at})
 			}
@@ -132,12 +131,14 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 	r.codeRuns++
 	from := r.b.Len()
 	written := nodes
+	// The probe reads the containers and prefix alone, which no writing of the run changes.
+	probe := r.newCodeLineProbe(prefix)
 	for {
 		r.inlineWithEscapes(written, prefix, inlineContext{startsLine: true})
 		if r.err != nil {
 			return
 		}
-		joined := r.codeLinesJoined(written, from, prefix)
+		joined := r.codeLinesJoined(written, from, probe)
 		if joined == nil {
 			break
 		}
@@ -146,7 +147,7 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 	}
 	for index, node := range written {
 		if node != nodes[index] {
-			r.codeJoins = append(r.codeJoins, codeJoin{run: run, child: index, node: nodes[index], text: node.Text})
+			r.codeJoins = append(r.codeJoins, codeJoin{run: run, child: index, node: nodes[index], joined: node})
 		}
 	}
 }
@@ -158,13 +159,13 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 // A join can also change the line above a later break. At a paragraph boundary, where no earlier
 // code break can absorb that line, joinOnward checks those later breaks against the joined line
 // immediately. The caller renders again to check the remaining breaks against the new spelling.
-func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*Node {
+func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []*Node {
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
 		return nil
 	}
 	written := r.b.Bytes()
-	probe := r.newCodeLineProbe(prefix)
+	prefix := probe.prefix
 	joins := make([]bool, len(breaks))
 	reads := make([]codeLineRead, len(breaks))
 	joined := false
@@ -179,15 +180,17 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*No
 			reads[index].blank = true
 			continue
 		}
-		stop := len(written)
-		if next := bytes.IndexByte(written[at.end():], '\n'); next >= 0 {
-			stop = at.end() + next
+		// The text after the line ending runs on to the next line ending of code unless a line feed
+		// ends its markdown line first, so the scan for one stops there.
+		limit := len(written)
+		if index+1 < len(breaks) {
+			limit = breaks[index+1].at
+		}
+		stop, runsOn := limit, index+1 < len(breaks)
+		if next := bytes.IndexByte(written[at.end():limit], '\n'); next >= 0 {
+			stop, runsOn = at.end()+next, false
 		}
 		last := stop == len(written)
-		runsOn := index+1 < len(breaks) && breaks[index+1].at <= stop
-		if runsOn {
-			stop = breaks[index+1].at
-		}
 		line = append(line[:0], written[at.end():stop]...)
 		switch {
 		case runsOn && joins[index+1]:
@@ -206,7 +209,7 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, prefix string) []*No
 		above, text, afterBreak = r.codeLineAbove(above[:0], breaks, index, from, prefix)
 		joins[index] = probe.changes(above, text, afterBreak, written[at.at+at.width:at.end()], line, last)
 		lineFrom := len(held)
-		held = clippedCodeLine(held, line)
+		held = clippedTo(held, line, codeLineReach)
 		reads[index] = codeLineRead{runsOn: runsOn, last: last, from: lineFrom, to: len(held)}
 		if joins[index] && !afterBreak {
 			probe.joinOnward(written, breaks, reads, held, joins, index, above, text)
@@ -265,10 +268,11 @@ func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int
 	written := r.b.Bytes()
 	at := breaks[index].at
 	end := at + breaks[index].width - 1
-	start := markdownLineStart(written, at)
-	if index > 0 && breaks[index-1].at >= start {
+	// The line ending before it is on the same markdown line unless a line feed stands between.
+	if index > 0 && bytes.IndexByte(written[breaks[index-1].at:at], '\n') < 0 {
 		return append(dst, written[breaks[index-1].at+breaks[index-1].width:end]...), 0, true
 	}
+	start := markdownLineStart(written, at)
 	text = len(prefix)
 	afterBreak = index > 0 && breaks[index-1].at+breaks[index-1].width == start
 	if afterBreak {
@@ -281,15 +285,10 @@ func (r *renderer) codeLineAbove(dst []byte, breaks []codeBreak, index, from int
 	return append(dst, written[start:end]...), text, afterBreak
 }
 
-// clippedCodeLine appends line to dst as a probe reads it after the line ending before it is
-// written as a space: whole up to codeLineReach bytes, and past them that much of it, then a
-// backtick and an opening brace where the rest holds one, which decide whether a fence's line opens
-// one and whether Go's reader refuses a text directive's.
-func clippedCodeLine(dst, line []byte) []byte {
-	return clippedTo(dst, line, codeLineReach)
-}
-
-// clippedTo is clippedCodeLine reading reach bytes of line in place of codeLineReach.
+// clippedTo appends line to dst as a probe reads it after the line ending before it is written as
+// a space: whole up to reach bytes (codeLineReach, or past a joined line's text in joinOnward), and
+// past them that much of it, then a backtick and an opening brace where the rest holds one, which
+// decide whether a fence's line opens one and whether Go's reader refuses a text directive's.
 func clippedTo(dst, line []byte, reach int) []byte {
 	if len(line) <= reach {
 		return append(dst, line...)
@@ -565,7 +564,7 @@ func (w *codeJoinWalk) node(node *Node, inCell bool) *Node {
 			if children == nil {
 				children = slices.Clone(node.Children)
 			}
-			children[join.child] = &Node{Type: join.node.Type, Attrs: join.node.Attrs, Text: join.text, Marks: join.node.Marks, Children: join.node.Children}
+			children[join.child] = join.joined
 		}
 		if children == nil {
 			return node

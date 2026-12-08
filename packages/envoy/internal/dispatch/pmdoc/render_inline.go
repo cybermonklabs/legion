@@ -420,7 +420,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				label = r.labelBrackets
 			}
 			// The next text keeps a code span open only under the very marks this one is under.
-			spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || len(following) != len(next) || sharedMarks(next, following) != len(next)
+			spanEnds := index+1 == len(nodes) || nodes[index+1].Type != "text" || !marksEqual(next, following)
 			r.writeInlineText(n, index, spanEnds, &position, prefix, escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				tableCell:      escapePipes,

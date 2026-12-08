@@ -1069,8 +1069,8 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
 // it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
 // as trailing whitespace does. A code span's text is written as it is here: the renderer decides
-// where it writes a line ending of it as a space (code_span_lines.go), and writtenTree is the tree
-// it wrote.
+// where it writes a line ending of it as a space (code_span_lines.go), and renderer.writtenTree is
+// the tree it wrote.
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a

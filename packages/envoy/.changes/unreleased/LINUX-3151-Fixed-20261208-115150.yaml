@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Code that spans lines in a paragraph no longer breaks the paragraph when a later line of it, or
+  its closing fence, would open a block: a heading's `#`, a list or quote marker, a table's
+  delimiter row, a fence, an HTML tag or a directive that a reader refuses. Dispatch writes the line
+  ending before such a line as a space, and keeps every other line ending of the code, so the code
+  reads back in its paragraph at the top level, in a quote, in a list item and in a footnote, and
+  the blocks after it stay as they were. The browser editor writes the same code so that its
+  opening fence opens no code block. A code span's padding of spaces around a tab now reads back
+  as CommonMark reads it. Stored display trees are read again (display tree version 8).
+time: 2026-12-08T11:51:50Z
+custom:
+  Issue: LINUX-3151
