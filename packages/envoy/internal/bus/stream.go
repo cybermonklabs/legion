@@ -468,8 +468,7 @@ var streamSubjects = []string{
 	// current daemon sends them to the controller's role topic); its workflow notices go to each
 	// owning architect's role topic.
 	"notifications.legion.>",
-	// PLANTED FAULT FG: Ghost Wispr's subject narrowed with no new streamConfigGeneration, so a release at generation 5 starting beside this tree puts notifications.ghostwispr.> back over it
-	"notifications.ghostwispr.meetings.>",
+	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
 	// A team's own topic, the one namespace an agent names itself
 	// (notifications.team.deploy-squad): the listener's publish route stores it so a session
