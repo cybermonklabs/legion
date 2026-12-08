@@ -48,6 +48,18 @@ test("controller-p0 is a scored scenario whose run names carry the model family"
   });
 });
 
+test("separate-pod is a scored scenario whose run names carry each agent kind", () => {
+  expect(SCORED_SCENARIOS).toContain("separate-pod");
+  for (const kind of ["root", "child", "implementer", "tester"])
+    expect(runFields(`separate-pod-${kind}-ctl-4611-3`)).toEqual({
+      scenario: "separate-pod",
+      case: kind,
+      label: "ctl-4611",
+      n: 3,
+    });
+  expect(runFields("separate-pod-reviewer-head-1")?.case).toBeUndefined();
+});
+
 // Catches: a name of a scenario of cases that names none read as a run of the scenario
 // `<scenario>-<label>` (score.ts then skips it with nothing said), and a name of no scenario read
 // as one.
