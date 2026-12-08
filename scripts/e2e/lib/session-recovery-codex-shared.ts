@@ -29,6 +29,7 @@ import {
   requireStoredCommandRefusal,
   sendFromBrowser,
   sendRowSelector,
+  type Stored,
 } from "./session-recovery-host";
 
 /** What the fixture's ready and resumed records name of the thread: `pid` and `start` name the
@@ -347,7 +348,7 @@ export async function codexSharedRecovery(
     const resumed = await resume(host, "trusted");
     const resumedAfterMs = Date.now() - sent.endedAt;
     const paths = [fixture.transcriptPath, ...resumed.transcriptPaths];
-    const receipt = await withinBound(
+    await withinBound(
       setup,
       sinceEnd,
       "the Send's one user row in the resumed thread and its written receipt",
@@ -375,6 +376,8 @@ export async function codexSharedRecovery(
     );
     requireCondition(!sawExpired, "the resume before the bound showed the Send not delivered");
     const settled = await settledRequests(setup, wire, id, resumeFrom);
+    const receipt = await latest(id);
+    requireWrittenWithoutReply(wire, id, receipt, await answersTo(setup, id));
     const rows = userRows(paths, id);
     requireCondition(rows === 1, `the Send became ${rows} user rows in the resumed thread`);
     const screenshot = join(
@@ -390,6 +393,7 @@ export async function codexSharedRecovery(
       nativeUserRows: rows,
       accepts: requests(wire, id, "accept"),
       recovers: settled.recovers,
+      replyPosts: settled.replies,
       receipt,
       screenshot,
     });
@@ -793,6 +797,27 @@ async function settledRequests(
     `the resumed plugin posted ${total.posted} replies, answered ${JSON.stringify(statuses)}`
   );
   return total;
+}
+
+/**
+ * `shared-before-bound`'s verdict once the resumed plugin's requests have settled: Dispatch holds
+ * the Send written and sent, with no reply POST and no stored reply.
+ */
+export function requireWrittenWithoutReply(
+  wire: readonly HttpObservation[],
+  id: string,
+  stored: Attempt,
+  answers: readonly Stored[]
+): void {
+  const posted = replyPosts(wire, id).filter((row) => row.phase === "request").length;
+  requireCondition(
+    posted === 0 && !stored.reply_id && answers.length === 0,
+    `the written Send was also answered: ${JSON.stringify({ posted, reply_id: stored.reply_id, answers })}`
+  );
+  requireCondition(
+    stored.write_receipt === "written" && stored.state === "sent",
+    `Dispatch holds ${JSON.stringify(stored)}, not the Send written and sent`
+  );
 }
 
 function complete(

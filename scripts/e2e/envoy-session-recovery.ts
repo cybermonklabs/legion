@@ -7,7 +7,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  readlinkSync,
   renameSync,
   writeFileSync,
   writeSync,
@@ -44,10 +43,12 @@ import {
   type AnswerHold,
   type AnswerRelease,
   type Attempt,
+  alive,
   type Gate,
   type HttpObservation,
   hostProof,
   type OwnedProcess,
+  processStart,
   RECOVERY_WINDOWS,
   type RecoveryWindow,
   type Release,
@@ -55,6 +56,7 @@ import {
   requireCondition,
   type SessionProcess,
   type Stored,
+  sessionProcess,
 } from "./lib/session-recovery-host";
 import { piRecovery } from "./lib/session-recovery-pi";
 import { stopOpenAccept } from "./lib/session-recovery-stop";
@@ -157,21 +159,11 @@ const emit = (record: object) => {
   writeSync(events, line);
   process.stdout.write(line);
 };
-const processStart = (pid: number): string | undefined => {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-    return fields[0] === "Z" ? undefined : fields[19];
-  } catch {
-    return undefined;
-  }
-};
 const recordProcess = (pid: number): OwnedProcess => {
   const start = processStart(pid);
   if (!start) throw new Error(`owned process ${pid} exited before its start was recorded`);
   return { pid, start };
 };
-const alive = (owned: OwnedProcess): boolean => processStart(owned.pid) === owned.start;
 const stopGroup = async (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => {
   if (!alive(owned)) return;
   const stopped = Bun.spawn(
@@ -394,31 +386,8 @@ try {
     return row;
   };
   // Capture only this rig's real processes. Their environments are never logged.
-  const processFor = (owned: OwnedProcess, host: "pi" | "cc"): SessionProcess => {
-    const { pid, start } = owned;
-    if (!Number.isInteger(pid) || pid <= 1 || !/^\d+$/.test(start) || !alive(owned))
-      throw new Error(`the recorded ${host} process has ended or changed identity`);
-    const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
-    const belongs =
-      host === "pi"
-        ? argv.includes("--session-dir") && argv.includes(join(stack, "sessions/pi/sessions"))
-        : argv.includes("claude-bridge") &&
-          argv.includes(join(stack, "sessions/cc/config/mcp.json"));
-    if (!belongs || !alive(owned))
-      throw new Error(`the recorded ${host} process is not this rig's child`);
-    const env = Object.fromEntries(
-      readFileSync(`/proc/${pid}/environ`, "utf8")
-        .split("\0")
-        .filter(Boolean)
-        .map((value) => {
-          const equal = value.indexOf("=");
-          return [value.slice(0, equal), value.slice(equal + 1)];
-        })
-    );
-    const current = { pid, start, argv, env, cwd: readlinkSync(`/proc/${pid}/cwd`) };
-    if (!alive(owned)) throw new Error(`the recorded ${host} process changed during capture`);
-    return current;
-  };
+  const processFor = (owned: OwnedProcess, host: "pi" | "cc") =>
+    sessionProcess(owned, host, stack);
   let gate: Gate | undefined;
   let answerHold: AnswerHold | undefined;
   const wire: HttpObservation[] = [];
@@ -687,7 +656,8 @@ try {
       if (runsStop) await stopOpenAccept(proof, wire, modelSteps, heartbeatMs, boundMs);
     }
   }
-  // This checkout's Codex plugin, built once under the evidence directory for every Codex fixture.
+  // Package this checkout's Codex plugin once for every Codex fixture, copying the same bundles
+  // the served stack already built for Claude Code rather than bundling them again.
   let codexPlugin: string | undefined;
   const buildCodexPlugin = async (): Promise<string> => {
     if (codexPlugin !== undefined) return codexPlugin;
@@ -699,6 +669,8 @@ try {
         join(root, "packages/claude-envoy/scripts/build.ts"),
         "--codex-out",
         plugin,
+        "--dist",
+        join(stack, "claude-envoy/dist"),
       ],
       {
         cwd: root,

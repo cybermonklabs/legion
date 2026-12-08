@@ -4,7 +4,7 @@ The native Send stop, death and recovery proof.
 
 `envoy-session-recovery.ts` drives the current checkout's served stack with one Chromium browser and real Oh My Pi, Claude Code and published Codex processes, and Codex router processes of its own.
 The driver owns the stack, HTTP holds, browser, replacement processes and cleanup.
-`lib/session-recovery-host.ts` holds the shared host operations, the death/resume windows and step (9) (`openAcceptRecovery`); `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios, and `lib/session-recovery-stop.ts` holds step (11).
+`lib/session-recovery-host.ts` holds the process-identity checks, shared host operations, death/resume windows and step (9) (`openAcceptRecovery`); `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios, and `lib/session-recovery-stop.ts` holds step (11).
 There are no historical-build modes or pinned revisions in this proof.
 Pre-fix runs remain recorded evidence, not a permanent runtime feature.
 
@@ -40,7 +40,8 @@ Its evidence includes `replyReportsNoOutput` and `replyReportsNotRun`, so it rec
 All these scenarios remain in `all`.
 
 The same browser and stack then drive three live Codex 0.154.0 cases: `UserPromptSubmit` missing, disabled and untrusted.
-The driver builds this checkout's Codex plugin under its evidence directory and runs the native admission driver's served fixtures serially.
+The driver packages this checkout's Codex plugin once under its evidence directory, copying the served stack's existing `claude-envoy/dist` through the builder's `--dist` option instead of bundling the same sources again.
+It runs the native admission driver's served fixtures serially.
 Each fixture installs that plugin through the published host's own marketplace commands.
 The installed MCP plugin registers with the production listener relay and uses the real `DispatchClient`; its isolated fake-client router is not used as browser evidence.
 The browser sends a unique plain Send and requires the explicit failure explaining that it did not reach the agent and how to enable and trust `UserPromptSubmit` in `/hooks`, while the recorded native PID still lives.
@@ -105,6 +106,7 @@ The resume carries a prompt of its own, as a person who comes back and types: Co
 - `shared-before-bound` ((8)(d)), as `before-bound`: the accept is held and the app server is resumed at once.
   The Send must arrive as one user row of the thread, written and sent, with a drained consumer, and the live view must show it delivered, never once Not delivered.
   The resumed plugin may ask `/recover` about it at most twice, once from its recovery pass and once from the redelivered frame, and never again in the five heartbeats after the write.
+  No reply POST may reach the proxy, even one it drops, and Dispatch must hold neither a reply id on the attempt nor any stored answer to the Send after those five heartbeats.
 
 - `shared-slash-never` ((8)(e)), as `slash-never`: an unknown `/unknown-<token>` command, whose refusal reply is held, and nothing resumes the app server.
   It runs step (9) first (below).
@@ -215,7 +217,7 @@ If `/opt/omp/bin/omp` predates `.omp-pin`, install that exact revision under `TM
 This changes no global tool path, authentication or shared configuration.
 
 Readiness comes from the stack's atomic `serve.json`, recording the actual PIDs, process start identities and session IDs after setup.
-The driver validates the initial hosts' run-specific arguments before capturing their resume environment.
+The driver validates the initial hosts' run-specific arguments against the stack directory's real path before capturing their resume environment, so a symlink in `TMPDIR` does not reject the stack's own children.
 It records replacement identities immediately after creation and checks them again at registration.
 The stack and replacements start under `setsid`; signalling uses `lib/process-tree.sh`, held to the recorded start identity, not a pod-wide process search.
 An ended process, zombie or reused PID receives no termination signal.
@@ -243,7 +245,7 @@ Admission `scenario-complete` records include the still-live PID, refusal latenc
 Shared `scenario-complete` records (host `codex-shared`) carry the thread id as `session` and the app server's identity; in the five cases that end it, that is the app server that ended.
 `shared-trusted` adds the user rows before and after the second copy, the hook's decisions, the accept count, the receipt, the row's notices and both screenshots; `shared-untrusted` adds the admission fields above.
 The five cases that end the app server add each process the fixture ended and Dispatch's attempt once the held request went on; `shared-accept-never` and `shared-slash-never` add the times from the end to the unconfirmed outcome and to the notice, the stored attempt, the notice, the deadline screenshot, the accept and recover counts, the reply POSTs and the user rows.
-`shared-before-bound` adds the resumed app server, plugin server and client, the times from the end to the resume and to the written receipt, the user rows, the accept and `/recover` counts, the receipt and a screenshot; `shared-recovery-slash` adds to the expiry fields the resumed processes, the reply POSTs, the `/recover` count, the receipt, the stored reply and a screenshot; `shared-recovery-untrusted` adds the resumed processes, the hooks Codex resolved, the hook-review presses, the time from the end to the refusal, the reply POSTs, the `/recover` count, the receipt, the notice and a screenshot.
+`shared-before-bound` adds the resumed app server, plugin server and client, the times from the end to the resume and to the written receipt, the user rows, the accept and `/recover` counts, the reply POSTs (none), the final receipt and a screenshot; `shared-recovery-slash` adds to the expiry fields the resumed processes, the reply POSTs, the `/recover` count, the receipt, the stored reply and a screenshot; `shared-recovery-untrusted` adds the resumed processes, the hooks Codex resolved, the hook-review presses, the time from the end to the refusal, the reply POSTs, the `/recover` count, the receipt, the notice and a screenshot.
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.

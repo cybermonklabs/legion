@@ -767,23 +767,29 @@ part_source() {
     printf '%s' "$3"
   fi
 }
-if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
-  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; Dispatch from ${dispatch_label}; natsd and dev-oidc-issuer from this checkout"
-  sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
-  sources_control=$tree_label
-else
-  sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
-  sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from $dispatch_label")"
-  sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
-  sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
-  sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
-  [[ -z "$serve" ]] ||
-    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from $dispatch_label")"
-  sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
-  sources_note+="; pi-envoy and claude-envoy from $plugins_label"
-  sources_table=$sources_note
-  sources_control=$sources_note
-fi
+# set_sources: sets those texts, sources_note (the build note), sources_table (table.txt's first
+# line) and sources_control (the --expect-lost verdict's), from the trees' labels and the prebuilt
+# inputs.
+set_sources() {
+  if [[ -z "$prebuilt_natsd$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+    sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; Dispatch from ${dispatch_label}; natsd and dev-oidc-issuer from this checkout"
+    sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}; Dispatch ${dispatch_label}"
+    sources_control="${tree_label}; Dispatch ${dispatch_label}"
+  else
+    sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
+    sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from $dispatch_label")"
+    sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
+    sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
+    sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
+    [[ -z "$serve" ]] ||
+      sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from $dispatch_label")"
+    sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
+    sources_note+="; pi-envoy and claude-envoy from $plugins_label"
+    sources_table=$sources_note
+    sources_control=$sources_note
+  fi
+}
+set_sources
 readonly sources_note sources_table sources_control
 note "$sources_note"
 # natsd and the identity issuer are this checkout's, Dispatch the Dispatch tree's, and the listener

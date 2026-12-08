@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
@@ -460,7 +461,7 @@ async function codexRecoveryUntrusted(
     id,
     "invalid premise: the Send is not an accepted, unwritten and unanswered attempt"
   );
-  const key = `${id}#${accepted.attempt}`;
+  const key = handledAttemptKey(id, accepted.attempt);
   const turns = JSON.parse(
     readFileSync(
       join(recovery.stateDirectory, "turns", `${encodeURIComponent(recovery.session)}.json`),

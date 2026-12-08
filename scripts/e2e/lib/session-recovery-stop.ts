@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
   ANSWER_HOLD_MS,
@@ -89,7 +90,7 @@ async function stopOpenAcceptRun(
   const { attempt } = hold;
   if (hold.id !== id || attempt === undefined)
     throw new Error(`the proxy held the answer of ${hold.id}'s accept, not of ${id}'s`);
-  const key = `${id}#${attempt}`;
+  const key = handledAttemptKey(id, attempt);
   const held = (what: string) =>
     requireCondition(
       Date.now() - heldAt <= ANSWER_HOLD_MS,

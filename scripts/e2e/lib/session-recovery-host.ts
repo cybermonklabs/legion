@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
 import { sessionDirectory } from "../../../packages/envoy-client/src/dispatch-session-directory";
+import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 
@@ -15,6 +25,64 @@ export interface SessionProcess extends OwnedProcess {
   argv: string[];
   env: Record<string, string>;
   cwd: string;
+}
+
+/** The start of the process `pid`, field 22 of /proc/<pid>/stat: clock ticks since boot, which the
+ *  kernel sets once, at the fork, so a pid and its start name one process even once the kernel
+ *  has given the pid to another. Undefined for a process that has ended, a zombie included. */
+export function processStart(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    return fields[0] === "Z" ? undefined : fields[19];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `owned` is still the process it was recorded as: its pid, with the same start. */
+export function alive(owned: OwnedProcess): boolean {
+  return processStart(owned.pid) === owned.start;
+}
+
+/**
+ * The stack's session process `owned` as a replacement starts from it: its arguments, environment
+ * and working directory, read while it is still that process (`alive`). Only this rig's real
+ * processes are captured: an Oh My Pi whose arguments name `--session-dir` and the stack's Oh My
+ * Pi session directory, or a `legion claude-bridge` whose arguments name the stack's Claude Code
+ * MCP configuration; anything else throws. The stack resolves its directory with `pwd -P`, so
+ * these comparisons use its real path even when TMPDIR names a symlink. The environment is never
+ * logged.
+ */
+export function sessionProcess(
+  owned: OwnedProcess,
+  host: "pi" | "cc",
+  stack: string
+): SessionProcess {
+  const { pid, start } = owned;
+  if (!Number.isInteger(pid) || pid <= 1 || !/^\d+$/.test(start) || !alive(owned))
+    throw new Error(`the recorded ${host} process has ended or changed identity`);
+  const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+  const directory = realpathSync(stack);
+  const belongs =
+    host === "pi"
+      ? argv.includes("--session-dir") && argv.includes(join(directory, "sessions/pi/sessions"))
+      : argv.includes("claude-bridge") &&
+        argv.includes(join(directory, "sessions/cc/config/mcp.json"));
+  if (!belongs || !alive(owned))
+    throw new Error(`the recorded ${host} process is not this rig's child`);
+  const env = Object.fromEntries(
+    readFileSync(`/proc/${pid}/environ`, "utf8")
+      .split("\0")
+      .filter(Boolean)
+      .map((value) => {
+        const equal = value.indexOf("=");
+        return [value.slice(0, equal), value.slice(equal + 1)];
+      })
+  );
+  const current = { pid, start, argv, env, cwd: readlinkSync(`/proc/${pid}/cwd`) };
+  if (!alive(owned)) throw new Error(`the recorded ${host} process changed during capture`);
+  return current;
 }
 
 export interface Attempt {
@@ -651,7 +719,7 @@ export async function openAcceptRecovery(step: OpenAcceptStep): Promise<void> {
   const { attempt } = hold;
   if (hold.id !== id || attempt === undefined)
     throw new Error(`the proxy held the answer of ${hold.id}'s accept, not of ${id}'s`);
-  const key = `${id}#${attempt}`;
+  const key = handledAttemptKey(id, attempt);
   const recovers = () =>
     wire.filter((row) => row.kind === "recover" && row.id === id && row.attempt === attempt);
   let point: { seen: "queued-line" | "recover-200" | "none"; at: number; where?: string };
