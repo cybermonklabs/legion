@@ -1,5 +1,5 @@
-prosemirror-view 1.42.3 with three changes, each in both files the package loads. Each paragraph
-below names the upstream change that replaces its change.
+prosemirror-view 1.42.3 with three changes, each in both files the package loads. For each change,
+the header names the upstream change that replaces it.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -18,14 +18,14 @@ reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.4
 takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
 patch calls `flush()`.
 
-The kept selection of 1.43.0: an update that leaves the editor's selection where it was, as a
-decoration change, writes nothing over a caret the page moved and has not reported yet (its
-selectionchange waits behind the update), so a key's caret move is kept and the editor reads it at
-the browser's report or at the next key's keydown. The page's selection is taken before the update
-writes the DOM, and is kept only while the update leaves it where it stood. Replaced by 1.43.0's
-changelog entry "Dispatching a transaction right after the user changes the selection but before
-the corresponding `selectionchange` fires will now, if possible, no longer overwrite that selection
-change."
+The kept selection, which 1.43.0 replaces: an update that leaves the editor's selection where it
+was, as a decoration change, writes nothing over a caret the page moved and has not reported yet
+(its `selectionchange` waits behind the update), so a key's caret move is kept and the editor reads
+it at the browser's report or at the next key's keydown. The page's selection is taken before the
+update writes the DOM, and is kept only while the update leaves it where it stood. Replaced by
+1.43.0's changelog entry "Dispatching a transaction right after the user changes the selection but
+before the corresponding `selectionchange` fires will now, if possible, no longer overwrite that
+selection change."
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
