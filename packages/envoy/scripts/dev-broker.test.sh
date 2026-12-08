@@ -61,10 +61,12 @@
 # DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
 # without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
 # DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; and (o) lib/pg-url.sh
+# created; (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
-# prints.
+# prints; and (p) on a dispatch-pg that dev-postgres.sh has just created, the run's create
+# database comes only once the server answers over TCP, never on the answer of the first start's
+# setup server, which listens on the Unix socket alone.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -95,7 +97,11 @@ trap cleanup EXIT
 # success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
 # pg_stat_statements,pg_textsearch (the libraries it requires to reuse a container), and records the exact
 # command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
-# instance below gets its own, so two concurrent instances' calls never interleave in one file). ---
+# instance below gets its own, so two concurrent instances' calls never interleave in one file).
+# With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
+# new container's first start serves its setup server for the first <n> probes over TCP: the probe
+# over the socket answers at once, and the one over TCP exits 2 (no response, as pg_isready does
+# while the port is closed) until its call <n>+1, counted in that call file. ---
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
@@ -106,6 +112,10 @@ case "$1 $2" in
   # Without it that version reads the container as absent, hands off to dev-postgres.sh, and passes.
   "ps "* | "ps -a") printf 'dispatch-pg\n' ;;
   "container inspect")
+    if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ]; then
+      echo "Error: No such container: dispatch-pg" >&2
+      exit 1
+    fi
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "${DEV_BROKER_TEST_PG_IMAGE_ID:-$pinned_id}" ;;
       *"{{.State.Running}}"*) printf 'true\n' ;;
@@ -116,6 +126,12 @@ case "$1 $2" in
   "exec dispatch-pg")
     case "$*" in
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *" pg_isready -h 127.0.0.1 -U postgres")
+        if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ] &&
+          [ "$(grep -cxF -- "$*" "$DEV_BROKER_TEST_DOCKER_CALL_FILE")" -le "$DEV_BROKER_TEST_PG_FRESH" ]; then
+          exit 2
+        fi
+        ;;
     esac
     ;;
 esac
@@ -1117,6 +1133,34 @@ if [[ "$stale_status" -eq 0 ]] || ! grep -qF "dev-postgres: dispatch-pg runs pos
   exit 1
 fi
 printf 'PASS: a dispatch-pg on another image than the pinned one is refused through dev-postgres.sh, before any database or broker\n'
+
+# --- A fresh dispatch-pg: dev-postgres.sh runs it and returns at once, and its first start's setup
+# server answers on the socket while its TCP port is still closed (the fake's
+# DEV_BROKER_TEST_PG_FRESH). The run's create database comes after the first probe over TCP that
+# answered, the one after the refused ones, read by line in the call file as dev-postgres.test.sh
+# reads its call order. ---
+readonly fresh_case="a fresh dispatch-pg: the create waits for TCP, not the setup server's socket"
+readonly fresh_refusals=3
+DEV_BROKER_TEST_PG_FRESH="$fresh_refusals" run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: ${fresh_case} (the run never reached ready)" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+fresh_run="$(grep -n '^run -d --name dispatch-pg ' "$docker_calls1" | head -n1 | cut -d: -f1 || true)"
+tcp_answered="$(grep -nxF 'exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres' "$docker_calls1" |
+  sed -n "$((fresh_refusals + 1))p" | cut -d: -f1 || true)"
+fresh_create="$(grep -n '^exec dispatch-pg psql -U postgres -v ON_ERROR_STOP=1 -q -c create database dev_broker_' "$docker_calls1" |
+  head -n1 | cut -d: -f1 || true)"
+if [[ -z "$fresh_run" || -z "$tcp_answered" || -z "$fresh_create" ]] || ((fresh_run >= tcp_answered || tcp_answered >= fresh_create)); then
+  cat "$docker_calls1" >&2
+  echo "FAIL: ${fresh_case}" >&2
+  exit 1
+fi
+printf 'PASS: %s\n' "$fresh_case"
 
 # --- DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME give the broker Google Cloud Secret
 # Manager as its store under that prefix and key, with no memory secrets file and no AWS key,
