@@ -1347,6 +1347,8 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
           path.join(workspace, "packages/pi-envoy/node_modules"),
           path.join(copy, "node_modules")
         );
+        // The copied entry uses its supported adjacent layout to load the real repository skills.
+        await symlink(path.join(workspace, "skills"), path.join(copy, "extensions/skills"));
         const entry = path.join(copy, "extensions/envoy.ts");
         const original = await readFile(entry, "utf8");
         const needle = "...Object.values(SESSION_REDUCERS)";

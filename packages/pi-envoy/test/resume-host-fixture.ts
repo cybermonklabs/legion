@@ -1558,7 +1558,12 @@ export async function compare(
       "an independent record-build comparison needs the actual compaction's kept entry id"
     );
   }
-  const keep = previousCompaction.firstKeptEntryId;
+  // An empty keep id ended the original prefix at this compaction. Use its concrete boundary
+  // for the new builds so neither folds its comparison life's replies or timing state.
+  const keep =
+    previousCompaction.firstKeptEntryId === ""
+      ? String(previousCompaction.id)
+      : previousCompaction.firstKeptEntryId;
   const runAndBuild = async (rpc: Rpc) => {
     await run(rpc);
     // The partial arm composes the actual previous record; the no-record full arm has to fold
