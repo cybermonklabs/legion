@@ -190,7 +190,11 @@ func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before
 // first, each running from before the flush waits for the lock.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration, window clientWindow) error {
 	if c.windowClock == nil && !window.apart {
-		return conn.FlushTimeout(timeout)
+		flush := c.flushTimeout
+		if flush == nil {
+			flush = (*nats.Conn).FlushTimeout
+		}
+		return flush(conn, timeout)
 	}
 	flushing := ctx
 	if c.windowClock != nil {

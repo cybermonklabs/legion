@@ -146,21 +146,14 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 	}
 }
 
-// A forward whose flush times out is refused by StartRequestStoredTo itself, before any wait, and
-// within the window the caller gave rather than the client's default 10 s flush: the forward is
-// still buffered on this side of a stalled connection and is not known to have reached anyone, so
-// the listener reports it delivery_failed at once rather than holding the role send open. Driven
-// for real: the server's traffic is frozen, so the client stays CONNECTED, buffers the publish,
-// and its flush waits for a PONG that cannot come until the window runs out.
+// A forward's flush receives only the time left in its window, not nats.go's default 10 s.
+// The recorded-bound case runs the real-clock path against a live server and records the budget
+// passed to the flush, which returns nats.ErrTimeout. The frozen-server case keeps the real flush:
+// a healthy-server control stores the forward, then traffic freezes on the connected socket and
+// the flush times out. Both cases return the flush's timeout, not a window ended before publish.
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
 	t.Parallel()
-	srv, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer client.Close()
-
+	const window = 500 * time.Millisecond
 	subject := contracts.LegacyAgentSubject("ses_stalled")
 	item := contracts.Envelope{
 		EventID:        "evt_stalled",
@@ -172,38 +165,66 @@ func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing
 		PayloadSummary: "the server's traffic is frozen under a live connection",
 		TraceID:        "trace_stalled",
 	}
-	// Control: the same subject and envelope are stored while the server runs.
-	forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour)
-	if err != nil {
-		t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
-	}
-	testwait.Returns(t, "the control forward's wait to end on the stream's acknowledgement", func() { _, err = forward.Wait() })
-	if err != nil {
-		t.Fatalf("the stored forward's wait against a healthy server = %v, want nil", err)
-	}
 
-	// The server's traffic stops in both directions while its connection stays up.
-	thaw := srv.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes startNATS's shutdown.
-	t.Cleanup(thaw)
+	t.Run("recorded-bound", func(t *testing.T) {
+		var requested time.Duration
+		client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t,
+			bus.WithFlushTimeout(func(_ *natsgo.Conn, timeout time.Duration) error {
+				requested = timeout
+				return natsgo.ErrTimeout
+			}))...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer client.Close()
 
-	const window = 500 * time.Millisecond
-	started := time.Now()
-	_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
-	elapsed := time.Since(started)
-	if err == nil {
-		t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")
-	}
-	if !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("StartRequestStoredTo error = %v, want a wrapped nats.ErrTimeout from the flush", err)
-	}
-	// The publish was made and buffered; only its flush ran out of the window, so the error is not
-	// the one for a window that ended before the publish (bus.ErrWindowEndedBeforePublish), which the
-	// listener marks as a forward that never left this process.
-	if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
-		t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
-	}
-	if elapsed < window || elapsed > 2*time.Second {
-		t.Fatalf("StartRequestStoredTo returned after %s; the flush must be bounded by the %s window, not the client's 10s default", elapsed, window)
-	}
+		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		if requested <= 0 || requested > window {
+			t.Fatalf("recorded flush budget = %s, want > 0 and <= the %s window", requested, window)
+		}
+		if !errors.Is(err, natsgo.ErrTimeout) {
+			t.Fatalf("StartRequestStoredTo error = %v, want a wrapped nats.ErrTimeout from the flush", err)
+		}
+		if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
+			t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
+		}
+	})
+
+	t.Run("frozen-server", func(t *testing.T) {
+		srv, uri := startNATS(t)
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer client.Close()
+
+		// Control: the same subject and envelope are stored while the server runs.
+		forward, err := client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), 24*time.Hour)
+		if err != nil {
+			t.Fatalf("StartRequestStoredTo against a healthy server: %v", err)
+		}
+		testwait.Returns(t, "the control forward's wait to end on the stream's acknowledgement", func() { _, err = forward.Wait() })
+		if err != nil {
+			t.Fatalf("the stored forward's wait against a healthy server = %v, want nil", err)
+		}
+
+		// The server's traffic stops in both directions while its connection stays up.
+		thaw := srv.Freeze(t)
+		// Cleanups run last-in first-out, so this thaw precedes startNATS's shutdown.
+		t.Cleanup(thaw)
+
+		_, err = client.StartRequestStoredTo(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), window)
+		if err == nil {
+			t.Fatal("StartRequestStoredTo against a frozen server returned no error; the forward cannot have been flushed")
+		}
+		if !errors.Is(err, natsgo.ErrTimeout) {
+			t.Fatalf("StartRequestStoredTo error = %v, want a wrapped nats.ErrTimeout from the flush", err)
+		}
+		// The publish was made and buffered; only its flush ran out of the window, so the error is not
+		// the one for a window that ended before the publish (bus.ErrWindowEndedBeforePublish), which the
+		// listener marks as a forward that never left this process.
+		if errors.Is(err, bus.ErrWindowEndedBeforePublish) {
+			t.Fatalf("StartRequestStoredTo error = %v, which is ErrWindowEndedBeforePublish, but the publish was made and only its flush timed out", err)
+		}
+	})
 }

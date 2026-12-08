@@ -52,6 +52,7 @@ type connectOpts struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	flushTimeout                func(*nats.Conn, time.Duration) error
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
@@ -674,6 +675,10 @@ type Client struct {
 	// a request's pre-send state read, and probe and confirmed-publish flushes
 	// (WithWindowClock). Nil uses real time.
 	windowClock clock.Clock
+	// flushTimeout replaces nats.go's FlushTimeout in flushWithin's real-clock path. Nil uses
+	// (*nats.Conn).FlushTimeout, including on a zero-value Client. Only a test can set it
+	// (WithFlushTimeout, export_test.go), to record the timeout chosen by the publish path.
+	flushTimeout func(*nats.Conn, time.Duration) error
 	// reconnectWaitTick, when not nil, runs at each pass of ensureConnWithContext's wait for a
 	// reconnect, before the pass blocks; a connection event it causes is read before the wait looks
 	// at its context, as one that wakes the wait would be. It is nil outside tests: a test sets it
@@ -1194,6 +1199,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
+		flushTimeout:                opts.flushTimeout,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		beforeRequestWait:           opts.beforeRequestWait,
