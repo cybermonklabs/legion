@@ -606,7 +606,7 @@ func readVersionRefusal(ctx context.Context, monitor string) (refused, err error
 	if err != nil {
 		return nil, err
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := monitorClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
