@@ -1658,6 +1658,18 @@ export function advanceOrderState(
         state.withdrawn = true;
         state.hostHandoffComplete = true;
         state.frameHolds = false;
+        // Claude's Stop settles frames still waiting for an earlier frame's preparation.
+        // A frame already preparing behind a pass keeps its own recovery step.
+        if (
+          variant.host === "claude" &&
+          state.requests.some(
+            (request) =>
+              request.id.generation === state.generation &&
+              request.entry === "frame" &&
+              (request.id.route === "accept" || request.id.route === "recover")
+          )
+        )
+          state.queue = state.queue.filter((entry) => entry !== "frame");
       }
       state.stopAnswerPending = true;
       break;

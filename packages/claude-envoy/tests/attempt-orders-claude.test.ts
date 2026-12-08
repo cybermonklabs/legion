@@ -87,3 +87,88 @@ test("a native write Claude Code makes while a redelivered frame's recovery hold
   if (result.key !== "claude/plain/mod-prompt/none/0")
     throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })
+
+for (const variant of CLAUDE_ORDER_VARIANTS) {
+  test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
+    const order = labelled({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "restart@0.1",
+      "stop@1.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  })
+}
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop leaves a duplicate queued frame of a written or mod-held Send taken (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelled({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "redeliver@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...(mode === "bridge" ? ["write@0.1"] : []),
+      "stop@0.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  })
+
+  test(`a frame of a withdrawn slash Send asks Dispatch what it holds (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelled({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop@0.1",
+      "redeliver@0.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  })
+}
+
+test("a later frame of a Send the bridge withdrew posts no second refusal", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelled({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "stop@0.1",
+    "restart@0.1",
+    "redeliver@1.1",
+  ])
+  await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+})
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop leaves a restored command whose refusal is already being posted alone (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelled({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      "pass@1.1",
+      "stop@1.1",
+      "stop-answer@1.1",
+      "redeliver@1.1",
+      "reply(1/reply/1)",
+      "reply-answer(1/reply/1)",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  })
+
+  test(`a withdrawn restored command's recovery pass asks Dispatch after its frame (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelled({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      "stop@1.1",
+      "redeliver@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  })
+}

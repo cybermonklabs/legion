@@ -872,6 +872,29 @@ test("a recovering frame posts its own confirmation of a saved write before it r
   }
 });
 
+test("a Claude Stop settles frames queued behind its unanswered frame request without another recovery", () => {
+  for (const kind of ATTEMPT_KINDS) {
+    for (const mode of handoffModesFor("claude")) {
+      const variant = { host: "claude", kind, mode } as const;
+      const steps = labelled(variant, [
+        "frame@0.1",
+        "redeliver@0.1",
+        "stop@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ]);
+      const order = `${kind}/${mode} ${formatOrder(steps)}`;
+      expect({ order, arrivals: referenceArrivals(steps, variant) }).toEqual({
+        order,
+        arrivals: ["0/accept/1", "0/stop-answer/1"],
+      });
+      expect(expectedOutcome(steps, "claude", kind, mode).key).toBe(
+        `claude/${kind}/${mode}/stop-error/1`
+      );
+    }
+  }
+});
+
 test("a recovery pass confirms a saved write inside its own step before it releases the attempt, so a frame queued behind it asks nothing", () => {
   const saved = [
     "frame@0.1",

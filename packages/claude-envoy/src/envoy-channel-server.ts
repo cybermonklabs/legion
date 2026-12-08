@@ -100,6 +100,7 @@ import {
   handledAttemptKey,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  parseAttemptKey,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -746,6 +747,8 @@ interface WaitingPersonDelivery {
    *  (`UserTurnState.withdraw`), and resolves whether that record is on disk. It never rejects:
    *  a record that could not be written is a stderr line. */
   readonly recordWithdrawal: () => Promise<boolean>
+  /** Rechecks saved outcomes and native holds when the Stop commits, not only at enqueue. */
+  readonly canWithdraw: () => boolean
   admission?: Promise<"refused" | undefined>
   admitted: boolean
   marks?: Set<Promise<void>>
@@ -795,8 +798,8 @@ export function createChannelDelivery(input: {
    *  deliveries it withdrew on separate connections, so a delivery's withdrawal can arrive
    *  before the stop's own answer, and waits for these (`bridgeWithdrew`). */
   const stopsInFlight = new Set<Promise<void>>()
-  /** The messages a `stopped` answer this server returned named, each until the bridge's
-   *  withdrawal of it arrives: Dispatch marks those Not run from that answer. */
+  /** The messages this process's stopped answers named. Keep each name across later frames:
+   *  Dispatch already holds its withdrawal, so the bridge owes no separate refusal. */
   const namedByStops = new Set<string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
@@ -950,15 +953,19 @@ export function createChannelDelivery(input: {
     reason: string,
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
-    if (namedByStops.delete(delivery.id)) return "withdrawn"
-    return await actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
-      refuse(
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    return await actOnAttempt(key, async () => {
+      const state = input.routing?.()?.state
+      if (namedByStops.has(delivery.id) || state?.receiptConfirmed(key)) return "withdrawn"
+      await refuse(
         delivery,
         recipient,
         "bridge's withdrawal",
         `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
-      ),
-    )
+      )
+      await state?.confirmRefusal(key)
+      return "refused"
+    })
   }
 
   const admitTerminal = async (
@@ -1051,6 +1058,19 @@ export function createChannelDelivery(input: {
     }
   }
 
+  // A Stop can add its withdrawal while an accept owns the attempt. Read these facts without
+  // yielding before recording it, just as the native handoff reads the withdrawal under its owner.
+  const canWithdraw = ({ router, state }: UserTurnRouting, key: string): boolean => {
+    const command = state.command(key)
+    return (
+      !state.nativeWritten(key) &&
+      !state.receiptConfirmed(key) &&
+      (command === undefined || command === "queued") &&
+      !state.commandReplyPending(key) &&
+      !router.holdsAttempt(key)
+    )
+  }
+
   return {
     enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
@@ -1120,6 +1140,7 @@ export function createChannelDelivery(input: {
           delivery: candidate,
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
+          canWithdraw: () => canWithdraw(routing, key),
           // A replayed withdrawal keeps its first reason.
           recordWithdrawal: () =>
             state.withdraw(key, state.withdrawal(key) ?? "").then(
@@ -1207,7 +1228,7 @@ export function createChannelDelivery(input: {
               const key = handledAttemptKey(target.id, target.attempt)
               // A different event can name a live queued command. At its ordered host slot,
               // that command will have started; on closure, both frames share the refusal.
-              if (state.command(key) !== undefined) {
+              if (state.command(key) !== undefined && state.withdrawal(key) === undefined) {
                 if (entry !== undefined) {
                   waiting.delete(entry)
                   releaseSlot(entry)
@@ -1345,14 +1366,39 @@ export function createChannelDelivery(input: {
         entry.marks.add(hold.promise)
         captured.push(entry)
       }
+      const routing = input.routing?.()
+      // A restarted process can hold a reserved Send before any frame of it arrives. Capture it
+      // alongside the waiting frames so its withdrawal is durable before the Stop names it.
+      const restored =
+        routing === undefined
+          ? []
+          : routing.state.receiptAttempts().flatMap((key) => {
+              const attempt = parseAttemptKey(key)
+              return attempt === undefined ||
+                captured.some(
+                  (entry) => handledAttemptKey(entry.delivery.id, entry.delivery.attempt) === key,
+                ) ||
+                routing.state.withdrawal(key) !== undefined ||
+                !canWithdraw(routing, key)
+                ? []
+                : [{ key, id: attempt.messageId }]
+            })
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       stopsInFlight.add(hold.promise)
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
-          return captured
-            .filter((entry) => entry.admitted && !entry.withdrawn && entry.lifetime.isOpen())
-            .map((entry) => entry.delivery.id)
+          return [
+            ...captured
+              .filter(
+                (entry) =>
+                  entry.admitted && !entry.withdrawn && entry.lifetime.isOpen() && entry.canWithdraw(),
+              )
+              .map((entry) => entry.delivery.id),
+            ...restored
+              .filter(({ key }) => routing !== undefined && canWithdraw(routing, key))
+              .map(({ id }) => id),
+          ]
         },
         async finish(stopped) {
           const records: Promise<readonly string[]>[] = []
@@ -1363,7 +1409,8 @@ export function createChannelDelivery(input: {
               !entry.admitted ||
               entry.withdrawn ||
               !waiting.has(entry) ||
-              !entry.lifetime.isOpen()
+              !entry.lifetime.isOpen() ||
+              !entry.canWithdraw()
             ) {
               continue
             }
@@ -1396,6 +1443,20 @@ export function createChannelDelivery(input: {
                     ),
               )
             })
+          }
+          if (stopped !== undefined && routing !== undefined) {
+            for (const { key, id } of restored) {
+              if (!canWithdraw(routing, key) || routing.state.withdrawal(key) !== undefined) continue
+              records.push(
+                routing.state.withdraw(key, "").then(
+                  () => [id],
+                  (error: unknown) => {
+                    input.stderr(`envoy-channel: ${withdrawalNotRecorded(id, error)}\n`)
+                    return []
+                  },
+                ),
+              )
+            }
           }
           // A stop names at most the person's messages this session holds at the bridge, which
           // the queue bound keeps within `WITHDRAWABLE_MESSAGE_LIMIT`.

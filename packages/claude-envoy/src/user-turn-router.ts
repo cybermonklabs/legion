@@ -1169,6 +1169,9 @@ export async function recoverCommandReplies(
   actorId: string,
 ): Promise<void> {
   for (const [key] of options.state.unansweredCommands()) {
+    // A withdrawn command has no command reply. Leave its reservation to the withdrawal's
+    // recovery below rather than coalescing that recovery behind a command-only no-op.
+    if (options.state.withdrawal(key) !== undefined) continue
     const parsed = parseAttemptKey(key)
     if (parsed === undefined) continue
     const { messageId: id, attempt } = parsed

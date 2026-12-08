@@ -2319,6 +2319,7 @@ for (const [dispatchHolds, recovered] of [
     expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, WITHDRAWN_BY_STOP]])
     expect(lines).toHaveLength(1)
     expect(refusals).toEqual([WITHDRAWAL_REFUSAL])
+    expect(first.state.receiptConfirmed(key)).toBe(dispatchHolds === "the withdrawal")
     // The recovery pass.
     await first.recover()
     expect(lines).toHaveLength(1)
@@ -2343,7 +2344,11 @@ for (const [dispatchHolds, recovered] of [
     if (dispatchHolds === "no outcome yet") {
       expect(resumed.replies).toEqual([expect.objectContaining({ error: STOP_WITHDREW_SEND })])
     }
-    expect(requests).toEqual(["accept", "recover", "recover", "recover"])
+    expect(requests).toEqual(
+      dispatchHolds === "the withdrawal"
+        ? ["accept", "recover", "recover"]
+        : ["accept", "recover", "recover", "recover"],
+    )
     expect(resumed.state.nativeWritten(key)).toBe(false)
     expect(resumed.state.receiptAttempts()).toEqual(dispatchHolds === "the withdrawal" ? [] : [key])
   })

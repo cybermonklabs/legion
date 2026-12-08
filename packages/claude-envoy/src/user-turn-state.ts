@@ -113,6 +113,8 @@ export interface UserTurnState {
   handleWithoutReservation(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
+  /** An owned settlement already knows the command's outcome and is posting its reply. */
+  commandReplyPending(key: string): boolean
   /** Records a confirmed command before the channel releases the next accept. */
   queueCommand(key: string): Promise<void>
   /** Waits for `guardStart`, then checks the relay, records the start and hands off without yielding. */
@@ -210,6 +212,7 @@ export function userTurnState(
     (restored.withdrawn ?? []).map(([key, reason]) => [key, { reason }]),
   )
   const confirmingNative = new Map<string, Promise<void>>()
+  const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
@@ -277,6 +280,9 @@ export function userTurnState(
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
   const confirm = async (key: string): Promise<void> => {
     const previous = receipts.get(key)
+    const command = commands.get(key)
+    // Confirmation settles the withdrawal, including the queued command that never ran.
+    if (withdrawals.has(key) && command === "queued") rememberCommand(key, "answered")
     receipts.set(key, "confirmed")
     if (previous === undefined) pruneSettled(receipts, "confirmed")
     try {
@@ -284,6 +290,7 @@ export function userTurnState(
     } catch (error) {
       if (previous === undefined) receipts.delete(key)
       else receipts.set(key, previous)
+      if (command !== undefined) commands.set(key, command)
       throw error
     }
   }
@@ -372,6 +379,7 @@ export function userTurnState(
       return confirmation
     },
     command: (key) => commands.get(key),
+    commandReplyPending: (key) => commandReplies.has(key),
     queueCommand(key) {
       rememberCommand(key, "queued")
       return write()
@@ -395,25 +403,30 @@ export function userTurnState(
     async settleCommand(key, reply) {
       const status = commands.get(key)
       if (status === "started" || status === "answered") return true
-      rememberCommand(key, status === "interrupted" ? status : "queued")
-      // The previous queue write may have failed after recording the receipt in memory.
-      await write()
-      // A command a Stop withdrew never ran, and gets no reply here: Dispatch is told of it by
-      // the Stop's answer, which the recovery of its withdrawal finishes where it is owed
-      // (`stopAnswerDue`), so its reservation stays for that recovery.
-      const withdrawnCommand = withdrawals.has(key)
-      if (!withdrawnCommand && !(await reply())) return false
-      rememberCommand(key, "answered")
-      const receipt = withdrawnCommand ? undefined : receipts.get(key)
-      if (receipt !== undefined) receipts.set(key, "confirmed")
+      commandReplies.add(key)
       try {
+        rememberCommand(key, status === "interrupted" ? status : "queued")
+        // The previous queue write may have failed after recording the receipt in memory.
         await write()
-      } catch (error) {
-        if (commands.has(key)) commands.set(key, status ?? "queued")
-        if (receipt !== undefined) receipts.set(key, receipt)
-        throw error
+        // A command a Stop withdrew never ran, and gets no reply here: Dispatch is told of it by
+        // the Stop's answer, which the recovery of its withdrawal finishes where it is owed
+        // (`stopAnswerDue`), so its reservation stays for that recovery.
+        const withdrawnCommand = withdrawals.has(key)
+        if (!withdrawnCommand && !(await reply())) return false
+        rememberCommand(key, "answered")
+        const receipt = withdrawnCommand ? undefined : receipts.get(key)
+        if (receipt !== undefined) receipts.set(key, "confirmed")
+        try {
+          await write()
+        } catch (error) {
+          if (commands.has(key)) commands.set(key, status ?? "queued")
+          if (receipt !== undefined) receipts.set(key, receipt)
+          throw error
+        }
+        return true
+      } finally {
+        commandReplies.delete(key)
       }
-      return true
     },
     messageOf: (row) => rows.get(row),
     unansweredCommands: () =>
