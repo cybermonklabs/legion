@@ -577,6 +577,17 @@ modification time.
 | `unresponsive` | It last registered longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
 | `gone` | It last registered before the gone horizon, or Envoy holds no record of it. |
 
+The listener keeps a copy of the session records, and its answers from that copy, such as
+`GET /v1/sessions`, measure each session's age at the current time, with one exception. When the
+copy stops following its bucket, through a lost NATS connection or while the listener reads the
+bucket again, the copy cannot see the heartbeats that could renew a session. If the copy completed
+a read of its bucket before that moment, the listener still answers from it within the copy's
+stale bound, 2 minutes from that moment or half the bucket's `MaxAge` when that is shorter (see
+[Health and readiness](#health-and-readiness)), and those answers measure each age at that moment.
+So a session that read `live` then still reads `live` in them. A copy still on its first read gets
+no such exception. Once a completed read restores following, or past that bound, those answers
+measure each age at the current time again.
+
 The role claim reaper, a deregistration, an unsubscribe and an edge listener's registration of
 another project's role release a role claim. The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and

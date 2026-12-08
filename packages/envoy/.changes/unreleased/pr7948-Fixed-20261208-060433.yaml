@@ -6,3 +6,6 @@ body: |-
   session then, so each row's age is measured at the moment the copy stopped following. Once a read
   completes, or the copy passes its stale bound, each row is judged by its age at the time of the
   reading again.
+time: 2026-12-08T06:04:33Z
+custom:
+  Issue: pr7948
