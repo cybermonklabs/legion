@@ -97,6 +97,14 @@ func register(e entry) {
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
 }
 
+// entriesByListing copies the registered entries into the order their listings join the
+// exchange's policy, leaving the registered entries in settings rank order.
+func entriesByListing() []entry {
+	byListing := append([]entry(nil), entries...)
+	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
+	return byListing
+}
+
 // Kinds is the kinds this build holds, in rank order.
 func Kinds() []identity.Kind {
 	kinds := make([]identity.Kind, len(entries))
@@ -265,13 +273,9 @@ func (s Settings) Services() []string {
 // Open. The settings loader asks only for a declared handover, so an unset setting adds no work
 // and changes no refusal of an otherwise unchanged boot.
 func (s Settings) Reservations() ([]exchange.Reservation, error) {
-	byListing := append([]entry(nil), entries...)
-	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
 	var listings []exchange.Listing
-	for _, e := range byListing {
-		config, ok := s.configOf(e.kind).(interface {
-			ExchangeListings() ([]exchange.Listing, error)
-		})
+	for _, e := range entriesByListing() {
+		config, ok := s.configOf(e.kind).(identity.ListingConfig)
 		if !ok {
 			continue
 		}
@@ -414,12 +418,10 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		return k, nil
 	}
 	var b Boot
-	byListing := append([]entry(nil), entries...)
-	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
 	providers := make([]identity.Provider, 0, len(entries))
 	callers := map[identity.Use][]identity.CallerVerifier{}
 	settings := map[string]string{}
-	for _, e := range byListing {
+	for _, e := range entriesByListing() {
 		opened, err := s.configOf(e.kind).Open(keys)
 		if err != nil {
 			return Boot{}, err

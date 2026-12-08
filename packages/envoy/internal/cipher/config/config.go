@@ -822,8 +822,10 @@ type Config struct {
 	// BROKER_NATS_SERVICES entry names, because the NATS auth service would then answer a
 	// connection of the person's pod with a service's NATS grant. It refuses a mapped account that
 	// either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names, because a pair lets the session
-	// names the token exchange binds for the account and for the other account cross. Unset, the
-	// setting maps no account.
+	// names the token exchange binds for the account and for the other account cross. It refuses
+	// a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or, when it is a pod
+	// principal, its from, because a handover lets the person's account's session names cross
+	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
 	// BROKER_SESSION_ACCOUNT_PAIRS: pairs of Kubernetes service accounts that take each other's
 	// session names, whitespace-separated <account>=<account> entries, each account
@@ -1759,6 +1761,22 @@ func mappedAccountRefusal(cfg *Config) error {
 			registrarPods[pair.Registrar] = pair.Pod
 		}
 	}
+	// The first declaration naming each account decides its refusal, with to before from when
+	// both name the same account.
+	type handoverRefusal struct {
+		session, direction string
+	}
+	handoverAccounts := make(map[string]handoverRefusal, len(cfg.SessionHandovers))
+	for _, handover := range cfg.SessionHandovers {
+		to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
+		from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
+		if _, named := handoverAccounts[to]; to != "" && !named {
+			handoverAccounts[to] = handoverRefusal{handover.Session, "hands its session name to it"}
+		}
+		if _, named := handoverAccounts[from]; from != "" && !named {
+			handoverAccounts[from] = handoverRefusal{handover.Session, "takes the session name from it"}
+		}
+	}
 	// Each mapped account as its own provider reads it (boot.ParsePodAccount), so the kind is the
 	// one that verifies its token and this function names none.
 	for _, account := range slices.Sorted(maps.Keys(cfg.PodOperators)) {
@@ -1815,19 +1833,8 @@ func mappedAccountRefusal(cfg *Config) error {
 		if pair, paired := pairs[account]; paired {
 			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_ACCOUNT_PAIRS pair %q names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of %s", setting, account, person, pair, setting)
 		}
-		for _, handover := range cfg.SessionHandovers {
-			to, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.To, handover.To)
-			from, _ := boot.ParsePodPrincipal("BROKER_SESSION_HANDOVERS", handover.From, handover.From)
-			direction := ""
-			switch account {
-			case to:
-				direction = "hands its session name to it"
-			case from:
-				direction = "takes the session name from it"
-			}
-			if direction != "" {
-				return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_HANDOVERS entry for the session %q %s; a person's account shares no session name with another principal, so take the account out of the handover or out of %s", setting, account, person, handover.Session, direction, setting)
-			}
+		if handover, named := handoverAccounts[account]; named {
+			return fmt.Errorf("%s maps the service account %s to %s, and the BROKER_SESSION_HANDOVERS entry for the session %q %s; a person's account shares no session name with another principal, so take the account out of the handover or out of %s", setting, account, person, handover.session, handover.direction, setting)
 		}
 	}
 	return nil

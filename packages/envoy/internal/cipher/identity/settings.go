@@ -1,6 +1,9 @@
 package identity
 
-import "github.com/sjawhar/envoy/internal/oidc"
+import (
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
@@ -70,6 +73,12 @@ type ProviderConfig interface {
 	Exchanges() bool
 	// ExchangeFields is what the boot's token-exchange line says of this provider.
 	ExchangeFields() []any
+}
+
+// ListingConfig is a configuration that lists its exchange identities without reading issuer
+// keys. ExchangeListings uses the provider's own constructor, so its listings match Open's.
+type ListingConfig interface {
+	ExchangeListings() ([]exchange.Listing, error)
 }
 
 // SharingConfig is a configuration that reads what the broker's own settings know: WithShared

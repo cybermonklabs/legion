@@ -38,8 +38,8 @@ const (
 	handoverRegistrar2     = "system:serviceaccount:example-ns:example-second-registrar"
 )
 
-// handoverDeclaration is the operator's environment text, not the broker's configuration type:
-// these process tests must still compile against a broker that has never read this setting.
+// handoverDeclaration is the operator's JSON wire format, not the broker's configuration type:
+// process tests exercise the environment contract independently of internal configuration types.
 type handoverDeclaration struct {
 	Session   string `json:"session"`
 	From      string `json:"from"`
@@ -63,6 +63,7 @@ type handoverState map[string][]string
 
 func readHandoverState(t *testing.T, db *pgx.Conn, session string) handoverState {
 	t.Helper()
+	ctx := testwait.Context(t)
 	state := handoverState{}
 	for _, table := range []string{
 		"enrollments", "grants", "requests", "request_secrets", "withheld_secrets",
@@ -82,7 +83,7 @@ func readHandoverState(t *testing.T, db *pgx.Conn, session string) handoverState
 			query = `select to_jsonb(r)::text from oauth_session_bindings r where session ` + comparison + ` $1 order by to_jsonb(r)::text`
 			args = []any{session}
 		}
-		rows, err := db.Query(testwait.Context(t), query, args...)
+		rows, err := db.Query(ctx, query, args...)
 		if err != nil {
 			t.Fatalf("snapshot %s: %v", table, err)
 		}
@@ -252,8 +253,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	}
 	register(t, live, podAccount, "handover-main-pod", handoverPrimary, registrarToken, key)
 
-	// This is deliberately the first assertion about new behavior. On the base it must fail
-	// here, not in a log wait or a later row that depends on this swap.
+	// Assert the successful swap before any log wait or row that depends on it, so a failed
+	// prerequisite reports the exchange refusal instead of a later dependent failure.
 	if !t.Run("the exact declaration takes only the retained name", func(t *testing.T) {
 		before := readHandoverState(t, db, handoverPrimary)
 		status, body := trade(t, live, podAccount, "handover-main-pod", handoverPrimary)
@@ -436,8 +437,9 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		}()
 		const lockedRead = `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`
 		var waiterPID int
+		queryCtx := testwait.Context(t)
 		testwait.Until(t, "the exact broker claim backend to queue behind this transaction", func() (string, bool) {
-			err := db.QueryRow(testwait.Context(t), `select a.pid from pg_stat_activity a
+			err := db.QueryRow(queryCtx, `select a.pid from pg_stat_activity a
 				where a.datname=current_database() and a.application_name=$1 and a.query=$2
 				and $3::int=any(pg_blocking_pids(a.pid))`, applicationName, lockedRead, int(lockConn.PgConn().PID())).Scan(&waiterPID)
 			if err == nil {
@@ -647,8 +649,8 @@ func TestTheBrokerBootsOnlyWithAWellFormedHandoverList(t *testing.T) {
 				t.Fatalf("the boot refusal did not name BROKER_SESSION_HANDOVERS:\n%s", log)
 			}
 		}) {
-			// On the base the first malformed row starts serving. Stop here rather than
-			// starting another forty brokers that the base would also leave serving.
+			// Stop at the first failed refusal rather than starting more brokers that
+			// repeat the same failed boot contract.
 			t.FailNow()
 		}
 	}
