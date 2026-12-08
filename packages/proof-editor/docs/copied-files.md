@@ -234,7 +234,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `taskContinuationLine` takes the view, the paragraph's tree offset and the ancestors, and returns an offset in the view.
     Its answer decides whether to skip the paragraph's first line, which the document service reads from the checkbox, or to judge the returned line with `unsupportedDirectiveReason`.
     The paragraph loop splits the view's text of the paragraph at LF and tracks each line's offset in the view, and the returned offset identifies the line under the checkbox.
-    Both refusals count the view's LFs up to the judged line's offset, only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
+    Both refusals throw with the line that `lineNumber` from `./line-feeds` gives for the judged line's offset in the view.
+    They call it only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
 
 73. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.

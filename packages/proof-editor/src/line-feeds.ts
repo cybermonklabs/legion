@@ -32,8 +32,9 @@ export function lineFeedText(source: string): LineFeedText {
   // A CRLF keeps its CR, written as an LF, and drops its LF; a lone CR becomes an LF in place.
   // So an offset moves back by the CRLFs whose LF lies before it, and an offset at the dropped LF
   // itself lands just past the LF that ends its line: the next line's start. That is where the
-  // task-list extension (mdast-util-gfm-task-list-item) leaves a task paragraph's start when it
-  // moves the start one source character past the CRLF that follows the checkbox.
+  // task-list extension (mdast-util-gfm-task-list-item) leaves a task paragraph's start when a
+  // CRLF follows the checkbox: it advances the start one source character, past the CR of the
+  // CRLF, which leaves the raw offset on the LF.
   const dropped: number[] = [];
   for (let cr = source.indexOf("\r\n"); cr !== -1; cr = source.indexOf("\r\n", cr + 2)) {
     dropped.push(cr + 1);
@@ -42,4 +43,18 @@ export function lineFeedText(source: string): LineFeedText {
     text: source.replace(/\r\n?/g, "\n"),
     at: dropped.length === 0 ? identity : (offset) => offset - countBelow(dropped, offset),
   };
+}
+
+/**
+ * The one-based number of the line of `text` that holds `offset`: one more than the LFs before
+ * it. It scans `text` up to `offset`, so a caller counts only for a line it reports. The count
+ * comes from the offset because a tree's line number can be stale there: the task-list extension
+ * moves a task paragraph's start offset across a line ending without changing its line.
+ */
+export function lineNumber(text: string, offset: number): number {
+  let line = 1;
+  for (let index = 0; index < offset; index++) {
+    if (text[index] === "\n") line++;
+  }
+  return line;
 }

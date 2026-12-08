@@ -22,7 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { lineFeedText } from "./line-feeds.js";
+import { lineFeedText, lineNumber } from "./line-feeds.js";
 import { taskContinuationLine } from "./task-continuation-line.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -567,15 +567,6 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
   const ancestors: MarkdownNode[] = [];
   const source = lineFeedText(markdown);
   const { text } = source;
-  const refuse = (offset: number, reason: string): never => {
-    // Count only on refusal, once per document, since the task extension can move an offset
-    // across a line ending without updating its line number.
-    let line = 1;
-    for (let index = 0; index < offset; index++) {
-      if (text[index] === "\n") line++;
-    }
-    throw new Error(`line ${line}: ${reason}`);
-  };
   const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
     if (node.type === "paragraph") {
       const start = node.position?.start;
@@ -593,11 +584,12 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
           lineOffset += line.length + 1;
           if (index === 0 && opensWithCheckbox && taskLine === undefined) continue;
           const reason = unsupportedDirectiveReason(line.trimStart(), directives);
-          if (reason !== undefined) refuse(offset, reason);
+          if (reason !== undefined) throw new Error(`line ${lineNumber(text, offset)}: ${reason}`);
         }
         if (taskLine?.line !== undefined) {
           const reason = unsupportedDirectiveReason(taskLine.line, directives);
-          if (reason !== undefined) refuse(taskLine.offset, reason);
+          if (reason !== undefined)
+            throw new Error(`line ${lineNumber(text, taskLine.offset)}: ${reason}`);
         }
       }
     }
