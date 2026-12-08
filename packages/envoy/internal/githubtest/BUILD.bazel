@@ -1,8 +1,57 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "githubtest",
-    srcs = ["githubtest.go"],
+    srcs = [
+        "fixtures.go",
+        "githubtest.go",
+        "rate_limit.go",
+        "request_timeout.go",
+        "webhook.go",
+    ],
+    embedsrcs = [
+        "testdata/README",
+        "testdata/access-tokens-216.json",
+        "testdata/app-closed-event.json",
+        "testdata/app-comment.json",
+        "testdata/check-suites-recorded.json",
+        "testdata/closed-pull-request.json",
+        "testdata/comments-page.json",
+        "testdata/compare-ahead.json",
+        "testdata/compare-behind.json",
+        "testdata/compare-diverged.json",
+        "testdata/compare-identical.json",
+        "testdata/compare-not-available.json",
+        "testdata/github-conclusions.json",
+        "testdata/github-names.json",
+        "testdata/installations-active.json",
+        "testdata/installations-repository.json",
+        "testdata/installations-suspended.json",
+        "testdata/issue-comment.json",
+        "testdata/link-pages-1.txt",
+        "testdata/link-pages-2.txt",
+        "testdata/rate-limit-abuse-403.txt",
+        "testdata/rate-limit-plain-403.txt",
+        "testdata/rate-limit-primary-403.txt",
+        "testdata/rate-limit-primary-429.txt",
+        "testdata/rate-limit-secondary-60.txt",
+        "testdata/rate-limit-secondary-7200.txt",
+        "testdata/rate-limit-secondary-http-date.txt",
+        "testdata/rate-limit.headers",
+        "testdata/statuses-example.json",
+        "testdata/statuses-recorded.json",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/githubtest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "githubtest_test",
+    srcs = ["webhook_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":githubtest"],
 )

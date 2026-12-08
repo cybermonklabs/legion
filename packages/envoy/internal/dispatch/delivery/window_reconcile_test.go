@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -195,7 +194,7 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 // wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
 // GitHub client is built through newAppClient, on a spec that counts each request the fake answers
 // (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
-// give-up (githubapptest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
+// give-up (githubtest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
 // fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
 // beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
 // client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
@@ -434,7 +433,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	client := newAppClient(t, githubtest.Spec{
 		Handle: fake.mux.ServeHTTP,
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
@@ -1614,8 +1613,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	const rule = `{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok"}]}}`
 	const tool = `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"CodeQL"}]}}]`
 	type page struct {
-		sent, reply, link, body string
-		status                  int
+		sent, reply, body string
+		status, nextPage  int
 	}
 	var mu sync.Mutex
 	var pages []page
@@ -1634,7 +1633,9 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 			t.Errorf("%s sent validator %q, want %q", req.URL, sent, p.sent)
 		}
 		w.Header().Set("ETag", p.reply)
-		w.Header().Set("Link", p.link)
+		if p.nextPage != 0 {
+			githubtest.LinkNextPage(w, req, p.nextPage)
+		}
 		w.WriteHeader(p.status)
 		_, _ = w.Write([]byte(p.body))
 	}
@@ -1659,8 +1660,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	check("main", nil, false, page{sent: `"old"`, reply: `"removed"`, body: `[]`, status: 200})
 	check("trunk", []string{"ci-ok"}, false, page{reply: `"other"`, body: `[` + rule + `]`, status: 200})
 	check("trunk", []string{"CodeQL", "ci-ok"}, false,
-		page{sent: `"other"`, link: `<https://api.github.com/page/2>; rel="next"`, status: 304},
-		page{reply: `"grew"`, link: `<https://api.github.com/page/2>; rel="next"`, body: `[` + rule + `]`, status: 200},
+		page{sent: `"other"`, nextPage: 7, status: 304},
+		page{reply: `"grew"`, nextPage: 7, body: `[` + rule + `]`, status: 200},
 		page{body: tool, status: 200})
 	check("trunk", nil, false, page{body: `[]`, status: 200})
 	check("trunk", nil, true, page{status: 304})

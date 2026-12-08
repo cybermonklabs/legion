@@ -23,7 +23,10 @@ import (
 // statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
-// status is a commit status of h as the reconcile's mapping gives it (contracts.GithubStatusObservation).
+// status builds a commit status observation of h with every field set, which the tests record
+// as the reconcile's writer records a mapped status; TestTheNewestTerminalStatusOfAContextIsKept
+// also hands one in a pending state to contracts.NormalizeStatusObservation, which maps it to
+// nothing.
 func (h head) status(name, state, createdAt string) contracts.StatusObservation {
 	return contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
@@ -169,8 +172,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		kept(t, step.what, step.state, step.createdAt)
 	}
 
-	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
-	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); ok {
+	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t4)); ok {
 		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
 	}
 	before := getRecord(t, s, h.key()).revision
@@ -557,10 +559,11 @@ func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<
 // check of bigCheckName does.
 func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	t.Helper()
-	observation, ok := contracts.GithubStatusObservation(map[string]any{
-		"context": bigText(i), "state": "failure", "created_at": "2026-11-17T05:00:00Z",
-		"target_url": bigText(i), "description": bigText(i),
-	}, h.owner, h.repo, h.number, h.sha)
+	observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Context: bigText(i), State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
+		URL: bigText(i), Description: bigText(i),
+	})
 	if !ok {
 		t.Fatal("a big failed status maps to no observation")
 	}
