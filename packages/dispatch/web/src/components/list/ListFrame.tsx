@@ -212,9 +212,9 @@ function inWindow({ lines, spacer, window: lineWindow }: WindowedLines): ReactNo
  * stood across a commit (`ViewportAnchor`), and the caller's body with the lines in it. A frame
  * given a window (`useFrameWindow`) draws the lines the window holds, with the caller's spacer
  * before and after them; one given none draws every line it is given. The project List's table and
- * every other `DataTable` draw in it with a window, the Inbox list with none, so every row it has
- * revealed stays mounted. A frame given no anchor has no line, and its box holds what the caller
- * gives alone (`NoLines`).
+ * every other `DataTable` draw in it with a window. The Inbox gives it every revealed or held row
+ * outside its Dismissed view; that view draws its rows through `DismissedWindow` inside the body.
+ * A frame given no anchor has no line, and its box holds what the caller gives alone (`NoLines`).
  */
 export function ListFrame(props: ListFrameProps): ReactNode {
   const { box, children } = props;

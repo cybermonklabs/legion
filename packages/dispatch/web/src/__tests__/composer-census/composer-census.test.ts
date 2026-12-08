@@ -13,7 +13,9 @@
  * coverage lists and the matrix files' titles are always this tree's.
  */
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { coverage as signIn } from "../../draft-matrix.sign-in.coverage";
 import { coverage as agentsRow } from "../../features/agents/draft-matrix.agents-row.coverage";
@@ -31,7 +33,9 @@ import { coverage as threads } from "../../features/issue-page/threads/draft-mat
 import { coverage as margin } from "../../features/margin/draft-matrix.margin.coverage";
 import { type CensusItem, composerCensus, keyParts } from "./census";
 import type { CoverageEntry } from "./coverage";
+import { readProgram } from "./program";
 import { testTitles } from "./test-titles";
+import { walkUp } from "./walk";
 
 const WEB_SRC = join(import.meta.dir, "..", "..");
 
@@ -145,3 +149,215 @@ test("every reason entry has words", () => {
   );
   expect(empty).toEqual([]);
 });
+
+const directory = temporaryDirectories("composer-census-walk-");
+
+/** A walk from the fixture's one field in Host, through the same parser and index as the app. */
+function fixtureWalk(source: string) {
+  const root = directory();
+  writeFileSync(join(root, "example.tsx"), source);
+  const program = readProgram(root);
+  const host = program.comps.get("example.tsx#Host");
+  const field = program.usesById.get("example.tsx#Field")?.[0]?.element;
+  if (host === undefined || field === undefined) {
+    throw new Error("the fixture needs Host and Field");
+  }
+  return walkUp(program, field, host);
+}
+
+test("a slot handed to a called function prop is drawn where the caller's parameter is drawn", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame(props) { return <aside>{props.body(props.lines)}</aside>; }
+    function Host(props) {
+      return <Frame lines={<Field />} body={(lines) =>
+        props.open ? <section>{lines}</section> : <div>{lines}</div>
+      } />;
+    }
+  `);
+  expect(walked.unread).toEqual([]);
+  expect(
+    walked.items
+      .filter((item) => item.kind === "conditional")
+      .map((item) => [item.unit.name, item.expression, item.inside])
+  ).toEqual([
+    ["Host", "(props.open) ? …", false],
+    ["Host", "!(props.open) ? …", false],
+  ]);
+  expect(
+    walked.items.filter((item) => item.kind === "element").map((item) => item.expression)
+  ).toEqual(["<section>", "<div>", "<aside>"]);
+});
+
+test("a called destructured function prop follows its argument, not a shadowed parameter", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame({ lines, body }) { return <aside>{body("label", lines)}</aside>; }
+    function Host() {
+      return <Frame lines={<Field />} body={(_, lines) => {
+        const other = (lines) => <Missing>{lines}</Missing>;
+        return <main>{lines}</main>;
+      }} />;
+    }
+  `);
+  expect(walked.unread).toEqual([]);
+  expect(
+    walked.items.filter((item) => item.kind === "element").map((item) => item.expression)
+  ).toEqual(["<main>", "<aside>"]);
+});
+
+for (const body of ["body={() => <div />}", "body={unread}", ""]) {
+  test(`a called function prop whose parameter's drawing is unread fails closed: ${body || "omitted"}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Frame(props) { return <aside>{props.body(props.lines)}</aside>; }
+      function Host() { return <Frame lines={<Field />} ${body} />; }
+    `);
+    expect(walked.unread).toHaveLength(1);
+    expect(walked.unread[0]).toContain("so what props.body(…) draws is unread");
+  });
+}
+
+for (const [anchor, readable] of [
+  ['{{ className: "rows" }}', true],
+  ["{unknown}", false],
+  ["{{ ...unknown }}", false],
+  ["{{ as: Other }}", false],
+] as const) {
+  test(`a dynamic plain tag rejects only spreads that may pass its tag prop: ${anchor}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Anchor({ as: Tag = "div", children }) { return <Tag>{children}</Tag>; }
+      function Frame(props) { return <Anchor {...props.anchor}>{props.lines}</Anchor>; }
+      function Host() { return <Frame anchor=${anchor} lines={<Field />} />; }
+    `);
+    expect(walked.unread).toHaveLength(readable ? 0 : 1);
+    if (!readable) expect(walked.unread[0]).toContain("<Tag> is no component");
+  });
+}
+
+test("passed constants decide a receiver's branches without stopping its walk", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame(props) {
+      const { box } = props;
+      if (props.closed) return null;
+      return box.element === "section"
+        ? <section hidden={props.hidden} key={props.id}>{props.lines}</section>
+        : <div>{props.lines}</div>;
+    }
+    function Host() {
+      return <Frame box={{ element: "section" }} closed={false} hidden={false} lines={<Field />} />;
+    }
+  `);
+  expect(walked.unread).toEqual([]);
+  expect(
+    walked.items.filter((item) => item.kind === "conditional" || item.kind === "early return")
+  ).toEqual([]);
+  expect(walked.items.filter((item) => item.kind === "key").map((item) => item.expression)).toEqual(
+    ["<section key={props.id}>"]
+  );
+  expect(walked.items.some((item) => item.expression === "<section>")).toBe(true);
+});
+
+for (const expression of [
+  "props.enabled && props.lines",
+  "props.disabled || props.lines",
+  "props.fallback ?? props.lines",
+]) {
+  test(`passed constants decide a receiver's short-circuit branch: ${expression}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Frame(props) { return <main>{${expression}}</main>; }
+      function Host() { return <Frame enabled disabled={false} lines={<Field />} />; }
+    `);
+    expect(walked.unread).toEqual([]);
+    expect(walked.items.filter((item) => item.kind === "conditional")).toEqual([]);
+    expect(walked.items.some((item) => item.expression === "<main>")).toBe(true);
+  });
+}
+
+test("a second drawing of the same receiver keeps the branches its caller does not decide", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame(props) {
+      return props.enabled ? <section>{props.lines}</section> : <div>{props.lines}</div>;
+    }
+    function Host(props) {
+      const lines = <Field />;
+      return <><Frame enabled lines={lines} /><Frame enabled={props.enabled} lines={lines} /></>;
+    }
+  `);
+  expect(walked.unread).toEqual([]);
+  expect(
+    walked.items.filter((item) => item.kind === "conditional").map((item) => item.expression)
+  ).toEqual(["(props.enabled) ? …", "!(props.enabled) ? …"]);
+});
+
+test("a dynamic tag's spread remains unread when a caller sits outside indexed components", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Anchor({ as: Tag = "div", children }) { return <Tag>{children}</Tag>; }
+    function Frame(props) { return <Anchor {...props.anchor}>{props.lines}</Anchor>; }
+    const root = <Frame anchor={unknown} />;
+    function Host() { return <Frame anchor={{ className: "rows" }} lines={<Field />} />; }
+  `);
+  expect(walked.unread).toHaveLength(1);
+  expect(walked.unread[0]).toContain("<Tag> is no component");
+});
+
+test("wrapped children override a children attribute when deciding receiver branches", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame(props) {
+      return props.children === undefined ? <section>{props.children}</section> : <div>{props.children}</div>;
+    }
+    function Host() { return <Frame children={undefined}><Field /></Frame>; }
+  `);
+  expect(walked.unread).toEqual([]);
+  expect(
+    walked.items.filter((item) => item.kind === "conditional").map((item) => item.expression)
+  ).toEqual(["(props.children === undefined) ? …", "!(props.children === undefined) ? …"]);
+});
+
+for (const fixture of [
+  {
+    name: "receiver props mutation",
+    receiver: "props.enabled = globalThis.liveEnabled;",
+    host: "",
+    passed: "enabled",
+    condition: "props.enabled",
+  },
+  {
+    name: "const local object mutation",
+    receiver: "",
+    host: "const options = { enabled: true }; options.enabled = globalThis.liveEnabled;",
+    passed: "options={options}",
+    condition: "props.options.enabled",
+  },
+  {
+    name: "const local object mutation through an alias",
+    receiver: "",
+    host: "const options = { enabled: true }; const alias = options; alias.enabled = globalThis.liveEnabled;",
+    passed: "options={options}",
+    condition: "props.options.enabled",
+  },
+]) {
+  test(`constant pruning retains branches after ${fixture.name}`, () => {
+    const walked = fixtureWalk(`
+      function Field() { return <input />; }
+      function Frame(props) {
+        ${fixture.receiver}
+        return ${fixture.condition} ? <section>{props.lines}</section> : <div>{props.lines}</div>;
+      }
+      function Host() {
+        ${fixture.host}
+        return <Frame ${fixture.passed} lines={<Field />} />;
+      }
+    `);
+    expect(walked.unread).toEqual([]);
+    expect(
+      walked.items.filter((item) => item.kind === "conditional").map((item) => item.expression)
+    ).toEqual([`(${fixture.condition}) ? …`, `!(${fixture.condition}) ? …`]);
+  });
+}
