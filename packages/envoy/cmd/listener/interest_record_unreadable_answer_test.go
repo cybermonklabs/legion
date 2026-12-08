@@ -27,7 +27,7 @@ import (
 // session with no topics and roles beside the readable one with its topics, and logs nothing,
 // because it joins the interest copy (store.Registry.Cached) and reads no key of the bucket. The
 // copy never holds a record it could not decode (interestCache.Apply evicts it), so the listing
-// builds that session's row without its unreadable interest record's topics and roles.
+// builds that session's row without its unreadable interest record's topics.
 func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	t.Parallel()
 	const (
