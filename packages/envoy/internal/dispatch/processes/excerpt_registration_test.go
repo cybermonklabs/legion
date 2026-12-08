@@ -1,12 +1,16 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases
+//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases, and TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase against a socket directory no server listens in
 
 import (
 	"context"
 	"errors"
+	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -356,31 +360,33 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 	}
 }
 
+// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
+// answers the script's exit code and its output, standard error included.
+func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
+	t.Helper()
+	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
+	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
+	}
+	return exitErr.ExitCode(), string(out)
+}
+
 // TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
 // against fresh head, both upgraded main schemas with their pre-upgrade process, and base
 // schemas that predate the registration table (skip).
 func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-
-	runCheck := func(t *testing.T, database *store.Store) (int, string) {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, "bash", script, "--registration-check", database.Pool.Config().ConnString())
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return 0, string(out)
-		}
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-		}
-		return exitErr.ExitCode(), string(out)
-	}
 
 	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
 		t.Helper()
-		code, out := runCheck(t, database)
+		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
 		t.Logf("%s:\n%s", what, out)
 		if code != wantExit {
 			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
@@ -436,6 +442,43 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 		}
 		requireScript(t, database, "base build with original owed migration", 0)
 	})
+}
+
+// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
+// --registration-check with psql on a socket directory that does not exist, so psql reaches no
+// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
+// and says neither that it passed nor that it skipped.
+func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
+	t.Parallel()
+	// Avoid t.TempDir's test-name prefix: Unix socket paths must fit within 107 bytes.
+	dir, err := os.MkdirTemp("", "pg.")
+	if err != nil {
+		t.Fatalf("make socket test directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove socket test directory %s: %v", dir, err)
+		}
+	})
+	socketDir := filepath.Join(dir, "no-server")
+	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
+	t.Logf("unreachable database:\n%s", out)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
+	}
+	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
+	if !slices.Contains(strings.Split(out, "\n"), refusal) {
+		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
+	}
+	// psql's own error names the socket it tried, which is under socketDir.
+	if !strings.Contains(out, socketDir) {
+		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
+	}
+	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
+		if strings.Contains(out, line) {
+			t.Fatalf("output holds %q; output:\n%s", line, out)
+		}
+	}
 }
 
 // processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
