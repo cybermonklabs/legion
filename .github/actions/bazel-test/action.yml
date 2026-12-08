@@ -25,13 +25,18 @@ description: >-
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs).
 
+  With `whole-unit: 'true'`, the action skips the artifact download and ignores `changes`, reached
+  files and saved list-only selections.
+  It reads the declared unit through `units` and expands the same `whole` format through `leg`.
+  A missing unit or an empty expansion for the leg fails instead of reporting success.
+
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
   step before the leg's run can decide from the targets that run takes (an install one target's
-  tests need). The later step of the same job, unit and leg then runs that kept list rather than
-  reading the leg again: each step downloads bazel-reached on its own, and a download that failed
-  in one step and not the other would give the two different targets. A list-only step runs no
-  unit, and `bazel/bazel-select.sh units` reads it as none.
+  tests need). Unless `whole-unit` is true, the later step of the same job, unit and leg then runs
+  that kept list rather than reading the leg again: each step downloads bazel-reached on its own,
+  and a download that failed in one step and not the other would give the two different targets.
+  A list-only step runs no unit, and `bazel/bazel-select.sh units` reads it as none.
 
   Bazel must be on PATH (.github/actions/setup-bazel), and the job's own steps start the
   services and install the tools the unit's tests use; this action decides nothing about which
@@ -79,11 +84,17 @@ inputs:
       write it (`--sandbox_writable_path`); the test gets GO_CPU_DIR, GITHUB_JOB and GITHUB_ACTION.
     required: false
     default: ""
+  whole-unit:
+    description: >-
+      'true' to ignore reached and saved selections and run this leg's share of the unit's
+      declared patterns. A missing unit or an empty expansion fails.
+    required: false
+    default: "false"
   list-only:
     description: >-
       'true' to read the leg's targets and run nothing: the output `labels` holds them, and the
       job runs the leg in a later step of this action with the same job, unit and leg, which runs
-      the targets this step read.
+      the targets this step read unless whole-unit is true.
     required: false
     default: "false"
 outputs:
@@ -98,6 +109,7 @@ runs:
     # A `changes` that failed before its upload step leaves no artifact: the step below reads that,
     # and decides from this step's outcome, so the download's failure does not end the job here.
     - id: download
+      if: inputs.whole-unit != 'true'
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       continue-on-error: true
       with:
@@ -117,6 +129,7 @@ runs:
         COMMAND: ${{ inputs.command }}
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
+        WHOLE_UNIT: ${{ inputs.whole-unit }}
         DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
@@ -128,14 +141,14 @@ runs:
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
         result=
-        if [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
+        if [ "$WHOLE_UNIT" != true ] && [ -n "$CHANGES" ] && ! result=$(jq -er '.result | strings' <<<"$CHANGES" 2>/dev/null); then
           echo "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result, so this leg cannot tell whether the first job succeeded" >&2
           exit 1
         fi
         listed="$out/listed.txt"
         # extglob before the block below: bash parses a whole if before it runs any of it.
         shopt -s extglob
-        if [ "$LIST_ONLY" != true ] && [ -f "$listed" ]; then
+        if [ "$WHOLE_UNIT" != true ] && [ "$LIST_ONLY" != true ] && [ -f "$listed" ]; then
           # A list-only step of this leg read its targets, and the job decided from them: run those.
           cp "$listed" "$out/targets.txt"
           legs=$(cat "$out/listed-legs.txt")
@@ -144,7 +157,9 @@ runs:
           reached="$RUNNER_TEMP/bazel-reached/$JOB"
           file="$reached/$UNIT.$LEG.txt"
           whole=
-          if [ -n "$result" ] && [ "$result" != success ]; then
+          if [ "$WHOLE_UNIT" = true ]; then
+            whole="whole-unit was requested"
+          elif [ -n "$result" ] && [ "$result" != success ]; then
             whole="ci.yaml's first job (changes) ended $result"
           elif [ "$DOWNLOAD" != success ] && [ -n "$result" ]; then
             echo "::error::bazel-test: the download of the artifact bazel-reached ended ${DOWNLOAD:-unknown} while ci.yaml's first job succeeded, so this leg cannot read its targets, and its share of $JOB/$UNIT whole could leave out a target another leg does not run" >&2
@@ -162,8 +177,8 @@ runs:
           shopt -u nullglob
           legs=${#leg_files[@]}
           if [ -n "$whole" ]; then
-            # Fail-open: the unit whole, as the first job writes a whole unit's file (the line
-            # `whole` and the unit's patterns) over the unit's legs, both as the workflows write them.
+            # The unit whole, as the first job writes a whole unit's file (the line `whole` and
+            # the unit's patterns) over the unit's legs, both as the workflows write them.
             unit=$("$select" units | jq -c --arg job "$JOB" --arg unit "$UNIT" '.[$job][$unit] // empty')
             if [ -z "$unit" ]; then
               echo "::error::bazel-test: $whole, and no BAZEL_UNIT of the workflows names $JOB/$UNIT, so this leg has no patterns to run whole" >&2
@@ -172,9 +187,17 @@ runs:
             legs=$(jq -r .legs <<<"$unit")
             file="$out/whole.txt"
             { echo whole; jq -r '.patterns[]' <<<"$unit"; } > "$file"
-            echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
+            if [ "$WHOLE_UNIT" = true ]; then
+              echo "bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
+            else
+              echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
+            fi
           fi
           "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
+          if [ "$WHOLE_UNIT" = true ] && [ ! -s "$out/targets.txt" ]; then
+            echo "::error::bazel-test: whole-unit was requested, but $JOB/$UNIT leg $LEG of $legs expands to no targets" >&2
+            exit 1
+          fi
           if [ "$LIST_ONLY" = true ]; then
             cp "$out/targets.txt" "$listed"
             echo "$legs" > "$out/listed-legs.txt"

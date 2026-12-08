@@ -1061,13 +1061,14 @@ done
 STUB
 chmod +x "$action_bin/bazel"
 action_root=$(repo action-step)
-# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download>]]: the step for
-# daemon-go/legs (three legs, in the router above) on that leg, with RUNNER_TEMP at <run dir>,
-# list-only 'false' and the download step's outcome success unless given; sets action_status,
-# action_out (its output), ran (the targets bazel test was handed) and labels (the labels output it
-# wrote, empty if none).
+# run_action_step <run dir> <changes JSON> <leg> [<list-only> [<download> [<whole-unit>]]]:
+# the step for daemon-go/legs on that leg, with RUNNER_TEMP at <run dir>, list-only and whole-unit
+# false and the download step's outcome success unless given; sets action_status, action_out
+# (its output), ran (the targets bazel test was handed) and labels (the labels output it wrote,
+# empty if none).
 run_action_step() {
   local run=$1 changes=$2 leg=$3 list_only=${4:-false} download=${5:-success}
+  local whole_unit=${6:-false}
   : > "$run/ran.log"
   : > "$run/ran.txt"
   : > "$run/output"
@@ -1077,7 +1078,7 @@ run_action_step() {
       STUB_TESTS="$testdata/tests.txt" RAN_LOG="$run/ran.log" RAN_TARGETS="$run/ran.txt" RUNNER_TEMP="$run" \
       GITHUB_ACTION_PATH="$script_dir/../.github/actions/bazel-test" GITHUB_WORKSPACE="$action_root" \
       GITHUB_OUTPUT="$run/output" JOB=daemon-go UNIT=legs LEG="$leg" FLAGS= STARTUP_FLAGS= COMMAND=test \
-      GO_CPU_EXEC= LIST_ONLY="$list_only" DOWNLOAD="$download" CHANGES="$changes" \
+      GO_CPU_EXEC= LIST_ONLY="$list_only" WHOLE_UNIT="$whole_unit" DOWNLOAD="$download" CHANGES="$changes" \
       bash --noprofile --norc -eo pipefail "$action_step" 2>&1) || action_status=$?
   ran=$(cat "$run/ran.txt")
   labels=$(sed -n 's/^labels=//p' "$run/output")
@@ -1170,5 +1171,55 @@ run_action_step "$run" "failure" 1
 check "a step handed changes that are no toJSON(needs.changes): exit 1" "$(is "$action_status" 1)"
 check "  naming the input, and running nothing" \
   "$(is "$(contains "$action_out" "::error::bazel-test: the input changes holds no toJSON(needs.changes) with a result")/$ran" true/)"
+
+echo "case: whole-unit bypasses reached and saved subsets and runs every declared target on one leg"
+action_root=$(repo action-whole-unit)
+called "$action_root" ci-job-daemon-go.yaml daemon-go/legs \
+  "//packages/daemon/internal/lookpath:lookpath_test //packages/daemon/internal/record:record_test"
+all_targets=$'//packages/daemon/internal/lookpath:lookpath_test\n//packages/daemon/internal/record:record_test'
+run="$work/action-whole-unit-run"
+mkdir -p "$run/bazel-reached/daemon-go"
+printf '//packages/daemon/internal/lookpath:lookpath_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1
+check "default mode still runs only the reached target" \
+  "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
+for download in success failure skipped; do
+  run_action_step "$run" "$SUCCEEDED" 1 false "$download" true
+  check "whole-unit with download $download: exits 0 and runs both declared targets, not the reached subset" \
+    "$(is "$action_status/$ran" "0/$all_targets")"
+  check "  in one bazel test invocation" "$(is "$(grep -c '^test --config=ci ' "$run/ran.log" || true)" 1)"
+  check "  preserves the target-count line the proof reader consumes" \
+    "$(contains "$action_out" 'bazel-test: daemon-go/legs leg 1 of 1 runs 2 target(s):')"
+done
+run_action_step "$run" "$SUCCEEDED" 1 true
+check "default list-only saves the reached subset and runs nothing" \
+  "$(is "$action_status/$labels/$ran" '0/["//packages/daemon/internal/lookpath:lookpath_test"]/')"
+run_action_step "$run" "$SUCCEEDED" 1 false failure true
+check "whole-unit ignores the saved partial list even when the download failed" \
+  "$(is "$action_status/$ran" "0/$all_targets")"
+run_action_step "$run" "$SUCCEEDED" 1 true skipped true
+check "whole-unit list-only reports the complete expansion and runs nothing" \
+  "$(is "$action_status/$labels/$ran" '0/["//packages/daemon/internal/lookpath:lookpath_test","//packages/daemon/internal/record:record_test"]/')"
+
+echo "case: whole-unit refuses an empty expansion or a unit with no declaration"
+called "$action_root" ci-job-daemon-go.yaml daemon-go/legs //packages/daemon/internal/missing:missing_test
+for list_only in false true; do
+  run_action_step "$run" "$SUCCEEDED" 1 "$list_only" skipped true
+  check "empty whole-unit expansion, list-only $list_only: exits 1, runs nothing and writes no labels" \
+    "$(is "$action_status/$ran/$labels" 1//)"
+  check "  names the unit and its empty expansion" \
+    "$(contains "$action_out" '::error::bazel-test: whole-unit was requested, but daemon-go/legs leg 1 of 1 expands to no targets')"
+done
+run="$work/action-default-empty"
+mkdir -p "$run/bazel-reached/daemon-go"
+printf 'whole\n//packages/daemon/internal/missing:missing_test\n' > "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1
+check "default mode still succeeds for an empty full expansion and runs nothing" \
+  "$(is "$action_status/$ran" 0/)"
+called "$action_root" ci-job-daemon-go.yaml daemon-go/other //packages/daemon/internal/lookpath:lookpath_test
+run_action_step "$run" "$SUCCEEDED" 1 false skipped true
+check "whole-unit with no declared unit: exits 1 and runs nothing" "$(is "$action_status/$ran" 1/)"
+check "  names the missing declaration" \
+  "$(contains "$action_out" 'no BAZEL_UNIT of the workflows names daemon-go/legs')"
 
 summary "bazel/bazel-select.sh"

@@ -1,5 +1,5 @@
 # The tests this change adds, and the existing tests whose assertions it changes, against its merge base:
-# one Go test function or one Bun case on each line, and the browser test on its existing cmd line.
+# one Go test function or one Bun case on each line, and executable harnesses on existing cmd lines.
 # scripts/red-at-base.sh runs the list with --base <merge base>; its header gives the format and verdicts.
 go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadGolden$ packages/envoy/internal/dispatch/model/check_state_payload_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/envoy/internal/dispatch/model ^TestCheckStateChangedEventPayloadWritesEachListAsAList$ packages/envoy/internal/dispatch/model/check_state_payload_test.go
@@ -39,3 +39,5 @@ bun packages/dispatch ^the\sissue\slog\sline\snames\sthe\sCI\scase\sof\sa\scheck
 bun packages/dispatch ^the\sissue\slog\sline\sreads\seach\sreason\sand\seach\sCI\scase\sas\swords$ packages/dispatch/web/src/features/issue/event-description.test.ts
 bun packages/dispatch ^the\sissue\slog\sline\sof\sa\scheck\swith\sno\sstate\sprints\sno\snull$ packages/dispatch/web/src/features/issue/event-description.test.ts
 cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1
+cmd . bazel-select bazel/bazel-select.test.sh -- bash bazel/bazel-select.test.sh
+cmd . ci-router-outputs .github/scripts/ci-router-outputs.test.sh -- bash .github/scripts/ci-router-outputs.test.sh

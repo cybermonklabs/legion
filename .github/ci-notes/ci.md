@@ -108,6 +108,13 @@ for that, since an action cannot read `needs`, but .github/workflows/browser-ima
 file is part of the browser image's recipe, so an edit to it moves the hash
 .github/ci-images.yaml pins, and with no `changes` the artifact alone decides.
 
+Fixed-name proof jobs opt into `whole-unit: 'true'` on `.github/actions/bazel-test`.
+The graph still selects the job; once selected, it runs every declared proof target in every required mode on one leg per unit.
+Whole-unit mode skips the artifact download and ignores `changes`, reached files and saved list-only selections.
+It reads the unit's declared patterns through `bazel/bazel-select.sh units`, writes the same `whole` format and expands it through `leg`.
+A missing unit or an empty expansion fails, including in list-only mode.
+Without this input, the action keeps its reached-target and saved-list behavior and its refusal of a failed download after a successful `changes`.
+
 `bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
 have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
 presence there is skipped and has nothing to fail.
