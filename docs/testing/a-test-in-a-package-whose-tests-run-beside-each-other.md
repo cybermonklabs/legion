@@ -10,7 +10,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
   Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs` and
-  `internal/dispatch/store`, and the files of `cmd/dispatch`'s `twobuild` build alone (`twobuild_*_test.go`, below);
+  `internal/dispatch/store`;
 
 - in the envoy-infra module: `infra/gcp` (`packages/envoy/infra/gcp`);
 
@@ -29,17 +29,4 @@ go test starts no parallel test until every serial one has run, so a test with n
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in eight daemon packages:
 `main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
 The daemon module's and the envoy-infra module's packages call the same check, since each module requires this one.
-A package whose files of other builds do not keep the rule holds one build's files to it with `RequireTag` instead.
-`RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone, which are the files `.github/scripts/go-tagged-tests.sh` selects for the tag's CI step.
-It fails naming each file whose constraint names the tag in another shape, since that script refuses such a file.
 A package that comes to run its tests beside each other adds itself to the list above and that test.
-
-In `cmd/dispatch` the rule holds for the files of the `twobuild` build alone, since the package's files of other builds do not keep it.
-`TestEveryTwoBuildTestCallsParallelOrSaysWhyNot` (`twobuild_parallel_rule_test.go`) holds them to it by calling `RequireTag` with the tag `twobuild`.
-That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the twobuild Go step of both `dispatch-two-builds` and `dispatch-two-builds-same`, beside the rows it checks.
-A parallel two-build row that starts Dispatch processes calls `dispatchSlots.reserve(t, n)` as its second statement, right after `t.Parallel()` and before any helper, where `n` is the most processes it runs at once; a row that starts none reserves none.
-The lane's database template is made inside a `sync.Once` by whichever row asks for it first (`laneDatabase`), and making it boots two processes on that row's `t`.
-The owner lock probe boots one process under a package mutex (`previousBuildOwnerLockProtocol`).
-The slot pool ends every wait because no test waits for a slot while it holds one (`process_slots_test.go`), and it cannot see a wait on the `sync.Once` or on the mutex.
-So a row that boots a process inside either must already hold its slots, or it could wait for slots that the rows waiting on it hold.
-Two rows stay serial, each with a `// Not parallel:` reason, since load from rows beside them could break their time bounds.

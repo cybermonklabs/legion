@@ -851,32 +851,6 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
-# The two-build job's step that starts the build of the browser steps' dashboard, detached, and
-# then builds the previous build and the first-rollout build, which the Go step and the browser
-# steps read, compiles the Go step's test binary and installs Chromium, all at once. Each earlier
-# build passes no --checkout, so it builds in a directory of its own and never in the checkout the
-# dashboard writes and the compile reads, even at HEAD. The compile's -c and -o are outside the
-# simple form, so dispatch-two-builds.py pins the step whole, with that one go command: the
-# closure of the Go step's own go test.
-TWO_BUILDS_BUILDS_STEP = "Start the dashboard build, then build the earlier builds, compile the two-build tests and install Chromium at once"
-TWO_BUILDS_BUILDS_SCRIPT = """\
-dashboard=$RUNNER_TEMP/dashboard
-mkdir "$dashboard"
-exec 9> "$dashboard/lock"
-flock 9
-setsid nice -n 19 bash -c 'start=$SECONDS status=0; env -C packages/dispatch bun run build:web 9>&- || status=$?; echo "dashboard: exit $status after $((SECONDS - start)) s"; echo "$status" > "$1/status"' dashboard "$dashboard" < /dev/null > "$dashboard/log" 2>&1 &
-exec 9>&-
-logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
-build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
-build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
-build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
-build chromium timeout 240 env -C packages/dispatch bunx playwright install chromium & lanes+=("chromium:$!")
-go_step="${{ inputs.dispatch_two_builds_go }}"
-if [[ "$go_step" == true ]]; then build tests env -C packages/envoy go test -tags twobuild -c -o "$logs/dispatch-twobuild.test" ./cmd/dispatch & lanes+=("tests:$!"); fi
-failed=()
-for lane in "${lanes[@]}"; do wait "${lane#*:}" || failed+=("${lane%%:*}"); echo "::group::${lane%%:*}"; cat "$logs/${lane%%:*}.log"; echo "::endgroup::"; done
-rm -f "$logs/dispatch-twobuild.test"
-((${#failed[@]} == 0)) || { echo "::error::These lanes failed, each with its log in its group above: ${failed[*]}"; exit 1; }"""
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -1069,15 +1043,11 @@ def two_builds_go_reads():
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
         (f"{ENVOY}/scripts/build-dispatch-build.sh",
-         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP)} writes the previous build "
+         f"{at(TWO_BUILDS_JOB, 'Build the previous build')} writes the previous build "
          f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} runs against (DISPATCH_PREVIOUS_BUILD), whose parts "
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
-        (".github/scripts/repo-paths.sh",
-         "`packages/envoy/scripts/build-dispatch-build.sh#image_parts` runs it for envoy_image when "
-         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP)} takes the previous build's server and web app "
-         "from its release image"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 
@@ -3189,10 +3159,6 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} serves as B; "
          f"`packages/dispatch/e2e/tools/retention-pair.ts#defaultBuilder`, which "
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs, builds each candidate with it"),
-        (".github/scripts/repo-paths.sh",
-         "`packages/envoy/scripts/build-dispatch-build.sh#image_parts` runs it for envoy_image when "
-         f"{at_browser(BROWSER_MP_PREVIOUS, BROWSER_MP)} or the retention candidates built by "
-         f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} take the server and web app from a release image"),
         ("packages/dispatch/e2e/tools/retention-pair.ts",
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs it for the retention build "
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),

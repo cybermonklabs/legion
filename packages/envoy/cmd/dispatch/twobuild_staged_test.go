@@ -25,7 +25,6 @@ import (
 // attribute is taken out rather than read off the previous build, so the control still fails once
 // the previous release reads parent.
 func TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt(t *testing.T) {
-	t.Parallel()
 	build := openPreviousBuild(t)
 	previous := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
 	current := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
@@ -60,3 +59,5 @@ func createdBeforeRead(current blockManifest, previous map[string]elementVersion
 	slices.Sort(unread)
 	return unread
 }
+
+// Timing stand-in for merge base ad514705: no test or code changes.

@@ -140,10 +140,8 @@ EXCEPTIONS = (
             "on purpose, against the newest release's build (dispatch-two-builds) and against the "
             "tree's own build (dispatch-two-builds-same), so a row whose assertion holds only "
             "across a version boundary fails in the merge group of the change that breaks it. The "
-            "two runs answer different questions. The second runs only on merge_group, "
-            "pull_request_review and schedule, plus workflow_dispatch on refs/heads/main alone. "
-            "Every event also requires inputs.dispatch_two_builds_go == 'true'. Other events "
-            "and dispatches on other refs skip it."
+            "two runs answer different questions, and the second runs in no pull-request or "
+            "dispatched run."
         ),
     ),
     Exception_(
