@@ -123,7 +123,7 @@ var pendingReaderContracts = []callerRow{
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `approvers_test.go both_credentials_read_test.go broker_moved_test.go caller_gone_test.go edge_audience_test.go expired_listed_test.go groups_project_test.go groups_test.go judge_alone_test.go kept_member_kind_test.go kept_project_test.go list_rows_test.go machine_read_test.go machine_test.go moved_session_test.go person_pod_responsible_test.go pod_project_record_test.go profile_restricted_test.go project_access_test.go project_fact_age_test.go reason_cap_test.go reason_fan_out_test.go requesters_test.go responsible_project_test.go responsible_test.go restricted_approver_test.go signin_off_test.go sweeper_test.go`),
-		why:   "test-only readers: regression fixtures query the intentionally complete in-process method for visibility, state, responsibility, cancellation and ordering; none assembles transport pages or supplies a deployed reader",
+		why:   "test-only readers: regression fixtures query the intentionally complete in-process method or bounded unmarked probe for visibility, state, responsibility, cancellation and ordering; none assembles transport pages or supplies a deployed reader",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/api/", `account_google_test.go account_limit_test.go api_test.go approver_group_test.go bound_ended_test.go dispatch_signin_test.go edge_test.go ended_request_test.go expired_requests_test.go judge_hold_test.go machine_logins_test.go project_access_unavailable_test.go refusal_record_test.go request_approver_test.go request_owner_test.go request_responsible_test.go restricted_approver_test.go route_bound_stall_test.go route_bounds_test.go`),
@@ -178,7 +178,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: SQL migration comments explain which pending-list query an index, dismissal, hold or responsibility column serves",
 	},
 	{
-		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8218-Added-20261208-122417.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml`),
+		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8218-Added-20261208-122417.yaml INFRA-8218-Changed-20261208-110010.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml`),
 		why:   "release-note artifacts: describe pending state/responsibility/refusal behavior and the relays' request-line fields, contain no executable list reader",
 	},
 	{
@@ -204,8 +204,12 @@ var pendingReaderContracts = []callerRow{
 	},
 	{
 		files: []string{"packages/envoy/internal/cipher/requests/pending_page.go"},
-		tests: []namedTest{goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters")},
-		why:   "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader; explicit pages refuse failed visibility reads and the unmarked probe keeps the complete reader's per-row rules",
+		tests: []namedTest{
+			goTest("packages/envoy/internal/cipher/api", "TestPendingCursorKeepsApproverAndFilters"),
+			goTest("packages/envoy/internal/cipher/requests", "TestPendingProbeKeepsVisibilityAcrossBatches"),
+			goTest("packages/envoy/internal/cipher/requests", "TestPendingProbeCountsFallbackCutsAcrossBatches"),
+		},
+		why: "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader; explicit pages refuse failed visibility reads and the unmarked probe keeps the complete reader's per-row rules",
 	},
 	{
 		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go store/storetest/pending.go`),
@@ -336,7 +340,7 @@ var repositoryPendingSources = sync.OnceValues(func() (pendingSourceScan, error)
 func TestEveryPendingReaderHasItsTraversalOrCompleteContractTest(t *testing.T) {
 	t.Parallel()
 	if t.Run("inventory_controls", testPendingReaderInventoryControls) {
-		t.Log("inventory controls passed: added Go caller, shell caller, TSX consumer and segmented v2 caller rejected as unclassified; deleted Go test and TSX title rejected; deleted caller rejected as stale")
+		t.Log("inventory controls passed: added full-method, page-only and probe-only Go callers, shell caller, TSX consumer and segmented v2 caller rejected as unclassified; deleted Go test and TSX title rejected; deleted caller rejected as stale")
 	}
 	scan, err := repositoryPendingSources()
 	if err != nil {
@@ -467,7 +471,7 @@ func pendingBehaviorExists(index *pendingTestIndex, test namedTest) bool {
 	return false
 }
 
-var pendingReference = regexp.MustCompile("PendingForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
+var pendingReference = regexp.MustCompile("Pending(?:Page|Probe)?ForApprover|PendingResponse|Client\\.Pending\\b|credentialPending|getCredentialPending|useCredentialRequests|setPendingCredentialRequests|FakePendingRequest|/v1/pending\\b|/credential-requests(?:[^A-Za-z0-9_/-]|$)|[\"'`]credential-requests[\"'`]\\s*\\]")
 var pendingSQLWrite = regexp.MustCompile(`(?i)\b(update\s+requests\b|insert\s+into\s+requests\b|delete\s+from\s+requests\b)`)
 var pendingEnrollmentWrite = regexp.MustCompile(`(?is)\bupdate\s+enrollments\s+set\s+([^;]*?)(?:\bwhere\b|\breturning\b|$)`)
 var pendingOwnerAssignment = regexp.MustCompile(`(?i)\b(owner|operator|subject|kind)\s*=`)
@@ -603,6 +607,8 @@ func testPendingReaderInventoryControls(t *testing.T) {
 	t.Helper()
 	for _, probe := range []struct{ file, text string }{
 		{"new.go", "package probe\nfunc read(m interface { PendingForApprover() }) { m.PendingForApprover() }\n"},
+		{"new_page.go", "package probe\nfunc read(m interface { PendingPageForApprover() }) { m.PendingPageForApprover() }\n"},
+		{"new_probe.go", "package probe\nfunc read(m interface { PendingProbeForApprover() }) { m.PendingProbeForApprover() }\n"},
 		{"new.sh", "curl \"$BROKER/v1/pending?limit=100\"\n"},
 		{"new.tsx", "export const Page = () => useCredentialRequests();\n"},
 		{"new.ts", "client.call([\"api\", \"v2\", \"credential-requests\"]);\n"},
