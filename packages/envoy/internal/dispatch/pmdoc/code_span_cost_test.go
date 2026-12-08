@@ -140,6 +140,26 @@ func codeSpanCostValue(shape, ending string, budget int) (string, int) {
 		}
 		return b.String(), count
 	}
+	if shape == "tag-then-joins" || shape == "tags-between-joins" {
+		// A line Go reads back, one HTML tag, which it writes behind the containers' prefix, runs
+		// on into lines that change the paragraph with no read back in a typed block: once, as the
+		// first later line, before all the rest of the budget (tag-then-joins), or before each run
+		// of 1,000 such lines (tags-between-joins). Each tag line is counted with 5 bytes more, the
+		// most prefix the typed places write before it.
+		reserve := 0
+		for n := 0; ; n++ {
+			s, extra := []string{"=", "x"}[n%2], 0
+			if n == 1 || shape == "tags-between-joins" && n%1001 == 1 {
+				s, extra = "<b>", 5
+			}
+			if b.Len()+len(ending)+len(s)+reserve+extra > budget {
+				break
+			}
+			add(s)
+			reserve += extra
+		}
+		return b.String(), count
+	}
 	if shape == "mixed" {
 		for n := 0; ; n++ {
 			s := "# a" + strconv.Itoa(n)

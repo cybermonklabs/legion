@@ -200,16 +200,26 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string) {
 // joins to construct each following line. Held stand-ins retain the facts a later probe reads,
 // including a counted placeholder for table columns. Only the probe's copy is materialized.
 //
+// The line after a line ending, run on into the line after it where that line ending is joined, is
+// built in tail, right to left: a joined line ending puts its fragment and a space in front of the
+// stand-in of the line after it, and the stand-in (codeLineStandIn) is taken again once the line
+// passes the reach. A line written behind less than the prefix of the typed block around the
+// paragraph changes it whatever it holds (changes), so its line ending is joined unread. Only a line
+// ending kept keeps its stand-in in held, since only joinOnward reads one again.
+//
 // A join can also change the line above a later break. At a paragraph boundary, where no earlier
 // code break can absorb that line, joinOnward checks those later breaks against the joined line
 // immediately. The caller renders again to check the remaining breaks against the new spelling.
 //
 // Apart from the budgeted reads, a pass is linear in its run's bytes. Each fragment between code
-// breaks is scanned a fixed number of times, and each held continuation has bounded size.
-// Ordinary line feeds partition joinOnward's chains: only the first break in such a group can
-// have !afterBreak, and runsOn stops its walk at the next ordinary line feed, so boundary joins
-// cannot walk the same chain twice. codeLineAbove scans backward only to the preceding line feed;
-// where several code breaks share that line, its first branch reads only the preceding fragment.
+// breaks is scanned and copied a fixed number of times: tail takes a stand-in of at most the reach
+// and a fragment for each line ending, and its stand-in is taken again only once it passes the
+// reach, so its bytes are summarized a fixed number of times; held keeps a stand-in of at most the
+// reach and a fragment for each line ending kept. Ordinary line feeds partition joinOnward's
+// chains: only the first break in such a group can have !afterBreak, and runsOn stops its walk at
+// the next ordinary line feed, so boundary joins cannot walk the same chain twice. codeLineAbove
+// scans backward only to the preceding line feed; where several code breaks share that line, its
+// first branch reads only the preceding fragment.
 func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe) []*Node {
 	breaks := r.codeBreaks
 	if len(breaks) == 0 {
@@ -223,7 +233,9 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 	joins := make([]bool, len(breaks))
 	reads := make([]codeLineRead, len(breaks))
 	joined := false
-	var line, above, held []byte
+	var above, held, standin []byte
+	var tail codeLineTail
+	tailUnits, tailLast := 0, false
 	blankNode, blank := -1, false
 	for index := len(breaks) - 1; index >= 0; index-- {
 		at := breaks[index]
@@ -246,33 +258,42 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 		}
 		last := stop == len(written)
 		units := 0
-		line = append(line[:0], written[at.end():stop]...)
 		switch {
 		case runsOn && joins[index+1]:
-			following := reads[index+1]
-			line = append(append(line, ' '), held[following.from:following.to]...)
-			units = following.units
-			last = following.last
+			tail.prepend(written[at.end():stop])
+			units, last = tailUnits, tailLast
 		case runsOn:
 			last = false
-			if breaks[index+1].width == 2 {
-				// Go's reader reads a CRLF's CR as its line's last character.
-				line = append(line, '\r')
-			}
+			// Go's reader reads a CRLF's CR as its line's last character.
+			tail.set(written[at.end():stop], breaks[index+1].width == 2)
+		default:
+			tail.set(written[at.end():stop], false)
 		}
+		line := tail.bytes()
 		var text int
 		var afterBreak bool
 		above, text, afterBreak = r.codeLineAbove(above[:0], breaks, index, from, prefix)
-		probe.position = codeLinePosition{run: r.codeWork.runs - 1, lineBreak: index, offset: at.at}
-		probeAbove, probeLine := probe.materialize(above, 0, line, units)
-		joins[index] = probe.changes(probeAbove, text, afterBreak, written[at.at+at.width:at.end()], probeLine, last)
-		if r.codeWork.spent {
-			return nil // The caller discards every answer of this pass and decides it safely.
+		if at.form < probe.typedPrefix {
+			joins[index] = true
+		} else {
+			probe.position = codeLinePosition{run: r.codeWork.runs - 1, lineBreak: index, offset: at.at}
+			probeAbove, probeLine := probe.materialize(above, 0, line, units)
+			joins[index] = probe.changes(probeAbove, text, afterBreak, written[at.at+at.width:at.end()], probeLine, last)
+			if r.codeWork.spent {
+				return nil // The caller discards every answer of this pass and decides it safely.
+			}
 		}
-		lineFrom := len(held)
-		var heldUnits int
-		held, heldUnits = codeLineStandIn(held, line, 0, units)
-		reads[index] = codeLineRead{runsOn: runsOn, last: last, from: lineFrom, to: len(held), units: heldUnits}
+		if len(line) > codeLineReach {
+			standin, units = codeLineStandIn(standin[:0], line, 0, units)
+			tail.set(standin, false)
+		}
+		tailUnits, tailLast = units, last
+		reads[index] = codeLineRead{runsOn: runsOn, last: last}
+		if !joins[index] {
+			lineFrom := len(held)
+			held = append(held, tail.bytes()...)
+			reads[index].from, reads[index].to, reads[index].units = lineFrom, len(held), units
+		}
 		if joins[index] && !afterBreak {
 			probe.joinOnward(written, breaks, reads, held, joins, index, above, text)
 			if r.codeWork.spent {
@@ -285,6 +306,45 @@ func (r *renderer) codeLinesJoined(nodes []*Node, from int, probe *codeLineProbe
 		return nil
 	}
 	return withCodeLinesJoined(nodes, breaks, joins)
+}
+
+// codeLineTail is a line built right to left, its bytes buf[start:], so that a fragment is put in
+// front of it in the time the fragment takes, and the buffer grows only when its front runs out.
+type codeLineTail struct {
+	buf   []byte
+	start int
+}
+
+func (t *codeLineTail) bytes() []byte { return t.buf[t.start:] }
+
+// prepend puts fragment and a space in front of the line.
+func (t *codeLineTail) prepend(fragment []byte) {
+	if need := len(fragment) + 1; t.start < need {
+		size := len(t.buf) - t.start
+		grown := make([]byte, max(2*len(t.buf), size+need))
+		copy(grown[len(grown)-size:], t.bytes())
+		t.buf, t.start = grown, len(grown)-size
+	}
+	t.start--
+	t.buf[t.start] = ' '
+	t.start -= len(fragment)
+	copy(t.buf[t.start:], fragment)
+}
+
+// set makes the line line, and a CR after it where cr says so.
+func (t *codeLineTail) set(line []byte, cr bool) {
+	size := len(line)
+	if cr {
+		size++
+	}
+	if len(t.buf) < size {
+		t.buf = make([]byte, max(2*len(t.buf), size))
+	}
+	t.start = len(t.buf) - size
+	copy(t.buf[t.start:], line)
+	if cr {
+		t.buf[len(t.buf)-1] = '\r'
+	}
 }
 
 // codeLinesSafeJoined decides the whole run without probes or held continuations. A nonblank
@@ -334,9 +394,10 @@ func (r *renderer) codeLinesSafeJoined(nodes []*Node, from int, p *codeLineProbe
 	return withCodeLinesJoined(nodes, breaks, joins)
 }
 
-// codeLineRead records the following line that a probe judged. from:to indexes its raw stand-in
-// in codeLinesJoined's held buffer; units counts the -| pairs at its placeholder. runsOn means
-// the line reaches the next code break; last means no further markdown line follows. blank
+// codeLineRead records the following line that a probe judged. For a line ending kept, from:to
+// indexes the line's raw stand-in in codeLinesJoined's held buffer, and units counts the -| pairs at
+// its placeholder; a joined line ending keeps none, since no probe reads its line again. runsOn
+// means the line reaches the next code break; last means no further markdown line follows. blank
 // excludes code values with a blank line.
 type codeLineRead struct {
 	blank, runsOn, last bool
