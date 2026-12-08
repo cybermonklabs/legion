@@ -442,11 +442,9 @@ func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, s
 		return bus.StoredMessage{}, storedStopped
 	}
 	w.reads++
-	readCtx, cancel := w.budget.clock.WithDeadline(ctx, w.budget.deadline)
+	readCtx, cancel := context.WithTimeout(ctx, w.budget.left())
 	defer cancel()
-	shown, release := envoyclock.WithShownDeadline(readCtx)
-	defer release()
-	stored, err := w.reaper.Client.NextStoredMessage(shown, w.subject, seq)
+	stored, err := w.reaper.Client.NextStoredMessage(readCtx, w.subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return bus.StoredMessage{}, storedNone
