@@ -11,6 +11,7 @@
 --            entries, front first, each with the pull request it names, that pull request's head
 --            as it names it, and its place as GitHub numbers it.
 -- The primary key serves a repository's reads of one day (mergebot.Store.DayQueueReads).
+-- The GIN index serves head-containment queries, including a head's previous entry lookup.
 --
 -- No trigger: the queue read writes every read here, and nothing wakes on it.
 --
@@ -23,3 +24,4 @@ create table merge_bot_queue_reads (
     groups jsonb not null,
     primary key (repo, read_at)
 );
+create index merge_bot_queue_reads_groups on merge_bot_queue_reads using gin (groups jsonb_path_ops);
