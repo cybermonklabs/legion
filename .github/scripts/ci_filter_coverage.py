@@ -2095,6 +2095,11 @@ def reduce_line(line: str) -> tuple:
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
+    # The requests query proofs read these at run time: internal/testbaseline.Commit resolves
+    # BASELINE_SHA for baselineReadQueries, and requests.applyHotReadIndex runs the supplied
+    # HOT_READS_BROKER_BIN's migrate command. Neither changes the files Go compiles or the tests
+    # it selects; the head broker's build is declared in .github/ci-gates/envoy-go.py.
+    "BASELINE_SHA", "HOT_READS_BROKER_BIN",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
@@ -2157,10 +2162,10 @@ ENV_ALLOWED = frozenset({
     # command, and go reads it nowhere.
     "MERGE_GROUP_BASE",
     # The commit a bypass run's tree is compared with on a workflow_dispatch of main:
-    # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential)
-    # and text-checks' origin/main step (for TestRegistryMoves) each set it for
-    # .github/scripts/edited-migrations-base.sh, which reads it to pick the base commit. go reads
-    # it nowhere.
+    # envoy-go-build's migration-base step (for its edited-migrations check and pmdoc differential),
+    # envoy-go's leg 2 (for its requests query proofs), text-checks' origin/main step (for
+    # TestRegistryMoves) and broker-multiprocess's baseline step (for lock/schema compatibility)
+    # set it for .github/scripts/edited-migrations-base.sh to pick the base. go reads it nowhere.
     "MIGRATION_BASE",
     # Select uses this prefix to name the fuzz cache, not to configure Go.
     "FUZZ_KEY_PREFIX",

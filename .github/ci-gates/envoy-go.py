@@ -10,6 +10,11 @@ ROUNDTRIPS_START = "Time round trips to the idle service and start the round-tri
 ROUNDTRIPS_REPORT = "Report the round trips"
 ROUNDTRIPS_STARTS = ", ".join(at(job, ROUNDTRIPS_START, ENVOY_GO_FILE) for job in POSTGRES_JOBS)
 ROUNDTRIPS_REPORTS = ", ".join(at(job, ROUNDTRIPS_REPORT, ENVOY_GO_FILE) for job in POSTGRES_JOBS)
+QUERY_BASELINE_STEP = "Select the query baseline"
+HOT_READS_BROKER_STEP = "Build cipherd for the query proofs"
+HOT_READS_BROKER_SCRIPT = '''\
+go build -buildvcs=false -o "$RUNNER_TEMP/hot-reads-cipherd" ./cmd/cipherd
+echo "binary=$RUNNER_TEMP/hot-reads-cipherd" >> "$GITHUB_OUTPUT"'''
 
 GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
@@ -35,6 +40,11 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
                f"run by {ROUNDTRIPS_STARTS}; {ROUNDTRIPS_REPORTS} run the same script without building",
                ENVOY, ["./internal/testpg/roundtrips"], mode="build"),
 ], exact=[
+    # The output path and GITHUB_OUTPUT write put this build outside the simple command form.
+    pinned_step(ENVOY_LEGS_JOB, HOT_READS_BROKER_STEP, ENVOY, HOT_READS_BROKER_SCRIPT, [
+        (ENVOY, ["./cmd/cipherd"], "go build of the head broker whose migrate command the requests tests run",
+         {"mode": "build"}),
+    ], workflow=ENVOY_GO_FILE),
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that hold no bound on the wall
     # clock here, and those that a load on the runner can fail alone, in envoy-go-alone. A package's
@@ -120,6 +130,9 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
+    (EDITED_MIGRATIONS_BASE, f"{at(ENVOY_LEGS_JOB, QUERY_BASELINE_STEP, ENVOY_GO_FILE)} selects and fetches the query baseline"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at(ENVOY_LEGS_JOB, QUERY_BASELINE_STEP, ENVOY_GO_FILE)}: edited-migrations-base.sh fetches the selected baseline through it"),
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),

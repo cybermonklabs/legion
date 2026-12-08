@@ -36,6 +36,37 @@ from:
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
   (`UNIT_ALONE_TESTS`).
 
+## Why leg 2 fetches a baseline and builds cipherd
+
+`.github/go-legs.yaml` puts `internal/cipher/requests` in leg 2.
+Its unit step runs `TestTheNewQueriesAnswerWhatTodaysAnswer`,
+`TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`,
+`TestReuseReadsFewerThanFiftyBlocks` and `TestThePendingListReadsFewerThanFiftyBlocks`.
+The first two read the selected baseline's query definitions through `baselineReadQueries` and
+`testbaseline.Commit`; the last two run the head broker's actual `migrate` command through
+`applyHotReadIndex`.
+Both inputs are required, and the query and block-count assertions are unconditional.
+
+After the `go-envoy-test` restore, leg 2 alone selects and fetches its baseline with
+`.github/scripts/edited-migrations-base.sh`, as envoy-go-build's migration-base step does.
+The selector fetches the commit and its files into the shallow checkout, so the tests can resolve
+`BASELINE_SHA` and read the baseline's SQL with `git show`.
+The selector's event rules are in [The commit a change is measured against](ci.md#the-commit-a-change-is-measured-against)
+and [The commit main pointed at before the push the bypass check read](ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
+
+The next step builds `./cmd/cipherd` once from the checked-out head into
+`$RUNNER_TEMP/hot-reads-cipherd`.
+Both steps stay synchronous and pass their values through `GITHUB_OUTPUT` to the unit step's
+`BASELINE_SHA` and `HOT_READS_BROKER_BIN`, rather than changing later steps through `GITHUB_ENV`.
+The broker path is absolute; the tests reuse that executable on their own databases.
+The other legs run neither preparation step.
+
+The build uses the restored `go-envoy-test` cache and the default native target with
+`-buildvcs=false`: the tests only run `migrate`, so the executable needs no serving release stamp.
+The `envoy-test` fill in `.github/workflows/ci-caches.yaml` compiles the broker's dependencies
+through its untagged test builds; the command's non-test main and executable can still need
+compilation and linking.
+
 ## Why the unit leg samples its Postgres connections
 
 “Unit test envoy Go package” runs each leg's packages in one `go test`, with several test binaries using the same Postgres service at once.

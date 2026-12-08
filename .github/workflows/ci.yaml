@@ -14,9 +14,9 @@ on:
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations,
-          text-checks' move registry and broker-multiprocess' compatibility rows with the branch's
-          merge base with main. The dispatch-ui clone gate compares the head's baseline with its own.
+          With none, a run on another branch compares envoy-go-build's migrations, envoy-go's
+          query proofs, text-checks' move registry and broker-multiprocess' compatibility rows
+          with the branch's merge base with main. The dispatch-ui clone gate uses its own baseline.
         type: string
         required: false
       every-job:
@@ -721,6 +721,7 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
       round-trips: ${{ inputs.round-trips }}
 
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
