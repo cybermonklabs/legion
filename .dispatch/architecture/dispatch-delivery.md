@@ -121,7 +121,7 @@ It reads `pull_request_heads` without writing to it.
 The same head-row statement reads the issue whose external link names the pull request's own URL.
 That issue supplies the rank only when a completed attribution read named no issue and no link read is owed.
 An attributed issue always wins, and unread attribution stays unread.
-The URL lookup ignores case and accepts either name of a renamed repository.
+The URL lookup ignores case.
 If several issues link the pull request, the first issue key in byte order supplies the rank (`windowLinkedFrom`, `windowIssueKey`).
 
 `mergewindow` imports no Dispatch delivery code.
