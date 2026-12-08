@@ -535,6 +535,19 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	}
 }
 
+// closeSkew is how long before a participant's closing boundary, the earlier of the interval's
+// end and its leave, its stream's close can come and still cover it. Each program closes its
+// stream only after its GitHub senders stop (ReceiptStream: "Close follows their stop"): Dispatch
+// closes it when main returns (cmd/dispatch/main.go, deferred), and the daemon closes it last in
+// its workflow's stop (packages/daemon/internal/daemon/workflow.go), after its NATS connection
+// and token manager close and after it takes the counter off the REST transport. So no request
+// follows the close, and what separates the close from a leave measured by another clock, such as
+// the process's exit, is the rest of that shutdown. The bound is one receipt interval, the cadence
+// at which a running stream proves its coverage with a checkpoint; a close further before the
+// boundary is a disagreement between census and stream, such as a missed restart, and stays
+// UNKNOWN.
+const closeSkew = ReceiptInterval
+
 func (r *costReader) checkMembership(m NativeMembership) {
 	interval := r.manifest
 	if m.Schema != MembershipSchema || m.Evidence == "" || m.Population != interval.Population ||
@@ -563,15 +576,17 @@ func (r *costReader) checkMembership(m NativeMembership) {
 		if !participant.Joined.After(interval.Start) && p.opened.After(interval.Start) {
 			r.problem("process %s has no opening coverage at interval start", id)
 		}
-		// A stream that ended with its close sends nothing after it (errReceiptStreamClosed), so its
-		// close covers it whatever its time: a leave the census measures by another clock, such as
-		// the process's exit, often comes a few milliseconds later. A stream with no close needs a
-		// checkpoint at or after its leave or the interval's end, whichever comes first.
+		// Closing coverage is a checkpoint or close at or after the participant's leave or the
+		// interval's end, whichever comes first, or a close no more than closeSkew before it: no
+		// request follows the close, since each program closes its stream only after its GitHub
+		// senders stop, and only the rest of that shutdown separates the close from a leave the
+		// census measures by another clock, such as the process's exit.
 		end := interval.End
 		if participant.Left != nil && participant.Left.Before(end) {
 			end = *participant.Left
 		}
-		if !p.closed && p.coverage.Before(end) {
+		covered := !p.coverage.Before(end) || p.closed && !p.coverage.Before(end.Add(-closeSkew))
+		if !covered {
 			r.problem("process %s has no closing coverage", id)
 		}
 		if participant.Left != nil && p.last.After(*participant.Left) {
