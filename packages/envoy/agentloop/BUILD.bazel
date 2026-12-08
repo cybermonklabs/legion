@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentloop",
+    srcs = [
+        "agentloop.go",
+        "convert.go",
+        "decide.go",
+        "doc.go",
+        "run.go",
+        "strict.go",
+        "tools.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agentloop",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
+        "@com_github_anthropics_anthropic_sdk_go//option",
+        "@com_github_grafana_ai_sdk//:ai-sdk",
+        "@com_github_grafana_ai_sdk//output",
+        "@com_github_grafana_ai_sdk//provider",
+        "@com_github_grafana_ai_sdk//schema",
+        "@com_github_grafana_ai_sdk_providers_anthropic//:anthropic",
+        "@com_github_grafana_ai_sdk_providers_azure//:azure",
+        "@com_github_grafana_ai_sdk_providers_azure//foundry",
+        "@com_github_grafana_ai_sdk_providers_openai//:openai",
+        "@com_github_grafana_ai_sdk_providers_openai_compatible//:openai-compatible",
+        "@com_github_openai_openai_go_v3//:openai-go",
+        "@com_github_openai_openai_go_v3//option",
+        "@com_github_openai_openai_go_v3//responses",
+    ],
+)
+
+go_test(
+    name = "agentloop_test",
+    srcs = [
+        "cache_test.go",
+        "convert_test.go",
+        "decide_test.go",
+        "kinds_test.go",
+        "live_test.go",
+        "run_test.go",
+        "standin_test.go",
+        "strict_test.go",
+        "transport_test.go",
+    ],
+    embed = [":agentloop"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

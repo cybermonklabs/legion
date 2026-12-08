@@ -549,8 +549,11 @@ Go version (restore-keys). It saves only on a miss of the exact key in a push, s
 workflow_dispatch run: a run of any other event (pull_request, pull_request_target, merge_group,
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
-run reads. check-ci-filters.sh's cache-family rule reads the workflow's own actions/cache steps and
-not a composite action's, so it holds nothing of these two families; the "Caches" paragraph of
+run reads. check-ci-filters.sh's cache-family rule reads each restore of a composite action once
+for every step that uses the action, with the inputs that step gives it or the action's defaults
+for them, and holds its key and paths to a fill workflow's save of its family. No fill workflow
+saves either of these families: each action's own save writes its family, so of these two the
+rule holds only that a save writes each. The "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 
@@ -570,13 +573,47 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
+Five entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+whose key is the content of the Lean toolchain the model names rather than a Go version, the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
-jobs that read them.
+the script that builds it, which the dispatch-builds job fills, and lint's two Bazel caches, which
+the bazel job fills (.github/ci-notes/ci-caches.md#the-bazel-caches-lint-restores). The changes
+job's two entries are ci-caches-changes.yaml's, which runs once per commit rather than one run at a
+time (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with
+the jobs that read them.
+
+## The Bazel caches lint restores
+
+Two Bazel caches, which .github/actions/setup-bazel restores in ci.yaml's lint job for its Gazelle
+check (.github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages), the one
+Bazel step of ci.yaml's run. The bazel job fills both on every push to main, on ubuntu-24.04-arm,
+lint's runner:
+
+- `bazel-repository-<os>-<arch>-<commit>`: Bazel's repository cache, the downloads Bazel keeps by
+  their sha256, the Go SDK the root go.work names among them, at /tmp/legion-bazel/repository-cache.
+- `bazel-disk-<os>-<arch>-[lint]-<commit>`: lint's disk cache, the actions and outputs of
+  Gazelle's build, at /tmp/legion-bazel/disk-cache. The job id stands in brackets, so that a
+  prefix ending in one job's id never takes the newest entry of a job whose id starts with it.
+
+The bazel job alone saves them, under the commit; no pull request or merge group saves either,
+since setup-bazel restores and never saves. lint restores each under the key without the commit,
+with that key followed by `-` as restore-keys, so it takes the newest fill of main. The fill restores
+them first through the same action, builds //:gazelle with `--config=ci`, the configuration lint's `bazel run` reads,
+so the actions it caches are the ones lint looks up, and keeps only what that build read or wrote:
+Bazel touches each disk cache file it reads and the file of each repository cache entry it reads,
+so each file older than a stamp the fill takes after its restores is one this head's build does
+not read, and is deleted before the save. refill-superseded then deletes the entries the new ones
+replaced (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
+Bazel 8.9.0 keeps the repository contents cache off unless `--repo_contents_cache` is given, since that option's default is empty ([RepositoryOptions.java](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java#L53-L67)); this setup gives no such option, so the prune sees only the download cache's `content_addressable/` entries.
+
+The path is /tmp/legion-bazel, one fixed path outside the runner's work directory: the runner
+gives a container job's steps $RUNNER_TEMP as /__w/_temp, and actions/cache hashes the path into the
+entry's version, so a path under it would never be restored by a container job.
+
+A miss costs lint's Gazelle check the build of Gazelle from source: 195 s from an empty cache,
+where a warm one takes 6 to 11 s. A repository cache miss downloads again what the entry held. A
+fill that fails saves nothing, so lint keeps main's last good entries. A pull request that changes
+no `.go` file restores neither entry.
 
 ## The two entries that went with the jobs that read them
 
@@ -625,8 +662,8 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries that the fills replaced, deleted once each fill has
-saved its new one. Each fill saves a new entry, over a
+go-envoy-darwin-vet and go-browser-binaries, and lint's two Bazel caches, that the fills replaced,
+deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
 entries, which can be another family's live one. For each family and architecture this keeps one

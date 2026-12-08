@@ -145,9 +145,9 @@ how_ended() {
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
 # here. A leg the lane does not run is skipped by its job's own `if:` - the alone and
-# multiprocess jobs on the pull-request lane, and those two, the embedder job, the stub-values
-# job and the visual job on the references lane - and owes nothing. A leg that failed before it
-# could upload is in the list and still owes its blob.
+# multiprocess jobs on the pull-request lane, and those two, the embedder, ask-card,
+# stub-values and visual jobs on the references lane - and owes nothing. A leg that
+# failed before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |

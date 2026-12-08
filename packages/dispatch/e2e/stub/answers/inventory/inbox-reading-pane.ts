@@ -583,7 +583,7 @@ const ASK_ATTRIBUTES = [
  *  decision block and the block's own question and options. Each id but the block's is the
  *  server's to mint and each embedding its embedder's to settle, so the block read compares how
  *  many there are and the decision block, and the text read with blocks compares each block's
- *  span, words and references besides. */
+ *  span, token and references besides. */
 const DECISION_BLOCKS: readonly (readonly [string, string, number, number, string, string])[] = [
   [
     "009c38cd-bd8e-4960-a8de-2de6d583be7d",
