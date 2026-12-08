@@ -53,10 +53,11 @@ type writeReading struct {
 	migration string
 	earlier   []MigrationCensus
 	// writeSet is what the migration's writes reach (writeSetOf), nil until the proof beside
-	// graph_tuples' question triggers first reads it. tableCodes, referencingKeys, routineNames,
-	// shapeFacts and eventTriggers keep Catalog reads 14, 13, 12, 15 and 16, so the proof reads
-	// each once for the migration.
+	// graph_tuples' question triggers first reads it. relations, tableCodes, referencingKeys,
+	// routineNames, shapeFacts and eventTriggers keep Catalog reads 11, 14, 13, 12, 15 and 16, so
+	// the proof reads each once for the migration.
 	writeSet        *reach
+	relations       map[string]resolvedRelation
 	tableCodes      map[uint32]*tableCode
 	referencingKeys map[uint32][]referencingKey
 	routineNames    map[string]routineNames
@@ -227,11 +228,13 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	case facts.rowSecurity:
 		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
 	}
+	var read string
 	if unreviewed := unreviewedTriggers(table, facts.triggers, w.reviewed); len(unreviewed) > 0 {
 		if table != "graph_tuples" {
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed)}, nil
 		}
-		unfired, read, err := w.questionTriggersUnfired(table, oid, unreviewed, touching)
+		var unfired string
+		unfired, read, err = w.questionTriggersUnfired(table, oid, unreviewed, touching)
 		if err != nil {
 			return boundedVerdict{}, err
 		}
@@ -239,9 +242,8 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 			return boundedVerdict{why: unreviewedRefusal(table, unreviewed) + ", and the census cannot prove that none of them runs for the migration's writes of " + table + ": " + unfired}, nil
 		}
 		facts.triggers = slices.DeleteFunc(facts.triggers, func(trigger string) bool { return slices.Contains(unreviewed, trigger) })
-		return boundedVerdict{statements: len(touching), triggers: facts.triggers, read: read}, nil
 	}
-	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
+	return boundedVerdict{statements: len(touching), triggers: facts.triggers, read: read}, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the

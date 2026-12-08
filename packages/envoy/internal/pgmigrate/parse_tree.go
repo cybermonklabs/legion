@@ -19,18 +19,21 @@ import (
 // byte is, a comment included: PostgreSQL refuses such a text, and the census refuses it too.
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
 
-// errParserPanicked is the error parseTree answers where go-pgquery's Parse panics on a text.
+// errParserPanicked is the error parseTree and deparseTree answer where go-pgquery's Parse or
+// Deparse panics.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the firstLine of the first text on which go-pgquery's Parse panicked in this
-// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
-// instance back into its pool, where later parses on it answer wrong or trap again; so the census
-// refuses every later text as a text that does not parse, which tableSizeExemption's doc comment
-// states for a failure of the parser.
+// trappedLine is the firstLine of the first text on which go-pgquery's Parse or Deparse panicked
+// in this process, nil until one has: the text parsed, or the text whose parse tree was deparsed.
+// go-pgquery turns a wasm trap into a panic and puts the trapped instance back into its pool,
+// where later parses on it answer wrong or trap again; so the census refuses every later text as
+// a text that does not parse, which tableSizeExemption's doc comment states for a failure of the
+// parser.
 var trappedLine atomic.Pointer[string]
 
-// parserTrappedError is the error parseTree answers for every text once Parse has panicked in this
-// process (trappedLine): first is the firstLine of the text that trapped.
+// parserTrappedError is the error parseTree and deparseTree answer for every text once Parse or
+// Deparse has panicked in this process (trappedLine): first is the firstLine of the text that
+// trapped.
 type parserTrappedError struct{ first string }
 
 func (e parserTrappedError) Error() string {

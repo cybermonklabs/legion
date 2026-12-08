@@ -59,10 +59,11 @@ const questionTuplesQuery = `with defined as (
 			where a.attrelid = $1::oid and a.attname in ('kind', 'to_kind') and not a.attisdropped), false)`
 
 // relationKindQuery, Catalog read 11, reads the relkind of the relation the name $1 resolves to,
-// and its oid, by which Catalog read 8 reads the keys of a table an update writes (questionWrite)
-// and the triggers of a table of the migration's write set (writeSetOf): an empty text and 0 where
-// the name resolves to none or Postgres refuses it. It resolves the name, so it reads only in the
-// migration's catalog.
+// and its oid, by which Catalog read 8 reads the keys of a table an update writes (questionWrite),
+// Catalog reads 14 and 13 read the code and the referencing keys of a table the writes reach
+// (reachOf), and Catalog read 14 reads the code of a table a statement reads (earlierRuns): an
+// empty text and 0 where the name resolves to none or Postgres refuses it. It resolves the name,
+// so it reads only in the migration's catalog (relationOf).
 const relationKindQuery = `select coalesce((select c.relkind::text from pg_class c where c.oid = to_regclass($1)), ''),
 	coalesce(to_regclass($1)::oid, 0::oid)`
 
@@ -102,7 +103,7 @@ const referencingKeysQuery = `with referencing as (
 // columns of each UPDATE OF that names no generated column, as (trigger, column) pairs, so a
 // trigger whose UPDATE OF names a generated column reads as one of every update; whether the table
 // has a rule and row-level security; and, for its defaults, its checks, its generated columns and
-// its policies, the first routine outside pg_catalog one of them calls, ” where none does. A
+// its policies, the first routine outside pg_catalog one of them calls, "" where none does. A
 // stored expression names each function it calls by oid, as ":funcid <oid>", and each operator's
 // function as ":opfuncid <oid>"; a text of the expression that holds those words reads as a call
 // too, which only refuses more. No row answers a table the catalog does not hold. It resolves no
@@ -239,7 +240,7 @@ const shapeFactsQuery = `with reviewed(type) as (
 	select coalesce(array_agg(fact order by fact), '{}') from facts`
 
 // eventTriggersQuery, Catalog read 16, names the enabled event triggers of every event, sorted,
-// ” where there are none (codeChange): unlike ddlEventTriggersQuery, which reads only those that
+// "" where there are none (codeChange): unlike ddlEventTriggersQuery, which reads only those that
 // run on the catalog-only statements, it reads table_rewrite's too, since each runs code of its own
 // that can call a routine by its name. It resolves no name.
 const eventTriggersQuery = `select coalesce(string_agg(evtname, ', ' order by evtname), '') from pg_event_trigger where evtenabled <> 'D'`
@@ -326,7 +327,7 @@ func (w *writeReading) questionTriggersUnfired(table string, oid uint32, unrevie
 	if w.c.catalog == nil {
 		return "an earlier pending migration can change what a name resolves to, so the census cannot resolve the names the migration writes and calls", "", nil
 	}
-	code := &earlierCode{routines: map[string][]pendingRoutine{}, attached: map[string][]attachedCode{}, keys: map[string][]referencingKey{}}
+	code := newEarlierCode()
 	if len(w.earlier) > 0 {
 		// The relations that a statement of the migration names, but table, in order, so a refusal
 		// names the same one on every census: no earlier pending migration may change them
@@ -433,13 +434,11 @@ func (w *writeReading) questionWrite(s statement, table string) (string, error) 
 		return "inserts into " + table + ", and " + why, nil
 	}
 	name := rangeVarOf(relation).sanitized()
-	var relkind string
-	var oid uint32
-	found, err := w.c.read(w.c.catalog, relationKindQuery, name, &relkind, &oid)
+	relkind, oid, err := w.relationOf(name)
 	if err != nil {
 		return "", err
 	}
-	if !found || relkind != "r" {
+	if relkind != "r" {
 		return fmt.Sprintf("names %s, %s, where the census admits beside the question triggers only an ordinary table the database holds before the pending migrations apply", name, relationKind(relkind)), nil
 	}
 	var why string
@@ -447,6 +446,7 @@ func (w *writeReading) questionWrite(s statement, table string) (string, error) 
 		why, err = w.boundedInsert(insert, writtenName(relation))
 	} else {
 		var facts boundedTable
+		var found bool
 		facts, found, err = w.boundedTableOf(oid)
 		switch {
 		case err != nil:
@@ -478,6 +478,32 @@ func relationKind(relkind string) string {
 		return "a partitioned table"
 	}
 	return "a relation of relkind " + relkind
+}
+
+// resolvedRelation is what Catalog read 11 finds of a relation's name: its relkind and its oid, ""
+// and 0 where the name resolves to none or Postgres refuses it.
+type resolvedRelation struct {
+	relkind string
+	oid     uint32
+}
+
+// relationOf reads the relkind and the oid of the relation spelling resolves to (Catalog read 11),
+// once for the migration: "" and 0 where it resolves to none or Postgres refuses the name. Each
+// read runs in a savepoint the census rolls back, so the catalog it reads does not change between
+// two reads of one spelling.
+func (w *writeReading) relationOf(spelling string) (relkind string, oid uint32, err error) {
+	if held, ok := w.relations[spelling]; ok {
+		return held.relkind, held.oid, nil
+	}
+	var held resolvedRelation
+	if _, err := w.c.read(w.c.catalog, relationKindQuery, spelling, &held.relkind, &held.oid); err != nil {
+		return "", 0, err
+	}
+	if w.relations == nil {
+		w.relations = map[string]resolvedRelation{}
+	}
+	w.relations[spelling] = held
+	return held.relkind, held.oid, nil
 }
 
 // questionNames says how statement s names table, a relation of any schema or none, quoted or
@@ -595,9 +621,9 @@ type earlierName struct{ relation, spelling, joined string }
 
 // earlierNameOf reads how s names a table of the migration's write set, ok false where it names
 // none. It reads the set (writeSetOf) only for a statement that names a relation outside table and
-// named, by a RangeVar or a drop's object, so a census whose earlier pending statements name no
-// other relation reads nothing more. Where the census cannot bound the set, the first relation s
-// names stands for it (anyRelation).
+// named, by a RangeVar or a drop's object, and codeChange reads it only for a create of a routine
+// of a new name, so a census whose earlier pending statements do neither reads nothing more. Where
+// the census cannot bound the set, the first relation s names stands for it (anyRelation).
 func (w *writeReading) earlierNameOf(s statement, table string, oid uint32, named []string) (earlierName, bool, error) {
 	if spelling, ok := questionNames(s, table); ok {
 		return earlierName{relation: table, spelling: spelling}, true, nil
@@ -634,7 +660,7 @@ func anyRelation(s statement) (relation, spelling string, ok bool) {
 		return s.names.relations[0].Relname, s.names.relations[0].sanitized(), true
 	}
 	drop := s.tree.GetDropStmt()
-	if len(drop.GetObjects()) == 0 || drop.GetRemoveType() == pg_query.ObjectType_OBJECT_FUNCTION {
+	if len(drop.GetObjects()) == 0 {
 		return "", "", false
 	}
 	parts := names(drop.GetObjects()[0].GetList().GetItems())
@@ -656,7 +682,10 @@ func anyRelation(s statement) (relation, spelling string, ok bool) {
 //     routine's, a routine of the catalog has, in any schema, pg_catalog among them (Catalog read
 //     12): a replace keeps the routine's oid, by which a trigger, a default, a check or a policy of
 //     the catalog names the function it runs, so it changes the body they run, and a new overload,
-//     or a routine of a pg_catalog function's name in another schema, can take a call made by name;
+//     or a routine of a pg_catalog function's name in another schema, can take a call made by name.
+//     Catalog read 5 (keepsReadsOn, catalogOrCastFunction) already takes the catalog away from
+//     every migration after a pending create of a name pg_catalog holds, before the proof runs, so
+//     the pg_catalog half of this read only guards against a change of that rule;
 //   - such a create of a new name where code that calls a routine by a name it resolves when it
 //     runs can run after it: an enabled event trigger of any event, table_rewrite among them, which
 //     runs for the create and for each later statement of its kind (Catalog read 16); code the
@@ -744,9 +773,8 @@ func (w *writeReading) earlierRuns(s statement, made madeCode, graphTuples uint3
 	if len(code.declared) > 0 {
 		declared := code.declared[0]
 		for _, relation := range s.names.relations {
-			var relkind string
-			var oid uint32
-			if _, err := w.c.read(w.c.catalog, relationKindQuery, relation.sanitized(), &relkind, &oid); err != nil {
+			relkind, oid, err := w.relationOf(relation.sanitized())
+			if err != nil {
 				return "", err
 			}
 			is := ""
@@ -765,7 +793,7 @@ func (w *writeReading) earlierRuns(s statement, made madeCode, graphTuples uint3
 				}
 			}
 			if is != "" {
-				return fmt.Sprintf("reads %s, %s can call %s, which %s creates, by its name when it runs", relation.Relname, is, declared, code.routines[declared][0].at), nil
+				return fmt.Sprintf("reads %s, %s can call %s, by its name when it runs", relation.Relname, is, code.created(declared)), nil
 			}
 		}
 	}
@@ -777,14 +805,13 @@ func (w *writeReading) earlierRuns(s statement, made madeCode, graphTuples uint3
 		runs, how := r.runs, ""
 		if r.unbounded != "" {
 			if len(code.declared) > 0 {
-				declared := code.declared[0]
-				return fmt.Sprintf("can write %s, and that code can call %s, which %s creates, by its name when it runs", r.unbounded, declared, code.routines[declared][0].at), nil
+				return fmt.Sprintf("can write %s, and that code can call %s, by its name when it runs", r.unbounded, code.created(code.declared[0])), nil
 			}
 			runs, how = code.allAttached(), ", since it can write "+r.unbounded+", so the census cannot tell which tables its writes reach"
 		}
 		for _, name := range code.declared {
 			if via, ok := r.calls[name]; ok {
-				return fmt.Sprintf("can run %s, on the census's reviewed list, which calls %s, which %s creates, by that name", via, name, code.routines[name][0].at), nil
+				return fmt.Sprintf("can run %s, on the census's reviewed list, which calls %s, by that name", via, code.created(name)), nil
 			}
 		}
 		for _, attached := range runs {
@@ -799,16 +826,16 @@ func (w *writeReading) earlierRuns(s statement, made madeCode, graphTuples uint3
 // sqlTextRoutines are the routines of pg_catalog that run SQL: query_to_xml and the others of its
 // family run the query they are given, or a query of their own over each table, view or schema they
 // are given, cursor_to_xml and cursor_to_xmlschema fetch from a cursor whose query runs as they
-// fetch, and ts_stat runs the query it is given. SQL that such a routine runs can call any routine
-// by its name, so where a pending statement has declared a routine of a new name, a later one may
-// call none of them (runs).
+// fetch, and ts_stat and ts_rewrite run the query they are given as text. SQL that such a routine
+// runs can call any routine by its name, so where a pending statement has declared a routine of a
+// new name, a later one may call none of them (runs).
 var sqlTextRoutines = []string{
 	"cursor_to_xml", "cursor_to_xmlschema",
 	"database_to_xml", "database_to_xml_and_xmlschema", "database_to_xmlschema",
 	"query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema",
 	"schema_to_xml", "schema_to_xml_and_xmlschema", "schema_to_xmlschema",
 	"table_to_xml", "table_to_xml_and_xmlschema", "table_to_xmlschema",
-	"ts_stat",
+	"ts_rewrite", "ts_stat",
 }
 
 // runs says why an earlier pending statement can run routine, how ("by a call", "through the
@@ -818,35 +845,36 @@ var sqlTextRoutines = []string{
 // catalog outside pg_catalog, and one of pg_catalog that runs SQL (sqlTextRoutines), may not run:
 // each can call the declared routine by its name.
 func (w *writeReading) runs(routine, how string, code *earlierCode) (string, error) {
-	if creates, ok := code.routines[routine]; ok {
+	if _, ok := code.routines[routine]; ok {
 		why, err := w.readWhole(routine, code, map[string]bool{})
 		if err != nil || why == "" {
 			return "", err
 		}
-		return fmt.Sprintf("can run %s, which %s creates, %s, and the census cannot read it whole: %s", routine, creates[0].at, how, why), nil
+		return fmt.Sprintf("can run %s, %s, and the census cannot read it whole: %s", code.created(routine), how, why), nil
 	}
 	if len(code.declared) == 0 {
 		return "", nil
 	}
-	declared := code.declared[0]
+	declared := code.created(code.declared[0])
 	if slices.Contains(sqlTextRoutines, routine) {
-		return fmt.Sprintf("can run %s, a routine of pg_catalog that runs SQL, %s, and that SQL can call %s, which %s creates, by its name when it runs", routine, how, declared, code.routines[declared][0].at), nil
+		return fmt.Sprintf("can run %s, a routine of pg_catalog that runs SQL, %s, and that SQL can call %s, by its name when it runs", routine, how, declared), nil
 	}
 	held, err := w.routineNamesOf(routine)
 	if err != nil || !held.outside {
 		return "", err
 	}
-	return fmt.Sprintf("can run %s, a routine the catalog holds outside pg_catalog, %s, and it can call %s, which %s creates, by its name when it runs", routine, how, declared, code.routines[declared][0].at), nil
+	return fmt.Sprintf("can run %s, a routine the catalog holds outside pg_catalog, %s, and it can call %s, by its name when it runs", routine, how, declared), nil
 }
 
 // readWhole says why the census cannot read whole the routines of name that pending statements
 // create (code.routines), in words that follow "cannot read it whole: "; "" where it reads them,
 // and then it records name for the report (earlierCode.report). It reads no routine's body: it
 // reads whole only a routine of reviewedShapes, every pending create of whose name is the shape's
-// statement exactly (sameShape), each routine whose body the shape calls read whole too, over a
-// table no pending statement before has named in an unread way (earlierCode.shapeTable) and a
-// catalog that holds what the shapes rest on (shapeFactsOf). seen holds the names being read, so a
-// call back into one of them reads nothing again.
+// statement exactly (sameShape, over the shape as shapeOf prints it once for the call), each
+// routine whose body the shape calls read whole too, over a table no pending statement before has
+// named in an unread way (earlierCode.shapeTableUnread) and a catalog that holds what the shapes
+// rest on (shapeFactsOf). seen holds the names being read, so a call back into one of them reads
+// nothing again.
 func (w *writeReading) readWhole(name string, code *earlierCode, seen map[string]bool) (string, error) {
 	if seen[name] {
 		return "", nil
@@ -860,17 +888,17 @@ func (w *writeReading) readWhole(name string, code *earlierCode, seen map[string
 	if len(creates) == 0 {
 		return "no earlier pending statement creates it", nil
 	}
+	shape, err := shapeOf(reviewedShapes[i].create)
+	if err != nil {
+		return "", err
+	}
 	for _, routine := range creates {
-		same, err := sameShape(reviewedShapes[i].create, routine.tree)
-		if err != nil {
-			return "", err
-		}
-		if !same {
+		if !sameShape(shape, routine.tree, routine.text) {
 			return routine.at + " creates it otherwise than the census's reviewed shape of it (reviewedShapes)", nil
 		}
 	}
-	if code.shapeTable != "" {
-		return code.shapeTable, nil
+	if code.shapeTableUnread != "" {
+		return code.shapeTableUnread, nil
 	}
 	facts, err := w.shapeFactsOf()
 	if err != nil {
@@ -952,35 +980,42 @@ $$`},
 $$`},
 }
 
-// sameShape says whether tree, a CREATE FUNCTION a pending statement holds, is create, a reviewed
-// shape's statement, exactly: Postgres's own deparser prints the two parse trees the same
-// (deparseTree), every constant, the body's text among them, and every name, type and option, its
-// language, volatility, strictness, security, parallel and leakproof marks and settings among
-// them. A tree the deparser cannot print is no reviewed shape.
-func sameShape(create string, tree *pg_query.Node) (bool, error) {
+// shapeOf prints create, a reviewed shape's statement, as Postgres's own deparser prints its parse
+// tree (deparseTree), which sameShape compares a pending create with.
+func shapeOf(create string) (string, error) {
 	held, err := parseTree(create)
 	if err != nil {
-		return false, fmt.Errorf("parse a reviewed shape: %w", err)
+		return "", fmt.Errorf("parse a reviewed shape: %w", err)
 	}
-	shape, err := deparseTree(held)
+	shape, err := deparseTree(held, create)
 	if err != nil {
-		return false, fmt.Errorf("deparse a reviewed shape: %w", err)
+		return "", fmt.Errorf("deparse a reviewed shape: %w", err)
 	}
-	pending, err := deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: tree}}})
-	return err == nil && pending == shape, nil
+	return shape, nil
 }
 
-// deparseTree prints tree as SQL with go-pgquery's Deparse, Postgres's own deparser, and keeps
-// parseTree's guard of the parser: once go-pgquery has panicked in this process it answers a
-// parserTrappedError and calls Deparse no more, and it turns a panic of its own into
-// errParserPanicked, which every later parse and deparse then answers as a trap.
-func deparseTree(tree *pg_query.ParseResult) (output string, err error) {
+// sameShape says whether tree, a CREATE FUNCTION a pending statement of text holds, is a reviewed
+// shape's statement exactly, shape as shapeOf prints it: Postgres's own deparser prints the two
+// parse trees the same (deparseTree), every constant, the body's text among them, and every name,
+// type and option, its language, volatility, strictness, security, parallel and leakproof marks
+// and settings among them. A tree the deparser cannot print is no reviewed shape.
+func sameShape(shape string, tree *pg_query.Node, text string) bool {
+	pending, err := deparseTree(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: tree}}}, text)
+	return err == nil && pending == shape
+}
+
+// deparseTree prints tree, the parse tree of sql, as SQL with go-pgquery's Deparse, Postgres's own
+// deparser, and keeps parseTree's guard of the parser: once go-pgquery has panicked in this
+// process it answers a parserTrappedError and calls Deparse no more, and it turns a panic of its
+// own into errParserPanicked, keeping sql's firstLine as the text that trapped, which every later
+// parse and deparse then answers as a trap.
+func deparseTree(tree *pg_query.ParseResult, sql string) (output string, err error) {
 	if first := trappedLine.Load(); first != nil {
 		return "", parserTrappedError{first: *first}
 	}
 	defer func() {
 		if recover() != nil {
-			line := "a deparse of a reviewed shape or of a pending create function"
+			line := firstLine(sql)
 			trappedLine.CompareAndSwap(nil, &line)
 			output, err = "", errParserPanicked
 		}
@@ -1002,7 +1037,7 @@ func (w *writeReading) shapeFactsOf() (string, error) {
 		return "", err
 	}
 	if !found {
-		return "", errors.New("read what the census's reviewed shapes rest on: the catalog answered no row")
+		return "", errors.New("read what the census's reviewed shapes rest on: Postgres refused the read")
 	}
 	first := ""
 	if len(facts) > 0 {
@@ -1027,7 +1062,7 @@ func (w *writeReading) routineNamesOf(name string) (routineNames, error) {
 		return held, err
 	}
 	if !found {
-		return held, fmt.Errorf("read the routines named %s: the catalog answered no row", name)
+		return held, fmt.Errorf("read the routines named %s: Postgres refused the read", name)
 	}
 	if w.routineNames == nil {
 		w.routineNames = map[string]routineNames{}
@@ -1050,7 +1085,7 @@ func (w *writeReading) eventTriggersOf() (string, error) {
 		return "", err
 	}
 	if !found {
-		return "", errors.New("read the enabled event triggers: the catalog answered no row")
+		return "", errors.New("read the enabled event triggers: Postgres refused the read")
 	}
 	w.eventTriggers = &triggers
 	return triggers, nil
@@ -1216,8 +1251,8 @@ func (w *writeReading) reachOf(writes []reachedWrite, graphTuples uint32, code *
 		t := writes[0]
 		writes = writes[1:]
 		if t.oid == 0 && t.spelling != "" {
-			var relkind string
-			if _, err := w.c.read(w.c.catalog, relationKindQuery, t.spelling, &relkind, &t.oid); err != nil {
+			var err error
+			if _, t.oid, err = w.relationOf(t.spelling); err != nil {
 				return nil, err
 			}
 		}
@@ -1415,6 +1450,15 @@ type referencingKey struct {
 	at                      string
 }
 
+// foreignKeyActions are the actions a foreign key takes on a delete or an update of the row it
+// references, as pg_constraint's confdeltype and confupdtype and the parse tree's fk_del_action
+// and fk_upd_action give them: no action, restrict, cascade, set null and set default.
+var foreignKeyActions = []string{"a", "r", "c", "n", "d"}
+
+// writingAction says whether a, one of foreignKeyActions, writes the key's own table: a cascade, a
+// set null or a set default.
+func writingAction(a string) bool { return a == "c" || a == "n" || a == "d" }
+
 // started says what write of the key's table a write of the referenced table, of kinds, starts
 // through the key's actions: a delete's cascade deletes, its set null or set default updates, and
 // an update's cascade, set null or set default updates, each of the key's columns, read as any
@@ -1426,7 +1470,7 @@ func (k referencingKey) started(write events) (events, bool) {
 		induced.delete = k.onDelete == "c"
 		induced.update = k.onDelete == "n" || k.onDelete == "d"
 	}
-	if write.update && (k.onUpdate == "c" || k.onUpdate == "n" || k.onUpdate == "d") {
+	if write.update && writingAction(k.onUpdate) {
 		induced.update = true
 	}
 	return induced, induced.delete || induced.update
@@ -1473,22 +1517,36 @@ type earlierCode struct {
 	// unreadKey says which statement can add, change or carry a foreign key the census cannot
 	// read whole (recordKeys). Every reach after it is unbounded (reachOf).
 	unreadKey string
-	// shapeTable says, in words that follow "cannot read it whole: ", the first statement before
-	// the one being read that names shapesTable in a way the census does not read
-	// (noteShapeTable); "" where none does. shapeColumns are the columns of a reviewed type the
-	// statements add to the table, which a check of the table may compare (shapeCheck).
-	shapeTable   string
-	shapeColumns map[string]bool
+	// shapeTableUnread says, in words that follow "cannot read it whole: ", the first statement
+	// before the one being read that names shapesTable in a way the census does not read
+	// (noteShapeTable); "" where none does. addedShapeColumns are the columns of a reviewed type
+	// the statements add to the table, which a check of the table may compare (shapeCheck).
+	shapeTableUnread  string
+	addedShapeColumns map[string]bool
 	// readWhole names each pending routine the census read whole, and unrun each trigger a pending
 	// statement attached that a write met and does not run, in words, for the report.
 	readWhole, unrun []string
 }
 
-// pendingRoutine is one create of a routine by an earlier pending statement: its parse node, and
-// the statement's place, "statement 1 of the earlier pending migration <name>".
+// newEarlierCode makes the earlierCode of no pending statement, its maps made for record and
+// noteShapeTable to fill.
+func newEarlierCode() *earlierCode {
+	return &earlierCode{routines: map[string][]pendingRoutine{}, attached: map[string][]attachedCode{}, keys: map[string][]referencingKey{},
+		addedShapeColumns: map[string]bool{}}
+}
+
+// created names name, a routine a pending statement declares, with the place of its first create,
+// in words that end "creates": "census_later, which statement 1 of … creates".
+func (c *earlierCode) created(name string) string {
+	return name + ", which " + c.routines[name][0].at + " creates"
+}
+
+// pendingRoutine is one create of a routine by an earlier pending statement: its parse node, the
+// statement's text, whose firstLine a panic of the deparser keeps (deparseTree), and the
+// statement's place, "statement 1 of the earlier pending migration <name>".
 type pendingRoutine struct {
-	tree *pg_query.Node
-	at   string
+	tree     *pg_query.Node
+	text, at string
 }
 
 // attachedCode is one routine an earlier pending statement attaches to a table to run on its
@@ -1563,9 +1621,7 @@ func earlierCodeOf(s statement) madeCode {
 			command := item.GetAlterTableCmd()
 			switch command.GetSubtype() {
 			case pg_query.AlterTableType_AT_ColumnDefault:
-				for _, routine := range callNames(command.GetDef().ProtoReflect()) {
-					made.attached = append(made.attached, tableAttached{table, attachedCode{routine: routine, how: "a default of " + table, runs: events{insert: true, update: true}}})
-				}
+				made.attachCalls(table, "a default of "+table, command.GetDef().ProtoReflect(), false)
 			case pg_query.AlterTableType_AT_AddConstraint:
 				constraint := command.GetDef().GetConstraint()
 				made.attach(table, constraint, !constraint.GetSkipValidation())
@@ -1584,9 +1640,8 @@ func earlierCodeOf(s statement) madeCode {
 }
 
 // attach adds to m the routines constraint, of the table of relname table, calls: a default, a
-// check or a generated column attaches them, for an insert and an update, and runs them too where
-// now says the statement computes them over the rows already there; any other constraint runs
-// them.
+// check or a generated column attaches them (attachCalls), and runs them too where now says the
+// statement computes them over the rows already there; any other constraint runs them.
 func (m *madeCode) attach(table string, constraint *pg_query.Constraint, now bool) {
 	var how string
 	switch constraint.GetContype() {
@@ -1600,7 +1655,14 @@ func (m *madeCode) attach(table string, constraint *pg_query.Constraint, now boo
 		m.runs = append(m.runs, callNames(constraint.ProtoReflect())...)
 		return
 	}
-	for _, routine := range callNames(constraint.GetRawExpr().ProtoReflect()) {
+	m.attachCalls(table, how, constraint.GetRawExpr().ProtoReflect(), now)
+}
+
+// attachCalls adds to m each routine expr calls, attached to the table of relname table to run
+// how, in words that follow "through", for an insert and an update, and run at once too where now
+// says the statement computes expr over the rows already there.
+func (m *madeCode) attachCalls(table, how string, expr protoreflect.Message, now bool) {
+	for _, routine := range callNames(expr) {
 		m.attached = append(m.attached, tableAttached{table, attachedCode{routine: routine, how: how, runs: events{insert: true, update: true}}})
 		if now {
 			m.runs = append(m.runs, routine)
@@ -1638,7 +1700,7 @@ func (c *earlierCode) record(s statement, place string, made madeCode) {
 		if _, ok := c.routines[name]; !ok {
 			c.declared = append(c.declared, name)
 		}
-		c.routines[name] = append(c.routines[name], pendingRoutine{tree: s.tree, at: place})
+		c.routines[name] = append(c.routines[name], pendingRoutine{tree: s.tree, text: s.text, at: place})
 	}
 	for _, attached := range made.attached {
 		c.attached[attached.table] = append(c.attached[attached.table], attached.code)
@@ -1712,12 +1774,11 @@ func (c *earlierCode) recordKeys(s statement, place string) {
 			continue
 		}
 		if table.GetRelname() == "" || key.GetPktable().GetRelname() == "" ||
-			!slices.Contains([]string{"a", "r", "c", "n", "d"}, key.GetFkDelAction()) ||
-			!slices.Contains([]string{"a", "r", "c", "n", "d"}, key.GetFkUpdAction()) {
+			!slices.Contains(foreignKeyActions, key.GetFkDelAction()) || !slices.Contains(foreignKeyActions, key.GetFkUpdAction()) {
 			unread = "holds a foreign key whose tables or actions the census cannot read"
 			continue
 		}
-		if !strings.ContainsAny(key.GetFkDelAction()+key.GetFkUpdAction(), "cnd") {
+		if !writingAction(key.GetFkDelAction()) && !writingAction(key.GetFkUpdAction()) {
 			continue
 		}
 		referenced := key.GetPktable().GetRelname()
@@ -1736,23 +1797,20 @@ const shapesTable = "artifact_reviews"
 
 var shapesColumns = []string{"artifact_id", "version", "state", "actor", "reason", "event_seq", "created_at", "id"}
 
-// noteShapeTable records in c, as shapeTable, statement s at place where it is the first that
-// names shapesTable, in any schema, which only refuses more, in a way the census does not read
+// noteShapeTable records in c, as shapeTableUnread, statement s at place where it is the first
+// that names shapesTable, in any schema, which only refuses more, in a way the census does not read
 // (shapeTableChange). The census reads the table's columns, kind and row-level security before
 // the pending migrations apply, so a routine a reviewed shape runs after such a statement reads a
 // table the census did not read (readWhole).
 func (c *earlierCode) noteShapeTable(s statement, place string) {
-	if c.shapeTable != "" {
+	if c.shapeTableUnread != "" {
 		return
 	}
 	if _, ok := questionNames(s, shapesTable); !ok {
 		return
 	}
-	if c.shapeColumns == nil {
-		c.shapeColumns = map[string]bool{}
-	}
-	if what := shapeTableChange(s, c.shapeColumns); what != "" {
-		c.shapeTable = fmt.Sprintf("%s names %s in %s, which the census does not read, so it did not read the table the reviewed shapes run over", place, shapesTable, what)
+	if what := shapeTableChange(s, c.addedShapeColumns); what != "" {
+		c.shapeTableUnread = fmt.Sprintf("%s names %s in %s, which the census does not read, so it did not read the table the reviewed shapes run over", place, shapesTable, what)
 	}
 }
 
@@ -1854,10 +1912,11 @@ func shapeTableCommand(command *pg_query.AlterTableCmd, added map[string]bool) s
 
 // shapeCheck says whether expr, the expression of a check of shapesTable, is one the census reads:
 // integer, string, boolean and NULL constants, NULL tests, boolean tests and AND, OR and NOT over
-// comparisons by =, <>, !=, <, <=, > or >=, unqualified or of pg_catalog, of shapesColumns, or of
-// added, the columns of a reviewed type pending statements added, and those constants. Each column
-// has a type shapeFactsQuery holds no operator outside pg_catalog of, so the operator is its own;
-// a call, a cast and a subquery are refused.
+// comparisons by =, <>, <, <=, > or >=, unqualified or of pg_catalog, of shapesColumns, or of
+// added, the columns of a reviewed type pending statements added, and those constants. The grammar
+// reads != as <>, so a check written with != is read too. Each column has a type shapeFactsQuery
+// holds no operator outside pg_catalog of, so the operator is its own; a call, a cast and a
+// subquery are refused.
 func shapeCheck(expr *pg_query.Node, added map[string]bool) bool {
 	_, m, ok := nodeOf(expr)
 	if !ok {
@@ -1875,7 +1934,7 @@ func shapeCheck(expr *pg_query.Node, added map[string]bool) bool {
 		case *pg_query.A_Expr:
 			parts := names(node.GetName())
 			holds = holds && node.GetKind() == pg_query.A_Expr_Kind_AEXPR_OP && (len(parts) == 1 || len(parts) == 2 && parts[0] == "pg_catalog") &&
-				slices.Contains([]string{"=", "<>", "!=", "<", "<=", ">", ">="}, parts[len(parts)-1])
+				slices.Contains([]string{"=", "<>", "<", "<=", ">", ">="}, parts[len(parts)-1])
 		default:
 			holds = false
 		}
