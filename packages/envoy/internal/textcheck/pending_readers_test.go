@@ -118,6 +118,22 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only process callers: pending-route powers, approval URL, audience and sign-in-off assertions use small complete answers or refusals, not page assembly",
 	},
 	{
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `pending_process_test.go pending_process_transport_test.go pending_process_groups_test.go`),
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "tagged actual-process readers: canonical signed requests and timestamp ties, actual Go client and Dispatch relay traversal with project access unset, scoped hidden-candidate fill and provider refusal through the existing synthetic HTTP visibility provider, line-anchored shell-function extraction and guide execution, and deterministic physical head/base routing; direct state/expiry SQL only prepares isolated read fixtures and proves no ending-writer notification",
+	},
+	{
+		files: []string{"packages/envoy/cmd/cipherd/pending_process_inputs_test.go"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
+	},
+	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},
 		why:   "test-only HTTP stand-ins and client assertions: current exact query, typed failures, token refresh and cancellation fixtures; traversal is required separately on client.go's row",
 	},
@@ -171,8 +187,21 @@ var pendingReaderContracts = []callerRow{
 		why:   "fixture producer and real-stack consumer: seed pending rows through the fake helper and compare the actual Dispatch reader against fake and real broker answers",
 	},
 	{
-		files: pendingFiles("packages/dispatch/e2e/", `README.md credential-expired.e2e.ts inbox-cli.e2e.ts inbox-search.ts inbox-threads.stub.e2e.ts table-controls.e2e.ts`),
-		why:   "fixture-only consumers/documentation: explicitly seed small pending/expired lists for state, Inbox count/search and interaction assertions; the README describes that seed API, not a broker traversal",
+		files: []string{"packages/dispatch/e2e/pending-process.ts", "packages/dispatch/e2e/README.md"},
+		tests: []namedTest{tsTest("packages/dispatch/e2e/broker-approval.e2e.ts", "complete pending traversal preserves 251 requests")},
+		why:   "test-only browser ownership adapter: reaches the live tagged driver's loopback transport control and reuses its canonical corpus and actual broker/Dispatch; contains no alternate pending traversal or broker implementation",
+	},
+	{
+		files: []string{"packages/envoy/scripts/README.md"},
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingProcess"),
+			goTest("packages/envoy/cmd/cipherd", "TestCipherdPendingSkewProcess"),
+		},
+		why: "process-proof invocation documentation: describes build-only/run-only inputs and exact assertion/control judgments; executable paging procedures remain in the two separately inventoried broker guides",
+	},
+	{
+		files: pendingFiles("packages/dispatch/e2e/", `credential-expired.e2e.ts inbox-cli.e2e.ts inbox-search.ts inbox-threads.stub.e2e.ts table-controls.e2e.ts`),
+		why:   "fixture-only consumers: explicitly seed small pending/expired lists for credential state, Inbox count/search and interaction assertions, without an independent broker traversal",
 	},
 	{
 		files: []string{"packages/envoy/internal/textcheck/pending_readers_test.go"},

@@ -106,6 +106,160 @@ bash packages/envoy/scripts/judge-check.test.sh --case 'the documented pending e
 The second case executes both broker guides' authorized paging procedures against a disposable HTTP stand-in.
 The real-process proof must separately execute those procedures and `listed` against the actual broker.
 
+### Actual-process pending and skew proof
+
+The `hotreadsprocess` tag adds `TestCipherdPendingProcess` and `TestCipherdPendingSkewProcess` in `cmd/cipherd`.
+Run each by name on an external disposable PostgreSQL/browser worker, never in the shared issue pod.
+The pending test starts the existing `dev-stack.sh --pending-proof --binaries` stack.
+Its browser adapter reuses that exact broker, issuer and Dispatch and starts only the existing fake broker transport beside them.
+The Go `Client.Pending` call and the actual Dispatch relay are both exercised, with exact source and executable identities.
+The skew test also starts the actual explicitly selected baseline executable on the same broker database and public audience.
+An HTTP request router records every selected destination and safe pending response; connection-level round robin is not used as routing proof.
+The shell row extracts `listed` and `account_get` at the start of their declaration lines, then executes them against the actual broker.
+The ordinary broker, its baseline peer and every ordinary reader run with `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE` absent, matching production.
+The `stack/identities` row reads the actual broker environment from `/proc` and requires both settings to be absent.
+No released Dispatch serves the access/person or access/projects APIs; the proof does not point either setting at its real Dispatch.
+
+Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
+The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
+The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and complete unmarked legacy responses, both without a state filter and with pending plus expired.
+The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
+The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
+Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
+The driver then withdraws all 151 extra candidates through their authentic pod on the ordinary broker, so they cannot alter later readers or the browser's exact 100-shown/151-unshown count.
+
+All paths below are absolute, and every install, cache, database and output belongs under `TMPDIR`.
+`PENDING_SOURCE_ROOT` is the candidate checkout with Git metadata and the supplied baseline commit locally available.
+`BASELINE_SHA` is required and resolved by `internal/testbaseline.Commit`, never inferred from a branch.
+`PENDING_POSTGRES_URL` is a disposable PostgreSQL server with database-creation permission and the Dispatch `vector` extension available.
+The launcher creates and drops its own broker and Dispatch databases, never the input URL's database.
+Do not use a session database credential or a production DSN.
+The runtime needs Linux `/proc`, Bash, curl, jq, psql, Python, Bun, installed workspace dependencies, built contracts/web assets and Chromium.
+No Docker, cloud credential, token-bearing Job input or production approval credential is used.
+
+The pending-only development adapter passes a private synthetic ADC file, a loopback `HTTPS_PROXY`, its private `SSL_CERT_FILE` and an empty `SSL_CERT_DIR` to the broker alone.
+The proxy tunnels only `iamcredentials.googleapis.com:443` to the owned TLS IAM stand and refuses every other authority.
+Normal `OwnGoogleCredential` refreshes the synthetic ADC at its local `token_uri`, normal `NewTokenSource` mints through canonical IAM, and the existing `BROKER_DIRECTORY_URL` reaches the local Directory stand.
+The required `scope/group` row checks provider reach, 101 exact tied records over two member pages, and an outsider's empty list.
+No injected resolver, live Google credential or production setting/endpoint supplies the group result.
+
+Build the contracts and web assets once on that external worker before starting a run.
+The actual Dispatch process reads those assets at boot.
+The runtime invokes Playwright directly with `--no-install` and builds nothing.
+Its browser selection is the same as this package command, which includes those preparatory builds:
+
+```sh
+cd "$PENDING_SOURCE_ROOT/packages/dispatch"
+bun run e2e -- --project=chromium --workers=1 e2e/broker-approval.e2e.ts --grep 'complete pending traversal preserves 251 requests'
+```
+
+The driver supplies the owned-stack inputs to that row itself.
+Do not run the bare command above against a different stack and call it the driver's result.
+The row retains safe caller JSON and screenshots, and keeps authentication state outside its output directory.
+Only the three named screenshots and three caller-data JSON files leave the browser's private output directory.
+The installed Inbox capture projects exit status, approval URLs and the two 251-count assertions; it retains neither stdout nor stderr.
+The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
+Worker, fixture or global teardown errors make the browser proof UNKNOWN.
+Process mode disables Playwright traces because traces can contain authentication headers.
+
+From the candidate's `packages/envoy`:
+
+```sh
+go test -tags=hotreadsprocess -c -o "$TMPDIR/pending-bootstrap.test" ./cmd/cipherd
+go vet -tags=hotreadsprocess ./cmd/cipherd
+PENDING_ACTION=build PENDING_LABEL=head PENDING_CAPTURE="$OUT/build" \
+  "$TMPDIR/pending-bootstrap.test" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=60m
+
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/pending/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/skew/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+Export `TMPDIR`, `PENDING_SOURCE_ROOT`, `BASELINE_SHA` and `PENDING_POSTGRES_URL` before the commands.
+`OUT` is a fresh absolute output directory under `TMPDIR`.
+Build mode retains the baseline's git-archived source, source-file digests, build commands/settings and executable digests.
+It builds each program through `cmdtest`, and retains a test driver for head and each exact-candidate control.
+The supplied binary names are `broker`, `dispatch`, `dev-oidc-issuer`, `listener`, `agent-secrets`, `agent-secrets-helper`, `natsd`, `natsprobe`, `baseline-broker` and `driver`.
+Run mode requires the corresponding `PENDING_INPUTS/manifest.json`, verifies source/overlay/baseline/executable identity, and refuses any missing executable.
+The working copy is identified by `candidate_sha256` and each control by `effective_sha256`, with every effective source-file digest retained.
+`source_parent_commit` records the checkout's Git parent, not a claim that the working copy equals that commit.
+Candidate programs are stamped `source-sha256-<effective_sha256>`; only the git-archived baseline is stamped with its actual commit.
+The source inventory includes the module, browser/client/contracts sources, guide procedures, workspace declarations and the existing held-port helpers.
+Run mode never falls back to a build.
+
+Use that label's retained `bin/driver`: the driver and Dispatch must link the same client mutation.
+The commands below run both modes for every control; use a fresh `OUT` for a new build.
+Every run writes one `evidence.jsonl` terminal summary after process cleanup.
+Head requires every row to pass.
+
+```sh
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/pending/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/skew/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/pending/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/skew/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/pending/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/skew/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+A control's test exits nonzero when that mode has measured failures; an unaffected mode exits zero.
+Its terminal `control=CAUGHT` requires exactly its declared `must_fail` rows and every declared `must_pass` row.
+An absent terminal event, missing row, skip, build/start error or unrelated failure is unjudged.
+The summary's `setup` names the last setup step the run entered: `inputs`, `stack`, `sign-in/1` to `sign-in/3`, the `seed/` steps (`launcher-login` and `enroll`, each with its issuer `/mint`, then `ask`, `shape`, `clone` and `corpus-facts`), and `done` while measured rows run.
+Pending mode's extra visibility rows enter `private-seed/project` for the synthetic provider and `private-seed/broker` for its first actual broker, then repeat the authentic seed steps through `clone`.
+The refusal check enters `private-seed/refusal-broker` for a fresh process with the provider's project route down.
+After both measured rows, `private-seed/cancel` withdraws every private candidate through its pod on the ordinary broker, then returns to `done`.
+A failed sign-in or issuer mint adds a fixed error kind (`transport`, `status` or `answer`) and, when a response was received, that request's HTTP status; no answer body, error text or credential is kept.
+The field explains an UNKNOWN run and never changes its verdict.
+
+| Control label | Required failures; every other named row must pass |
+| --- | --- |
+| `truncated-continuation` | Pending: `go-client/251`, `dispatch/v1`, `dispatch/v2`, browser fake/real ids-URLs and Needs-you, and installed Envoy Inbox. Skew: `new_new_new`, `new_then_old_complete`, their `dispatch/` counterparts, `later_failure`, `dispatch/later_failure` and `caller_cancellation`. |
+| `capped-legacy` | Pending: `legacy/complete`, `visibility/hidden-candidates` and browser `approval/100-151-current-once`. Skew: none; all rows must pass. |
+| `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
+
+The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
+The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed Envoy client/Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
+Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
+Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.
+The canonical corpus and the private-project candidates are clones of the first request each such pod asks.
+
+Run both inventories and the guarded executable-writer check externally as well:
+
+```sh
+go test ./internal/textcheck -run '^TestEveryPendingReaderHasItsTraversalOrCompleteContractTest$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryRequestStateWriterHasItsHeldReadWakeBehavior$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryProgramFileIsWrittenUnderTheForkLock$' -count=1 -v
+```
+
+The baseline source helpers are shared with the existing multiprocess compatibility tests in an untagged helper-only test file.
+Their bodies, the multiprocess builder's memoization and its audit/bootstrap cases are unchanged.
+Check both selections and compile both tagged test binaries externally:
+
+```sh
+# repository root
+bash .github/scripts/go-tagged-tests.sh hotreadsprocess packages/envoy/cmd/cipherd
+bash .github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd
+bash .github/scripts/check-ci-filters.sh generate "$OUT/ci-filters.yaml"
+
+# packages/envoy
+go test -tags=multiprocess -c -o "$TMPDIR/cipherd-multiprocess.test" ./cmd/cipherd
+go test -tags=multiprocess ./cmd/cipherd -run '^TestTheMergeBaseBrokerServesOnTheHeadSchema$' -count=1 -v
+go test -tags=multiprocess ./cmd/cipherd -run '^TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass$' -count=1 -v
+```
+
+The two unchanged compatibility cases retain the audit harness's disposable-database and binary inputs documented above.
+They do not consume the pending driver's manifest in place of audit inputs.
+The hot-reads compilation command is the earlier `go test -tags=hotreadsprocess -c` command.
+The filter-generation check accounts for the new `//ci:reads` and `//ci:builds` declarations without editing generated metadata or a selector.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

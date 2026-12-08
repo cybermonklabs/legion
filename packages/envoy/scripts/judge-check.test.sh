@@ -55,17 +55,25 @@ check() { # <label> <command>...
 # --case runs one pending-reader case without booting the unrelated process
 # controls below. With no selector the original harness and these cases all run.
 pending_reader_case() (
-  local name="$1" definition server_pid="" port="" fixture="$work/pending-fixture.json"
+  local name="$1" definition server_pid="" port="" fixture="$work/pending-fixture.json" mode="$work/pending-mode"
   definition="$(sed -n '/^listed() {/,/^}/p' "$script_dir/judge-check.sh")"
   [[ -n "$definition" ]] || return 1
   eval "$definition"
-  # 251 synthetic records with their approval pages, served in pages of 100 with
-  # cursors that need URL encoding. Every answer below is compared with this input.
+  # Realistic row sizes put the accumulated first two pages above Linux's
+  # 128 KiB per-argument limit. Compare every one of the 251 ids and URLs.
   jq -n '[range(251) as $i | {record_id: "record-\($i)", kind: "agent_secret",
+    identifiers: [range(8) | "example/agent-secrets/service-\(.)-deployment-token"],
+    requested_at: "2026-12-01T12:00:00Z", state: "pending", expires_at: "2026-12-02T12:00:00Z",
+    session: {request: "session-\($i)", enrollment: "enrollment-\($i)"},
+    reason: ("Review the regional deployment configuration and rollback credentials. " * 8),
     approve_url: "https://broker.example/approve/record-\($i)"}]' >"$fixture" || return 1
+  jq -e 'length == 251 and (.[0:200] | tojson | length > 131072)' "$fixture" >/dev/null || return 1
+  printf paged >"$mode"
   cat >"$work/pending-stand.py" <<'PY'
 import http.server, json, sys, urllib.parse
 ROWS = json.load(open(sys.argv[1]))
+MODE_FILE = sys.argv[2]
+STATES = [] if sys.argv[3] == "listed finds a request on page three" else ["pending", "expired"]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -79,12 +87,15 @@ class H(http.server.BaseHTTPRequestHandler):
             return send(404, {"code":"NOT_FOUND"})
         if self.headers.get("Authorization") != "Bearer account":
             return send(403, {"code":"ACCOUNT_LACKS_POWER"})
-        if q.get("approver") != ["person@example.com"] or q.get("limit") != ["100"]:
+        if q.get("approver") != ["person@example.com"] or q.get("limit") != ["100"] or q.get("state", []) != STATES:
             return send(400, {"code":"PAGE_INVALID"})
         after = q.get("after", [""])[0]
         starts = {"":0, "page / two?":100, "page&three":200}
         if after not in starts: return send(400, {"code":"PAGE_INVALID"})
         start = starts[after]
+        mode = open(MODE_FILE).read()
+        if mode == "legacy" or (mode == "mixed" and start == 100):
+            return send(200, {"pending":ROWS})
         send(200, {"pending":ROWS[start:start+100],"next_after":{0:"page / two?",100:"page&three",200:""}[start]})
 s = http.server.HTTPServer(("127.0.0.1",0),H)
 print(s.server_port,flush=True)
@@ -93,7 +104,7 @@ PY
   # The coprocess's one line is written after its socket is bound and listening,
   # so a bounded blocking read is the readiness event. The EXIT trap stops and
   # reaps this exact child on every return of the case's subshell.
-  coproc PENDING_STAND { exec python3 "$work/pending-stand.py" "$fixture"; }
+  coproc PENDING_STAND { exec python3 "$work/pending-stand.py" "$fixture" "$mode" "$name"; }
   server_pid=$PENDING_STAND_PID
   trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
   IFS= read -r -t 10 -u "${PENDING_STAND[0]}" port || return 1
@@ -130,15 +141,18 @@ PY
     if listed not-present >"$work/failed-list"; then return 1; fi
     [[ ! -s "$work/failed-list" ]] || return 1
   else
-    local guide output want got root="$script_dir/../../.."
+    local guide output want got traversal root="$script_dir/../../.."
     want="$(jq -c '[.[] | {record_id, approve_url}]' "$fixture")" || return 1
     for guide in approve-a-request run-locally; do
       sed -n '/^# pending-pages:start$/,/^# pending-pages:end$/p' \
         "$root/docs/site/src/content/docs/broker/guides/$guide.md" >"$work/example.sh"
       [[ -s "$work/example.sh" ]] || return 1
-      output="$(. "$work/example.sh")" || return 1
-      got="$(jq -sc '[.[] | {record_id, approve_url}]' <<<"$output")" || return 1
-      [[ "$got" == "$want" ]] || { printf '%s: the procedure read %s\n' "$guide" "$got" >&2; return 1; }
+      for traversal in paged legacy mixed; do
+        printf '%s' "$traversal" >"$mode"
+        output="$(. "$work/example.sh")" || return 1
+        got="$(jq -sc '[.[] | {record_id, approve_url}]' <<<"$output")" || return 1
+        [[ "$got" == "$want" ]] || { printf '%s %s: the procedure read %s\n' "$guide" "$traversal" "$got" >&2; return 1; }
+      done
       printf listener >"$AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
       if (. "$work/example.sh") >"$work/listener-answer" 2>"$work/listener-error"; then return 1; fi
       jq -e '.code == "ACCOUNT_LACKS_POWER"' "$work/listener-answer" >/dev/null || return 1

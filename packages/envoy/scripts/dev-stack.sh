@@ -187,7 +187,7 @@ usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
-                    [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+                    [--broker-bin <file>] [--dispatch-bin <file>] [--pending-proof] [--help]
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -224,6 +224,11 @@ that block's allow list to every method on /api/. --approve runs alone of --call
 
 --broker-bin and --dispatch-bin run the given file as the broker or Dispatch in place of the one
 built or copied, for a check's control build.
+
+--pending-proof configures and starts the stack for the actual-process pending driver, which
+launches this script with alice@example.com and a loopback DEV_STACK_PENDING_RELAY_URL in front
+of its broker, using only existing broker/Dispatch settings.
+It runs alone of other modes, without an airlock, and keeps project access unset.
 EOF
   cat <<EOF
 DEV_STACK_STOP_GRACE_SECONDS ($DEFAULT_STOP_GRACE_SECONDS unless set) is how long the stop gives
@@ -243,6 +248,7 @@ APPROVE=false
 APPROVE_ALLOW_ALL=false
 BROKER_BIN_OPTION=""
 DISPATCH_BIN_OPTION=""
+PENDING_PROOF=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --database-url)
@@ -275,6 +281,10 @@ while [ "$#" -gt 0 ]; do
         echo "dev-stack: --binaries needs the directory that holds the stack's binaries" >&2
         exit 2
       fi
+      shift
+      ;;
+    --pending-proof)
+      PENDING_PROOF=true
       shift
       ;;
     --project-access)
@@ -324,6 +334,13 @@ fi
 if [ "$APPROVE_ALLOW_ALL" = true ] && [ "$APPROVE" != true ]; then
   echo "dev-stack: --approve-allow-all opens the allow list of --approve's block, so it needs --approve" >&2
   exit 2
+fi
+if [ "$PENDING_PROOF" = true ]; then
+  if [ "$CALLOUT" = true ] || [ "$PROJECT_ACCESS" = true ] || [ "$APPROVE" = true ] ||
+    ! [[ "${DEV_STACK_PENDING_RELAY_URL:-}" =~ ^http://127\.0\.0\.1:[1-9][0-9]*$ ]]; then
+    echo "dev-stack: --pending-proof runs alone and requires DEV_STACK_PENDING_RELAY_URL on loopback" >&2
+    exit 2
+  fi
 fi
 
 # --- The stop's grace and a readiness request's bound (usage, above), checked before anything is
@@ -463,6 +480,7 @@ POD_TOKEN_FILE="$WORK_DIR/pod-token"
 LISTENER_AUDIENCE="legion-envoy-listener"
 DISPATCH_LISTENER_TOKEN_FILE="$WORK_DIR/dispatch-listener-token"
 APPROVER_LOGIN="ada@example.com"
+if [ "$PENDING_PROOF" = true ]; then APPROVER_LOGIN="alice@example.com"; fi
 OPERATOR_FILE="$WORK_DIR/operator"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 # PRIV's pod and the broker's own access account, which every run mints tokens for, and the
@@ -923,12 +941,33 @@ cat >"$MEMORY_SECRETS_FILE" <<EOF
 ]}
 EOF
 chmod 600 "$MEMORY_SECRETS_FILE"
+if [ "$PENDING_PROOF" = true ]; then
+  jq '.secrets += [
+    {"name": "example/agent-secrets/other-key", "tags": {"owner": "bob@example.com", "tier": "human"}, "value": "other-example"},
+    {"name": "example/agent-secrets/shared-key", "tags": {"owner": "shared", "tier": "human"}, "value": "shared-example"},
+    {"name": "example/agent-secrets/team-key", "tags": {"owner": "group:approvers@example.com", "tier": "human"}, "value": "group-example"}
+  ]' "$MEMORY_SECRETS_FILE" >"$WORK_DIR/pending-secrets.json"
+  mv "$WORK_DIR/pending-secrets.json" "$MEMORY_SECRETS_FILE"
+  chmod 600 "$MEMORY_SECRETS_FILE"
+fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 # The broker's --project-access settings (PROJECT_ACCESS_ENV and AIRLOCK_ENV), and the airlock's
 # stands they name, started; without the option both are empty and nothing is started.
 project_access_broker_setup
 # The broker's --approve settings (APPROVE_ENV); empty without the option.
 approve_broker_setup
+PENDING_BROKER_ENV=()
+if [ "$PENDING_PROOF" = true ]; then
+  # The ordinary proof matches production: both project-access settings stay unset.
+  # Extra visibility rows configure their own broker with the existing HTTP stand-in.
+  PENDING_BROKER_ENV=(BROKER_DIRECTORY_ACCOUNT="group-reader@example-project.iam.gserviceaccount.com"
+    BROKER_DIRECTORY_URL="${DEV_STACK_PENDING_DIRECTORY_URL:?pending proof requires its local Directory stand}"
+    GOOGLE_APPLICATION_CREDENTIALS="${DEV_STACK_PENDING_ADC_FILE:?pending proof requires its synthetic ADC file}"
+    HTTPS_PROXY="${DEV_STACK_PENDING_HTTPS_PROXY:?pending proof requires its local canonical-IAM proxy}"
+    NO_PROXY="127.0.0.1,localhost"
+    SSL_CERT_FILE="${DEV_STACK_PENDING_CA_FILE:?pending proof requires its private IAM CA}"
+    SSL_CERT_DIR="${DEV_STACK_PENDING_CA_DIR:?pending proof requires its empty private CA directory}")
+fi
 # start_with_only LOG SETTING... -- COMMAND [ARG...] starts COMMAND in the background, its standard
 # output and error to LOG, with exactly the SETTINGs (NAME=value) as its environment, which env -i
 # gave the processes this script starts, and sets started_pid. The settings reach it through the
@@ -979,6 +1018,7 @@ start_broker() {
     "${AIRLOCK_ENV[@]}" \
     "${APPROVE_ENV[@]}" \
     "${callout_broker_env[@]}" \
+    "${PENDING_BROKER_ENV[@]}" \
     -- "$BIN_DIR/broker"
 }
 echo "dev-stack: starting broker..." >&2
@@ -1091,6 +1131,10 @@ echo "dev-stack: listener $LISTENER_URL" >&2
 DISPATCH_TOKEN_VALUE="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 # Dispatch's --project-access settings (DISPATCH_ACCESS_ENV); empty without the option.
 project_access_dispatch_env
+PENDING_DISPATCH_ENV=()
+if [ "$PENDING_PROOF" = true ]; then
+  PENDING_DISPATCH_ENV=(DISPATCH_AGENT_SECRETS_URL="$DEV_STACK_PENDING_RELAY_URL")
+fi
 echo "dev-stack: starting dispatch at $DISPATCH_URL..." >&2
 : >"$DISPATCH_LOG"
 dispatch_settings=(PATH="$PATH"
@@ -1114,6 +1158,7 @@ dispatch_settings=(PATH="$PATH"
   NATS_URLS="$NATS_URL"
   "${DISPATCH_ACCESS_ENV[@]}"
   "${callout_dispatch_env[@]}")
+dispatch_settings+=("${PENDING_DISPATCH_ENV[@]}")
 # held-port.py runs with exactly those settings (start_with_only) and hands Dispatch the ones it
 # names with --pass and nothing else, not what python3 adds to its own environment: the names are
 # its arguments, and the values, the database URL's password among them, are in no process's.
@@ -1275,6 +1320,8 @@ dev-stack: ready.
   export DEV_STACK_DIR=$WORK_DIR
   export DEV_STACK_PID=$$
   export DEV_STACK_ISSUER_URL=$ISSUER_URL
+  export DEV_STACK_BROKER_PID=$BROKER_PID
+  export DEV_STACK_DISPATCH_PID=$DISPATCH_PID
   export DEV_STACK_EXCHANGE_TOKEN_FILE=$EXCHANGE_TOKEN_FILE
   export DEV_STACK_POD_TOKEN_FILE=$POD_TOKEN_FILE
   export DEV_STACK_REGISTRAR_TOKEN_FILE=$REGISTRAR_TOKEN_FILE

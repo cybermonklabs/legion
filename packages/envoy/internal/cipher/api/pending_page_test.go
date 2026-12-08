@@ -99,7 +99,21 @@ func TestThePendingListAnswersPagesOfAtMostOneHundred(t *testing.T) {
 func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	want := pendingCorpus(t, ts, 251)
+	// Two real requests, the older one first, give the corpus two creation times.
+	// Each clone is inserted with its original's created_at, so each group keeps
+	// its timestamp ties while the primary order across the groups is observable.
+	older := pendingCorpus(t, ts, 125)
+	_, newerFirst, _ := ts.secretRequestOnBox(t, "pending-pages-newer")
+	want := append(storetest.ClonePendingRecords(t, ts.Store, newerFirst, 126), older...)
+	var groups []int64
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select array_agg(n order by created_at desc) from (
+		select created_at, count(*) as n from credential_requests where id=any($1::text[]) group by created_at) g`, want).Scan(&groups); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(groups, []int64{126, 125}) {
+		t.Fatalf("legacy fixture timestamp groups, newest first = %v, want [126 125]", groups)
+	}
+	slices.Sort(want)
 	for _, states := range []requests.PendingStates{{}, {Pending: true, Expired: true}} {
 		rows, err := ts.machine.PendingForApprover(t.Context(), testApprover, states)
 		if err != nil || len(rows) != 251 {
@@ -108,8 +122,8 @@ func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 	}
 	for _, query := range []string{"", "&state=pending&state=expired"} {
 		page := pendingPage(t, ts, query)
-		// All records share one timestamp. Legacy reads leave those ties unordered;
-		// check primary order and exact membership without imposing the page tie-breaker.
+		// Legacy reads leave timestamp ties unordered; check primary order and
+		// exact membership without imposing the page tie-breaker.
 		if !slices.IsSortedFunc(page.Pending, func(a, b wire.PendingEntry) int {
 			return b.RequestedAt.Compare(a.RequestedAt)
 		}) {
@@ -117,7 +131,6 @@ func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 		}
 		got := pendingIDs(page.Pending)
 		slices.Sort(got)
-		slices.Reverse(got)
 		if page.NextAfter != nil || !slices.Equal(got, want) {
 			t.Fatalf("legacy answer = %+v", page)
 		}

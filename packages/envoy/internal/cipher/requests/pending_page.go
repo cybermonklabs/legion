@@ -106,7 +106,6 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 	}
 	groups := m.groupApprovers(login, true)
 	visible := make([]PendingSummary, 0, limit+1)
-	ctx = withAccessMemo(ctx)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err

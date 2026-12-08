@@ -29,15 +29,15 @@ type pendingResponse = wire.PendingResponse
 // passed the request bound (context.DeadlineExceeded) on a store too slow to answer among them,
 // is 500 INTERNAL and "broker: list pending requests failed".
 func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
-	approver := r.URL.Query().Get("approver")
+	query := r.URL.Query()
+	approver := query.Get("approver")
 	if !requireApprover(w, approver) {
 		return
 	}
-	states, ok := pendingStates(w, r.URL.Query()["state"])
+	states, ok := pendingStates(w, query["state"])
 	if !ok {
 		return
 	}
-	query := r.URL.Query()
 	_, explicit := query["limit"]
 	if _, after := query["after"]; after && !explicit {
 		writeError(w, http.StatusBadRequest, "PAGE_INVALID", "after requires limit")

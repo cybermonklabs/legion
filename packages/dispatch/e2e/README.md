@@ -88,6 +88,20 @@ It starts `e2e/fake-model.ts`, the stand-in model, which the server's model grou
 The server sets one group, Rewrite and Define's (deployment `stand-in-rewrite-define`), so a person's Rewrite and Define answer; a caller that sets its own `DISPATCH_REWRITE_DEFINE_MODEL_KIND` gives the server its own `DISPATCH_REWRITE_DEFINE_MODEL_*` group in place of the stand-in's, which works for an `anthropic` group: an `azure` group also needs the keyless Azure sign-in, which `e2e/run-server.sh` removes, so the server refuses it.
 It also starts `e2e/plain-http-proxy.ts` for the plain-HTTP project.
 
+The named row `complete pending traversal preserves 251 requests` also accepts an owned actual-process stack.
+`cmd/cipherd`'s `hotreadsprocess` driver supplies `DISPATCH_E2E_PENDING_PROCESS_INPUT`, an absolute private JSON file containing its loopback control URL, bound broker/Dispatch URLs and 251 canonical request IDs/approval URLs, and `DISPATCH_E2E_PENDING_PROCESS_RESULT`, the safe terminal-result path.
+With `DISPATCH_E2E_REUSE_SERVERS=1`, `PLAYWRIGHT_BASE_URL` and the existing external-broker inputs, that one row uses the driver's actual Dispatch, broker and issuer instead of skipping.
+`REAL_BROKER_PORT` and `DEV_OIDC_ISSUER_PORT` name those same processes.
+The driver starts only the existing fake broker transport beside them, switches fake/real transport in front of the same Dispatch reader, and preserves real broker OIDC sign-in.
+The row's scoped fixture verifies its live owner rather than resetting the driver's database.
+Ordinary harness rows keep their automatic resets and broker selection unchanged.
+The installed Envoy Inbox runs with a personal token minted for the signed-in test person, in a private temporary home outside retained browser artifacts.
+The row writes a required terminal event for each IDs/URLs, Needs-you, Inbox and 100-button/151-unshown/current-record assertion.
+A setup error, skip or absent terminal assertion is not process proof.
+`packages/envoy/scripts/README.md` gives the external build-only/run-only commands and exact-candidate control matrix.
+The process driver requires the row's assertion event and Playwright's final native result to agree, with no skip, retry or unrelated error.
+Only named screenshots and caller-data JSON leave the private run directory; the Inbox JSON contains URLs, exit status and count assertions, not raw command output.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type heldDirectory struct {
@@ -120,9 +121,8 @@ func (l *heldPolicyLog) Handle(_ context.Context, r slog.Record) error {
 func TestBlockedPolicyLogDoesNotDelayPublicationAndEffectsStayOrdered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := &heldPolicyLog{message: policy.RefusedMessage, entered: make(chan struct{}), release: make(chan struct{})}
-		before := slog.Default()
-		slog.SetDefault(slog.New(log))
-		defer slog.SetDefault(before)
+		restore := logtest.Swap(t, log)
+		defer restore()
 		var release sync.Once
 		open := func() { release.Do(func() { close(log.release) }) }
 		defer open()
@@ -294,9 +294,7 @@ func TestARereadAwaitsItsMetadataValueAndFallbackEffectsUntilItsCallerEnds(t *te
 				t.Run(mode, func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						log := &heldPolicyLog{message: row.message, entered: make(chan struct{}), release: make(chan struct{})}
-						before := slog.Default()
-						slog.SetDefault(slog.New(log))
-						t.Cleanup(func() { slog.SetDefault(before) })
+						logtest.SetDefault(t, log)
 						var release sync.Once
 						open := func() { release.Do(func() { close(log.release) }) }
 						store := memory.New(row.before)

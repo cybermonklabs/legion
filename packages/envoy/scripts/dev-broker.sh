@@ -808,12 +808,13 @@ fi
 # Keep synthetic AWS inputs in the broker child, never in the issuer, the clients or
 # the caller's shell. The explicit environment uses dev-stack.sh's exec-env helper.
 # Unexpected KMS/STS calls go to the same loopback stand and fail there, never to AWS.
+# As in broker_env_of, omit Bash's readonly options from the explicit environment.
 broker_run() {
   if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
     local entry
     local -a child=()
     while IFS= read -r -d '' entry; do
-      case "$entry" in AWS_*=* | AMAZON_*=*) ;; *) child+=("$entry") ;; esac
+      case "$entry" in AWS_*=* | AMAZON_*=* | SHELLOPTS=* | BASHOPTS=*) ;; *) child+=("$entry") ;; esac
     done < <(env -0)
     exec_with_env "${child[@]}" \
       "HOME=$WORK_DIR/aws-home" \

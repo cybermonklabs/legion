@@ -229,7 +229,10 @@ func readRedialObservation(output string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(lines[0]))
 	decoder.DisallowUnknownFields()
 	var got redialObservation
-	if err := decoder.Decode(&got); err != nil || decoder.More() {
+	if err := decoder.Decode(&got); err != nil {
+		return nil, errors.New("the redial observation is not its allowlisted JSON")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("the redial observation is not its allowlisted JSON")
 	}
 	first := map[uint32]bool{}
@@ -514,6 +517,9 @@ func TestTheRedialObservationMustShowEachNewBackendsOwnMintAndPasswordSignIn(t *
 		}
 		return "=== RUN   TestWorkPoolSignsEachNewConnectionWithItsOwnToken\n    workpool_test.go:227: " + workPoolRedialObservation + string(line) + "\n--- PASS: TestWorkPoolSignsEachNewConnectionWithItsOwnToken (0.40s)\n"
 	}
+	trailing := func(suffix string) string {
+		return strings.Replace(logged(nil), "}\n--- PASS:", "}"+suffix+"\n--- PASS:", 1)
+	}
 	got, err := readRedialObservation(logged(nil))
 	if err != nil || !reflect.DeepEqual(got, valid) {
 		t.Fatalf("valid observation = %+v, %v; want %+v", got, err, valid)
@@ -522,6 +528,9 @@ func TestTheRedialObservationMustShowEachNewBackendsOwnMintAndPasswordSignIn(t *
 		"no observation":       "--- PASS: TestWorkPoolSignsEachNewConnectionWithItsOwnToken (0.40s)\n",
 		"two observations":     logged(nil) + logged(nil),
 		"an added field":       strings.Replace(logged(nil), `"old_token_refusal"`, `"password":"x","old_token_refusal"`, 1),
+		"a trailing bracket":   trailing("]"),
+		"a trailing brace":     trailing("}"),
+		"another JSON value":   trailing(` {"second":"value"}`),
 		"three first backends": logged(func(o *redialObservation) { o.FirstBackends = o.FirstBackends[:3] }),
 		"no 28P01":             logged(func(o *redialObservation) { o.OldTokenRefusal = "08006" }),
 		"one replacement":      logged(func(o *redialObservation) { o.Replacements = o.Replacements[:1] }),

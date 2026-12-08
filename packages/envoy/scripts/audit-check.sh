@@ -29,6 +29,16 @@ test_verdict() { # <test2json file> <package> <test>
 		| if length == 1 then .[0] else "unknown" end' "$1"
 }
 
+# Match the native terminal event to the driver's actual exit, not test2json's
+# collapsed failure status. A failed converter or filter leaves no judged run.
+child_verdict() { # <test verdict> <driver exit> <converter exit> <filter exit>
+	case "$1:$2:$3:$4" in
+	pass:0:0:0) echo pass ;;
+	fail:1:0:0) echo fail ;;
+	*) echo unknown ;;
+	esac
+}
+
 property_status() { # <evidence file> <label> <property>
 	[[ -s "$1" ]] || { echo UNKNOWN; return; }
 	jq -sr --arg label "$2" --arg property "$3" '
@@ -161,17 +171,33 @@ build_mode() (
 # requests only its declared causal/must-pass properties, avoiding repeated 305s
 # old-boot runs for unrelated mutants. Head must judge every property of its mode.
 run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <properties> <previous broker or "">
-	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" work status=0 start=$SECONDS
+	local broker="$1" client="$2" driver="$3" label="$4" out="$5" source="$6" test="$7" properties="$8" previous="$9" work filter_status=0 native line cleanup_failed=false start=$SECONDS
+	local -a pipeline_status
 	mkdir -p "$out" || return 1
 	work="$(mktemp -d "${TMPDIR:-/tmp}/audit-child.XXXXXX")" || return 1
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
 		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
-		go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd "$driver" \
-		-test.v=test2json -test.run "^$test\$" -test.timeout 15m) >"$work/events.jsonl" 2>"$work/stderr" || status=$?
-	jq -c 'select(.Action != "output")' "$work/events.jsonl" >"$out/events.jsonl" || status=3
-	CHILD_VERDICT="$(test_verdict "$out/events.jsonl" github.com/sjawhar/envoy/cmd/cipherd "$test")" || CHILD_VERDICT=unknown
-	jq -n --arg test "$CHILD_VERDICT" --argjson exit "$status" --argjson seconds "$((SECONDS-start))" '{test:$test,exit:$exit,seconds:$seconds}' >"$out/run.json" || { rm -rf "$work"; return 1; }
+		"$driver" -test.v=test2json -test.run "^$test\$" -test.timeout 15m) 2>"$work/stderr" |
+		go tool test2json -t -p github.com/sjawhar/envoy/cmd/cipherd >"$work/events.jsonl" 2>"$work/converter-stderr"
+	pipeline_status=("${PIPESTATUS[@]}")
+	jq -c 'select(.Action != "output")' "$work/events.jsonl" >"$out/events.jsonl" || filter_status=$?
+	native="$(test_verdict "$out/events.jsonl" github.com/sjawhar/envoy/cmd/cipherd "$test")" || native=unknown
+	CHILD_VERDICT="$(child_verdict "$native" "${pipeline_status[0]}" "${pipeline_status[1]}" "$filter_status")"
+	# cmdtest keeps an existing test failure's exit 1 even if its own final
+	# cleanup fails. That independent failure cannot catch a causal control.
+	while IFS= read -r line; do
+		case "$line" in "cmdtest: remove the tests' binaries:"*) cleanup_failed=true ;; esac
+	done <"$work/stderr"
+	# The native test2json mode can merge stderr into the output event stream.
+	local cleanup_output
+	cleanup_output="$(jq -nr --arg prefix "cmdtest: remove the tests' binaries:" \
+		'any(inputs; .Action == "output" and ((.Output // "") | startswith($prefix)))' "$work/events.jsonl")" || CHILD_VERDICT=unknown
+	if [[ "$cleanup_output" == true ]]; then cleanup_failed=true; fi
+	if [[ "$cleanup_failed" == true ]]; then CHILD_VERDICT=unknown; fi
+	jq -n --arg test "$CHILD_VERDICT" --arg native "$native" --argjson exit "${pipeline_status[0]}" \
+		--argjson converter_exit "${pipeline_status[1]}" --argjson filter_exit "$filter_status" --argjson cleanup_failed "$cleanup_failed" --argjson seconds "$((SECONDS-start))" \
+		'{test:$test,native_test:$native,exit:$exit,converter_exit:$converter_exit,filter_exit:$filter_exit,cleanup_failed:$cleanup_failed,seconds:$seconds}' >"$out/run.json" || { rm -rf "$work"; return 1; }
 	rm -rf "$work"
 }
 
@@ -206,7 +232,8 @@ scenario_mode() {
 	IFS=, read -r -a required <<<"$properties"
 	for property in "${required[@]}"; do
 		status="$(property_status "$out/head/evidence.jsonl" head "$property")" || status=UNKNOWN
-		if [[ "$status" == PASS ]] && { [[ "$verdict" != pass ]] || ! jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$out/head/evidence.jsonl" >/dev/null; }; then status=UNKNOWN; fi
+		if [[ "$verdict" == unknown ]]; then status=UNKNOWN
+		elif [[ "$status" == PASS ]] && { [[ "$verdict" != pass ]] || ! jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$out/head/evidence.jsonl" >/dev/null; }; then status=UNKNOWN; fi
 		printf '%s: head %s (test=%s)\n' "$status" "$property" "$verdict"
 		case "$status" in FAIL) failure=1; head_ok=false ;; UNKNOWN) unknown=1; head_ok=false ;; esac
 	done

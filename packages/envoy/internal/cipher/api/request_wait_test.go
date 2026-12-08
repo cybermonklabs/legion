@@ -300,10 +300,12 @@ func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
 	enrollmentID, key, asked := ts.pendingRequest(t)
-	judgeUntil := fake.Now().Add(time.Second).Truncate(time.Microsecond)
-	if _, err := ts.Store.Pool.Exec(context.Background(), `update requests set judge_until = $2 where id=$1`, asked.RequestID, judgeUntil); err != nil {
+	var judgeUntil time.Time
+	if err := ts.Store.Pool.QueryRow(t.Context(), `update requests set judge_until=now()+interval '1 hour' where id=$1 returning judge_until`, asked.RequestID).Scan(&judgeUntil); err != nil {
 		t.Fatalf("hold the request for the judge: %v", err)
 	}
+	// Proof verification uses the wall clock; only the held read's timer uses fake.
+	fake.Set(judgeUntil.Add(-time.Second))
 	arrived := fake.Now()
 	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=4")
 	step := heldStep(t, fake, read)
