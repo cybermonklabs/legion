@@ -424,10 +424,13 @@ func TestTheLaunchProfileWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, launchProfileVersion)
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	c.LaunchProfile = "rebuilt"
-	if err := store.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
+	// Seed this migration's schema directly, without requiring the current claim writer's columns.
+	execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('`+string(c.Token)+`', 'legion', 'LEGION-208', 'LEGION-209', 'implementer', 4,
+		'ses_implementer', '/state/sessions/implementer.jsonl', 'idle', 1, 2, 1, 3)`,
+		`insert into claim_launches (claim, generation, role_profile, confirmed_at)
+			values ('`+string(c.Token)+`', 4, 'rebuilt', null)`)
 	if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('step_record', 'LEGION-209', $1, 0, now(), '')`, `{"id":"0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b","task":"default","step":3,`+
 		`"kind":"step","role":"implementer","type":"implementation","agent":"`+string(c.Token)+`","generation":1,"profile":"rebuilt",`+
