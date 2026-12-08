@@ -253,7 +253,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	r.cpu.stop()
 	pages.stop()
 	good, bad := pages.outcome(refs)
-	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker while a real CLI release completes; each of the three offered burst pages answers 200 or, past the bound, the account-bucket refusal", map[string]any{"bound": r.pageBound, "active": burst.Active, "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
+	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker while a real CLI release completes; each of the three offered burst pages answers 200 or, past the bound, the account-bucket refusal", map[string]any{"bound": r.pageBound, "active": burst.Active, "armed": burst.Armed(), "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
 	rows := exportRecords(t, r.storage)
 	bounded, counts := exportObjectBounds(r.storage)
 	batchRows := []int{}

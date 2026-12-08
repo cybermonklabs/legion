@@ -151,7 +151,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	burstResult := awaitBurst(t, "admitted judged export burst under the page bound", burstDone)
 	activeBurst, burstRelease, burstAnswers := burstResult.active, burstResult.release, burstResult.answers
 	pagesOK := burstAnswered(burstAnswers, 2, refs)
-	x.judge("large-two-minute-delivery", "admitted-page-burst", activeBurst && burstRelease && pagesOK, "the bound's pages and the export fill observed active in each broker, three offered real pages answered 200 or, past the bound, the account-bucket refusal, and an ordinary release during the export fill", map[string]any{"bound": r.pageBound, "active": burst.Active, "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease})
+	x.judge("large-two-minute-delivery", "admitted-page-burst", activeBurst && burstRelease && pagesOK, "the bound's pages and the export fill observed active in each broker, three offered real pages answered 200 or, past the bound, the account-bucket refusal, and an ordinary release during the export fill", map[string]any{"bound": r.pageBound, "active": burst.Active, "armed": burst.Armed(), "active_wanted": burst.ActiveWanted, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease})
 	if !observed.Complete {
 		x.unknownWith("judged-over-8m", "writer-produced-row", "one committed store.AppendAudit row: 2000 prepared failed-call entries, each with a distinct key, an error and 2000 raw-answer runes, persisted in order, writer-stored facts equal to the source request's state, and an independent reference above 8 MiB", "a writer-produced row precondition is missing", map[string]any{"preconditions": observed})
 	} else {

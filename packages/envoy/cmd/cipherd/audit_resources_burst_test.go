@@ -24,17 +24,20 @@ import (
 // many page reads' answers it holds there at most.
 const burstPages = 3
 
-// auditBurst is a deterministic admitted load, not a new production concurrency limit. Once the
-// exporter's per-row fill of the burst's own 8-MiB fixture row sends its first FETCH (the row is
-// above the run bound, so it leaves its run for that fill), the relay holds that FETCH's answer
-// and the answers of the next burstPages grant-log page reads before their bodies, so the actual
-// backends block in ClientWrite, and the burst sends burstPages real closed-period reads of its
-// own to each broker. A page read that started before that FETCH, from a load beside the burst, is
-// never held. At most the bound's pages build at once, so the answers held are the bound's pages'
-// (or burstPages', when fewer); a burst read past the bound waits for a place and may be refused
-// with the refusal page-bound-refusal accepts. AwaitActive reads the actual backend states, a
-// run's FETCH counting as export work too, and waits for ActiveWanted of them in each broker:
-// failure to observe them is a failed proof, never an assumption.
+// auditBurst is a deterministic admitted load, not a new production concurrency limit.
+// startAuditBurst installs each relay's hook before it inserts the burst's own 8-MiB fixture row.
+// Once the exporter's per-row fill of that row sends its first FETCH through a relay (the row is
+// above the run bound, so it leaves its run for that fill), that relay's hook arms: the relay holds
+// that FETCH's answer and the answers of the next burstPages grant-log page reads before their
+// bodies, so the actual backends block in ClientWrite, and the burst sends burstPages real
+// closed-period reads of its own to that relay's broker. A page read that started before that
+// FETCH, from a load beside the burst, is never held. At most the bound's pages build at once, so
+// the answers held are the bound's pages' (or burstPages', when fewer); a burst read past the bound
+// waits for a place and may be refused with the refusal page-bound-refusal accepts. AwaitActive
+// waits until, in each broker, its own relay has armed and ActiveWanted of the actual backends are
+// active, a run's FETCH counting as export work too: an active count alone is no proof of the
+// burst, since the page load beside it and unrelated FETCHes reach that count in a broker whose
+// relay never armed. Failure to observe them is a failed proof, never an assumption.
 type auditBurst struct {
 	t            *testing.T
 	ctx          context.Context
@@ -51,28 +54,20 @@ type auditBurst struct {
 	workers      sync.WaitGroup
 	Active       []int
 	ActiveWanted int
+	// armed[slot] is set once relays[slot]'s hook arms: it holds that relay's first fill FETCH and
+	// launches the burst's burstPages reads to that relay's broker.
+	armed []atomic.Bool
 }
 
+// startAuditBurst installs every relay's hook before it inserts the fixture row, so no exporter's
+// fill of that row precedes its relay's hook: a fill made before the hook is never held, and once
+// that fill's broker confirms the row, no exporter fills it again for that relay's hook to arm on.
 func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
 	t.Helper()
-	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize)}
+	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize), armed: make([]atomic.Bool, len(relays))}
 	b.Until = b.Since.Add(time.Minute)
 	ctx, b.cancel = context.WithCancel(ctx)
 	b.ctx = ctx
-	var generation uuid.UUID
-	var xid string
-	if err := admin.QueryRow(ctx, `insert into audit(at,kind,actor,detail) values($1,'audit.resource.fixture','fixture',jsonb_build_object('wide',repeat('w',8*1024*1024))) returning source_generation,id,at,xact_id::text`, b.Since.Add(time.Second)).Scan(&generation, &b.Fixture.Identity.AuditID, &b.Fixture.Identity.At, &xid); err != nil {
-		t.Fatal(err)
-	}
-	x, e := strconv.ParseUint(xid, 10, 64)
-	if e != nil {
-		t.Fatal(e)
-	}
-	b.Fixture.Identity.SourceGeneration = [16]byte(generation)
-	b.Fixture.Cursor = audit.Cursor{Generation: audit.SourceGeneration(generation), Phase: audit.CursorXact, XactID: x, AuditID: b.Fixture.Identity.AuditID}
-	b.Fixture.Kind = "audit.resource.fixture"
-	actor := "fixture"
-	b.Fixture.Actor = &actor
 	conn, e := pgx.ConnectConfig(ctx, admin.Config().Copy())
 	if e != nil {
 		t.Fatal(e)
@@ -80,7 +75,7 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 	b.db = conn
 	for slot, relay := range relays {
 		var logs, fills atomic.Int32
-		var armed atomic.Bool
+		armed := &b.armed[slot]
 		b.stops = append(b.stops, relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 			q := sourceSQL(s.SQL)
 			if resourceLogSQL(q) && armed.Load() && logs.Add(1) <= burstPages {
@@ -104,6 +99,20 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 		}))
 	}
 	t.Cleanup(b.StopLoad)
+	var generation uuid.UUID
+	var xid string
+	if err := admin.QueryRow(ctx, `insert into audit(at,kind,actor,detail) values($1,'audit.resource.fixture','fixture',jsonb_build_object('wide',repeat('w',8*1024*1024))) returning source_generation,id,at,xact_id::text`, b.Since.Add(time.Second)).Scan(&generation, &b.Fixture.Identity.AuditID, &b.Fixture.Identity.At, &xid); err != nil {
+		t.Fatal(err)
+	}
+	x, e := strconv.ParseUint(xid, 10, 64)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b.Fixture.Identity.SourceGeneration = [16]byte(generation)
+	b.Fixture.Cursor = audit.Cursor{Generation: audit.SourceGeneration(generation), Phase: audit.CursorXact, XactID: x, AuditID: b.Fixture.Identity.AuditID}
+	b.Fixture.Kind = "audit.resource.fixture"
+	actor := "fixture"
+	b.Fixture.Actor = &actor
 	return b
 }
 func (b *auditBurst) AwaitActive() bool {
@@ -116,7 +125,12 @@ func (b *auditBurst) AwaitActive() bool {
 }
 
 // awaitActive is AwaitActive for a goroutine other than the test's: a failed read of the
-// backends' states ends the wait and is its error, never a failed t.
+// backends' states ends the wait and is its error, never a failed t. A broker is ready only once
+// its own relay has armed and ActiveWanted of its backends are active. The count alone does not
+// show the broker's held fill of the fixture row: the page load beside the burst keeps the bound's
+// pages building in every broker, so one more FETCH of any kind reaches the count in a broker
+// whose relay never armed, and the release then lets another broker confirm the fixture row
+// before that broker ever fills it.
 func (b *auditBurst) awaitActive() (bool, error) {
 	var err error
 	active := testwait.Holds(testwait.Bounded(b.t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
@@ -132,11 +146,20 @@ func (b *auditBurst) awaitActive() (bool, error) {
 				err = e
 				return true
 			}
-			all = all && b.Active[slot] >= b.ActiveWanted
+			all = all && b.armed[slot].Load() && b.Active[slot] >= b.ActiveWanted
 		}
 		return all
 	})
 	return active && err == nil, err
+}
+
+// Armed answers a copy of each relay's armed state, in the relays' order, for the evidence.
+func (b *auditBurst) Armed() []bool {
+	armed := make([]bool, len(b.armed))
+	for slot := range b.armed {
+		armed[slot] = b.armed[slot].Load()
+	}
+	return armed
 }
 func (b *auditBurst) Release() {
 	b.once.Do(func() {
