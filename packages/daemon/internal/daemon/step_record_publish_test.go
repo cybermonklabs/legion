@@ -345,12 +345,13 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	rig.run()
 	started, ended := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC), time.Date(2026, 11, 16, 23, 0, 0, 0, time.UTC)
 	session, model, result, report := "ses-reviewer", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	setModel := "anthropic/claude-opus-5-5"
+	setModel, profile := "anthropic/claude-opus-5-5", "rebuilt"
 	returnedTo := 2
 	want := []stepPut{{Issue: stepIssue, ID: stepRecordID, Write: dispatch.StepWrite{Task: "default", Step: 4, Kind: "step",
 		Role: "reviewer", Type: "review", Agent: "legion-legion-legion-1-reviewer", Generation: 1, Session: &session,
 		Model: &model, SetModel: &setModel,
 		Answers:   &[]dispatch.ModelCalls{{Model: "anthropic/claude-opus-5-5", Calls: 41}, {Model: "anthropic/claude-opus-5", Calls: 3}},
+		Profile:   &profile,
 		StartedAt: &started, EndedAt: &ended, Result: &result, ReturnedTo: &returnedTo, Report: &report}}}
 	if !reflect.DeepEqual(landed, want) {
 		t.Fatalf("once the route was served the stand-in took %+v, want %+v", landed, want)

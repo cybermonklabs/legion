@@ -121,7 +121,7 @@ func TestRigLaunch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "shared", "controller-root.md"))
+		part, err := os.ReadFile(filepath.Join(req.StateDir, "prompts", "legacy", "roles", "controller-root.md"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -76,6 +76,7 @@ export class RepositorySkills {
   write(registration: { readonly repositorySkills?: readonly RepositorySkillFile[] }): void {
     const files = registration.repositorySkills ?? NO_FILES;
     const dirs = new Set<string>();
+    // The pi-shared declared-read census binds `file` one level deep from a direct property read.
     for (const file of registration.repositorySkills ?? NO_FILES) {
       const dir = skillDirOf(file.path);
       if (dir === undefined) {
@@ -94,7 +95,7 @@ export class RepositorySkills {
     mkdirSync(this.#parent, { recursive: true });
     const root = mkdtempSync(path.join(this.#parent, "legion-repository-skills-"));
     this.#made.push(root);
-    for (const file of registration.repositorySkills ?? NO_FILES) {
+    for (const file of files) {
       const target = path.join(root, ...file.path.split("/"));
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       writeFileSync(target, Buffer.from(file.content, "base64"), {

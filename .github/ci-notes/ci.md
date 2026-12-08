@@ -2126,7 +2126,7 @@ The chain drives both real harnesses behind the real shim and the real daemon, i
 own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two chain tests need
 Oh My Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs
 together. Beside them it runs the `e2e`-tagged unit tests of the live proofs' stand-ins
-(`STANDIN_UNIT_TESTS` in `.github/scripts/ci_job_reads.py`), which need none of these and which
+(`.github/scripts/ci_job_reads.py#STANDIN_UNIT_TESTS`), which need none of these and which
 no other step runs.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
