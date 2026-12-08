@@ -38,6 +38,13 @@ const (
 	ModuleMerge   Kind = "module_merge"
 )
 
+// SymbolsScope is which text of a file_rename's NonGoTargets its Symbols keys may rewrite.
+type SymbolsScope string
+
+// ScopeModule scopes each Symbols key to the module of the map's sources; Parse refuses any
+// other value.
+const ScopeModule SymbolsScope = "module"
+
 // Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
 // NonGoTargets hold patterns (Pathspecs): an exact path selects itself and everything under it.
 type Manifest struct {
@@ -55,12 +62,26 @@ type Manifest struct {
 	Replace []string `json:"replace,omitempty"`
 	Ignore  []string `json:"ignore,omitempty"`
 	// NonGoTargets selects the non-Go files whose text a file_rename or module_merge rewrites:
-	// old import paths, and for file_rename each source path and each key of Symbols.
+	// old import paths, and for file_rename each source path and each key of Symbols, a key of
+	// a map with SymbolsScope only in text relative to the sources' module.
 	NonGoTargets []string `json:"non_go_targets,omitempty"`
-	// Symbols maps an old name to its new one. A file_rename rewrites each key in its
-	// NonGoTargets as it rewrites a source path, for references written relative to a module,
-	// such as a package path in a CI legs file.
+	// Symbols maps an old name to its new one, for references written relative to a module,
+	// such as a package path in a CI legs file. Without SymbolsScope a file_rename rewrites each
+	// key in every one of its NonGoTargets wherever it starts and ends at a path boundary, as it
+	// rewrites a source path. With "symbols_scope": "module" it rewrites a key only in text
+	// relative to the module of the sources. A .yaml or .yml file is module-keyed where one of
+	// its top-level keys (the text before the first ':' of a line that starts with no space, tab,
+	// '#' or line end, trimmed of spaces and of one pair of matching quotes) names a module
+	// directory ("." for the root module); in a module-keyed file a key is rewritten only in the
+	// section of the sources' module, and every other top-level section, whether its key names a
+	// module or not, and the lines above the first top-level key are left alone; a '#' comment
+	// line at column 0 ends no section and stays in the section above it. In any file, a key is
+	// left alone where another module owns the match, as tools/moves/README.md, "The map", states
+	// the rule.
 	Symbols map[string]string `json:"symbols,omitempty"`
+	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
+	// predates the field refuses a map holding it as an unknown field.
+	SymbolsScope SymbolsScope `json:"symbols_scope,omitempty"`
 	// Splitter is a file_split's command, run from the map's registry directory, and Settle the
 	// rules it declares for overlaps that only touch comments or add identical entries.
 	Splitter []string `json:"splitter,omitempty"`
@@ -117,8 +138,9 @@ var schemaKeys = func() map[string]bool {
 // Parse reads one map and refuses: an unknown field, a field's key in a case other than the
 // schema's included, an unknown kind, an ID that is not 14 UTC digits naming a real second, a
 // dash and a slug, an empty writes or sources, missing destinations except for module_merge, a
-// path that is empty, absolute, unclean or leaves the tree, a file_rename whose sources and
-// destinations differ in length, and bazel_renames that no file_rename with bazel_format takes.
+// path that is empty, absolute, unclean or leaves the tree, a symbols_scope other than "module"
+// or on a map with no symbols, a file_rename whose sources and destinations differ in length,
+// and bazel_renames that no file_rename with bazel_format takes.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -193,6 +215,14 @@ func Parse(data []byte) (Manifest, error) {
 		if old == "" || new == "" || old == new {
 			return Manifest{}, fmt.Errorf("symbols: %q to %q is no rename: each name and its new name are non-empty and differ", old, new)
 		}
+	}
+	switch m.SymbolsScope {
+	case "", ScopeModule:
+	default:
+		return Manifest{}, fmt.Errorf("symbols_scope %q is not %q, the one scope a map may name", m.SymbolsScope, ScopeModule)
+	}
+	if m.SymbolsScope != "" && len(m.Symbols) == 0 {
+		return Manifest{}, fmt.Errorf("symbols_scope %q is set on a map with no symbols: it scopes the symbols keys, so drop it or add the symbols", m.SymbolsScope)
 	}
 	if m.Kind == FileRename {
 		if len(m.Sources) != len(m.Destinations) {

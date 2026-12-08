@@ -119,7 +119,7 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		if strings.HasSuffix(e.Path, ".go") {
 			data = rewriteGo(original, pairs, nil)
 		} else {
-			data = rewriteText(original, needles, treeHas, nil)
+			data = rewriteText(original, needles, treeHas, nil, nil)
 		}
 		if !bytes.Equal(data, original) {
 			changed = append(changed, e)
