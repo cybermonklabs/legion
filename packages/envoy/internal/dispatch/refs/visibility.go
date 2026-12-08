@@ -673,6 +673,23 @@ func VisibleKindRow(kind, alias, param string) string {
 		` and ` + notStaleOfLiteralKind(kind, alias+`.id`) + `)`
 }
 
+// MayBeRefusedRow is the test that a `graph_nodes` row a read holds is of a node VisibleKindRow
+// can refuse at all. For a kind that is not standing it is that the node's visibility is not
+// project: VisibleKindRow refuses such a node only where it is reserved for its author
+// (visibleHeldRow), so every node it refuses passes this test, and a read that lists the nodes of
+// the kind VisibleKindRow refuses may add it and answer the same. Its text is then the predicate
+// of the partial index graph_nodes_hidden (migration 20261207023303), so that such a read reads
+// that index rather than every node of the kind; it opens with the registry's marker, as every
+// test of `visibility` a read makes does. A standing kind's predicate also refuses a stale node
+// whatever its visibility (notStaleOfLiteralKind), and a kind the registry does not hold is
+// refused whole, so for either it answers true: every node of it may be refused.
+func MayBeRefusedRow(kind, alias string) string {
+	if _, held := nodeRegistry[kind]; !held || slices.Contains(standingKinds, kind) {
+		return "true"
+	}
+	return VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `'`
+}
+
 // visibleHeldRow is the body both of those render: the row itself says whether the acting
 // person may see the node, with no read of the table to find it. authorIs is the comparison of
 // the row's author with the acting credential that its kind states.

@@ -377,7 +377,9 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 			if node.Type != "callout" {
 				return true
 			}
-			node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "moved", "label": "n"}, Children: node.Children}}
+			node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+				BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+			}, Children: node.Children}}
 			return false
 		})
 		return nil

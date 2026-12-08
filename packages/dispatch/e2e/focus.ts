@@ -92,3 +92,28 @@ export function focusLabel(locator: Locator, label: string): Promise<string | un
     label
   );
 }
+
+/**
+ * Each call presses Tab until its target holds focus and returns the presses it took.
+ * A walk spends at most `presses` over all its calls.
+ */
+export function tabWalk(
+  page: Page,
+  presses: number
+): (target: Locator, message: string) => Promise<number> {
+  let left = presses;
+  return async (target, message) => {
+    for (let pressed = 0; ; pressed += 1) {
+      // Tab moves focus within the press, so one reading after each press is enough.
+      const reached = await target.evaluateAll((found) =>
+        found.some((element) => element === document.activeElement)
+      );
+      if (reached) return pressed;
+      if (left <= 0) {
+        expect(left, `${message}; the focus is on ${await describeFocus(page)}`).toBeGreaterThan(0);
+      }
+      left -= 1;
+      await page.keyboard.press("Tab");
+    }
+  };
+}

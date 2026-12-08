@@ -278,7 +278,7 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 		if node.Type != blockType {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}

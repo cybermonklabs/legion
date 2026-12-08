@@ -15,7 +15,7 @@ func TestAReviewPageBoundKeepsANewSubjectWithUnreadReviews(t *testing.T) {
 	pull := windowTestPull(7, "main")
 	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
 	fake.mu.Lock()
-	fake.pulls, fake.endlessReviews = []map[string]any{pull}, true
+	fake.pulls, fake.reviewsPastBound = []map[string]any{pull}, true
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the complete pass over the new subject: %v", err)

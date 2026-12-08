@@ -138,11 +138,23 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	})
 }
 
+// TestForwardMergeOnly asks the worker whether each To only merges the base into its From and
+// resolves no conflict doing so. A merge of main whose tree is the one a re-merge of its parents
+// writes does; a commit of its own, a merge of a branch main lacks and a merge of a commit main
+// lacks do not, and neither do three merges of main whose other parents main holds: one that
+// resolved a conflict, whose re-merge conflicts, one that adds an edit, whose re-merge is clean
+// and writes another tree, and one of three parents. A merge with main as its first parent, as
+// `jj new main@origin @` makes, is judged the same: a clean one does, and one that resolved the
+// same conflict does not.
+// Each successful answer also lists its conflict merges, including when an ordinary commit
+// prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
+// Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
+// of main is, and the request moves none of the clone's base.
 func TestForwardMergeOnly(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	base := o.Commit(t, work, o.SHA("main"), "base", map[string]string{"s.txt": "base\n"})
+	base := o.Commit(t, work, o.SHA("main"), "base", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
 	forward := mergeOn(t, o, work, o.SHA("p14"), base, "merge main")
 	changed := o.Commit(t, work, forward, "new change", map[string]string{"s.txt": "new change\n"})
 	side := o.Commit(t, work, o.SHA("p14"), "side change", map[string]string{"side.txt": "side\n"})
@@ -150,27 +162,104 @@ func TestForwardMergeOnly(t *testing.T) {
 	// A merge whose other parent, #14's head, the base does not hold, and whose tree adds a file
 	// neither parent has: its range holds no commit but the merge.
 	own := o.Commit(t, work, o.SHA("p14"), "own change", map[string]string{"own.txt": "own\n"})
-	o.Git(t, work, "checkout", "--quiet", "--detach", own)
-	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("an edit the merge adds\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	o.Git(t, work, "add", "-A")
-	evil := o.Git(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", o.Git(t, work, "write-tree"))
-	o.Push(t, work, evil)
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
-	defer server.Close()
-	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}}
-	r, err := conflicts.NewClient(server.URL, server.Client()).ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
+	evil := mergeWithEdits(t, o, work, own, map[string]string{"edit.txt": "an edit the merge adds\n"}, "merge #14's head, with an edit", own, o.SHA("p14"))
+	// A merge of the base into a change to the line the base changes, s5, that holds the
+	// conflict's resolution.
+	mine := o.Commit(t, work, o.SHA("main"), "edit s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+	resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main, resolving s5", mine, base)
+	// forward with a file neither of its parents has.
+	edited := mergeWithEdits(t, o, work, forward, map[string]string{"edit.txt": "an edit the merge adds\n"}, "merge main, with an edit", o.SHA("p14"), base)
+	// forward's tree with a third parent, main's head, which the base holds.
+	octopus := mergeWithEdits(t, o, work, forward, nil, "merge main and its parent", o.SHA("p14"), base, o.SHA("main"))
+	afterResolved := o.Commit(t, work, resolved, "edit after resolving", map[string]string{"after.txt": "after\n"})
+	// forward's tree and resolved's tree again, each as a merge whose first parent is the base.
+	forwardBaseFirst := mergeWithEdits(t, o, work, forward, nil, "merge main, base first", base, o.SHA("p14"))
+	resolvedBaseFirst := mergeWithEdits(t, o, work, resolved, nil, "merge main, base first, resolving s5", base, mine)
+	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}, {From: mine, To: resolved}, {From: o.SHA("p14"), To: edited}, {From: o.SHA("p14"), To: octopus}}
+	pairs = append(pairs, conflicts.ForwardMergePair{From: base, To: resolved},
+		conflicts.ForwardMergePair{From: changed, To: resolved}, conflicts.ForwardMergePair{From: mine, To: afterResolved})
+	pairs = append(pairs, conflicts.ForwardMergePair{From: o.SHA("p14"), To: forwardBaseFirst}, conflicts.ForwardMergePair{From: mine, To: resolvedBaseFirst})
+	handler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	memoServer := httptest.NewServer(handler)
+	defer memoServer.Close()
+	client := conflicts.NewClient(memoServer.URL, memoServer.Client())
+	r, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: pairs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// From plus a merge of main; plus a commit of its own; plus a merge of a branch main lacks; a
-	// From that is not below To; and a merge of a commit the base lacks.
-	for i, want := range []bool{true, false, false, false, false} {
+	// From that is not below To; a merge of a commit the base lacks; a merge of main that resolved
+	// a conflict; a merge of main that adds an edit; a merge of three parents; three ranges that
+	// hold the resolution; and, with the base as the first parent, a clean merge of main and a
+	// merge of main that resolved a conflict.
+	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}}
+	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false, true, false} {
 		if r.Answers[i].Error != "" || r.Answers[i].ForwardMergeOnly != want || !reflect.DeepEqual(r.Answers[i].Pair, pairs[i]) {
 			t.Errorf("pair %d: got %+v, want %v", i, r.Answers[i], want)
 		}
+		if r.Answers[i].ConflictMerges == nil || !slices.Equal(r.Answers[i].ConflictMerges, wantMerges[i]) {
+			t.Errorf("pair %d: conflict merges = %v, want non-nil %v", i, r.Answers[i].ConflictMerges, wantMerges[i])
+		}
 	}
+	before, _ := conflicts.Stats(handler, "o/r")
+	if before.Git["merge-tree"].Calls != 5 {
+		t.Fatalf("re-merged %d commits, want the five distinct two-parent base merges", before.Git["merge-tree"].Calls)
+	}
+	// Advance main without absorbing these heads, then ask the same ranges at its new head: the
+	// request moves no recorded base, and each merge's re-merge verdict is reused.
+	newBase := o.Commit(t, work, base, "advance main", map[string]string{"new-base.txt": "next\n"})
+	again, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: newBase, Pairs: pairs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(again, r) {
+		t.Fatalf("base move changed answers: got %+v, want %+v", again, r)
+	}
+	after, _ := conflicts.Stats(handler, "o/r")
+	if after.Git["merge-tree"].Calls != before.Git["merge-tree"].Calls {
+		t.Fatalf("base move repeated re-merges: before %d, after %d", before.Git["merge-tree"].Calls, after.Git["merge-tree"].Calls)
+	}
+	t.Run("a stacked layer's merges of its lower layer, asked at that layer's head", func(t *testing.T) {
+		st := stackedLayer(t, o, work, o.SHA("main"))
+		// A comparison records the clone's base, newBase, which the lower layer's head does not
+		// descend from, so a request that moved the base there would move it.
+		if _, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: newBase, Questions: []conflicts.Question{{Head: o.SHA("p14"), Protected: o.SHA("p11")}}}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := conflicts.Stats(handler, "o/r")
+		if len(before.BaseMoves) == 0 || before.BaseMoves[len(before.BaseMoves)-1].Error != "" {
+			t.Fatalf("the comparison recorded no successful base move: %+v", before.BaseMoves)
+		}
+		// A forward-merge request moves no recorded base, so the comparison above makes the move.
+		// Repeat the original ranges after it to prove that re-merge verdicts survive it.
+		repeated, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: newBase, Pairs: pairs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(repeated, r) {
+			t.Fatalf("the comparison's base move changed forward-merge answers: got %+v, want %+v", repeated, r)
+		}
+		if after, _ := conflicts.Stats(handler, "o/r"); after.Git["merge-tree"].Calls != before.Git["merge-tree"].Calls {
+			t.Fatalf("the comparison's base move repeated re-merges: before %d, after %d", before.Git["merge-tree"].Calls, after.Git["merge-tree"].Calls)
+		}
+		stacked := []conflicts.ForwardMergePair{{From: st.upperApart, To: st.clean}, {From: st.upperSame, To: st.resolved}}
+		got, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: st.lowerHead, Pairs: stacked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []conflicts.ForwardMergeAnswer{
+			{Pair: stacked[0], ForwardMergeOnly: true, ConflictMerges: []string{}},
+			{Pair: stacked[1], ConflictMerges: []string{st.resolved}},
+		} {
+			if !reflect.DeepEqual(got.Answers[i], want) {
+				t.Errorf("pair %d at the lower layer's head: got %+v, want %+v", i, got.Answers[i], want)
+			}
+		}
+		after, _ := conflicts.Stats(handler, "o/r")
+		if len(after.BaseMoves) != len(before.BaseMoves) {
+			t.Fatalf("a forward-merge request at the lower layer's head moved the clone's base: %d base moves, want the %d before it", len(after.BaseMoves), len(before.BaseMoves))
+		}
+	})
 }
 
 // TestStackedQuestions asks about stacks: Below is the head of the lower layer, L1, and Head the
@@ -291,6 +380,59 @@ func mergeOn(t testing.TB, o *mergewindowtest.Origin, work, parent, other, messa
 	o.Git(t, work, "merge", "--quiet", "--no-ff", "-m", message, other)
 	sha := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, sha)
+	return sha
+}
+
+// stackedMerges is a stacked layer's merges of the layer below it: the lower layer edits u5, and
+// its later head, lowerHead, edits u5 again; the upper layer branches from the lower layer's first
+// commit and merges lowerHead into a commit of its own that leaves u5 alone (clean, a merge into
+// upperApart) and into one that edits u5 too, resolving the conflict (resolved, a merge into
+// upperSame).
+type stackedMerges struct {
+	lowerHead, upperApart, clean, upperSame, resolved string
+}
+
+// stackedLayer makes stackedMerges on o through work, the lower layer branching from main, and
+// pushes each commit to the origin.
+func stackedLayer(t testing.TB, o *mergewindowtest.Origin, work, main string) stackedMerges {
+	t.Helper()
+	u5 := func(line string) map[string]string {
+		return map[string]string{"u.txt": body("u", map[int]string{5: line})}
+	}
+	lower := o.Commit(t, work, main, "the lower layer edits u5", u5("u5 lower"))
+	var m stackedMerges
+	m.upperApart = o.Commit(t, work, lower, "the upper layer adds a file", map[string]string{"upper.txt": "upper\n"})
+	m.upperSame = o.Commit(t, work, lower, "the upper layer edits u5", u5("u5 upper"))
+	m.lowerHead = o.Commit(t, work, lower, "the lower layer edits u5 again", u5("u5 lower again"))
+	m.clean = mergeOn(t, o, work, m.upperApart, m.lowerHead, "merge the lower layer")
+	m.resolved = mergeWithEdits(t, o, work, m.upperSame, u5("u5 lower again and upper"), "merge the lower layer, resolving u5", m.upperSame, m.lowerHead)
+	return m
+}
+
+// mergeWithEdits makes a merge commit of parents, in their order, whose tree is start's tree with
+// files written over it, each slash-separated path with its content: what a merge whose author
+// resolved a conflict or added an edit leaves. It pushes the merge to the origin, leaves work at
+// it, and answers its SHA.
+func mergeWithEdits(t testing.TB, o *mergewindowtest.Origin, work, start string, files map[string]string, message string, parents ...string) string {
+	t.Helper()
+	o.Git(t, work, "checkout", "--quiet", "--detach", start)
+	for name, content := range files {
+		path := filepath.Join(work, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.Git(t, work, "add", "-A")
+	args := []string{"commit-tree", "-m", message}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	sha := o.Git(t, work, append(args, o.Git(t, work, "write-tree"))...)
+	o.Push(t, work, sha)
+	o.Git(t, work, "checkout", "--quiet", "--detach", sha)
 	return sha
 }
 

@@ -36,10 +36,10 @@ func TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone(t *t
 	owner := mustClaimToken(t, issue, claim.RoleArchitect)
 	token := mustClaimToken(t, issue, claim.RoleImplementer)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		steps := record.NameAgents(nil, []record.PlanStep{
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 			{Issue: issue, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: stepplan.TypeImplementation, AgentKey: "k"},
 			{Issue: issue, Generation: 1, Task: "p", Position: 2, Role: "reviewer", Type: stepplan.TypeReview},
-		}, nil)
+		})
 		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 		task := record.PlanTask{Issue: issue, Generation: 1, Task: "p", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}

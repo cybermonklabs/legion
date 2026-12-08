@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "loopback.go",
         "reserve.go",
+        "retry.go",
         "testport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testport",
@@ -16,6 +17,7 @@ go_test(
     srcs = [
         "loopback_test.go",
         "parallel_rule_test.go",
+        "retry_test.go",
         "testport_test.go",
     ],
     embed = [":testport"],

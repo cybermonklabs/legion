@@ -949,10 +949,10 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 	blocks := &documentBlocks{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		switch node.Type {
-		case "ask":
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			blocks.DecisionBlocks++
-		case "code_block":
+		case node.Type == "code_block":
 			// Code is text on purpose, and its children are text nodes, whose own visits read
 			// nothing, so the walk moves on past it: pmdoc.Walk's false stops the whole
 			// traversal, which would leave every block after the code uncounted.

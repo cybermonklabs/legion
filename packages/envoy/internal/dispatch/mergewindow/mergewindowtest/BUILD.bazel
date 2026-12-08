@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/testcheckout",

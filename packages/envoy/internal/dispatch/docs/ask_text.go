@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -40,7 +41,7 @@ type AskedText struct {
 // (contracts.DispatchAsksHeader; every other reader is served KeptText): its canonical markdown and
 // its whole-document token, with its blocks beside them
 // when withBlocks, rendered from its tree with the server-owned attributes of every ask block
-// (askServerAttributeNames) taken off first, whatever the tree holds: the roll window keeps them
+// taken off first, whatever the tree holds: the roll window keeps them
 // in step with the asks rows while another build serves (rollWindowAskAttributes), and a document
 // no write has touched since the release before holds them as that release wrote them. So the text
 // an agent reads uploads back unchanged, and a ?blocks=true read's byte ranges index the markdown
@@ -65,7 +66,7 @@ func (s *Service) TextWithAsks(ctx context.Context, artifactID string, withBlock
 // KeptText is TextWithAsks for a reader that reads no asks member, which is every reader of a
 // release before this one (R5): its markdown keeps on each ask block the state, the answerer, the
 // time and a copy's provenance as the document holds them, and takes off the answer's words, its
-// selection and invalid (keptTextTakesOff), so that reader still reads which asks are answered or
+// selection and invalid reason, so that reader still reads which asks are answered or
 // resolved, and by whom, and no answer's words, which R3 holds on the ask's node alone. Its token
 // is TextWithAsks's, since no token weighs a server-owned attribute, so a precondition holds
 // whichever of the two its reader read; and its asks are TextWithAsks's, since the asks member
@@ -77,20 +78,26 @@ func (s *Service) KeptText(ctx context.Context, artifactID string, withBlocks bo
 	return s.askedText(ctx, artifactID, withBlocks, true)
 }
 
-// keptTextTakesOff are the server-owned attributes of an ask block that KeptText takes off: the
-// answer's selection and words (answerWords), and invalid, which no version stores.
-//
-// kept for one release: stored-ask-state
-var keptTextTakesOff = []string{"selected", "answer", "invalid"}
-
 // servedAskTree is tree as the text routes serve it, and whether an ask block of it held an
 // attribute the read takes off: every server-owned attribute of each ask block taken off
 // (withoutAskServerAttributes) for TextWithAsks, and only those KeptText takes off
-// (keptTextTakesOff) where kept. The asks member is read off the tree it answers (textAsks).
+// where kept. The asks member is read off the tree it answers (textAsks).
 func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 	// kept for one release: stored-ask-state
 	if kept {
-		return withoutAskAttributes(tree, keptTextTakesOff)
+		return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+			_, invalid := pmdoc.AskOf(node).Invalid()
+			if !invalid && !holdsAnswerWords(node) {
+				return node, false
+			}
+			shown := *node
+			shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+			view := pmdoc.AskOf(&shown)
+			view.ClearSelected()
+			view.ClearAnswer()
+			view.ClearInvalid()
+			return &shown, true
+		})
 	}
 	return withoutAskServerAttributes(tree)
 }
@@ -176,7 +183,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 }
 
 // keptMarkdown is tree, a document's tree from which TextWithAsks took a server-owned attribute
-// off, in the kept form KeptText serves and a version stores (keptTextTakesOff): rendered, the
+// off, in the kept form KeptText serves and a version stores: rendered, the
 // read's own rendering of tree where no ask block of it holds an attribute KeptText takes off, and
 // else that form rendered. A reader that reads asks is served the markdown with the kept
 // attributes taken off too, which no version stores, so its read names its version by this.
@@ -190,26 +197,16 @@ func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) 
 	return documentMarkdown(keptTree)
 }
 
-// askOpenerMark is what the opening line of every ask block holds and that of no other typed block
-// does: the last colon of its fence, the block's type and the brace of its attributes. The
-// renderer writes the opening line of every typed block as a fence of three colons or more, the
-// block's type and the brace of its attributes, with nothing between them (pmdoc's
-// renderer.block), and the parser opens a typed block on that spelling alone
-// (pmdoc.ParseTypedDirectiveOpen), whose type holds no colon. Whatever stands before the fence - a
-// list item's marker or indentation, a blockquote's `>`, the indentation of a block the ask block
-// is nested in - and however many colons the fence takes where it nests, the colon right before
-// `ask{` is the fence's last. `ask{` alone would also match the opener of every other typed block
-// whose type ends in ask, `:::plan_task{` among them. The test of a stored text for an ask block
-// (holdsAskOpener) and the search of an owner's documents for the copies of an ask (copiesOf,
-// through copyOpenerArgs) both look for it.
-const askOpenerMark = ":ask{"
+// askOpenerMark is the last colon of a typed block's fence, its type name, and the opening
+// brace of its attributes. The colon keeps a name from matching the suffix of another name.
+func askOpenerMark(typeName string) string { return ":" + typeName + "{" }
 
-// holdsAskOpener reports whether markdown holds the opening line of an ask block, as far as one
-// search of it can tell: whether it holds askOpenerMark. A markdown that holds the mark outside an
-// opener, in a code block or a sentence, is read back into a tree all the same, as one that holds
-// an ask block is.
+// holdsAskOpener reports whether markdown might hold a waiting type's opening line. A match
+// elsewhere, such as in a code block or a sentence, also sends the text through the parser.
 func holdsAskOpener(markdown string) bool {
-	return strings.Contains(markdown, askOpenerMark)
+	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, askOpenerMark(name))
+	})
 }
 
 // storedAskedText is askedText for stored, the markdown and the token of the document's latest
@@ -301,7 +298,7 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node) ([]model.TextAsk, error) {
 	var blocks []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			blocks = append(blocks, node)
 		}
 		return true
@@ -311,8 +308,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	}
 	entries := make([]model.TextAsk, len(blocks))
 	for index, node := range blocks {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		entries[index] = model.TextAsk{BlockID: id}
+		entries[index] = model.TextAsk{BlockID: node.ID()}
 	}
 	nodes, readable := askNodes(tree)
 	if !readable || len(nodes) == 0 {
@@ -504,19 +500,16 @@ func ownerIssueClosed(ctx context.Context, tx pgx.Tx, owner artifactOwner) (bool
 // show says it changed one: each container on the way to such a block is a fresh node, and every
 // other node is the tree's own. A tree none of whose ask blocks show changes is answered as it is.
 func withAskBlocks(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) *pmdoc.Node {
-	next, _ := withBlocksOfTypeChanged(tree, "ask", show)
+	next, _ := withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, show)
 	return next
 }
 
-// withBlocksOfTypeChanged is a copy of tree in which each block of blockType is the node show
-// answers for it, where show says it changed one, and whether it did. Each container on the way to
-// such a block is a fresh node, and every other node is the tree's own. A tree none of whose blocks
-// of the type show changes is answered as it is. show answers a shallow copy whose attributes
-// changed and mutates neither the block it is given nor its children: the walk goes on into the
-// block's own children and sets them on the copy.
-func withBlocksOfTypeChanged(tree *pmdoc.Node, blockType string, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
+// withBlocksOfTypeChanged replaces each block whose type matches with what show returns if it
+// reports a change. It copies only the changed blocks and their ancestors. show returns a shallow
+// copy with changed attributes and leaves the original children alone: the walk visits them next.
+func withBlocksOfTypeChanged(tree *pmdoc.Node, matches func(string) bool, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
 	node, changed := tree, false
-	if tree.Type == blockType {
+	if matches(tree.Type) {
 		node, changed = show(tree)
 	}
 	if tree.Type == "text" || len(tree.Children) == 0 {
@@ -524,7 +517,7 @@ func withBlocksOfTypeChanged(tree *pmdoc.Node, blockType string, show func(*pmdo
 	}
 	var children []*pmdoc.Node
 	for index, child := range tree.Children {
-		next, took := withBlocksOfTypeChanged(child, blockType, show)
+		next, took := withBlocksOfTypeChanged(child, matches, show)
 		if !took {
 			continue
 		}

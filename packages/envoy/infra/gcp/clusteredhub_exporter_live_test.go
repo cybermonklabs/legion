@@ -163,38 +163,41 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 
 	monitor, err := url.Parse(srv.MonitorURL())
 	require.NoError(t, err)
-	port := reservePorts(t, 1)[0]
-	args := podArgs(t, rendered, map[string]string{"-port=7777": fmt.Sprintf("-port=%d", port), "localhost:8222": monitor.Host})
 	var served []promSeries
-	startReady(t, "the exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
-		series, err := scrape(port)
-		if err != nil {
-			return err
-		}
-		// scrape preserves the exposition's escaping. Decode it before checking label values.
-		for _, s := range series {
-			for label, value := range s.labels {
-				decoded, err := strconv.Unquote(`"` + value + `"`)
-				if err != nil {
-					return fmt.Errorf("decode %s label %s: %w", s.name, label, err)
-				}
-				s.labels[label] = decoded
+	startFirstTime(t, "the exporter", func() ([]*cmdtest.Process, error) {
+		port := reservePorts(t, 1)[0]
+		args := podArgs(t, rendered, map[string]string{"-port=7777": fmt.Sprintf("-port=%d", port), "localhost:8222": monitor.Host})
+		p, err := startReady(t, "the exporter", exec.Command(exporter, args...), func(*cmdtest.Process) error {
+			series, err := scrape(port)
+			if err != nil {
+				return err
 			}
-		}
-		if !slices.ContainsFunc(series, inTestStream) {
-			return errors.New("no series of " + exporterTestStream + " yet")
-		}
-		for _, consumer := range exporterTestConsumers {
-			for _, name := range []string{"nats_consumer_last_delivery_seconds", "nats_consumer_last_ack_seconds"} {
-				if !slices.ContainsFunc(series, func(s promSeries) bool {
-					return s.name == name && inTestStream(s) && s.labels["consumer_name"] == consumer.name && s.labels["consumer_desc"] == consumer.description
-				}) {
-					return fmt.Errorf("no %s of %s with the consumer's decoded labels yet", name, consumer.name)
+			// scrape preserves the exposition's escaping. Decode it before checking label values.
+			for _, s := range series {
+				for label, value := range s.labels {
+					decoded, err := strconv.Unquote(`"` + value + `"`)
+					if err != nil {
+						return fmt.Errorf("decode %s label %s: %w", s.name, label, err)
+					}
+					s.labels[label] = decoded
 				}
 			}
-		}
-		served = series
-		return nil
+			if !slices.ContainsFunc(series, inTestStream) {
+				return errors.New("no series of " + exporterTestStream + " yet")
+			}
+			for _, consumer := range exporterTestConsumers {
+				for _, name := range []string{"nats_consumer_last_delivery_seconds", "nats_consumer_last_ack_seconds"} {
+					if !slices.ContainsFunc(series, func(s promSeries) bool {
+						return s.name == name && inTestStream(s) && s.labels["consumer_name"] == consumer.name && s.labels["consumer_desc"] == consumer.description
+					}) {
+						return fmt.Errorf("no %s of %s with the consumer's decoded labels yet", name, consumer.name)
+					}
+				}
+			}
+			served = series
+			return nil
+		})
+		return []*cmdtest.Process{p}, err
 	})
 	return served
 }

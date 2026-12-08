@@ -65,8 +65,8 @@ func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessio
 
 // newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
 // one whose grant it set among them. Its session registry (through newListenerDeliveryHarnessOn)
-// and known-session store (session.WithKnownSessionServeWait) take the time left to the shared
-// give-up, so no call its rows need answered ends at 10 s.
+// and known-session store (openKnownSessionsOn's session.WithKnownSessionServeWait) take the time
+// left to the shared give-up, so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
 	return newKnownSessionRigWith(t, client, url, nil)
@@ -80,7 +80,7 @@ func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSe
 func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption, stores ...store.OpenOption) *knownSessionRig {
 	t.Helper()
 	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
-	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
+	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
 	// main wires it, for a role send.
@@ -116,8 +116,8 @@ const backgroundReadsHeld = time.Hour
 // for 10 s (kvwatch's streamConfirmMaxAge says when), which a client stalled that long sends and
 // a row then names. The rig waits until every copy can be served, as the listener's start does,
 // before any route reads a store. options are added to the listener connection's own, and its
-// JetStream requests wait to the shared give-up (answeredRequests) unless options set a wait of
-// their own.
+// JetStream requests wait to the shared give-up and its own bounds are held (heldClient), unless
+// options set their own.
 func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	return newQuietKnownSessionRigWith(t, options, nil)
@@ -128,8 +128,8 @@ func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownS
 func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -153,17 +153,17 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 // open as well: under load the first open can give up on its own bound and leave a store that opens
 // the bucket on a later attempt of its own, and a session the row registers before then is
 // recorded with no principal, so the handover gate refuses every claim that names it. The store's
-// open waits to the shared give-up for each attempt's request for the bucket
-// (session.WithKnownSessionOpenWait(untilGiveUp(t))), in place of its 2 s, a margin a loaded
-// runner can pass. options are added to the store's own, so a row that needs each call of the store
-// answered passes session.WithKnownSessionServeWait(untilGiveUp(t)), and one that sets an open wait
-// of its own wins over this one.
+// open and each call of the store wait to the shared give-up (session.WithKnownSessionOpenWait and
+// session.WithKnownSessionServeWait, each untilGiveUp(t)), in place of its 2 s and its own serve
+// wait of 10 s, margins a loaded runner can pass. options are added after the store's own, so an
+// option of the caller's wins over them.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
 		session.WithKnownSessionOpenWait(untilGiveUp(t)),
+		session.WithKnownSessionServeWait(untilGiveUp(t)),
 	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +176,7 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
 // outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
 // (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
+// names the checker as waiting (record.Store.StartsWaitingForPodSince), and the row holds the moment
 // the try ended. A later try that ends in another error clears the wait: here the issue's record
 // has moved to another tree while the start backed off, so the start's tree check refuses it
 // with a plain error before its fence runs. The control is retryAt handing no moment for any
@@ -200,14 +199,14 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("queue the checker's start: %v", err)
 	}
 	// read is what the state and the row say of the start after a run.
-	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
+	read := func(t *testing.T) (map[string][]record.WaitingStart, *time.Time, string) {
 		t.Helper()
-		var waiting map[string][]claim.Role
+		var waiting map[string][]record.WaitingStart
 		var since *time.Time
 		var lastError string
 		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
+			if waiting, err = runner.records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)
@@ -221,8 +220,8 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("run the checker's start: %v", err)
 	}
 	waiting, since, lastError := read(t)
-	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
-		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
+	if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != "checker" {
+		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want the checker's start", issue.Key, waiting[issue.Key])
 	}
 	if since == nil || !since.Equal(clock) {
 		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)

@@ -3,6 +3,8 @@
  * against: the ids, times and digests the record holds, and the body of each route's answer.
  */
 
+import type { ArchitectureSource } from "@legion/contracts";
+
 export const SESSION = "session-1";
 export const ISSUE = "DSP-1";
 export const UUID = "01234567-0000-4000-8000-000000000001";
@@ -171,6 +173,7 @@ export function planReviewBody() {
     reason: null,
     ask_id: null,
     kind: "plan_review",
+    carries_version: null,
     created_at: AT,
   };
 }
@@ -189,6 +192,7 @@ export function reviewBody() {
     reason: null,
     ask_id: null,
     kind: "person",
+    carries_version: null,
     created_at: AT,
     content_sha256: null,
     content_sha256_source: null,
@@ -638,7 +642,7 @@ export function plansBody() {
   };
 }
 
-export function architectureSource() {
+export function architectureSource(fields: Partial<ArchitectureSource> = {}) {
   return {
     project: "CORE",
     repo: "acme/infra",
@@ -650,6 +654,7 @@ export function architectureSource() {
     last_commit: "abc1234",
     last_error: null,
     components: 3,
+    ...fields,
   };
 }
 

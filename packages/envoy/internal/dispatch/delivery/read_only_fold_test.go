@@ -114,6 +114,7 @@ var processHolds = map[string][]string{
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
 // statement only a read-only read sends, before or beside its one, fails here.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
+	t.Parallel()
 	source := parsePackageSource(t)
 
 	keeping := source.keepingTypes()
@@ -217,6 +218,7 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
+				t.Parallel()
 				pool, ctx, attributor, answers := foldSetup(t, history.steps)
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
@@ -583,8 +585,10 @@ func (q foldQuestion) String() string {
 // second answer's read time with the third's none: the request then holds two answers, and every
 // read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx, attributor, answers := foldSetup(t, history.steps)
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
 				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+

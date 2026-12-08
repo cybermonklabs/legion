@@ -15,12 +15,14 @@ import (
 )
 
 // mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage,
-// dispatch://INFRA-4374 R1) to the Envoy topic of the role it names on the row's issue, and to
-// nothing else: the ask that the implementer, or in merging the merger, merge the base forward and
-// push, the hold that tells the worker of the phase the issue stays in to stop writing the
-// workspace while it does, and, once the merge lands, the landed to that worker, and a queued
-// review, which nothing writes, to the reviewer (payload.Message, with the repository of the pull
-// request as this attempt reads it). It stops nothing it reaches.
+// dispatch://INFRA-4374 R1) to the Envoy topic of the claim it names (record.MergeForwardMessage.
+// Claim), which the workflow read as the worker on the step of the role it names, or, for a row
+// that names none, of that role's own token on the row's issue (record.ClaimOrOwn), and to nothing
+// else: the ask that the implementer, or in merging the merger, merge the base forward and push,
+// the hold that tells the worker of the phase the issue stays in to stop writing the workspace
+// while it does, and, once the merge lands, the landed to that worker, and a queued review, which
+// nothing writes, to the reviewer (payload.Message, with the repository of the pull request as
+// this attempt reads it). It stops nothing it reaches.
 //
 // The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
 // message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
@@ -63,9 +65,9 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	if r.supervisor == nil {
 		return errors.New("merge-forward message executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, payload.Role)
+	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
-		return err
+		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	var issue *record.Issue
 	var pr *record.PullRequest
@@ -106,15 +108,15 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock
 // (intake.SerializeFacts): it deletes the row under the lease this attempt holds
-// (record.Store.FinishLeasedOutbox), reads the asked role's claim there, and hands the workflow
-// the row's payload, whether the row was delivered, told, the launch the delivery reached (0 for
-// a row that ends undelivered), and the claim's launch as read under the lock, 0 where the claim
-// has failed or retired or the daemon supervises none (workflow.MergeForwardAskEnded). A ready
-// applied before the lock was taken is one the claim read shows the launch of, since a launch's
-// ready comes after the decision that relaunched the claim published that launch
-// (supervise.Machine.View); one applied after it finds the row gone. The settle that follows finds
-// the row finished. A lease another attempt took since is record.ErrOutboxLeaseLost, and that
-// attempt ends the row.
+// (record.Store.FinishLeasedOutbox), reads there the claim of token, the claim the row reached,
+// and hands the workflow the row's payload, token, whether the row was delivered, told, the launch
+// the delivery reached (0 for a row that ends undelivered), and the claim's launch as read under
+// the lock, 0 where the claim has failed or retired or the daemon supervises none
+// (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is one the claim read
+// shows the launch of, since a launch's ready comes after the decision that relaunched the claim
+// published that launch (supervise.Machine.View); one applied after it finds the row gone. The
+// settle that follows finds the row finished. A lease another attempt took since is
+// record.ErrOutboxLeaseLost, and that attempt ends the row.
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool

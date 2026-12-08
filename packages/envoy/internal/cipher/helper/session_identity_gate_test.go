@@ -742,6 +742,9 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	key := parkedRecord(t, state)
 	r := newRigOn(t, state)
+	// Pin the caller by pid, as reclaimedIdentityRig does: this tests the confirming renew,
+	// not socket peer discovery, which needs SO_PEERPIDFD and is unavailable on gVisor.
+	r.callerPID.Store(int64(os.Getpid()))
 	start := r.clock.Now()
 	r.login(t)
 	// The broker holds enr-before for this runtime id but will NOT answer an enroll with it:

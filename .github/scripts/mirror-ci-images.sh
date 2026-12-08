@@ -4,7 +4,7 @@
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
 # upstream's digest, and every consumer names that one string. A row carrying `built:` where a
 # copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/browser-image-publish.yaml pushes it from main, this script copies nothing for it,
+# each image's main-only publisher pushes it; this script copies nothing for it,
 # and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
 # holds it.
 #
@@ -59,8 +59,8 @@
 # accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
 # installs it) under a login that may write the package.
 #
-# PIN-BUILT. `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` moves the `built:` row
-# of that Dockerfile, and every `<registry>@<its digest>` in the files under .github, onto the
+# PIN-BUILT. `.github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile`
+# moves the browser's built row and every pin under .github onto the
 # image .github/workflows/browser-image-publish.yaml published from main for the recipe this tree
 # holds. It computes the recipe with .github/scripts/ci_images.py's recipe_sha256, reads the
 # digest of the tag recipe_tag gives it (`crane digest`), and refuses that image, changing no
@@ -109,6 +109,11 @@ import yaml
 from ci_images import BUILD_WORKFLOW, SOURCE_LABEL, built_rows, recipe_sha256, recipe_tag
 
 dockerfile = os.environ["DOCKERFILE"]
+if Path(dockerfile).as_posix() != ".github/docker/browser.Dockerfile":
+    raise SystemExit(
+        "::error::pin-built uses the browser publisher's recipe tag and provenance. "
+        "For pgvector-textsearch, record the digest and tag printed by its main-only publisher."
+    )
 if not Path(dockerfile).is_file():
     raise SystemExit(f"::error::{dockerfile} is not a file of this tree, so it has no recipe to pin")
 document = yaml.safe_load(open(".github/ci-images.yaml"))
@@ -230,7 +235,7 @@ for row in document["images"]:
         )
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
-    # nothing here copies it: .github/workflows/browser-image-publish.yaml pushes it from main. That
+    # nothing here copies it: its main-only publisher pushes it. That
     # Dockerfile goes in the source column, so the line the loop below prints names the thing
     # that exists, and the kind column is what keeps the row away from `crane copy`.
     if kind == BUILT:
@@ -284,9 +289,7 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Main's browser-image-publish.yaml publishes this row's image. The copy path reads and
-    # writes no tag for it. `check-ci-images.sh package` reads whether the package holds it,
-    # as it does for every other row.
+    # A built row is published, never copied. Package mode verifies its registered recipe label.
     echo "built  $registry:$tag $digest ($source)"
     built=$((built + 1))
     continue

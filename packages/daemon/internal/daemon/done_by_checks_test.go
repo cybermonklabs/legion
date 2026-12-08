@@ -2,11 +2,13 @@
 // done_by_checks_rig_test.go: a real Dispatch of this checkout that reads the rig's GitHub
 // stand-in, the fake runtime, and the daemon's own store. TestAnIssueClosesWhenTheChecksOfItsGoalPass
 // drives the root's check v-done, a merge that closes nothing, a fail that starts the next change,
-// and the close once each check passes at the newest merge. TestANextChangeNeedsAPassAtItsOwnHead
-// reads a before_merge check at the next change's own head. TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits
-// and TestAChildFiledAfterTheBootHoldsItsRootsClose are an issue's own write while it waits and a
-// child filed after the boot. Every wait is on a row the daemon or Dispatch wrote, which the log
-// names.
+// and the close once each check passes at a basis that counts for the recorded merge. Its
+// descendant cases keep the primary merge/head and production check while targeting a later
+// containing merge. TestANextChangeNeedsAPassAtItsOwnHead reads the next change's own head and
+// proves an independent repair's head cannot cover a missing primary-head pass.
+// TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits and TestAChildFiledAfterTheBootHoldsItsRootsClose
+// are an issue's own write while it waits and a child filed after the boot. Every wait is on a row
+// the daemon or Dispatch wrote, which the log names.
 package daemon
 
 import (
@@ -33,8 +35,9 @@ const (
 	// doneByChecksBeforeCheck is a check that runs before the merge, at each open pull request's
 	// head, or at the newest merged one's final head where none is open.
 	doneByChecksBeforeCheck = "c-before-merge"
-	// doneByChecksSecondPull is the pull request of the first issue's next change, open on the
-	// same branch at doneByChecksSecondHead, which GitHub merges as doneByChecksSecondMerge.
+	// doneByChecksSecondPull is the pull request of the first issue's next change, or an
+	// independent repair in the descendant cases, at doneByChecksSecondHead and merged as
+	// doneByChecksSecondMerge. A next change uses the primary branch; a repair uses repair/<KEY>.
 	doneByChecksSecondPull  = 42
 	doneByChecksSecondHead  = "ae7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f42"
 	doneByChecksSecondMerge = "3e46e00000000000000000000000000000000042"
@@ -123,8 +126,27 @@ const (
 // passes and no production term stands, so the open change is the one term that holds the close
 // (v-done's second control). The issue stays in its change, and closes once the change merged and
 // its check after the merge passed at a commit that holds the second merge.
+//
+// Three independent-repair cases keep the recorded primary merge/head and its production
+// check, while a directed ancestry read lets the normal look target the later containing merge.
+// They cover the descendant alone, a separate before_merge primary-head pass, and a later fail
+// whose outstanding defect starts the next change instead of closing the issue.
 func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	t.Parallel()
+	for _, scenario := range []struct {
+		name   string
+		before bool
+		fail   bool
+	}{
+		{name: "later_containing_basis"},
+		{name: "later_basis_with_separate_primary_head", before: true},
+		{name: "later_basis_with_defects_starts_next_change", fail: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			laterBasisRecovery(t, laterBasisCase{before: scenario.before, fail: scenario.fail})
+		})
+	}
 	t.Run("a project that runs a production check", func(t *testing.T) {
 		t.Parallel()
 		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
@@ -170,6 +192,253 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		t.Logf("%s closed on its checks at %s, at the first read after its merge", fourth, row.ClosedOnChecksAt.UTC().Format(time.RFC3339Nano))
 		sixthHeldByItsOpenChange(r, sixth)
 	})
+}
+
+// laterBasisCase varies the checks and outcome of one independently attributed repair.
+type laterBasisCase struct {
+	before         bool
+	missingPrimary bool
+	fail           bool
+}
+
+// laterBasisRecovery makes GitHub merge an independent repair before the daemon learns the
+// primary merge. Dispatch attributes repair/<KEY>, but Legion records only legion/<KEY>.
+// The stored close read therefore needs directed ancestry, not a rewritten merge snapshot.
+func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
+	t.Helper()
+	verification := doneByChecksVerification
+	if scenario.before {
+		verification = doneByChecksBothChecks
+	}
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+		{title: doneByChecksTitle, verification: verification, number: doneByChecksPull, head: stepRecordsHead},
+	}})
+	key := r.key
+	var primaryPass string
+	if scenario.before {
+		primaryPass = r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
+	} else {
+		r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	}
+	merged, status, body := r.mergeAndCompleteAfter(doneByChecksPull, doneByChecksMergeCommit, func() {
+		if scenario.missingPrimary {
+			r.person(http.MethodPost, "/api/v1/results/"+primaryPass+"/retract",
+				map[string]string{"reason": "The primary-head observation is withdrawn; only the independent repair was checked."},
+				http.StatusCreated, nil)
+		}
+		r.standIn.open(doneByChecksSecondPull, "repair/"+key, doneByChecksSecondHead)
+		r.publishPull(doneByChecksSecondPull, "opened")
+		if scenario.before {
+			r.recordCheck(doneByChecksBeforeCheck, "pass", doneByChecksSecondHead)
+		}
+		r.standIn.merge(doneByChecksSecondPull, doneByChecksSecondMerge)
+		r.publishPull(doneByChecksSecondPull, "closed")
+		r.awaitAnswer("the independent repair's merge", func(answer doneByChecksAnswer) error {
+			for _, basis := range answer.ComparedWith {
+				if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && basis.MergeCommit == doneByChecksSecondMerge {
+					return nil
+				}
+			}
+			return fmt.Errorf("the after_merge basis is %+v, want the independent repair's merge %s", answer.ComparedWith, doneByChecksSecondMerge)
+		})
+		if t.Failed() {
+			t.FailNow()
+		}
+	})
+	if status != http.StatusOK {
+		t.Fatalf("the primary merger's completion = %d %s, want 200", status, body)
+	}
+	read := r.awaitCloseRead(key, "the later containing basis", merged, func(read doneByChecksRead) error {
+		if err := namesMerge(doneByChecksCheck, doneByChecksSecondMerge)(read); err != nil {
+			return err
+		}
+		if scenario.before {
+			block, _ := read.check(doneByChecksBeforeCheck)
+			repair, named := subjectAt(block.PassStands.Subjects, doneByChecksSecondHead)
+			if _, primary := subjectAt(block.PassStands.Subjects, stepRecordsHead); primary || !named || repair.Answer != dispatch.PassStandsYes {
+				return fmt.Errorf("Dispatch still names subjects %+v, want only the independent repair's passing head after both merges", block.PassStands.Subjects)
+			}
+		}
+		return nil
+	})
+	row := r.issueRow(key)
+	recorded := row.Merge
+	if recorded.SHA != doneByChecksMergeCommit || recorded.Head != stepRecordsHead || recorded.Number != doneByChecksPull ||
+		recorded.Repo != liveRepo || recorded.Base != "main" || row.CloseWaitSince == nil {
+		t.Fatalf("the independent repair replaced the primary merge/head: %+v", row)
+	}
+	consume := func(read doneByChecksRead) record.CloseWait {
+		t.Helper()
+		answer, err := json.Marshal(read.answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record.CloseWaitOf(record.CloseFacts{Repo: row.Repo, Merge: recorded, Entered: *row.CloseWaitSince,
+			Read: &record.CheckRead{ReadAt: read.readAt, Answer: answer}})
+	}
+	if scenario.before {
+		if !t.Run("primary_head_supplement_isolated", func(t *testing.T) {
+			before, held := read.check(doneByChecksBeforeCheck)
+			repair, named := subjectAt(before.PassStands.Subjects, doneByChecksSecondHead)
+			_, primary := subjectAt(before.PassStands.Subjects, stepRecordsHead)
+			if !held || !named || repair.Answer != dispatch.PassStandsYes || primary {
+				t.Fatalf("Dispatch's default before_merge subjects = %+v, want only the independent repair's passing head", before.PassStands.Subjects)
+			}
+			if read.answer.AtMergeHead == nil {
+				t.Fatal("the stored read lacks the recorded-primary-head supplement; the repair-head pass cannot replace it")
+			}
+			want := record.CheckStatePass
+			if scenario.missingPrimary {
+				want = record.CheckStateNoResult
+			}
+			if len(read.answer.AtMergeHead.Checks) == 0 {
+				t.Fatal("the primary-head supplement holds no check")
+			}
+			supplement := read.answer.AtMergeHead.Checks[0]
+			if supplement.BlockID != doneByChecksBeforeCheck || record.CloseCheckOf(supplement).State != want ||
+				!slices.ContainsFunc(supplement.ComparedWith, func(basis dispatch.CheckBasis) bool {
+					return basis.Kind == dispatch.CheckBasisNamed && basis.Commit == stepRecordsHead
+				}) {
+				t.Fatalf("recorded-primary-head supplement = %+v, want %s at %s, not the repair-head pass", supplement, want, stepRecordsHead)
+			}
+			wait := consume(read)
+			missing := slices.ContainsFunc(wait.Checks, func(check record.CheckWait) bool {
+				return check.Check == doneByChecksBeforeCheck && check.State == record.CheckStateNoResult
+			})
+			if missing != scenario.missingPrimary {
+				t.Fatalf("primary-head isolation = %+v, want missing primary pass %t despite the repair-head pass", wait, scenario.missingPrimary)
+			}
+		}) {
+			t.FailNow()
+		}
+	}
+	if !t.Run("descendant_read_counts", func(t *testing.T) {
+		want := []record.MergeAncestry{{Repo: liveRepo, Base: "main", RecordedMerge: doneByChecksMergeCommit, BasisMerge: doneByChecksSecondMerge}}
+		if !slices.Equal(read.answer.MergeAncestry, want) {
+			t.Fatalf("serialized descendant proof = %+v, want the bound directed proof %+v", read.answer.MergeAncestry, want)
+		}
+		if wait := consume(read); wait.Unread {
+			t.Fatalf("descendant read is unread: %+v; the later containing basis must count at the unchanged primary merge", wait)
+		}
+	}) {
+		t.FailNow()
+	}
+	tester := r.worker(claim.RoleTester)
+	opened, lookID, task := r.lookOf(tester, 1, stepRecordsWait)
+	if !strings.Contains(task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
+		!strings.Contains(task, "Production target: merge commit "+doneByChecksSecondMerge+", which contains the recorded merge.") ||
+		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the merge's branch that holds merge commit "+doneByChecksSecondMerge+".") {
+		t.Fatalf("normal descendant look targets no later containing basis: %s", task)
+	}
+	if strings.Contains(task, "Check "+doneByChecksBeforeCheck+",") {
+		t.Fatalf("normal descendant look lists the before_merge check: %s", task)
+	}
+	check := readProductionCheck(t, r.st.Pool(), r.records, key)
+	if check.MergeSHA != recorded.SHA || check.Number != recorded.Number || check.Repo != recorded.Repo ||
+		check.Generation != row.Generation || !check.OpenedAt.Equal(opened) || check.CurrentLookID() != lookID {
+		t.Fatalf("normal descendant look changed the recorded production identity: %+v", check)
+	}
+	verdict := "pass"
+	if scenario.fail {
+		verdict = "fail"
+	}
+	result := r.record(verdict, doneByChecksSecondMerge)
+	resultAt := r.awaitResultFact(result)
+	laterRead := r.awaitCloseRead(key, "the "+verdict+" at the later basis", resultAt, func(read doneByChecksRead) error {
+		if err := namesMerge(doneByChecksCheck, doneByChecksSecondMerge)(read); err != nil {
+			return err
+		}
+		block, _ := read.check(doneByChecksCheck)
+		if !slices.Contains(block.PassStands.Results, result) {
+			return fmt.Errorf("the read's deciding results = %q, want %s", block.PassStands.Results, result)
+		}
+		want := record.CheckStatePass
+		if scenario.fail {
+			want = record.CheckStateFail
+		}
+		if got := record.CloseCheckOf(block); got.State != want {
+			return fmt.Errorf("Dispatch's later-basis result = %+v, want %s", got, want)
+		}
+		return nil
+	})
+	if scenario.fail {
+		r.awaitIssue(key, "the computed descendant fail starts its next change, not a close", func(issue api.Issue) error {
+			if issue.Generation != 2 || issue.Phase == phase.Done || issue.Phase == phase.Verifying {
+				return fmt.Errorf("computed descendant fail left %s, want generation 2 working its next change", stateOf(issue))
+			}
+			return nil
+		})
+		tester.endTurn()
+		r.reportRefused(tester, opened, 1, "pass")
+		planner := r.worker(claim.RolePlanner)
+		prompt := r.taskOf(planner)
+		if !strings.Contains(prompt.Message, doneByChecksCheck) {
+			t.Fatalf("the computed descendant fail's next-change task names no failed check %s", doneByChecksCheck)
+		}
+		planner.endTurn()
+		var defects int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from defects
+			where issue = $1 and kind = $2 and check_block = $3 and result_id = $4 and merged_at is null and withdrawn_at is null`,
+			key, record.DefectKindCheck, doneByChecksCheck, result).Scan(&defects); err != nil || defects != 1 {
+			t.Fatalf("computed descendant fail's outstanding defect count = %d, %v; want its one real result-backed defect", defects, err)
+		}
+		if row := r.issueRow(key); row.ClosedOnChecksAt != nil || row.Merge != recorded {
+			t.Fatalf("computed descendant fail claimed a close or replaced the recorded merge: %+v", row)
+		}
+		check = readProductionCheck(t, r.st.Pool(), r.records, key)
+		if check.Outcome != record.CheckNotRun || check.Open() {
+			t.Fatalf("the next change left the original production check %+v, want closed not_run", check)
+		}
+	} else {
+		if wait := consume(laterRead); wait.Unread {
+			t.Fatalf("the normal descendant pass became unread: %+v", wait)
+		}
+		if scenario.missingPrimary {
+			wait := r.storedWait(key)
+			if wait.Unread != nil || !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool {
+				return check.ID == doneByChecksBeforeCheck && check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonNoResult
+			}) {
+				t.Fatalf("repair-head pass covered the missing primary-head pass: %+v", wait)
+			}
+			passed := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
+			r.awaitCloseRead(key, "the real primary-head pass", passed, func(read doneByChecksRead) error {
+				if read.answer.AtMergeHead == nil {
+					return fmt.Errorf("no supplement at the recorded primary head")
+				}
+				for _, block := range read.answer.AtMergeHead.Checks {
+					if block.BlockID == doneByChecksBeforeCheck && block.PassStands.Answer == dispatch.PassStandsYes {
+						return nil
+					}
+				}
+				return fmt.Errorf("the recorded-primary-head supplement has no pass")
+			})
+		}
+		if got := readProductionCheck(t, r.st.Pool(), r.records, key); !got.OpenedAt.Equal(opened) || got.Looks != 1 || got.CurrentLookID() != lookID {
+			t.Fatalf("a later descendant read reopened the normal check/look: %+v", got)
+		}
+		reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
+		tester.endTurn()
+		r.awaitCloseRead(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
+		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's normal descendant close", func() bool {
+			status, err := r.dispatchStatus(key)
+			return err == nil && status == "done"
+		})
+		if row := r.issueRow(key); row.ClosedOnChecksAt == nil || row.Merge != recorded {
+			t.Fatalf("normal descendant close lost its recorded primary merge/head: %+v", row)
+		}
+		check = readProductionCheck(t, r.st.Pool(), r.records, key)
+		if check.Outcome != record.CheckRecorded || check.Open() {
+			t.Fatalf("the task-generated descendant report left check %+v, want closed recorded", check)
+		}
+	}
+	var checks int
+	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from production_checks where issue = $1", key).Scan(&checks); err != nil || checks != 1 {
+		t.Fatalf("descendant recovery made %d production checks, %v; want the original check alone", checks, err)
+	}
+	if check.MergeSHA != recorded.SHA || !check.OpenedAt.Equal(opened) || check.Looks != 1 || check.LookOpen {
+		t.Fatalf("descendant recovery reopened or replaced the recorded check/look: %+v", check)
+	}
 }
 
 // thirdSeeded holds the third issue's record as the boot found it: in reviewing at generation 1,
@@ -237,7 +506,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
 
 	tester := r.worker(claim.RoleTester)
-	opened, _ := r.lookOf(tester, 1, stepRecordsWait)
+	opened, _, _ := r.lookOf(tester, 1, stepRecordsWait)
 	tester.endTurn()
 	r.awaitIssue(first, "look 1 open with no report", func(issue api.Issue) error {
 		production := productionOf(issue)
@@ -280,7 +549,7 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		return nil
 	})
 	tester := r.worker(claim.RoleTester)
-	opened, firstID := r.lookOf(tester, 1, stepRecordsWait)
+	opened, firstID, _ := r.lookOf(tester, 1, stepRecordsWait)
 	wake := time.Now().Add(time.Second)
 	r.reportLook(tester, opened, 1, firstID, "pending", &wake)
 	tester.endTurn()
@@ -290,7 +559,7 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 		}
 		return nil
 	})
-	again, againID := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
+	again, againID, _ := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
 	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}
@@ -467,7 +736,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
 	}
 	r.awaitCloseRead(first, "the second merge", merged, noResultAtMerge(doneByChecksCheck, doneByChecksSecondMerge))
-	second, secondID := r.lookOf(tester, 1, stepRecordsWait)
+	second, secondID, _ := r.lookOf(tester, 1, stepRecordsWait)
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); second.Equal(look.opened) || check.Generation != 2 || check.MergeSHA != doneByChecksSecondMerge {
 		t.Fatalf("%s's production check after the second merge is %+v, want a check of generation 2 at %s", first, check, doneByChecksSecondMerge)
 	}
@@ -634,8 +903,15 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 // check before the merge has no pass that stands: its one pass is at the first pull request's
 // head. The retro's gate reads that answer. After the change merges, with a pass at its own head,
 // the close reads the check at the subject whose basis is the second pull request's final head.
+// The independent-repair case instead leaves Dispatch's default subject at the repair's passing
+// head. That pass cannot cover a missing primary-head pass: the recorded-head supplement holds
+// the close until a pass at that original head is recorded.
 func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	t.Parallel()
+	t.Run("independent_repair_head_does_not_cover_missing_primary_pass", func(t *testing.T) {
+		// Release this run's shared NATS fixture before the parent's original walk takes it.
+		laterBasisRecovery(t, laterBasisCase{before: true, missingPrimary: true})
+	})
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})

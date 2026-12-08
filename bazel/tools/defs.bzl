@@ -30,6 +30,7 @@ go_tools gives a go_test that names no `tools` the tools of its module's tests.
 TOOLS = {
     "bazel_cache": struct(files = {"BAZEL_CACHE": "//tools/bazelci/cmd/bazel-cache"}),
     "bazel_remote": struct(files = {"BAZEL_REMOTE_BIN": "@bazel_remote//:bazel-remote"}),
+    "browser_inputs_binary": struct(files = {"BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs"}),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_deps//:install_fields.json"}),
     "changie": struct(path = ["@changie//:changie"]),
@@ -45,6 +46,20 @@ TOOLS = {
     "node": struct(path = ["@node//:node"]),
     "omp": struct(files = {"LEGION_TEST_OMP": "@omp//:omp"}),
     "patch": struct(path = ["@patch//:patch"]),
+    "pgvector_textsearch_inputs_amd64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_amd64//:root"},
+    ),
+    "pgvector_textsearch_inputs_arm64": struct(
+        files = {
+            "BROWSER_INPUTS": "//tools/bazelci/cmd/browser-inputs",
+            "BROWSER_PGDG_KEY": "@browser_pgdg_key//:key",
+        },
+        dirs = {"BROWSER_DEB_ARCHIVES_ROOT": "@pgvector_textsearch_deb_archives_arm64//:root"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "pulumi": struct(path = ["@pulumi//:pulumi"], files = {"ENVOY_INFRA_DOCKER_PLUGIN": "@pulumi_docker//:tarball"}),
     "quint": struct(path = ["@quint//:quint"], dirs = {"QUINT_HOME": "@quint_evaluator//:root"}),

@@ -62,13 +62,10 @@
  *                                            <path>` printing `Cannot detect changed files for
  *                                            --only-changed mode: git diff <path> --name-only`
  *
- *  Those 1,373 rows are what a listing that names no project holds, and not the whole suite:
- *  the three wall-clock projects carry `default: false` (`clockProjectNames`,
- *  `e2e/configurations.ts`) and stand outside it. Measured at this head against
- *  `e2e/playwright.config.ts`, `--list` alone lists `Total: 1373 tests in 191 files`, `--list`
- *  naming `chromium-alone`, `firefox-alone` and `webkit-alone` lists `Total: 54 tests in 3
- *  files`, and `--list` naming all fifteen projects of the config lists `Total: 1427 tests in
- *  194 files`, which is the suite.
+ *  The 1,373 rows were the default selection in that measurement, not the whole suite.
+ *  The three wall-clock projects carry `default: false` (`clockProjectNames` in
+ *  `e2e/configurations.ts`). Use `--list` naming `chromium-alone`, `firefox-alone` and
+ *  `webkit-alone` to list their rows, including `inbox-dismissed-timing.e2e.ts` in Chromium alone.
  *
  *  Together the two sets of readings settle every class. A REQUIRED-value option takes the next
  *  token whatever it looks like, a `--ui` included, which is why `--grep --ui` lists rows. An

@@ -22,6 +22,9 @@ interface SendStateProps {
   readonly outlineReason: string | undefined;
   readonly pastedElsewhereRefusal: ReactElement | null;
   readonly quietTone: string;
+  /** An Inbox reply's read after its send: that the message is sent while the read holds Send,
+   *  or that the Inbox was not refreshed. Drawn right after the host's notice. */
+  readonly readBack: ReactNode;
   readonly sendRefusal: ReactElement | null;
   readonly uploadStatus: ReactNode;
 }
@@ -102,6 +105,7 @@ export function ComposerSendState({
   outlineReason,
   pastedElsewhereRefusal,
   quietTone,
+  readBack,
   sendRefusal,
   uploadStatus,
 }: SendStateProps): ReactNode {
@@ -116,6 +120,7 @@ export function ComposerSendState({
         </p>
       ))}
       {notice}
+      {readBack}
       {/* A draft kept for another target names the way back to it. The issue page supplies its
           own words for drafts kept for the issue or a statement, but not another reply. */}
       {keptWithLine.map((away) => (

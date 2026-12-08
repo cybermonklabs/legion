@@ -71,6 +71,57 @@ The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per qu
 The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
 
+## Native PostgreSQL image candidates
+
+`//:pgvector_textsearch_image_amd64` runs in the existing `x86-64-home` configuration and `//:pgvector_textsearch_image_arm64` in `arm64`.
+Their pattern sets come from `pgvector-textsearch-image`, which is neither a held-back suite nor a full-runs-only set.
+Ordinary pull requests and merge groups therefore request both candidates without adding runner jobs or shard entries.
+Each target keeps the moderate 300-second timeout and passes its explicit native platform to the shared `.github/scripts/browser-image.sh` helper.
+The targets also declare Linux and their respective CPU constraints.
+Their inputs include the complete `.github/pgvector-textsearch` context, `ci-image-build.yaml`, the helper and `ci_images.py`.
+The helper reads that image's registered workflow, BuildKit pin, recipe hash and label, then builds and loads the candidate without publication or layer-cache imports or exports.
+The Dockerfile compiles the pinned pg_textsearch source and checks the installed version, module, sample preload, actual startup, `SHOW shared_preload_libraries`, available version and `CREATE EXTENSION`.
+Those PostgreSQL checks run inside the build; the separate loaded-browser probe remains browser-only.
+The main-only `pgvector-textsearch-publish.yaml` publisher is not this pre-merge check.
+
+Both candidates are runtime fetchers listed without exceptions in `bazel/fetch/targets.json`.
+`step_test` gives each its own fetch-force marker.
+Each architecture's real Bookworm inputs are pinned in `.github/pgvector-textsearch/packages-<architecture>.lock.json`.
+Each lock has an empty runtime list, 63 compiler-transaction packages, the exact server-development archive and the pinned source tarball.
+`deb_archives` retains the original archives and fetches only a lock matching `host_machine`.
+The candidate's architecture-specific tool supplies that archive directory, the shared Go preparer and the required pinned PGDG key.
+The helper runs `browser-inputs stage` to verify and dereference these runfiles before Docker starts.
+The existing publisher runs the same executable's `prepare` mode before its build step.
+The reusable workflow refuses every entry except `push` or `workflow_dispatch` at exactly `refs/heads/main`.
+Its first preparation step checks the event and ref before checkout, and every job checks out `github.sha`, never a pull-request head.
+A refused entry fails preparation, so the dependent build cannot push and publication and attestation cannot run.
+Both routes pass the real-file directory as the named context `pgvector_textsearch_inputs`.
+The Dockerfile verifies SHA-256 checksums and installs original compiler archives with maintainer scripts enabled.
+Apt has no upstream sources or package indexes, and every Docker `RUN` uses `--network=none`.
+There is no Apt update, Git fetch or curl download inside the build.
+The server-development archive must match the base's `PG_VERSION`.
+It is extracted, not installed, and `with_llvm=no` uses its server headers without an LLVM dependency.
+The source commit, base digest, BuildKit pin, runtime checks, publication permissions and existing build and job bounds stay unchanged.
+The launcher's Noble packages do not replace this Bookworm source build.
+
+The recipe hash includes both locks through the complete context, its native platforms, build workflow, preparation Go sources, module and PGDG key row.
+The publisher's path filters cover those preparation inputs.
+The changed recipe does not change the existing output pin.
+Rule 10 reads the registered recipe label on both `linux/amd64` and `linux/arm64`.
+A row passes when both labels match this tree's recipe.
+As for the browser, a recipe edit may instead retain only its single valid base digest while main publishes.
+The check hashes the base's recipe with that commit's own hash rule and the image's registered build workflow, including historical preparation inputs.
+This allowance requires readable, nonempty labels on both platforms, a readable base and a recipe hash that differs from the base's.
+Missing, invalid or duplicate base pins, unchanged recipes, unreadable or missing platform labels and replacement or rollback digests refuse a stale pin.
+Retaining a base digest proves no new build or publication and does not replace either native candidate's full build and startup checks.
+After main publishes, an independent trusted pin update records the new digest.
+Until then, every requested package check with no recipe delta refuses the stale pin.
+
+The separate launcher tool closure is `packages.postgresql` in `bazel/deb/packages.lock.json`.
+Each architecture includes `postgresql-18-pg-textsearch` version `1.5.1-3.pgdg24.04+2` from the PGDG archive.
+The existing `@postgresql` repository extracts it beside the server and pgvector and includes its files in every PostgreSQL executable's runfiles.
+`TOOLS["postgresql"]`, `PGBIN`, the wrappers and the real `legion-testpg` preload and extension checks remain unchanged.
+
 ## The plan places each shard label by its cold seconds
 
 `plan --cold-seconds .github/ci/cold-seconds.tsv` reads the cold Bazel seconds of each (configuration, label): the seconds the label adds to its entry's Bazel commands in a run that reads no cache.
@@ -132,7 +183,7 @@ An ordinary `pull_request` run requests all configured targets except the held-b
 `.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
 The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
 Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
-So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step target from the fast `dispatch-browser-pr/embedder` set on every pull request, and adds the full lane's step target where `lane:dispatch_browser` or a full run requests it.
+So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step target from the fast `dispatch-browser-pr/embedder` set on every pull request, and adds the full lane's step target and `e2e_ask_card` where `lane:dispatch_browser` or a full run requests them.
 
 | Source job | Lane label |
 | --- | --- |
@@ -313,6 +364,7 @@ A step anchored in one job (`&name`) runs again in each job that aliases it (`*n
 ## The services every shard job starts
 
 Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, on the command line `--jetstream`.
+Both Postgres servers use the registered pgvector-textsearch image with `pg_textsearch` 1.5.1; the port-5433 server preloads it beside `pg_stat_statements`.
 The image's default configuration does not enable JetStream.
 The service passes `--jetstream` to the image's nats-server entrypoint, so `command:` holds flags, not an executable name.
 A shard holds labels of every configuration of its architecture, so it starts every service a test of any of them reaches.
@@ -1394,7 +1446,7 @@ cost of an append beside the fill, which skips unless DISPATCH_APPEND_COST is 1
 pg_stat_statements" starts (DISPATCH_PG_STAT_DATABASE_URL, which the target's env names as its
 server's variable, storetest's DatabaseURLFromEnv): the bound's test reads each statement's
 database time from pg_stat_statements, which a server loads only at its start, and the service
-starts on the one command line every Postgres service is held to, which preloads nothing. The
+starts on the shared service command line, with only `pg_textsearch` preloaded by the image. The
 four assert no time: the
 bound's test holds the answers of the reads it times, their shape under each plan (the statements,
 the round trips and the event probes) and each form's buffers on the generic plan against the plan
@@ -1447,8 +1499,8 @@ preloads `pg_stat_statements` (`//packages/envoy/internal/dispatch/api:api_pg_st
 bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
 on such a server. A server loads that module only at its start, and the job's Postgres service
 starts on the one command line `.github/scripts/postgres-service-settings.sh --command` prints,
-which `check-workflow-files.sh`'s rule 7 holds every Postgres service to and which preloads
-nothing. So each shard job's step "Start a Postgres that preloads pg_stat_statements"
+which `check-workflow-files.sh`'s rule 7 holds every Postgres service to; that image preloads `pg_textsearch`, not `pg_stat_statements`.
+So each shard job's step "Start a Postgres that preloads pg_stat_statements"
 (`.github/workflows/ci.yaml`) starts one more Postgres, from the service's own image, which the
 runner already holds, on port 5433, with the settings those checks name, and holds it to
 preloading the module before Bazel runs; `api_pg_stat_test`'s configuration names it in
@@ -2659,3 +2711,23 @@ A job that runs the check and holds no value passes it, so the rule names no lis
 In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
 
 `.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).
+
+## Why only main publishes the Postgres image
+
+`.github/workflows/pgvector-textsearch-publish.yaml` calls the shared `ci-image-build.yaml` only on a push to main that changes its recipe inputs.
+It covers the complete `.github/pgvector-textsearch` context, the reusable build workflow, the publisher, `ci_images.py` and the preparation sources and key row.
+Each native build leg prepares its locked input context before compiling offline.
+The reusable workflow retains its existing callers, native platforms, base and BuildKit pins, permissions, provenance and time limits.
+The reusable workflow's entry guard also applies to direct dispatches.
+Only `push` and `workflow_dispatch` at exactly `refs/heads/main` can pass preparation and reach publication.
+Its caller grants the union of the reusable jobs' contents, artifact, check-report, package and attestation permissions.
+It passes no `ci-ok-changes`, so none of the reusable workflow's optional ci-ok reports runs.
+The separate browser publisher retains its own workflow, recipe helper and provenance checks.
+Neither publisher adds a job to `ci.yaml`.
+Each main commit has its own concurrency group and is never cancelled by a newer commit.
+
+The Postgres recipe hashes the Dockerfile path, registered platforms as JSON, context files in path order, `ci-image-build.yaml`, preparation Go sources, module and PGDG key row.
+Package admission checks its recipe label on both linux/amd64 and linux/arm64.
+After publication, record the digest and tag the workflow prints in a later pin change.
+The browser-only `mirror-ci-images.sh pin-built` command uses its publisher's recipe tag instead.
+

@@ -68,9 +68,9 @@ func ParseRows(text string) []Row {
 	return rows
 }
 
-// rowNamed returns the first of rows named name, as _tool_row does, and false when no row has that
+// RowNamed returns the first of rows named name, as _tool_row does, and false when no row has that
 // name.
-func rowNamed(rows []Row, name string) (Row, bool) {
+func RowNamed(rows []Row, name string) (Row, bool) {
 	for _, row := range rows {
 		if row.Name == name {
 			return row, true

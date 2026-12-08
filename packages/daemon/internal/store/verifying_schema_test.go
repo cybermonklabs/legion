@@ -14,20 +14,23 @@ import (
 // TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan read these kinds from the lanes,
 // seed whichever the starting schema admits, and queue each after the upgrade.
 //
+// This is a forward-upgrade version inventory, not a way-back execution sequence.
 // The outbox admits every kind of a lane, project_controller_publish and task_branch among them,
 // and refuses merge_holds_changed on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the twenty above it,
+// 20261201223437_done_by_checks. It lacks that one and the twenty-three above it,
 // 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
 // by task's 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals,
 // 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held task's
-// 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
-// 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
-// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, the cap prompt's
-// 20261204085751_cap_prompt, the starting time's 20261205154717_claim_starting_since, the release
-// holds' 20261205174728_release_cyber_policy_holds, the claim launch failure times'
+// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
+// 20261203182606_release_suspends_claims, the held task's 20261204000100_task_held, the step
+// wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery
+// branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
+// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt, the starting
+// time's 20261205154717_claim_starting_since, the release holds'
+// 20261205174728_release_cyber_policy_holds, the claim launch failure times'
 // 20261205212853_claim_launch_failure_times, the stranded report's index
 // 20261205224500_pod_releases_issue_suspending and the production check of each merge's
 // 20261207001429_production_check_of_each_merge, with any later migration, and the upgrade

@@ -1,0 +1,4 @@
+checkout /scratch/legion
+commit a408960ae877a76b58d425552d18ca6683666c31 parents=57125042ce9bcae4fb50aed8610bcaa2d6cf7c7e,6f366d2e4d3ed60a54b2ada9220d8dca956011b5
+skills 85165ef48d8ea3451878ee038cf976ebed0e0a9bc15ea5b1ae30c02fd714a663
+model gateway/claude-opus-5-5

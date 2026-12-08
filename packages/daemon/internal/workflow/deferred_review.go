@@ -70,15 +70,19 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (workerClaim), which
-// the architect asks the decision on.
+// whose topic is the topic of the claim of the worker on the reviewer's step (stepWorker).
+// With no reviewer claim, the notice has no topic.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
 	if err != nil {
 		return err
 	}
+	var topic string
+	if reviewer != "" {
+		topic = notify.RoleTopicPrefix + string(reviewer)
+	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(reviewer)})
+		Summary: by, Reason: r.reason, Topic: topic})
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it.

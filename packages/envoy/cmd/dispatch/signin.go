@@ -234,12 +234,6 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 	if err != nil || canonical.Hostname() == "" {
 		return fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", set[0])
 	}
-	// taken is an origin whose host no later address may have: whose names it in a refusal, and
-	// why says why.
-	type taken struct {
-		origin     *url.URL
-		whose, why string
-	}
 	const ownHost = "each address of Dispatch's must be on a host name of its own"
 	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
 	// The proof origins after the first, which is serverURL's and held already; each is one
@@ -258,12 +252,31 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 			if former {
 				others = slices.Concat(held, proofs)
 			}
-			for _, other := range others {
-				if weborigin.SameHostName(origin, other.origin) {
-					return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", list.name, index+1, len(list.entries), origin.Hostname(), other.whose, other.why)
-				}
+			if err := refuseTakenHost(list.name, index, len(list.entries), origin, others); err != nil {
+				return err
 			}
 			held = append(held, taken{origin, fmt.Sprintf("%s entry %d's", list.name, index+1), ownHost})
+		}
+	}
+	return nil
+}
+
+// taken is an address of Dispatch's whose host name an entry of a setting may not have: whose
+// names it in a refusal, and why says why.
+type taken struct {
+	origin     *url.URL
+	whose, why string
+}
+
+// refuseTakenHost refuses origin, entry index (from 0) of the count entries of the setting name,
+// when its host name is that of one of held, compared by name alone at any port
+// (weborigin.SameHostName), naming the address it shares and why that refuses it; nil when none
+// does. checkServedOrigins and checkConversationFrameOrigins both refuse through it, so Dispatch
+// compares its own host names one way.
+func refuseTakenHost(name string, index, count int, origin *url.URL, held []taken) error {
+	for _, other := range held {
+		if weborigin.SameHostName(origin, other.origin) {
+			return fmt.Errorf("%s entry %d of %d: its host name %s is %s; %s", name, index+1, count, origin.Hostname(), other.whose, other.why)
 		}
 	}
 	return nil

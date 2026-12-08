@@ -12,8 +12,8 @@ The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
 A pass and a fail at one required head read not known until one is retracted.
 
-A check carrying `ci_check` is CI's: `dispatch results` prints one derived CI result for it, and its `A pass stands:` line decides the check.
-That derived result stands for both roles.
+A check carrying `ci_check` is CI's: `dispatch results` derives a result for it from the named run at each required head, prints one line for each head with the state there, and under each head's line one `Pull request line`, which belongs in that head's pull-request body and no other. Its `A pass stands:` line decides the check.
+Each derived result stands for both roles.
 Until the named run concludes, wait for it by its name, and never poll it.
 Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.
 A result a child records against one of them proves nothing here.

@@ -53,10 +53,10 @@ type HolderFacts struct {
 	AdmittedAt time.Time
 	// InTurn is the lastTurnStart of each claim of the holder in a turn (claim state working).
 	InTurn []time.Time
-	// Starting is when each start of a role of the holder that is on its way was queued: the
-	// oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt), the
-	// wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a role's
-	// whose claim nothing will wake, and, for each claim of it not yet ready (queued, launching,
+	// Starting is when each start of a claim of the holder that is on its way was queued: the
+	// oldest start row the outbox holds that names each of its claims (HolderClaim.StartQueuedAt),
+	// the wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a claim
+	// nothing will wake, and, for each claim of it not yet ready (queued, launching,
 	// launch_uncertain, shim_connected, registered), when it was queued its task
 	// (HolderClaim.QueuedAt), or, with no task and nothing of its role on its way, when its start
 	// began (HolderClaim.StartingSince).
@@ -180,24 +180,24 @@ type HolderClaim struct {
 	// StartingSince is when the claim's start began: the moment the claim store recorded its move
 	// into a state of a start that has not reached its agent's ready (claims.starting_since), kept
 	// on a move between two of them, and the zero time in any other state. It dates a start of a
-	// claim not yet ready that holds no task (QueuedAt) where no start of its role is on its way,
+	// claim not yet ready that holds no task (QueuedAt) where no start of that claim is on its way,
 	// no start row (StartQueuedAt) and no wake (WakeAt), as an architect retried or woken with no
 	// task stands (HolderClaimFacts).
 	StartingSince time.Time
-	// StartQueuedAt is when the oldest start of the role the outbox holds was queued: the least
-	// created_at of the supervise rows of op `start` keyed by the role's issue that name its role.
-	// Each such row is a start on its way whatever its lease, its due time or a pause: a lane
-	// running it, the launch it makes (the row supervise.Machine.StartedBy records as the claim's
-	// last_start_row before the spawn), a row waiting on its backoff to try again, such as a
-	// launch the runtime refused, and a row a project's pause holds, which the pause's resume lets
-	// run (it is held, not dropped). It is the zero time where the outbox holds no start of the
-	// role.
+	// StartQueuedAt is when the oldest start of the claim the outbox holds was queued: the least
+	// created_at of the supervise rows of op `start` keyed by the issue that name the claim, its
+	// own token where the start names none. Each such row is a start on its way whatever its lease,
+	// its due time or a pause: a lane running it, the launch it makes (the row
+	// supervise.Machine.StartedBy records as the claim's last_start_row before the spawn), a row
+	// waiting on its backoff to try again, such as a launch the runtime refused, and a row a
+	// project's pause holds, which the pause's resume lets run (it is held, not dropped). It is the
+	// zero time where the outbox holds no start of the claim.
 	StartQueuedAt time.Time
-	// WakeAt is when the wake of a released pod that is coming back for the role was taken: the
-	// moment of the role's open resume (pod_resumes.at of the resume no first turn has stamped and
-	// no release has closed), which the woken role's first turn ends. A resume the daemon marked
-	// stuck is no wake on its way: the pod never brought that role back. It is the zero time where
-	// no wake of the role is open.
+	// WakeAt is when the wake of a released pod that is coming back for the claim was taken: the
+	// moment of the claim's open resume (pod_resumes.at of the resume no first turn has stamped and
+	// no release has closed), which the woken claim's first turn ends. A resume the daemon marked
+	// stuck is no wake on its way: the pod never brought that claim back. It is the zero time where
+	// no wake of the claim is open.
 	WakeAt time.Time
 	// Pending says the claim holds a task no turn has confirmed (supervise.Claim.Pending).
 	Pending bool
@@ -253,9 +253,9 @@ var readyStates = []supervise.ClaimState{supervise.StateReady, supervise.StateId
 // holder's own alone); the holder's own are those on its issue.
 //
 // A claim not yet ready is dated by its task (QueuedAt), or, where it holds none and no start of
-// its role is on its way, no start row and no wake, by when its start began (StartingSince). A
-// start of a role on its way is each start row the outbox holds of it (StartQueuedAt), and the
-// wake of a released pod coming back for it (WakeAt) while its claim is released, or is live and
+// that claim is on its way, no start row and no wake, by when its start began (StartingSince). A
+// start of a claim on its way is each start row the outbox holds of it (StartQueuedAt), and the
+// wake of a released pod coming back for it (WakeAt) while it is released, or is live and
 // has not yet taken the woken turn: a wake a failed, retired or otherwise suspended claim took is
 // one that ended in that stop. Neither is read of a claim stranded names: nothing will wake that
 // claim, which is what workflow.Stranded weighs its queued starts and its wake to say — a start

@@ -255,17 +255,19 @@ func identityRefusal(err error, reason string) error {
 
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
-// (oidc.ErrIssuerUnavailable), is the 503 with Retry-After: 1 a broker token the broker could not
-// be asked about gets (refuseBrokerToken): the listener could not run the check, which is its own
-// failure rather than the token's. A 401 would tell Dispatch's client its account token was
-// refused, and that client makes a refused call again on the shared token with no role mark
-// (cmd/dispatch's listener client), so an issuer outage would send Dispatch's role-route messages
-// unmarked, where no takeover copies them for the role's next holder. Every other outcome is the
-// 401 every other refused credential gets here.
+// (oidc.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
+// check, which is its own failure rather than the token's. A 401 would tell Dispatch's client
+// that its identity token was refused (internal/dispatch/envoy, Client.do). The 503 carries
+// listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
+// that it may make the call again after the Retry-After, where that wait ends within the call's
+// window counted from its first try (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, "this identity token could not be checked; try again in a minute")
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+			Code:  listenerwire.CodeIdentityUnchecked,
+			Error: "this identity token could not be checked; try again in a minute",
+		})
 		return
 	}
 	writeJSONError(w, http.StatusUnauthorized, "unauthorized")
@@ -786,15 +788,17 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 const dispatchPrincipalShape = "ENVOY_DISPATCH_PRINCIPAL must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
 
 // resolveListenerDispatchPrincipal reads ENVOY_DISPATCH_PRINCIPAL, Dispatch's own principal: the
-// one verified caller whose POST /v1/messages/send may carry a role mark (sendHandler). It is a
-// projected service-account subject, system:serviceaccount:<namespace>:<name>, or a Google
-// service account's address, compared in lower case as Google's email claim is, and it is the
-// principal an identity token of that account proves (withVerifiedPrincipal). Unset names nobody,
-// and then every send carrying a role is refused. A value of neither shape refuses the start
-// naming it, and so does one no credential this listener takes could prove: a subject beside no
-// ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS leaves out, and an address beside no
-// Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not list. Each of those would refuse every
-// role send Dispatch makes, so it is refused at the start rather than one send at a time.
+// one verified caller whose POST /v1/messages/send may carry a role mark or the source dispatch,
+// and whose role publish may carry a Dispatch post (dispatchFieldRefusal). It is a projected
+// service-account subject, system:serviceaccount:<namespace>:<name>, or a Google service
+// account's address, compared in lower case as Google's email claim is, and it is the principal
+// an identity token of that account proves (withVerifiedPrincipal). Unset names nobody, and then
+// every send carrying a role or the source dispatch is refused, Dispatch's own among them. A
+// value of neither shape refuses the start naming it, and so does one no credential this listener
+// takes could prove: a subject beside no ENVOY_OIDC_ISSUER pair, or one a set ENVOY_OIDC_ACCOUNTS
+// leaves out, and an address beside no Google pair, or one ENVOY_OIDC_GOOGLE_ACCOUNTS does not
+// list. Each of those would refuse every send Dispatch makes, so it is refused at the start
+// rather than one send at a time.
 func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
 	value := strings.TrimSpace(getenv("ENVOY_DISPATCH_PRINCIPAL"))
 	if value == "" {
@@ -824,13 +828,14 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 	return address, nil
 }
 
-// describeListenerDispatchPrincipal names, for the boot log, whose sends may carry a role mark:
-// the principal ENVOY_DISPATCH_PRINCIPAL names, or nobody's.
+// describeListenerDispatchPrincipal names, for the boot log, whose sends may carry a role mark and
+// the source dispatch, the two a send takes from Dispatch alone (dispatchFieldRefusal): the
+// principal ENVOY_DISPATCH_PRINCIPAL names, or no caller's.
 func describeListenerDispatchPrincipal(principal string) string {
 	if principal == "" {
-		return "refused from every caller (ENVOY_DISPATCH_PRINCIPAL is unset)"
+		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
 	}
-	return "accepted from " + principal + " alone"
+	return "a send's role mark and its source dispatch are taken from " + principal + " alone"
 }
 
 // splitAccountList is the one rule both account lists are read by: commas and white space alike

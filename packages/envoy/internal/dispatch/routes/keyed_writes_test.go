@@ -18,6 +18,7 @@ import (
 // why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
 var browserWrites = map[string]string{
 	"POST /auth/logout":        "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /api/csp-reports":    "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
 	"POST /api/v2/rum/forward": "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
 	githubapi.Prefix:           "the GitHub proxy answers every method but GET 405 and writes nothing",
 	"/":                        "the dashboard's files are read and never written",

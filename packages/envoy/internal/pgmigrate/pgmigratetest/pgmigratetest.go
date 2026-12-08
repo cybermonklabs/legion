@@ -159,7 +159,9 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 // each in its declared execution mode, on conn's database. Transactional migrations are checked
 // against pg_locks before commit: the tables CensusTables reads must be what they lock above
 // ACCESS SHARE, with index locks counted as their table. A concurrent build releases those locks
-// before returning, so its actual index target is read from the catalog at ddl_command_end.
+// before returning, so its actual index target is read from the catalog at ddl_command_end. A
+// concurrent drop holds SHARE UPDATE EXCLUSIVE on its table in the last of the transactions it
+// runs, in which sql_drop fires, so the granted locks of its own session are read there.
 // Only preexisting tables count: a newly created table holds no row or other session's lock.
 // Two ways to fail:
 //
@@ -216,7 +218,11 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 		}
 	}
 	// A concurrent build releases its table locks before ddl_command_end. For that single
-	// statement, audit the index's actual catalog target instead of claiming to observe locks.
+	// statement, audit the index's actual catalog target instead of claiming to observe locks. A
+	// concurrent drop, a marked migration's own or the drop of a build's leftover, still holds its
+	// table's SHARE UPDATE EXCLUSIVE in its last transaction, where sql_drop fires, so that
+	// trigger records the granted locks of the drop's own session. Its index is gone by then, so
+	// its pg_index row is not read, and the index's own lock names no table of the schema.
 	query := `
 		select coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation
@@ -231,10 +237,20 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 				join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
 			end $body$;
 			create event trigger pgmigrate_audit_locks on ddl_command_end when tag in ('CREATE INDEX')
-			execute function pg_temp.pgmigrate_audit_locks()`); err != nil {
+			execute function pg_temp.pgmigrate_audit_locks();
+			create function pg_temp.pgmigrate_audit_drop_locks() returns event_trigger language plpgsql as $body$
+			begin insert into pgmigrate_audit_locks
+				select l.relation, l.mode from pg_locks l
+				where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+					and l.database = (select oid from pg_database where datname = current_database());
+			end $body$;
+			create event trigger pgmigrate_audit_drop_locks on sql_drop when tag in ('DROP INDEX')
+			execute function pg_temp.pgmigrate_audit_drop_locks()`); err != nil {
 			return fmt.Errorf("migration %s: install concurrent lock audit: %w", migration.Name, err)
 		}
-		defer conn.Exec(ctx, "drop event trigger pgmigrate_audit_locks; drop function pg_temp.pgmigrate_audit_locks(); drop table pgmigrate_audit_locks")
+		defer conn.Exec(ctx, `drop event trigger pgmigrate_audit_locks; drop event trigger pgmigrate_audit_drop_locks;
+			drop function pg_temp.pgmigrate_audit_locks(); drop function pg_temp.pgmigrate_audit_drop_locks();
+			drop table pgmigrate_audit_locks`)
 		if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 			return err
 		}

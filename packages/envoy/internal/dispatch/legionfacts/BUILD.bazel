@@ -108,17 +108,3 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
-
-# Files read by //packages/envoy/internal/dispatch/api (legion_board_read_path_test.go).
-# keep
-exports_files(
-    [
-        "close.go",
-        "facts.go",
-        "store.go",
-        "stored_numbers.go",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

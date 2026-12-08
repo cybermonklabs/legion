@@ -60,7 +60,8 @@ func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLink
 			pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
 				for _, mark := range node.Marks {
 					if mark.Type == "link" {
-						links = append(links, fmt.Sprintf("%q to %v", node.Text, mark.Attrs["href"]))
+						link, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+						links = append(links, fmt.Sprintf("%q to %v", node.Text, link.Href.Value()))
 					}
 				}
 				return true

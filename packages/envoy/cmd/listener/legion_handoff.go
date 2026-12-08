@@ -193,6 +193,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
+		// legionHandoff holds no clock of its own, so this read is bounded on the real clock, as
+		// its session read and its publish are.
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)

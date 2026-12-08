@@ -49,8 +49,8 @@ func frozenFindMark(doc *Node, markType, id string) (Range, string, bool) {
 	return marked, nulAsReplacement(quote.String()), true
 }
 
-func frozenMarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
-	var attrs Attrs
+func frozenMarkAttrs(doc *Node, markType, id string) (MarkAttrs, bool) {
+	var attrs MarkAttrs
 	found := false
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		if node.Type != "text" {
@@ -58,7 +58,7 @@ func frozenMarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
 		}
 		for _, mark := range node.Marks {
 			if markHasID(mark, markType, id) {
-				attrs = cloneAttrs(mark.Attrs)
+				attrs = cloneMarkAttrs(mark.Attrs)
 				found = true
 				return false
 			}
@@ -70,7 +70,7 @@ func frozenMarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
 
 // assertFindMarksMatchesOracle asks FindMarks for keys, two absent identities and the first key a
 // second time, checks each against frozenFindMark and frozenMarkAttrs asked for that key alone, as
-// it does FindMark and MarkAttrs, and returns how many distinct keys were found. Its failures name
+// it does FindMark and FindMarkAttrs, and returns how many distinct keys were found. Its failures name
 // the document, the key's index and type, ranges, quote lengths and the first byte the quotes
 // differ at, never the document's text: the anchor corpus it also checks is private.
 func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []MarkRef) int {
@@ -95,9 +95,9 @@ func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []M
 			t.Errorf("%s: key %d (%s): FindMark range %v, quote of %d bytes, found %t; the frozen FindMark range %v, quote of %d bytes, found %t",
 				name, index, key.Type, oneRange, len(oneQuote), oneOK, r, len(quote), ok)
 		}
-		if oneAttrs, oneOK := MarkAttrs(doc, key.Type, key.ID); oneOK != attrsOK || !reflect.DeepEqual(oneAttrs, attrs) {
-			t.Errorf("%s: key %d (%s): MarkAttrs attributes (%d of them, found %t) are not the frozen MarkAttrs' (%d of them, found %t)",
-				name, index, key.Type, len(oneAttrs), oneOK, len(attrs), attrsOK)
+		if oneAttrs, oneOK := FindMarkAttrs(doc, key.Type, key.ID); oneOK != attrsOK || !reflect.DeepEqual(oneAttrs, attrs) {
+			t.Errorf("%s: key %d (%s): FindMarkAttrs = %#v, found %t; frozen lookup = %#v, found %t",
+				name, index, key.Type, oneAttrs, oneOK, attrs, attrsOK)
 		}
 		hit, hitOK := got[key]
 		if hitOK != ok {
@@ -115,8 +115,8 @@ func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []M
 				name, index, key.Type, len(hit.Quote), len(quote), firstDifferingByte(hit.Quote, quote))
 		}
 		if !attrsOK || !reflect.DeepEqual(hit.Attrs, attrs) {
-			t.Errorf("%s: key %d (%s): FindMarks attributes (%d of them) are not the frozen MarkAttrs' (%d of them, found %t)",
-				name, index, key.Type, len(hit.Attrs), len(attrs), attrsOK)
+			t.Errorf("%s: key %d (%s): FindMarks attributes = %#v; frozen lookup = %#v, found %t",
+				name, index, key.Type, hit.Attrs, attrs, attrsOK)
 		}
 	}
 	for key := range got {
@@ -143,7 +143,9 @@ func firstDifferingByte(left, right string) int {
 // oracle, so a change to the frozen copies cannot pass unnoticed either.
 func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 	t.Parallel()
-	comment := func(id string) Mark { return Mark{Type: "proofComment", Attrs: Attrs{"id": id, "by": "user:alice"}} }
+	comment := func(id string) Mark {
+		return Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}}
+	}
 	run := func(text string, marks ...Mark) *Node { return &Node{Type: "text", Text: text, Marks: marks} }
 	node := func(nodeType string, children ...*Node) *Node { return &Node{Type: nodeType, Children: children} }
 	paragraph := func(children ...*Node) *Node { return node("paragraph", children...) }
@@ -171,7 +173,7 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			// an identity listed behind another of its type on a run is still found there.
 			name: "one identity twice on a run and one behind another of its type",
 			doc: doc(paragraph(
-				run("one", Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}, Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}),
+				run("one", comment("c1"), Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}),
 				run(" two", comment("c0"), comment("c3")),
 			)),
 			want: []want{
@@ -190,7 +192,7 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			name: "a non-string id",
 			doc: doc(paragraph(
 				run("x", comment("7")),
-				run("y", Mark{Type: "proofComment", Attrs: Attrs{"id": float64(7), "by": "user:alice"}}),
+				run("y", Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{"id": float64(7), "by": "user:alice"}, false)}),
 				run("z", comment("7")),
 			)),
 			want: []want{{key: key("proofComment", "7"), quote: "x"}},
@@ -263,11 +265,11 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			name: "identities of every type",
 			doc: doc(
 				paragraph(
-					run("a", Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "q1"}}),
-					run("b", Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "q1"}}, c1),
-					run("c", c1, Mark{Type: "proofSuggestion", Attrs: Attrs{"id": "s1", "kind": "replace"}}),
+					run("a", Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}),
+					run("b", Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}, c1),
+					run("c", c1, Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some("s1"), Kind: Some("replace")}}}),
 				),
-				paragraph(run("d", Mark{Type: "proofSuggestion", Attrs: Attrs{"id": "s1", "kind": "replace"}})),
+				paragraph(run("d", Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some("s1"), Kind: Some("replace")}}})),
 			),
 			want: []want{
 				{key: key("proofSuggestion", "s1"), quote: "c d"},
@@ -290,27 +292,29 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 				if hit.Quote != want.quote {
 					t.Errorf("%s %s: quote %q, want %q", want.key.Type, want.key.ID, hit.Quote, want.quote)
 				}
-				if want.by != "" && hit.Attrs["by"] != want.by {
-					t.Errorf("%s %s: by %v, want %q", want.key.Type, want.key.ID, hit.Attrs["by"], want.by)
+				if by := hit.Attrs.By().Value(); want.by != "" && by != want.by {
+					t.Errorf("%s %s: by %v, want %q", want.key.Type, want.key.ID, by, want.by)
 				}
 			}
 		})
 	}
 
-	// MarkAttrs hands its caller attributes it may change, while FindMarks shares the tree's own:
-	// a change to MarkAttrs' result must reach neither the tree nor a later read.
-	t.Run("MarkAttrs returns a copy", func(t *testing.T) {
-		tree := doc(paragraph(run("a", comment("c1"))))
-		attrs, ok := MarkAttrs(tree, "proofComment", "c1")
+	// FindMarkAttrs gives the caller its own attributes, while FindMarks shares the tree's own.
+	t.Run("FindMarkAttrs returns a copy", func(t *testing.T) {
+		mark := Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{
+			"id": "c1", "by": "user:alice", "future": "v",
+		}, false)}
+		tree := doc(paragraph(run("a", mark)))
+		attrs, ok := FindMarkAttrs(tree, "proofComment", "c1")
 		if !ok {
-			t.Fatal("MarkAttrs found no c1")
+			t.Fatal("FindMarkAttrs found no c1")
 		}
-		attrs["by"] = "user:mallory"
-		if hit := FindMarks(tree, []MarkRef{key("proofComment", "c1")})[key("proofComment", "c1")]; hit.Attrs["by"] != "user:alice" {
-			t.Fatalf("changing MarkAttrs' result changed FindMarks' read of the tree's mark to %v", hit.Attrs)
+		attrs.carried["future"] = "mallory"
+		if hit := FindMarks(tree, []MarkRef{key("proofComment", "c1")})[key("proofComment", "c1")]; hit.Attrs.carried["future"] != "v" {
+			t.Fatalf("changing FindMarkAttrs' result changed FindMarks' read of the tree's mark to %v", hit.Attrs)
 		}
-		if again, _ := MarkAttrs(tree, "proofComment", "c1"); again["by"] != "user:alice" {
-			t.Fatalf("changing MarkAttrs' result changed a later MarkAttrs read to %v", again)
+		if again, _ := FindMarkAttrs(tree, "proofComment", "c1"); again.carried["future"] != "v" {
+			t.Fatalf("changing FindMarkAttrs' result changed a later FindMarkAttrs read to %v", again)
 		}
 	})
 
@@ -557,7 +561,7 @@ func markTextblock(block *Node, from, to int, mark Mark) {
 	piece := func(source *Node, text string) *Node {
 		out := &Node{Type: "text", Text: text, Marks: make([]Mark, len(source.Marks))}
 		for index, existing := range source.Marks {
-			out.Marks[index] = Mark{Type: existing.Type, Attrs: cloneAttrs(existing.Attrs)}
+			out.Marks[index] = Mark{Type: existing.Type, Attrs: cloneMarkAttrs(existing.Attrs)}
 		}
 		return out
 	}
@@ -579,7 +583,7 @@ func markTextblock(block *Node, from, to int, mark Mark) {
 			children = append(children, piece(child, child.Text[:startByte]))
 		}
 		marked := piece(child, child.Text[startByte:endByte])
-		marked.Marks = append(marked.Marks, Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)})
+		marked.Marks = append(marked.Marks, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
 		sortMarks(marked.Marks)
 		children = append(children, marked)
 		if endByte < len(child.Text) {
@@ -662,8 +666,9 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 	var written []writtenMark
 	overlaps := 0
 	newMark := func(markType string, index int) Mark {
-		mark := Mark{Type: markType, Attrs: Attrs{"id": fmt.Sprintf("m%04x-%d", rng.IntN(1<<16), index), "by": authors[rng.IntN(len(authors))]}}
-		refs = append(refs, MarkRef{Type: markType, ID: mark.Attrs["id"].(string)})
+		id := fmt.Sprintf("m%04x-%d", rng.IntN(1<<16), index)
+		mark := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": id, "by": authors[rng.IntN(len(authors))]}, false)}
+		refs = append(refs, MarkRef{Type: markType, ID: id})
 		return mark
 	}
 	place := func(block, from, to int, mark Mark) {
@@ -780,7 +785,7 @@ func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 			}
 			overlapping = overlapping || types[mark.Type]
 			types[mark.Type] = true
-			id, ok := mark.Attrs["id"].(string)
+			id, ok := mark.Attrs.ID().Get()
 			if !ok {
 				continue
 			}

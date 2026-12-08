@@ -40,7 +40,7 @@ func attributeRemovalSentence(from int) string {
 }
 
 // Carried: the version he approved shows a server-owned attribute on the block he answered - a
-// selection, an answer, or a copy's provenance other than its row's (askServerAttributeNames) -
+// selection, an answer, or a copy's provenance other than its row's (pmdoc.ServerAttributes) -
 // which a browser's socket edit put there and the agent named a version of while a process of the
 // release before served, the one fleet whose version writes keep the seven attributes a version can
 // store: on a fleet of one build a version written before settlement takes them off

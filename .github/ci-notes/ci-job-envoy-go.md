@@ -2,8 +2,8 @@
 
 Derivations of the targets the envoy-go job ran, which run in the shard jobs now: the pattern sets
 of `.github/ci/configurations.json` from envoy-go/legs (configuration arm64-envoy), envoy-go/alone
-(arm64-timeout-600), envoy-go/skips (arm64-timeout-900), envoy-go/race-impossible (arm64-pg-stat)
-and envoy-go/natslive (arm64-natslive-envoy).
+(arm64-timeout-600), envoy-go/skips (arm64-timeout-900), envoy-go/race-impossible (arm64-pg-stat),
+envoy-go/natslive (arm64-natslive-envoy) and envoy-go/natslive-plain (arm64-timeout-360).
 A value's own arithmetic stays beside the value.
 
 ## What the unit targets skip

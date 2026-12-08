@@ -313,7 +313,7 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 // one source, and the commit messages did the same with a merge commit's prose above the last
 // commit's trailer.
 func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	other, own, bystander := issues.other, issues.own, issues.bystander
@@ -428,6 +428,8 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every stored row of which each
+			// row's batch (AttributePullRequests) reads.
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -448,7 +450,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 // kept that read's credit for good. Each merge stores the pull request's delivery row too
 // (completePullRequest), from the whole body it reads from GitHub, and the two rows must agree.
 func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	evidence := strings.Repeat("Evidence. ", 300)
@@ -484,6 +486,8 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: the rows share the test's one database, every unread row of which each
+			// row's reconcile pass (runOnce) reads.
 			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, tc.number, &pull)
@@ -542,9 +546,10 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 // again only because the rule that judged it is older than AttributionRuleVersion
 // (ListStalePullRequestHeads): no pass reads an open row a read has stamped on a timer.
 func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMentions(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"open", "merged"} {
 		t.Run(state, func(t *testing.T) {
-			fastPageRetries(t)
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			const number = 4028

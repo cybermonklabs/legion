@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,6 +67,8 @@ type inboxAsk struct {
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
+	// A project document's ask has no issue and no gate.
+	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -214,11 +219,25 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	askPointers := make([]*model.Ask, len(asks))
 	askIDs := make([]string, len(asks))
+	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
 		askIDs[index] = asks[index].ID
+		if issue := asks[index].Issue; issue != nil {
+			issueKeys = append(issueKeys, issue.Key)
+		}
 	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
+	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	batch := &pgx.Batch{}
+	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
+	gates := queueApprovalGates(r.Context(), batch, issueKeys)
+	if batch.Len() != 0 {
+		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if err := applyAskDetails(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -231,7 +250,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	gated := 0
 	for index := range asks {
+		if issue := asks[index].Issue; issue != nil {
+			asks[index].ApprovalGate = gates[issue.Key]
+		}
+		if len(asks[index].ApprovalGate) > 0 {
+			gated++
+		}
 		asks[index].Thread = threads[asks[index].ID]
 		// The row's shape is taken once the ask is final: attachAskReadFields has just written
 		// the part ids of its options and of its answer into the row these fields stand in
@@ -243,5 +269,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteInboxGated(r.Context(), gated)
+	// The route answers open asks alone, and no ask is a comment, so none quotes document text.
+	accesslog.NoteInboxQuoted(r.Context(), 0)
 	WriteJSON(w, http.StatusOK, asks)
 }

@@ -582,9 +582,8 @@ describe("dispatch issue-update with an option of the status change", () => {
         ]);
         expect({ flag, other: name, code }).toEqual({ flag, other: name, code: 2 });
         expect(stdout).toStartWith("dispatch issue-update was not called: 1 problem\n");
-        expect(stdout).toContain(
-          `- With ${field}, give status alone, and reason when the status is done. This call also names ${name}. Send those fields in a call of their own.`
-        );
+        expect(stdout).toContain(`- With ${field}, give status alone`);
+        expect(stdout).toContain(`This call also names ${name}.`);
       }
       // An option says what happens when the status changes, so it needs the status.
       const alone = await run(["issue-update", "--issue", "ACME-2", flag]);
@@ -704,6 +703,18 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       },
     };
   }
+
+  /** Dispatch's refusal of a write that moves ACME-4 out of work while ACME-5, its child, is in
+   *  work. */
+  const todoChildRefusal: Answer = {
+    status: 409,
+    body: {
+      code: "PARENT_STATUS_CONFLICT",
+      error:
+        "this change would leave a parent's status out of line with its children's. ACME-5 (todo) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
+      issues: [{ key: "ACME-5", title: "Child in work", status: "todo", relation: "child" }],
+    },
+  };
 
   // Whichever command Dispatch refuses, the CLI prints the refusal, each issue that holds the
   // rule as `KEY [status] title`, and what the refused command's caller does next, and exits 1,
@@ -847,16 +858,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
   // that move the children go with --status alone, so the caller is told to run the status change
   // first, in a call of its own, and the reparent after it, without --status.
   test("a reparent beside --status refused for a child says to run the status change first, then the reparent", async () => {
-    const childRefusal: Answer = {
-      status: 409,
-      body: {
-        code: "PARENT_STATUS_CONFLICT",
-        error:
-          "this change would leave a parent's status out of line with its children's. ACME-5 (todo) is a child of ACME-4 and is in work. A parent is done only when each child is done, and while a child is in work, its parent is in work.",
-        issues: [{ key: "ACME-5", title: "Child in work", status: "todo", relation: "child" }],
-      },
-    };
-    patchAnswer = childRefusal;
+    patchAnswer = todoChildRefusal;
     const reparent = await run([
       "issue-update",
       "--issue",
@@ -868,7 +870,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(reparent.code).toBe(1);
     expect(reparent.stdout.split("\n")).toEqual([
-      `PARENT_STATUS_CONFLICT: ${errorOf(childRefusal)}`,
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
       "ACME-5 [todo] Child in work",
       expect.stringMatching(
         /--unlink-children\b.*--include-children\b.*--status alone\b.*\bfirst\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7\b(?! --status)/
@@ -900,6 +902,98 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       ),
       "",
     ]);
+  });
+
+  // The status change moves the issue's sequence, and another session may write the issue between
+  // it and the reparent.
+  test("a fenced reparent beside --status refused for a child says the reparent is decided again from a new read", async () => {
+    patchAnswer = todoChildRefusal;
+    const reparent = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--parent",
+      "ACME-7",
+      "--status",
+      "backlog",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(reparent.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-4").body).toMatchObject({ expected_sequence: 7 });
+    const lines = reparent.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
+      "ACME-5 [todo] Child in work",
+      expect.stringMatching(
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\blast_seq\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("other flags");
+  });
+
+  // The command the advice names holds none of the call's other changes, so an agent that copied
+  // it alone would drop them, --title here.
+  test("a fenced reparent beside --status and --title refused for a child says the other changes go with the reparent", async () => {
+    patchAnswer = todoChildRefusal;
+    const reparent = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--parent",
+      "ACME-7",
+      "--status",
+      "backlog",
+      "--title",
+      "T",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(reparent.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-4").body).toMatchObject({ expected_sequence: 7 });
+    const lines = reparent.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
+      "ACME-5 [todo] Child in work",
+      expect.stringMatching(
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\bchanges\b.*\blast_seq\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("other flags");
+  });
+
+  // A fenced status change beside another field is split in two, and another session may write
+  // the issue between the two calls.
+  test("a fenced status change beside --title refused for its parent says the second call is decided again from a new read", async () => {
+    const parentRefusal = doneParentRefusal("ACME-5");
+    patchAnswer = parentRefusal;
+    const retitle = await run([
+      "issue-update",
+      "--issue",
+      "ACME-5",
+      "--status",
+      "in_progress",
+      "--title",
+      "Child back in work",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(retitle.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-5").body).toMatchObject({ expected_sequence: 7 });
+    const lines = retitle.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(parentRefusal)}`,
+      "ACME-4 [done] Parent closed with its tree",
+      expect.stringMatching(
+        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*--blocked-by\b.*\blast_seq\b.*--expected-sequence\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
   });
 
   // Since main's #4896 a parent may be an issue of another project. A credential that names one

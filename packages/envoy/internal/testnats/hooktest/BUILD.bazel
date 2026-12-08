@@ -10,8 +10,11 @@ go_library(
 go_test(
     name = "hooktest_test",
     srcs = [
+        "hooks_ack_test.go",
         "hooks_dedupe_test.go",
         "hooks_lameduck_test.go",
+        "hooks_resume_test.go",
+        "hooks_signal_test.go",
         "hooks_test.go",
     ],
     embed = [":hooktest"],

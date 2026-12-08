@@ -117,6 +117,12 @@ func writeBrowserMark(t testing.TB, database *store.Store, documentService *docs
 	}
 }
 
+func browserSuggestionAttrs(id, by, kind string) *pmdoc.MarkAttrs {
+	return &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+		ID: pmdoc.Some(id), By: pmdoc.Some(by), Kind: pmdoc.Some(kind),
+	}}
+}
+
 func TestMarkAnchorSuggestionProjectsBrowserKind(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -129,7 +135,7 @@ func TestMarkAnchorSuggestionProjectsBrowserKind(t *testing.T) {
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, "quick")
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -276,7 +282,7 @@ func TestSuggestionActionsAreRefusedOnlyForAnAskAnAcceptBroke(t *testing.T) {
 			anchor := map[string]any{"artifact": "spec", "quote": test.quote}
 			if test.browserInsert {
 				writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+					Kind: docs.MarkSuggestion, ID: "m-insert", Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 				}, test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}

@@ -175,12 +175,12 @@ func (m *Machine) claimWriteFailed(method string, err error) error {
 //
 // Its callers are the writes whose owed failure keeps a mark of their own or leaves memory as the
 // row holds it: a delivery written with memory's change made first keeps its unsaved mark (saved:
-// putPending, rewritePending, settle, takeBackPending, the failed send's record), and queue and
-// interrupted change memory only once the store has taken their write; a take-back the next claim
-// write must carry keeps that obligation (writeCarried, carryPending); and an admission (revive)
-// and a release of names (ReleaseNames) write a claim to which nothing of their decision has been
-// added yet, since each joins memory only once its transaction lands, so a write that failed owed
-// leaves memory as the row holds it and nothing to make again.
+// putPending, markDeliveryRan, rewritePending, settle, takeBackPending, the failed send's record),
+// and queue and interrupted change memory only once the store has taken their write; a take-back
+// the next claim write must carry keeps that obligation (writeCarried, carryPending); and an
+// admission (revive) and a release of names (ReleaseNames) write a claim to which nothing of their
+// decision has been added yet, since each joins memory only once its transaction lands, so a write
+// that failed owed leaves memory as the row holds it and nothing to make again.
 func (m *Machine) writeFailed(method string, err error) error {
 	if err != nil {
 		m.sortWriteFailure(method, err)
@@ -537,7 +537,7 @@ type WriteRefusal struct {
 	// Claim is the claim as memory held it at the refusal: the claim the write tried to record.
 	Claim Claim
 	// Store is the store call that was refused (PutClaim, PutDelivery, PutClaimAndDelivery,
-	// RetireDelivery, AdmitClaim, ReleaseHolds, PauseStopped).
+	// RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds, PauseStopped).
 	Store string
 	// Stored is the state the claim's row last held (Machine.rowState).
 	Stored ClaimState
@@ -556,9 +556,10 @@ type WriteRefusal struct {
 // failure can end while memory stays as it is, or refused, when the row memory holds is what
 // failed, so the same write would fail again for as long as memory holds it. A claim write is a
 // store call of a machine that writes the claim's row or its pending delivery: PutClaim,
-// PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds and the pause's stop
-// (Deps.PauseStopped). A nil error is no failure, and sorts as the zero WriteFailure, which is
-// neither kind; every caller sorts an error it has, and sortWriteFailure is reached only with one.
+// PutDelivery, PutClaimAndDelivery, RetireDelivery, MarkDeliveryRan, AdmitClaim, ReleaseHolds and
+// the pause's stop (Deps.PauseStopped). A nil error is no failure, and sorts as the zero
+// WriteFailure, which is neither kind; every caller sorts an error it has, and sortWriteFailure is
+// reached only with one.
 //
 // This rule decides what is owed once Machine.write has stopped trying, not whether it tries again
 // first: write makes a deadline cut of a write the database was handed once more in the same

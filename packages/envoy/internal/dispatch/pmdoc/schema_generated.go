@@ -29,6 +29,9 @@ type BlockTypeSchema struct {
 	Content BlockContentRule `json:"content"`
 	// Render names who draws the block. Only the host does.
 	Render string `json:"render"`
+	// WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which
+	// the server opens, settles and carries as one.
+	WaitsOnPerson bool `json:"waits_on_person,omitempty"`
 	// Attributes is the block's attributes, in the order this file declares them: the order the server
 	// writes them in a typed block's markdown, and the order every client reads them back in. A JSON
 	// object holds no order of its own, so the decoder keeps the keys in the order the source text

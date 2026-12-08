@@ -23,14 +23,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// checkIssueWorkspace is the first act of an idle pod's release: it asks the shim of the role the
-// release named — a process still running in the pod, because this row runs before the `release`
-// rows that stop them — to read whether the workspace every role of the issue shares holds work
-// that no branch or tag on origin holds (runtime.WorkspaceWorkReader, workspace.WorkRevset): a
-// commit under a working copy or a local bookmark that no remote branch or tag reaches, or a change
-// in the working copy. The shim runs the `jj` of the workspace it already works in, and it dies
-// with its role's process. The daemon keeps no copy of the workspace: a pod whose workspace holds
-// such work is not released at all.
+// checkIssueWorkspace is the first act of an idle pod's release: it asks the shim of the claim the
+// release named (record.IssueWorkspaceCheck.Claim, else its role's own claim: checkedClaim) — a
+// process still running in the pod, because this row runs before the `release` rows that stop
+// them — to read whether the workspace every claim of the issue shares holds work that no branch
+// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.WorkRevset): a commit under a
+// working copy or a local bookmark that no remote branch or tag reaches, or a change in the
+// working copy. The shim runs the `jj` of the workspace it already works in, and it dies with its
+// claim's process. The daemon keeps no copy of the workspace: a pod whose workspace holds such
+// work is not released at all.
 //
 // It is the first act of the release of a pod no claim owns too, where that release deletes the
 // disk (payload.Launcher, workflow.UnownedPodRelease's Read): no role process runs in that pod, so
@@ -105,9 +106,9 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 }
 
 // readIssueWorkspace is the workspace check's one read, and the error of a read that could not be
-// made: through the role's shim the check names (runtime.WorkspaceWorkReader), or, for a check of
-// a pod in which no role process runs (payload.Launcher), through the pod's launcher
-// (runtime.PodWorkspaceReader), sent the merged heads the issue's record names
+// made: through the shim of the claim the check names (checkedClaim, runtime.WorkspaceWorkReader),
+// or, for a check of a pod in which no role process runs (payload.Launcher), through the pod's
+// launcher (runtime.PodWorkspaceReader), sent the merged heads the issue's record names
 // (readWithMergedHeads). A runtime that cannot make the read is such an error, and so is a store
 // that cannot answer the heads, on which the check declines as for any read that could not be made.
 func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload record.IssueWorkspaceCheck) (runtime.WorkspaceWork, error) {
@@ -124,9 +125,25 @@ func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload r
 	if !ok {
 		return runtime.WorkspaceWork{}, errors.New("the runtime cannot read the issue workspace")
 	}
+	token, err := r.checkedClaim(issue, payload)
+	if err != nil {
+		return runtime.WorkspaceWork{}, err
+	}
 	return readWithMergedHeads(ctx, r.trees, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
-		return reader.WorkspaceWork(ctx, issue, payload.Role, heads)
+		return reader.WorkspaceWork(ctx, issue, token, heads)
 	})
+}
+
+// checkedClaim is the claim a check that a role's shim reads (payload.Launcher false) reads
+// through and tells of what it found: the claim the row names, the live claim that works the open
+// step where that is not its role's own token (checkClaim, record.SuperviseClaimNamed), else the
+// role's own token (record.ClaimOrOwn), which is also what a row the release before wrote names.
+func (r *outbox) checkedClaim(issue string, payload record.IssueWorkspaceCheck) (claim.Token, error) {
+	token, err := record.ClaimOrOwn(r.project, issue, payload.Role, payload.Claim)
+	if err != nil {
+		return "", fmt.Errorf("name the claim %s's workspace check reads through: %w", issue, err)
+	}
+	return token, nil
 }
 
 // readWithMergedHeads makes read, one read of issue's workspace, with the merged heads the record
@@ -293,7 +310,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 // or for a read that failed (failed), and the hold and the sentence it is recorded under: the
 // silent decline of the read of every head of an unused post-pause pod's disk (silentKeptDecline,
 // under the unowned_ names) where payload.AllHeads, the pod's launcher's (keptDecline) where
-// payload.Launcher, else the role's (roleDecline).
+// payload.Launcher, else the claim's the check read through (roleDecline).
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	if payload.AllHeads {
 		decline := silentKeptDecline(readPod(payload, work), readAt, work, failed)
@@ -303,7 +320,7 @@ func (r *outbox) declineFor(ctx context.Context, issue string, payload record.Is
 	if payload.Launcher {
 		return r.keptDecline(ctx, issue, readAt, work, failed)
 	}
-	return r.roleDecline(issue, payload.Role, readAt, work, failed)
+	return r.roleDecline(issue, payload, readAt, work, failed)
 }
 
 // silentKeptDecline is the Kept decline of the read at at of pod (declineOf) that tells nobody: it
@@ -367,28 +384,31 @@ func readError(failed error) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
 }
 
-// roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
-// runtime holds for the issue now, so a later pass can tell a decline taken in a pod a relaunch
-// since replaced (pods.IdleDecline.Stands). The role is told that the release waits for its push
-// (declineMessage), and the store queues that message only where the decline names other work than
-// the decline on record (store's recordDecline). A read that failed tells nobody, since there is
-// nothing the role can push on its word; it is a log line and a hold record, and the decline lets
-// the pass ask again after an hour (pods.DeclineUnreadRetry).
-func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+// roleDecline is the decline of a check read through the shim of a live claim of payload.Role, the
+// claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
+// a later pass can tell a decline taken in a pod a relaunch since replaced
+// (pods.IdleDecline.Stands). That claim is told that the release waits for its push
+// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim: a numbered agent
+// `<role>-<n>` of it beside the role's own claim) — so the role alone could tell the other one. The
+// decline itself stays keyed by its role. The store queues that message only where the decline
+// names other work than the decline on record (store's recordDecline). A read that failed tells
+// nobody, since there is nothing the claim can push on its word; it is a log line and a hold
+// record, and the decline lets the pass ask again after an hour (pods.DeclineUnreadRetry).
+func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	pod := ""
 	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
 		if uid, read := podRuntime.IssuePod(issue); read {
 			pod = uid
 		}
 	}
-	decline := declineOf(role, pod, readAt, work, failed)
+	decline := declineOf(payload.Role, pod, readAt, work, failed)
 	hold, why := declineHold(false, work, failed)
 	if failed != nil {
 		return decline, hold, why, nil
 	}
-	token, err := claim.NewToken(r.project, issue, role)
+	token, err := r.checkedClaim(issue, payload)
 	if err != nil {
-		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("name the role told of %s's declined release: %w", issue, err)
+		return store.IdleReleaseDecline{}, hold, "", err
 	}
 	message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(token), Body: declineMessage(issue, work)}, readAt)
 	if err != nil {

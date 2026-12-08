@@ -21,7 +21,7 @@ func childrenOf(t *testing.T, tree *pmdoc.Node, id, nodeType string) []string {
 	}
 	held := make([]string, 0, len(block.Children))
 	for _, child := range block.Children {
-		held = append(held, child.Type+"#"+blockID(child))
+		held = append(held, child.Type+"#"+child.ID())
 	}
 	return held
 }
@@ -82,7 +82,7 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	tree = liveTree(t, service, artifactID)
 	decision := blockWithID(tree, "d1", "decision")
 	if held := childrenOf(t, tree, "d1", "decision"); len(held) != 3 || !strings.HasPrefix(held[0], "paragraph#") ||
-		pmdoc.BlockText(tree)[blockID(decision.Children[1])] != "The release notes say so." || held[2] != "reading#r2" {
+		pmdoc.BlockText(tree)[decision.Children[1].ID()] != "The release notes say so." || held[2] != "reading#r2" {
 		t.Fatalf("the decision d1 holds %v after the insert, want its two paragraphs and then the reading r2", held)
 	}
 	markdown := liveMarkdownOf(t, service, artifactID)
@@ -92,7 +92,7 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	}
 
 	// Refusals, each of which leaves the document as it was.
-	paragraph := blockID(tree.Children[0])
+	paragraph := tree.Children[0].ID()
 	refused := func(what string, op model.EditOp, wantField string, names ...string) {
 		t.Helper()
 		before := liveMarkdownOf(t, service, artifactID)

@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
@@ -29,6 +31,8 @@ import (
 // private key is read by the test. Set DISPATCH_WINDOW_LIVE=1 to run it, and
 // DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
 func TestWindowReconcileLive(t *testing.T) {
+	// Not parallel: its 4-minute verdict reads a complete pass's wall-clock time against real
+	// GitHub (testwait.Now), which the package's other tests running beside it would slow.
 	if os.Getenv("DISPATCH_WINDOW_LIVE") != "1" {
 		t.Skip("set DISPATCH_WINDOW_LIVE=1 to measure complete reads against GitHub")
 	}
@@ -106,9 +110,9 @@ func TestWindowReconcileLive(t *testing.T) {
 		command.Stdin = bytes.NewReader(input)
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
-		started := time.Now()
+		started := testwait.Now()
 		output, callErr := command.Output()
-		elapsed := time.Since(started)
+		elapsed := testwait.Now().Sub(started)
 		response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(output)), r)
 		if err != nil {
 			t.Errorf("gh %v: %v (%v); %s", args, err, callErr, stderr.String())
@@ -152,14 +156,17 @@ func TestWindowReconcileLive(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&metrics, nil))
 	run := func(repo string) {
 		t.Helper()
-		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-		defer cancel()
 		r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: false}, []string{repo}, logger)
-		start := time.Now()
-		if err := r.Pass(passCtx); err != nil {
+		// The pass runs on the production clock, with its waits, against real GitHub: its own
+		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
+		// deadline's error, which fails the row. The time read here is the row's own verdict on
+		// those 4 minutes, which holds whatever windowPassTimeout is, and the log line's
+		// measurement, the one cmd/dispatch/README.md gives.
+		start := testwait.Now()
+		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("%s complete Pass: %v", repo, err)
 		}
-		elapsed := time.Since(start)
+		elapsed := testwait.Now().Sub(start)
 		if elapsed > 4*time.Minute {
 			t.Fatalf("%s complete Pass took %s", repo, elapsed)
 		}

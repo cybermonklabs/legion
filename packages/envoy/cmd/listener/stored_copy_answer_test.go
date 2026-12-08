@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -156,15 +157,23 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
 		server, uri := testnats.Start(t)
-		d, now := stalledSessionsRigOn(t, uri)
+		// The row freezes the server and closes the connection under the send, so the client's own
+		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
+		// acknowledgement wait (a stored publish's bound and a publish window's wait for the stream)
+		// and the bus's request wait run on the machine's clock.
+		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithStartHangGuard(0), bus.WithPublishAcknowledgementClock(clock.Real()), bus.WithRequestWait(0))
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		now.advance(90 * time.Second)
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+		// The send is Dispatch's, from its own verified principal, the one caller whose send may
+		// carry source dispatch.
+		useDispatchPrincipal(d, rigDispatchPrincipal)
 		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
 		recorder := resendUnderClose(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
-			sendHandler(d, logging.New("test")).ServeHTTP(recorder, postJSON("/v1/messages/send", body))
+			request := postJSON("/v1/messages/send", body)
+			sendHandler(d, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
 		})
 		var answer ownCopyAnswer
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {

@@ -11,6 +11,18 @@ index f205055..b5ac4a6 100644
  	// Match the subscriptions. We will use our own L1 map if
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
+diff --git a/server/consumer.go b/server/consumer.go
+index 23d1333..9a00406 100644
+--- a/server/consumer.go
++++ b/server/consumer.go
+@@ -5493,6 +5493,7 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
+ 
+ 			acks := o.ackMsgs.pop()
+ 			for _, ack := range acks {
++				measureAck(s, mset, o, ack.subject, "ack.process")
+ 				o.processAck(ack.subject, ack.reply, ack.hdr, ack.msg)
+ 				ack.returnToPool()
+ 			}
 diff --git a/server/filestore.go b/server/filestore.go
 index 956b8b5..377a953 100644
 --- a/server/filestore.go
@@ -205,7 +217,7 @@ index e49281c..6cb2b4a 100644
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
 diff --git a/server/stream.go b/server/stream.go
-index 9cd4d75..c836c97 100644
+index 9cd4d75..077d0b4 100644
 --- a/server/stream.go
 +++ b/server/stream.go
 @@ -2830,6 +2830,7 @@ func (mset *stream) updateWithAdvisory(config *StreamConfig, sendAdvisory bool,
@@ -224,3 +236,11 @@ index 9cd4d75..c836c97 100644
  }
  
  // storeMsgId will store the message id for duplicate detection.
+@@ -8535,6 +8537,7 @@ func (mset *stream) signalConsumersLoop() {
+ 			for _, m := range cms {
+ 				seq, subj := m.seq, m.subj
+ 				m.returnToPool()
++				measureApply(s, mset, subj, seq, false, "stream.signal")
+ 				// Signal all appropriate consumers.
+ 				mset.signalConsumers(subj, seq)
+ 			}

@@ -31,10 +31,15 @@ _WORKFLOW_CHECK_MODULES = [
     "bun_test_steps.py",
     "ci-ok-classes.jq",
     "ci_ok_classes.py",
+    "ci_router_outputs.py",
     "ci_workflow_rules.py",
     "postgres-service-settings.sh",
     "postgres_service_steps.py",
     "workflow_paths.py",
+    "//:github_workflows",
+    "//bazel:cache-fill.sh",
+    "//bazel:bazel-select.sh",
+    "//bazel:bazel_patterns.py",
 ]
 
 # Job test: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It judges
@@ -222,9 +227,16 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
+    tools = ["browser_inputs_binary"],
 )
 
 # Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
@@ -239,8 +251,14 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
 )
 
@@ -685,18 +703,25 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
 # Job test: the merge queue's cancel acts and their report (a stand-in gh).
+# The harness does not read the shared table. The table is an input so that a change to the
+# shared decision contract also runs these act-level compatibility checks.
 harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
         "cancel-started-act.sh",
+        "cancel-started-act-workflow-test-lib.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
@@ -1633,8 +1658,14 @@ step_test(
         "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
     tags = [
         "no-sandbox",
@@ -1658,7 +1689,6 @@ harness_test(
         ":all_files",
         "//:.github/ci-notes/README.md",
         "//:dispatch_spec",
-        "//:github_workflows",
         "//.github/actions:tree",
     ],
 )
@@ -1746,13 +1776,12 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/dispatch:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
@@ -1786,6 +1815,7 @@ exports_files(
         "ci-tools.sh",
         "ci_images.py",
         "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -1810,6 +1840,9 @@ exports_files(
         "go-release-notices.sh",
         "go_build_tags.py",
         "identity-out.sh",
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",

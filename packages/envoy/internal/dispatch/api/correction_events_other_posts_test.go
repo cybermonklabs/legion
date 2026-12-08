@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -121,7 +120,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, "zarquoninsertedwords ")
 	insert := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "zarquoninsertbody adds a word",

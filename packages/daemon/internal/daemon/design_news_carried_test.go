@@ -616,13 +616,18 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 // Oh My Pi acknowledges it; before its turn starts, the gate closes and opens again, and the daemon
 // is restarted. The booted daemon's send renders the task again with the new opening, and asks the
 // agent, which is in the earlier prompt's turn: that turn's confirmation raises what that prompt
-// carried and leaves the new opening owed. The turn ends with no result the booted daemon was
-// waiting on, so its retirement gives that news back, told twice rather than lost, and the next
-// task, which the sweep's reconcile queues, carries the version and the reopening both; its
-// confirmation raises the one and clears the other.
+// carried and leaves the new opening owed. Because the restart's question confirmed on the agent's
+// word with no result recorded, the turn's end holds the task and its standing credit through the
+// bound rather than retiring it at once. Once the bound passes with no result (restoredResultDue),
+// the machine takes the confirmation back — giving the news credit back — and resends the task
+// itself rendered with both version 4 and the reopening, with no sweep needed; its confirmation
+// raises the version and clears the reopening.
 func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
+	clock := &heldClock{at: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
+	const wait = 7 * time.Second
+	r.sup.deps.Clock, r.sup.deps.Timeouts.RPC = clock, wait
 	r.told(pathRoot, record.AudienceHolder, 3)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	reviewer, _, token := r.reviewerBetweenTurns(pathRoot)
@@ -645,15 +650,32 @@ func TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening(
 	r.wantTold("after the restart's confirmation of the task that carried the earlier opening", pathRoot, record.AudienceHolder, 4, true)
 
 	conn.SetStreaming(false)
-	endTurn(r.ctx, t, restored, token)
-	r.wantTold("after the turn ended with no result the booted daemon waited on", pathRoot, record.AudienceHolder, 3, true)
-
-	r.sweepNews()
-	r.run(ofKind(record.OutboxKindDesignChanges))
-	if got := r.run(startOf(pathRoot, claim.RoleReviewer, true)); len(got) != 1 {
-		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want one", len(got))
+	// The turn ends with no StreamPromptResult behind it (unlike endTurn, which posts the prompt's
+	// own clean result and would settle the doubt): the task and its credit are held through the
+	// bound, waiting for that result.
+	if err := restored.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+		t.Fatalf("end the turn of %s: %v", token, err)
 	}
+	if held := restored.Claim().Pending; held == nil || held.ConfirmedAt.IsZero() {
+		t.Fatalf("after the turn ended the reviewer holds %+v, want the restart question's confirmation held while it waits for its result", held)
+	}
+	r.wantTold("while the restart question's confirmation waits for its result", pathRoot, record.AudienceHolder, 4, true)
+	if prompted := conn.Prompts(); len(prompted) != 0 {
+		t.Fatalf("the booted daemon prompted %+v before the bound passed, want nothing sent while the confirmation waits for its result", prompted)
+	}
+
+	due := clock.Now().Add(wait)
+	clock.advance(wait)
+	if fired := clock.fireAt(due); fired != 1 {
+		t.Fatalf("timers fired at the bound of the confirmation in doubt = %d, want one", fired)
+	}
+	restored.Wait()
+
+	r.wantTold("after the bound took back the unresulted confirmation", pathRoot, record.AudienceHolder, 3, true)
 	told := r.delivered(restored)
+	if !told.ConfirmedAt.IsZero() {
+		t.Fatalf("the resent task holds %+v, want it unconfirmed until its turn starts", told)
+	}
 	if prompted := conn.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != told.ID ||
 		strings.Count(prompted[0].Message, carriedOpened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3") {
 		t.Fatalf("the booted daemon's prompts = %+v, want one task telling the reopening and version 4", prompted)

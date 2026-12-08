@@ -396,7 +396,7 @@ func versionPerson(authors []model.Actor, excluded string) (string, model.Actor)
 func askBlockIn(tree *pmdoc.Node, id string) *pmdoc.Node {
 	var held *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && blockID == id {
+		if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == id {
 			held = node
 		}
 		return held == nil

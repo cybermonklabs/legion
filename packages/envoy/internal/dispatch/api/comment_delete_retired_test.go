@@ -42,7 +42,7 @@ func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *
 				writeBrowserMark(t, database, documentService, notes.ID, docs.MarkSpec{
 					Kind:  docs.MarkSuggestion,
 					ID:    "m-insert",
-					Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+					Attrs: &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some("m-insert"), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some("insert")}},
 				}, "quick ")
 				input["anchor"] = map[string]any{"artifact": notes.ID, "mark_id": "m-insert"}
 				input["suggestion"] = map[string]string{"replace_with": "quick "}

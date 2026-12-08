@@ -364,7 +364,7 @@ func findMarked(node *pmdoc.Node, kind MarkKind, id string) (*pmdoc.Node, int) {
 	for index, child := range node.Children {
 		if child.Type == "text" {
 			for _, mark := range child.Marks {
-				if mark.Type == string(kind) && mark.Attrs["id"] == id {
+				if markID, held := mark.Attrs.ID().Get(); mark.Type == string(kind) && held && markID == id {
 					return node, index
 				}
 			}

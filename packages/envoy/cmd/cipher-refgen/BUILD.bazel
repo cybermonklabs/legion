@@ -35,9 +35,6 @@ go_test(
     ],
     data = [
         "//packages/envoy:tree",  # keep
-        "//packages/envoy/internal/cipher/api:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/approval:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/internal/cipher/proxy:files_any_go_but_all_any_test_go",  # keep
     ],
     embed = [":cipher-refgen_lib"],
 )

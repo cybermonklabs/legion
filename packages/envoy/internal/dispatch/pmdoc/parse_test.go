@@ -120,7 +120,7 @@ func TestParseKeepsRawHTMLInAnImageAltText(t *testing.T) {
 			if len(images) != 1 {
 				t.Fatalf("parse %q: %d images, want 1", row.markdown, len(images))
 			}
-			if alt, _ := images[0].Attrs["alt"].(string); alt != row.alt {
+			if alt := attrsOf[ImageAttrs](images[0].Attrs.Core).Alt.Value(); alt != row.alt {
 				t.Fatalf("alt of %q = %q, want %q", row.markdown, alt, row.alt)
 			}
 		})
@@ -236,9 +236,9 @@ func TestParsePreservesInlineHTMLAtom(t *testing.T) {
 	}
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "Before "},
-		{Type: "html", Attrs: Attrs{"value": "<span class=\"note\">"}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span class=\"note\">")}}},
 		{Type: "text", Text: "inside"},
-		{Type: "html", Attrs: Attrs{"value": "</span>"}},
+		{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("</span>")}}},
 		{Type: "text", Text: " after."},
 	}}}}
 	if !got.Equal(want) {
@@ -515,15 +515,15 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 		return &Node{Type: "code_block", Children: []*Node{text(value)}}
 	}
 	quote := func(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
-	emptyItem := &Node{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "spread": false}, Children: []*Node{paragraph()}}
+	emptyItem := &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: []*Node{paragraph()}}
 	bullets := func(items ...*Node) *Node {
-		return &Node{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: items}
+		return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: items}
 	}
 	ordered := func(order int, items ...*Node) *Node {
-		return &Node{Type: "ordered_list", Attrs: Attrs{"order": order, "spread": false}, Children: items}
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(order)), Spread: Some(false)}}, Children: items}
 	}
 	item := func(children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "spread": false}, Children: children}
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 	}
 	for _, test := range []struct {
 		name     string
@@ -611,7 +611,7 @@ func TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier(t *test
 func TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode(t *testing.T) {
 	t.Parallel()
 	code := func(value string) *Node {
-		node := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
+		node := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
 		if value != "" {
 			node.Children = []*Node{{Type: "text", Text: value}}
 		}

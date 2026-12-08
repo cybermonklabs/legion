@@ -1,0 +1,70 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cancel",
+    srcs = [
+        "calls.go",
+        "cancel.go",
+        "events.go",
+        "github.go",
+        "modes.go",
+        "worker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/mergegroupcancel",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "cancel_test",
+    srcs = [
+        "attempt_ack_test.go",
+        "attempt_lock_test.go",
+        "call_budget_test.go",
+        "export_test.go",
+        "fake_github_test.go",
+        "main_test.go",
+        "store_calls_test.go",
+        "store_claims_test.go",
+        "store_events_test.go",
+        "store_test.go",
+        "unknown_handoff_test.go",
+        "worker_handoff_test.go",
+        "worker_lifecycle_test.go",
+        "worker_removed_test.go",
+        "worker_rig_test.go",
+        "worker_started_test.go",
+        "worker_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//:.github/merge-group-cancels.cases.json",  # keep
+    ],
+    embed = [":cancel"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/mergegroupcancel",
+        "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

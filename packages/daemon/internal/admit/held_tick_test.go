@@ -205,7 +205,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 // writes nothing more.
 func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
 	t.Parallel()
-	const root, stranded = "LEGION-OPEN", "LEGION-STRANDED"
+	const root, stranded = "LEGION-4010", "LEGION-4011"
 	pool := migratedPool(t)
 	var lines strings.Builder
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))

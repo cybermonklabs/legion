@@ -278,8 +278,7 @@ func documentAskBlockIDs(t *testing.T, service *Service, artifactID string) []st
 	ids := []string{}
 	pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			ids = append(ids, id)
+			ids = append(ids, node.ID())
 		}
 		return true
 	})

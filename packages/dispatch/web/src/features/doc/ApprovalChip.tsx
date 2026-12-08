@@ -104,10 +104,15 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. `latest` is the issue page's word for the latest version, given inside
- *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
- *  everywhere else. */
-function approvalLabel(approval: ArtifactApproval, latest?: string): string {
+export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
+/** The chip's words, also used by the Inbox. `latest` is the issue page's word for the latest
+ *  version, given inside `NoTooltips` alone. A compact Inbox row leaves out the request's scope. */
+export function approvalLabel(
+  approval: ArtifactApproval,
+  latest?: string,
+  showScope = true
+): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
@@ -115,7 +120,7 @@ function approvalLabel(approval: ArtifactApproval, latest?: string): string {
     case "draft":
       return "Draft";
     case "awaiting":
-      return `Awaiting approval${approvalScope(approval)}`;
+      return `Awaiting approval${showScope ? approvalScope(approval) : ""}`;
     case "approved":
       return `${approved} v${version}`;
     case "stale":

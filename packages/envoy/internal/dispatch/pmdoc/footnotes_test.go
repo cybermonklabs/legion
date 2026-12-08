@@ -22,7 +22,9 @@ import (
 func TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
-	reference := func(label string) *Node { return &Node{Type: "footnote_reference", Attrs: Attrs{"label": label}} }
+	reference := func(label string) *Node {
+		return &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}}
+	}
 	block := &Node{Type: "blockquote", Children: []*Node{
 		{Type: "paragraph", Children: []*Node{
 			text("Calls "), reference("b"), text(", "), reference("a"), text(", "), reference("b"),
@@ -46,8 +48,10 @@ func TestABlockCallsTheLabelsItsOwnDefinitionsDoNotDefine(t *testing.T) {
 func TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
-	reference := func(label string) *Node { return &Node{Type: "footnote_reference", Attrs: Attrs{"label": label}} }
-	block := &Node{Type: "requirement", Attrs: Attrs{BlockIDAttr: "r1"}, Children: []*Node{
+	reference := func(label string) *Node {
+		return &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}}
+	}
+	block := &Node{Type: "requirement", Attrs: Attrs{BlockID: Some("r1")}, Children: []*Node{
 		{Type: "paragraph", Children: []*Node{
 			text("Calls "), reference("b"), text(", "), reference("a"), text(", "), reference("c"),
 			text(" and "), reference("b"), text(" again."),
@@ -70,13 +74,13 @@ func TestABlockCallingEachLabelTwiceNamesEachOnceInTheOrderOfItsFirstCall(t *tes
 // over every call. The block is built once, outside the timed loop.
 func BenchmarkATypedBlockCallingEightThousandLabels(b *testing.B) {
 	const labels, perParagraph = 8_000, 100
-	block := &Node{Type: "requirement", Attrs: Attrs{BlockIDAttr: "r1"}}
+	block := &Node{Type: "requirement", Attrs: Attrs{BlockID: Some("r1")}}
 	for first := 0; first < labels; first += perParagraph {
 		calls := &Node{Type: "paragraph"}
 		for index := first; index < first+perParagraph; index++ {
 			calls.Children = append(calls.Children,
 				&Node{Type: "text", Text: " calls "},
-				&Node{Type: "footnote_reference", Attrs: Attrs{"label": "l" + strconv.Itoa(index)}})
+				&Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("l" + strconv.Itoa(index))}}})
 		}
 		block.Children = append(block.Children, calls)
 	}
@@ -107,11 +111,11 @@ func TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor(t *testing.T) {
 	doc := ReadForDisplay(withStandIns, DisplayLatest)
 	var called, defined []string
 	for _, node := range collect(doc, func(n *Node) bool { return n.Type == "footnote_reference" }) {
-		label, _ := node.Attrs["label"].(string)
+		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 		called = append(called, label)
 	}
 	for _, node := range doc.Children[1:] {
-		label, _ := node.Attrs["label"].(string)
+		label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 		defined = append(defined, node.Type+" "+label)
 	}
 	if !slices.Equal(called, labels) {

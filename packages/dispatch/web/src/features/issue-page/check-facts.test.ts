@@ -72,6 +72,21 @@ test("a result whose commit Dispatch could not place draws no word for where it 
   expect(standsWord(recorded({ commit_stands: undefined }))).toBeUndefined();
 });
 
+// A result that counts for nothing says so in the server's own words (`not_counted`), as the
+// Verification tab ends its entry with them: a reading recorded before the current deploy of the
+// program its check reads. It says so right after where it stands, which it qualifies. A result
+// that counts draws no such fact (the control).
+test("a result that counts for nothing says why, and one that counts says nothing of it", () => {
+  const reason = "it was recorded before the current deploy of the program this check reads";
+  const facts = resultFacts(recorded({ not_counted: reason }));
+  expect(facts.map((fact) => fact.name).slice(0, 3)).toEqual(["verdict", "stands", "not_counted"]);
+  expect(facts.find((fact) => fact.name === "not_counted")?.value).toBe(reason);
+  expect(nodeFactLabel("not_counted")).toBe("counts for nothing");
+  for (const counted of [recorded(), recorded({ not_counted: "" })]) {
+    expect(resultFacts(counted).some((fact) => fact.name === "not_counted")).toBe(false);
+  }
+});
+
 // A result's role is the one its recording session holds on the issue it was recorded on, and
 // empty where it holds none there. Its body draws that in words, never as a missing fact, and
 // names the recording issue where it is not the check's. Control: the body before this rule
@@ -137,8 +152,8 @@ test("a check CI proves names the CI run that proves it", () => {
   expect(Object.keys(facts)).toEqual(["when", "surface", "run", "ci_check", "negative_control"]);
 });
 
-// A check CI proves whose run proved nothing holds no result at all, and in place of a body that
-// says nothing of why, it draws the server's own sentence saying what the run showed.
+// A check CI proves whose run proved nothing and that holds no result at all draws, in place of a
+// body that says nothing of why, the server's own sentence saying what the run showed.
 test("a check CI proves with no result says why its run proved nothing", () => {
   const detail = `CI run contracts concluded skipped at ${RESULT_COMMIT}, the head of acme/widgets#7, which proves nothing.`;
   const facts = factsByName(
@@ -151,6 +166,48 @@ test("a check CI proves with no result says why its run proved nothing", () => {
   expect(facts.ci_check).toBe("contracts");
   expect(facts.ci_unproved).toBe(detail);
   expect(nodeFactLabel("ci_unproved")).toBe("why no result");
+});
+
+/** The head of the other open pull request, whose run derived a result of its own. */
+const OTHER_HEAD = "d".repeat(40);
+
+// The check's `ci` is the read of one head, and `ci.result` names the result that read derived,
+// the only result of it. Catches: a body that reads any result the check holds as the read's own,
+// so a check whose read derived nothing while it holds a result derived at another head says
+// nothing of why, where `dispatch results --issue` heads the check with "no result: <detail>".
+// The control: a read that names the result it derived, which the check holds beside the other,
+// draws no such sentence.
+test("a check CI proves whose read derived nothing says why, whatever other result it holds", () => {
+  const detail = `CI run contracts is in_progress at ${RESULT_COMMIT}, the head of acme/widgets#8, and has not concluded.`;
+  const unproved = ciRead({
+    case: "not_completed",
+    commit: RESULT_COMMIT,
+    detail,
+    repo: "acme/widgets",
+    state: "no_result",
+  });
+  const atOtherHead = recorded({
+    commit_sha: OTHER_HEAD,
+    id: "ci-run:701",
+    role: "ci",
+    run: "contracts",
+  });
+  const unprovedFacts = factsByName(
+    check({ ci: unproved, ci_check: "contracts", results: [atOtherHead], run: "" })
+  );
+  expect(unprovedFacts.ci_unproved).toBe(detail);
+
+  const derived = recorded({ id: "ci-run:802", role: "ci", run: "contracts" });
+  const proved = ciRead({ commit: RESULT_COMMIT, repo: "acme/widgets", result: "ci-run:802" });
+  const facts = factsByName(
+    check({
+      ci: proved,
+      ci_check: "contracts",
+      results: [atOtherHead, derived],
+      run: "",
+    })
+  );
+  expect(facts.ci_unproved).toBeUndefined();
 });
 
 // A block that carries `ci_check` and holds a recorded result is no check CI proves, so the

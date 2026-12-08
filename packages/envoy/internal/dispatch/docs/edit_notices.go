@@ -426,9 +426,9 @@ func stripListSpread(node *pmdoc.Node) {
 	switch node.Type {
 	case "bullet_list", "ordered_list":
 		if listItemHoldsTypedBlock(node) {
-			delete(node.Attrs, "spread")
+			node.ClearListSpread()
 			for _, item := range node.Children {
-				delete(item.Attrs, "spread")
+				item.ClearListSpread()
 			}
 		}
 	}

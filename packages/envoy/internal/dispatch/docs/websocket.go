@@ -808,10 +808,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	// The log is opened before the observer is registered and before ygo hands the room to anyone
-	// (above), so it holds every transaction the room commits from here on, in commit order. The
-	// replica's verdict starts as this load's rendering said, and the observer's renders move it
-	// on from the first update (renderedReplica.verdict).
+	// Before ygo hands out the room, open its commit log and install the note that advances
+	// the fragment generation (keepReplica). The load's rendering belongs to generation
+	// zero. The replica starts with its schema verdict and moves it on as it renders updates.
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
 	instance := s.keepInstance(room, doc, counted, retired)

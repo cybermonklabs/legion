@@ -405,8 +405,8 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			if want := got.Release && !tc.kept; got.Read != want {
 				t.Fatalf("read = %v, want %v: a release reads the disk it deletes, and a kept volume is not deleted", got.Read, want)
 			}
-			if len(got.Roles) != 0 {
-				t.Fatalf("roles = %v, want none: this release suspends no role", got.Roles)
+			if len(got.Roles()) != 0 {
+				t.Fatalf("roles = %v, want none: this release suspends no role", got.Roles())
 			}
 		})
 	}
@@ -533,8 +533,8 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 			if got.Hold != tc.want || got.Close != (tc.want == IdleHoldNone) || got.Release {
 				t.Fatalf("decision = %+v, want hold %s and a close only where nothing holds", got, tc.want)
 			}
-			if !slices.Equal(got.Roles, tc.roles) {
-				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+			if !slices.Equal(got.Roles(), tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 			}
 			// R6: a close with no live role has the pod's launcher read the disk first; one with a
 			// live role reads through that role.
@@ -551,7 +551,7 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 		v := leftChild()
 		v.WorkspaceCheckQueued, v.Declined = true, standing
 		v.Claims[0].LastTurnStart = turnStart
-		if got := LeftPodCloseAfterCheck(v, turnStart); !got.Close || !slices.Equal(got.Roles, []claim.Role{claim.RoleImplementer}) {
+		if got := LeftPodCloseAfterCheck(v, turnStart); !got.Close || !slices.Equal(got.Roles(), []claim.Role{claim.RoleImplementer}) {
 			t.Fatalf("decision after a clean read = %+v, want the close of the implementer", got)
 		}
 		// A turn that started after the pass, of a claim that is no longer live as much as of a

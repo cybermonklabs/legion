@@ -100,8 +100,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("set but empty: err = %v, want a refusal naming DISPATCH_SERVER_URL", err)
 		}
 	},
-	"DISPATCH_SERVED_ORIGINS": servedOriginsReachTheirReaders,
-	"DISPATCH_FORMER_ORIGINS": formerOriginsReachTheirReaders,
+	"DISPATCH_SERVED_ORIGINS":             servedOriginsReachTheirReaders,
+	"DISPATCH_FORMER_ORIGINS":             formerOriginsReachTheirReaders,
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": conversationFrameOriginsReachTheRouter,
 	// Boot parses each entry, trimmed, as a CIDR, and the router is handed them as boot parsed
 	// them, under which it resolves every request's caller address
 	// (TestAConfiguredPeerIsReadSecondFromTheRight drives that end to end, and

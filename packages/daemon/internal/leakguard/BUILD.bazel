@@ -111,6 +111,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",

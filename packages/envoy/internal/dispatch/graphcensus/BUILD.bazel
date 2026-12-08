@@ -100,6 +100,8 @@ go_test(
         "projects_states_test.go",
         "sizing_test.go",
         "store_drives_test.go",
+        "waiting_copies_before_migration_test.go",
+        "waiting_copies_test.go",
     ],
     data = [
         ":commands_go_srcs",  # keep

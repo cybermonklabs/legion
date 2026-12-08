@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -9,8 +10,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -66,6 +69,8 @@ func githubEndpoint(path string) (template string, installation int64) {
 	switch {
 	case path == "/app":
 		return "/app", 0
+	case path == "/graphql":
+		return "/graphql", 0
 	case path == "/repos/"+mergewindowtest.Repo:
 		return repo, 0
 	case path == "/repos/"+mergewindowtest.Repo+"/check-runs":
@@ -160,6 +165,24 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 				"check-run write GitHub took", "check-run write GitHub refused"},
 		},
 		{
+			name: "conflict-merge account read",
+			arrange: func(x *pair) {
+				h := x.h
+				o := h.Origin
+				work := o.Clone(t)
+				base := o.Commit(t, work, x.base, "base edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
+				mine := o.Commit(t, work, x.base, "head edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+				resolved := mergeWithEdits(t, o, work, mine, map[string]string{"s.txt": body("s", map[int]string{5: "s5 resolved"})}, "resolve base merge", mine, base)
+				h.GitHub.SetCommitAccounts(resolved, "bob", "carol")
+				h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
+					s := window(pull(1, issueRank(2, "ACME", "A"), atHead(resolved)))
+					s.BaseSHA, s.PullRequests[0].FirstApproved = base, mine
+					return s, nil
+				}
+			},
+			kinds: []string{"token mint", "commit account read", "check-run write GitHub took"},
+		},
+		{
 			name: "an App without Checks write",
 			arrange: func(x *pair) {
 				x.h.Approve(2, x.q)
@@ -197,6 +220,8 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 					kinds["installation read"] = true
 				case request.path == "/app":
 					kinds["App identity read"] = true
+				case request.path == "/graphql":
+					kinds["commit account read"] = true
 				case request.method == http.MethodGet && strings.HasSuffix(request.path, "/check-runs"):
 					kinds["check-run read"] = true
 				case request.method == http.MethodPost && request.status == http.StatusCreated:

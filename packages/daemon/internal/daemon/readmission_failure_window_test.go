@@ -116,15 +116,13 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 }
 
 // moved applies Dispatch's move of key to status, as a person's move in the dashboard reaches the
-// daemon, through the workflow and admission.
+// daemon, through the workflow, admission and the separate delivery-rank read.
 func (r *todoMoveRig) moved(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
 		Rank: "U", Parent: parent, HandedOver: status == "todo"}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
-		r.t.Fatalf("%s %s: %v", key, status, err)
-	}
+	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
 // readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
@@ -164,10 +162,8 @@ func (r *todoMoveRig) mirrored(key, parent, status string) {
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: key,
 		Rank: "W", Parent: parent}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
-		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission); err != nil {
-		r.t.Fatalf("%s %s: %v", key, status, err)
-	}
+	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
+		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission)
 }
 
 // plannedAndStopped gives the root a plan of one task, a, whose steps are the implementer's and the

@@ -103,7 +103,7 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 	ctx := context.Background()
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	id := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
+		Role: string(claim.RoleImplementer), Claim: "legion-legion-legion-208-implementer", Kind: pods.WakeBackstop, At: woke})
 
 	// Nine minutes after the wake nothing is stuck yet.
 	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake-time.Minute))
@@ -135,7 +135,7 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 
 	// A resume whose pod came up but whose role has taken no turn waits on the first turn.
 	later := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleTester), Kind: pods.WakeChecks, At: woke})
+		Role: string(claim.RoleTester), Claim: "legion-legion-legion-208-tester", Kind: pods.WakeChecks, At: woke})
 	if err := w.idleStore.MarkPodResumeReady(ctx, later, woke.Add(time.Minute)); err != nil {
 		t.Fatalf("stamp the pod ready: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 			// after it stands above it, so this wake closes it before it takes its own.
 			woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 			recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: pauseIssue,
-				Role: string(claim.RoleImplementer), Kind: pods.WakeBackstop, At: woke})
+				Role: string(claim.RoleImplementer), Claim: string(mustClaimToken(t, pauseIssue, claim.RoleImplementer)), Kind: pods.WakeBackstop, At: woke})
 			if _, _, err := w.idleStore.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: pauseIssue, Generation: 1,
 				Roles: []string{string(claim.RoleImplementer)}, At: woke.Add(time.Minute)}); err != nil {
 				t.Fatalf("record the pod's release: %v", err)
@@ -342,7 +342,7 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 	w.handlers = []intake.Handler{facts}
 	woke := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	id := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
-		Role: string(claim.RoleImplementer), Kind: pods.WakeRoleMessage, At: woke})
+		Role: string(claim.RoleImplementer), Claim: "legion-legion-208-implementer", Kind: pods.WakeRoleMessage, At: woke})
 	held := supervise.Claim{Token: "legion-legion-208-implementer", Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 

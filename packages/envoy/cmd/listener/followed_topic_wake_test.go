@@ -10,7 +10,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -99,11 +98,13 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 
 // reapFollowedSession runs a second listener's reaper past the grace allowance and waits for
 // the serving listener to see its writes. Stopped and deleted rows both end the wait, so the
-// test can reach its own assertions on a listener predating stops.
+// test can reach its own assertions on a listener predating stops. The reaper's read of each
+// session's entry is bounded on the rig's routes' clock (listenerDeps.clk): the real clock, or the
+// clock a rig that holds its routes' bounds holds (holdRouteBounds).
 func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Helper()
 	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
-	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }))
+	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the reaping listener's registry: %v", err)
 	}
@@ -115,7 +116,7 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 			return cached
 		})
 	}
-	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
+	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(rig.deps.clk(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
 		t.Fatalf("reap interests: %v", err)
 	}
 	for _, id := range ids {

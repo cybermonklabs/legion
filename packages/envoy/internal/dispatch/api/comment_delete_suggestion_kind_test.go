@@ -52,7 +52,7 @@ func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactI
 		retyped := false
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			for _, mark := range node.Marks {
-				if mark.Type == string(docs.MarkSuggestion) && mark.Attrs["id"] == markID && strings.Contains(node.Text, from) {
+				if id, held := mark.Attrs.ID().Get(); mark.Type == string(docs.MarkSuggestion) && held && id == markID && strings.Contains(node.Text, from) {
 					node.Text = strings.Replace(node.Text, from, to, 1)
 					retyped = true
 					return false
@@ -121,7 +121,7 @@ func orphanedInsertSuggestion(t *testing.T, retyped, legacy bool) suggestionToDe
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
-		Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+		Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 	}, typed)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
@@ -305,7 +305,7 @@ func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 				writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 					Kind:  docs.MarkSuggestion,
 					ID:    "m-browser",
-					Attrs: pmdoc.Attrs{"id": "m-browser", "by": "user:alice", "kind": test.kind},
+					Attrs: browserSuggestionAttrs("m-browser", "user:alice", test.kind),
 				}, "quick")
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-browser"}
 			}
@@ -396,7 +396,7 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 		writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 			Kind:  docs.MarkSuggestion,
 			ID:    "m-insert",
-			Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+			Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 		}, typed)
 	}
 	comment := createThreadComment(t, handler, issue.Key, input, "alice")
@@ -516,7 +516,7 @@ func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.
 			writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 				Kind:  docs.MarkSuggestion,
 				ID:    "m-browser",
-				Attrs: pmdoc.Attrs{"id": "m-browser", "by": "user:alice", "kind": "insert"},
+				Attrs: browserSuggestionAttrs("m-browser", "user:alice", "insert"),
 			}, "quick")
 			comment := createThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Say this instead.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-browser"},

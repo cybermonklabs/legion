@@ -80,9 +80,9 @@ func tokenCorpusDoc(markdown string) (doc *crdt.Doc, err error) {
 	pmdoc.EnsureBlockIDs(tree)
 	blockIDs := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, ok := node.Attrs[pmdoc.BlockIDAttr].(string); ok && id != "" {
+		if id := node.ID(); id != "" {
 			blockIDs++
-			node.Attrs[pmdoc.BlockIDAttr] = "b-" + strconv.Itoa(blockIDs)
+			node.Attrs.BlockID = pmdoc.Some("b-" + strconv.Itoa(blockIDs))
 		}
 		return true
 	})
@@ -112,11 +112,17 @@ func tokenCorpusMark(node, parent *pmdoc.Node, texts *int) {
 		n := *texts / 5
 		kept := node.Marks
 		marks := append([]pmdoc.Mark(nil), node.Marks...)
-		marks = append(marks, pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.Attrs{
+		mark, err := readYjsMark("proofComment", map[string]any{
 			"id": "c-" + strconv.Itoa(n), "by": "user:corpus", "at": int64(1700000000 + n),
-		}})
+		})
+		if err != nil {
+			panic(err) // tokenCorpusDoc records fixture construction errors in the dump.
+		}
+		marks = append(marks, mark)
 		if parent.Type != "code_block" {
-			marks = append(marks, pmdoc.Mark{Type: "proofAuthored", Attrs: pmdoc.Attrs{"by": "ai:corpus"}})
+			marks = append(marks, pmdoc.Mark{Type: "proofAuthored", Attrs: pmdoc.MarkAttrs{
+				Core: pmdoc.RecordMarkAttrs{By: pmdoc.Some("ai:corpus")},
+			}})
 		}
 		node.Marks = marks
 		if parent.Validate() != nil {

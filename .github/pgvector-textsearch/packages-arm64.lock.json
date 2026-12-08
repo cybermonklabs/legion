@@ -1,0 +1,723 @@
+{
+  "architecture": "arm64",
+  "packages": [],
+  "build_packages": [
+    {
+      "name": "binutils",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "binutils_2.40-2_arm64.deb",
+      "size": 64944,
+      "sha256": "546129bb85470fa3b5398d7429cd87c5353ab47f37e9d5e28abc57e6923a24fa",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/binutils_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "binutils-aarch64-linux-gnu",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "binutils-aarch64-linux-gnu_2.40-2_arm64.deb",
+      "size": 2637164,
+      "sha256": "fa154fed9b3bb5e11c4c152c3faaa5b56dce9ea39fed68156c3d656c97b4a11e",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/binutils-aarch64-linux-gnu_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "binutils-common",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "binutils-common_2.40-2_arm64.deb",
+      "size": 2486664,
+      "sha256": "2e340788164c94d876ab88c41f85ec0875a9f4324f83c93a44a14879925a11a0",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/binutils-common_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "build-essential",
+      "version": "12.9",
+      "architecture": "arm64",
+      "filename": "build-essential_12.9_arm64.deb",
+      "size": 7704,
+      "sha256": "cb14b62d98e911ae8cb32248f9f46de50cc09d46ec9dcb3b9bfda1ff2e0abf49",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/build-essential/build-essential_12.9_arm64.deb"
+      ]
+    },
+    {
+      "name": "bzip2",
+      "version": "1.0.8-5+b1",
+      "architecture": "arm64",
+      "filename": "bzip2_1.0.8-5+b1_arm64.deb",
+      "size": 48868,
+      "sha256": "7624d678ce308bc301f2932fb5c60392de09c569b9be4f2ae2dfe9a59cd73868",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/bzip2/bzip2_1.0.8-5%2bb1_arm64.deb"
+      ]
+    },
+    {
+      "name": "ca-certificates",
+      "version": "20250419~deb12u2",
+      "architecture": "all",
+      "filename": "ca-certificates_20250419~deb12u2_all.deb",
+      "size": 160948,
+      "sha256": "b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/c/ca-certificates/ca-certificates_20250419%7edeb12u2_all.deb"
+      ]
+    },
+    {
+      "name": "cpp",
+      "version": "4:12.2.0-3",
+      "architecture": "arm64",
+      "filename": "cpp_4%3a12.2.0-3_arm64.deb",
+      "size": 6832,
+      "sha256": "b4a7ff301927330e6120450fcfcbcf016cf58e485dc6f113b110e8a8280fbfca",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/cpp_12.2.0-3_arm64.deb"
+      ]
+    },
+    {
+      "name": "cpp-12",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "cpp-12_12.2.0-14+deb12u1_arm64.deb",
+      "size": 8228384,
+      "sha256": "f95ae5b0f967bf9de96c952e12b865b133756f3f07f904a64a1fec5fcf3d20e7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/cpp-12_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "dpkg-dev",
+      "version": "1.21.23",
+      "architecture": "all",
+      "filename": "dpkg-dev_1.21.23_all.deb",
+      "size": 1354256,
+      "sha256": "43547075395dbe9290e6a5f34e9ba93aa5dcf7dfc5698c3d30cc3c85e5f7e3de",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/d/dpkg/dpkg-dev_1.21.23_all.deb"
+      ]
+    },
+    {
+      "name": "g++",
+      "version": "4:12.2.0-3",
+      "architecture": "arm64",
+      "filename": "g++_4%3a12.2.0-3_arm64.deb",
+      "size": 1336,
+      "sha256": "12d5e878436f9fd76802f46aeb635a404b946facb49f151bc3960a3267dd07fc",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/g%2b%2b_12.2.0-3_arm64.deb"
+      ]
+    },
+    {
+      "name": "g++-12",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "g++-12_12.2.0-14+deb12u1_arm64.deb",
+      "size": 9071580,
+      "sha256": "cb6c11930cf7ad0e9baa5561b1f5fd033bed829e4acfc4472335bef99ca4cd71",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/g%2b%2b-12_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "gcc",
+      "version": "4:12.2.0-3",
+      "architecture": "arm64",
+      "filename": "gcc_4%3a12.2.0-3_arm64.deb",
+      "size": 5244,
+      "sha256": "81e86d3d3cd6731201b88fe5d8881aa281d7ffbfd8cc1c269c7a116c7b405e8d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-defaults/gcc_12.2.0-3_arm64.deb"
+      ]
+    },
+    {
+      "name": "gcc-12",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "gcc-12_12.2.0-14+deb12u1_arm64.deb",
+      "size": 16300644,
+      "sha256": "d4f6bc31cefeb188eddc7e0f738f51c12f863cd03502935c388a9f305f558996",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/gcc-12_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "git",
+      "version": "1:2.39.5-0+deb12u3",
+      "architecture": "arm64",
+      "filename": "git_1%3a2.39.5-0+deb12u3_arm64.deb",
+      "size": 7152820,
+      "sha256": "435176549a9f5c8bbadaa126b64a036b38ea34ad9f3eb128dc40b8407a5b5620",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/git/git_2.39.5-0%2bdeb12u3_arm64.deb"
+      ]
+    },
+    {
+      "name": "git-man",
+      "version": "1:2.39.5-0+deb12u3",
+      "architecture": "all",
+      "filename": "git-man_1%3a2.39.5-0+deb12u3_all.deb",
+      "size": 2053236,
+      "sha256": "904dbd8dbc3db34c6780fb0abfe35816d4a90a490126ef0a055a77a0c5dcab82",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/git/git-man_2.39.5-0%2bdeb12u3_all.deb"
+      ]
+    },
+    {
+      "name": "libasan8",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libasan8_12.2.0-14+deb12u1_arm64.deb",
+      "size": 2096136,
+      "sha256": "e458ed0f5a845d0f247de5985aa2478e78619e3bf054de7a2a02ec5e200e34f4",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libasan8_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libatomic1",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libatomic1_12.2.0-14+deb12u1_arm64.deb",
+      "size": 9568,
+      "sha256": "1693aa13ce2b30d061a519fc28b77b9bab8c8e45804ced5969d99821e1bc2159",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libbinutils",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "libbinutils_2.40-2_arm64.deb",
+      "size": 645336,
+      "sha256": "1987db5a2ca550be3153dce8b23d6b2e038079c4de0b26b349e5b742e293ad23",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/libbinutils_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libbrotli1",
+      "version": "1.0.9-2+deb12u1",
+      "architecture": "arm64",
+      "filename": "libbrotli1_1.0.9-2+deb12u1_arm64.deb",
+      "size": 266740,
+      "sha256": "131e62b9708da9aea88be990d275cb5c7b119e40beccf174c23ac8dc7246bb0f",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/b/brotli/libbrotli1_1.0.9-2%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libc-bin",
+      "version": "2.36-9+deb12u15",
+      "architecture": "arm64",
+      "filename": "libc-bin_2.36-9+deb12u15_arm64.deb",
+      "size": 534784,
+      "sha256": "d3791b6e1a392ec4599093eaa97a6c6adcfefb2016d63bd620327bf3aab089f4",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/libc-bin_2.36-9%2bdeb12u15_arm64.deb"
+      ]
+    },
+    {
+      "name": "libc-dev-bin",
+      "version": "2.36-9+deb12u15",
+      "architecture": "arm64",
+      "filename": "libc-dev-bin_2.36-9+deb12u15_arm64.deb",
+      "size": 47548,
+      "sha256": "434e3bbf70a032ace13a7c010443c627ad639d84c3ed02913171a33c56fd5348",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/libc-dev-bin_2.36-9%2bdeb12u15_arm64.deb"
+      ]
+    },
+    {
+      "name": "libc-l10n",
+      "version": "2.36-9+deb12u15",
+      "architecture": "all",
+      "filename": "libc-l10n_2.36-9+deb12u15_all.deb",
+      "size": 676520,
+      "sha256": "ac1ae9f844ef59bd7de6ff69713a470cd4302fcc1d81f4627b67ef5f49c1239c",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/libc-l10n_2.36-9%2bdeb12u15_all.deb"
+      ]
+    },
+    {
+      "name": "libc6",
+      "version": "2.36-9+deb12u15",
+      "architecture": "arm64",
+      "filename": "libc6_2.36-9+deb12u15_arm64.deb",
+      "size": 2327956,
+      "sha256": "dff0a62dbb82a2ddb37dfd8e5726e283aa69c8fae4863effb06256a3989d154d",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/libc6_2.36-9%2bdeb12u15_arm64.deb"
+      ]
+    },
+    {
+      "name": "libc6-dev",
+      "version": "2.36-9+deb12u15",
+      "architecture": "arm64",
+      "filename": "libc6-dev_2.36-9+deb12u15_arm64.deb",
+      "size": 1435784,
+      "sha256": "6c82171028adc66607915c8cc90f91ba482d2be48e1e96fb8b8fb9f937c3cbbf",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/libc6-dev_2.36-9%2bdeb12u15_arm64.deb"
+      ]
+    },
+    {
+      "name": "libcc1-0",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libcc1-0_12.2.0-14+deb12u1_arm64.deb",
+      "size": 37700,
+      "sha256": "ed4d33378031fb5138486e3aa648d57003456f257265a54059042fe952026fd8",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libcc1-0_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libcrypt-dev",
+      "version": "1:4.4.33-2",
+      "architecture": "arm64",
+      "filename": "libcrypt-dev_1%3a4.4.33-2_arm64.deb",
+      "size": 120532,
+      "sha256": "8f40a050f6d54b47b0972f77ea29932573e0e6b4521b833c9d825f46a9db8b75",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libx/libxcrypt/libcrypt-dev_4.4.33-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libctf-nobfd0",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "libctf-nobfd0_2.40-2_arm64.deb",
+      "size": 143508,
+      "sha256": "27a232cba9b33bd8495e7ccc8ffbe24c729574a8073df0851decba037fb12a63",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/libctf-nobfd0_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libctf0",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "libctf0_2.40-2_arm64.deb",
+      "size": 79188,
+      "sha256": "539036b9ecf8af5e803962ffcf0639332dcb3a027a7ab10b174f8f92272f5b21",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/libctf0_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libcurl3-gnutls",
+      "version": "7.88.1-10+deb12u15",
+      "architecture": "arm64",
+      "filename": "libcurl3-gnutls_7.88.1-10+deb12u15_arm64.deb",
+      "size": 362416,
+      "sha256": "053f0518249c0be7f476b73b28d9c9922ea5597d744e86736f89ced17e4a1ec1",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/c/curl/libcurl3-gnutls_7.88.1-10%2bdeb12u15_arm64.deb"
+      ]
+    },
+    {
+      "name": "libdpkg-perl",
+      "version": "1.21.23",
+      "architecture": "all",
+      "filename": "libdpkg-perl_1.21.23_all.deb",
+      "size": 603796,
+      "sha256": "3f817fd9266ce2638c64b5df77da11f98f5df4f3301e1c04140be16790f72112",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/d/dpkg/libdpkg-perl_1.21.23_all.deb"
+      ]
+    },
+    {
+      "name": "liberror-perl",
+      "version": "0.17029-2",
+      "architecture": "all",
+      "filename": "liberror-perl_0.17029-2_all.deb",
+      "size": 29032,
+      "sha256": "5a466348531b9c38c8e5ccb18c231f27a98b9fdab61b37ea22592553de5d2ced",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libe/liberror-perl/liberror-perl_0.17029-2_all.deb"
+      ]
+    },
+    {
+      "name": "libexpat1",
+      "version": "2.5.0-1+deb12u5",
+      "architecture": "arm64",
+      "filename": "libexpat1_2.5.0-1+deb12u5_arm64.deb",
+      "size": 91748,
+      "sha256": "4a733e7f636de4a4483e3e5d7b02dc8e788b115361a04dd58df89461ce2ae65a",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/e/expat/libexpat1_2.5.0-1%2bdeb12u5_arm64.deb"
+      ]
+    },
+    {
+      "name": "libgcc-12-dev",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb",
+      "size": 955600,
+      "sha256": "c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libgomp1",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libgomp1_12.2.0-14+deb12u1_arm64.deb",
+      "size": 104092,
+      "sha256": "a48b70dd1a95585466b40bd94564bce56ebcb2566e49ccdb6441e996aaab2098",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libgomp1_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libgprofng0",
+      "version": "2.40-2",
+      "architecture": "arm64",
+      "filename": "libgprofng0_2.40-2_arm64.deb",
+      "size": 680048,
+      "sha256": "dd0d7fe758461a2a5560b272a7b71b26b571258554adfb5e9b72c4f18ddf6b24",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/b/binutils/libgprofng0_2.40-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libhwasan0",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libhwasan0_12.2.0-14+deb12u1_arm64.deb",
+      "size": 998584,
+      "sha256": "48085824a1a42c0a85bbe37381b49eeee3e43305827ac193e184d0d9a5306481",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libhwasan0_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libisl23",
+      "version": "0.25-1.1",
+      "architecture": "arm64",
+      "filename": "libisl23_0.25-1.1_arm64.deb",
+      "size": 609984,
+      "sha256": "e7232e299714254a9473d7eacdf6879eedf02b950c87da145f5d605800710c6c",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/i/isl/libisl23_0.25-1.1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libitm1",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libitm1_12.2.0-14+deb12u1_arm64.deb",
+      "size": 23964,
+      "sha256": "bec6094592fe01ac103ef45d7f16ffa3ada2e98e26769bd1ed43283703bb08bd",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libitm1_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libjansson4",
+      "version": "2.14-2",
+      "architecture": "arm64",
+      "filename": "libjansson4_2.14-2_arm64.deb",
+      "size": 40208,
+      "sha256": "49fda2bcfdf6b78098a5cdc9eaee23ef1f3b331559f02f1e32bc26f1fb6b4aec",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/j/jansson/libjansson4_2.14-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "liblsan0",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "liblsan0_12.2.0-14+deb12u1_arm64.deb",
+      "size": 926140,
+      "sha256": "1422f9aafe1ef8adfe8568e34040409db374f06696990cd3a7a16de3f490dd58",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/liblsan0_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libmpc3",
+      "version": "1.3.1-1",
+      "architecture": "arm64",
+      "filename": "libmpc3_1.3.1-1_arm64.deb",
+      "size": 49200,
+      "sha256": "19fd1712d02a9ee3eeff5b6678a8766a12f2858c3384258c7abc15edd891739f",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mpclib3/libmpc3_1.3.1-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libmpfr6",
+      "version": "4.2.0-1",
+      "architecture": "arm64",
+      "filename": "libmpfr6_4.2.0-1_arm64.deb",
+      "size": 600328,
+      "sha256": "d818fbfb555561bff56694cc628dc9939f393a07026aefd237e9c818b9f2cb77",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/mpfr4/libmpfr6_4.2.0-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libnghttp2-14",
+      "version": "1.52.0-1+deb12u3",
+      "architecture": "arm64",
+      "filename": "libnghttp2-14_1.52.0-1+deb12u3_arm64.deb",
+      "size": 68976,
+      "sha256": "7767833033739adb2e2e374f2c4b36134d9f36fcdfe8e2aab7029bf850146da9",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1%2bdeb12u3_arm64.deb"
+      ]
+    },
+    {
+      "name": "libnsl-dev",
+      "version": "1.3.0-2",
+      "architecture": "arm64",
+      "filename": "libnsl-dev_1.3.0-2_arm64.deb",
+      "size": 66132,
+      "sha256": "baf8a2ef1e9faec26dd84e62d0e8b653f54d2211a7a89c1b67965aee8a3da790",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl-dev_1.3.0-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libnsl2",
+      "version": "1.3.0-2",
+      "architecture": "arm64",
+      "filename": "libnsl2_1.3.0-2_arm64.deb",
+      "size": 36908,
+      "sha256": "8f9ba58b219779b43c4ccc78c79b0a23f721fc96323c202abb31e02f942104b3",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libn/libnsl/libnsl2_1.3.0-2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libpq-dev",
+      "version": "18.6-1.pgdg12+2",
+      "architecture": "arm64",
+      "filename": "libpq-dev_18.6-1.pgdg12+2_arm64.deb",
+      "size": 169900,
+      "sha256": "804338f296a357ecdcc82422d4cf2b30fc9dbeea1697c922ac03f06bbd51c644",
+      "urls": [
+        "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq-dev_18.6-1.pgdg12%2b2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libpsl5",
+      "version": "0.21.2-1",
+      "architecture": "arm64",
+      "filename": "libpsl5_0.21.2-1_arm64.deb",
+      "size": 58600,
+      "sha256": "90a68e4a6d9eb95abee32595762dbf67974f13c158e4ce4a05c7c2b54440db73",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "librtmp1",
+      "version": "2.4+20151223.gitfa8646d.1-2+b2",
+      "architecture": "arm64",
+      "filename": "librtmp1_2.4+20151223.gitfa8646d.1-2+b2_arm64.deb",
+      "size": 59364,
+      "sha256": "a3a1a6e4b02bcd3254e932b1972ed744082fd7dd5cc1545eec3dd3d539ce6c93",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/r/rtmpdump/librtmp1_2.4%2b20151223.gitfa8646d.1-2%2bb2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libssh2-1",
+      "version": "1.10.0-3+deb12u1",
+      "architecture": "arm64",
+      "filename": "libssh2-1_1.10.0-3+deb12u1_arm64.deb",
+      "size": 169420,
+      "sha256": "72db6dc64cb0dd4c8a6b0f1b998063338956a7b3eb8a27125beb27bee0d7cc46",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/libs/libssh2/libssh2-1_1.10.0-3%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libssl-dev",
+      "version": "3.0.22-1~deb12u2",
+      "architecture": "arm64",
+      "filename": "libssl-dev_3.0.22-1~deb12u2_arm64.deb",
+      "size": 2321828,
+      "sha256": "d141686eacc7e271630bf9032cd19cebe984b6864e59c02ac85554ff62941d00",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/o/openssl/libssl-dev_3.0.22-1%7edeb12u2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libssl3",
+      "version": "3.0.22-1~deb12u2",
+      "architecture": "arm64",
+      "filename": "libssl3_3.0.22-1~deb12u2_arm64.deb",
+      "size": 1829128,
+      "sha256": "3d04ecd8d0f57fed50d205abaeedfcc84c1960073ea085719c00add44b0ccd7f",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/o/openssl/libssl3_3.0.22-1%7edeb12u2_arm64.deb"
+      ]
+    },
+    {
+      "name": "libstdc++-12-dev",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libstdc++-12-dev_12.2.0-14+deb12u1_arm64.deb",
+      "size": 2006588,
+      "sha256": "b74b18927037498c10c8c5dd7a0abe132b4d90188ca5d6e899a4f777c6d52a74",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libstdc%2b%2b-12-dev_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libtirpc-common",
+      "version": "1.3.3+ds-1",
+      "architecture": "all",
+      "filename": "libtirpc-common_1.3.3+ds-1_all.deb",
+      "size": 14048,
+      "sha256": "3e3ef129b4bf61513144236e15e1b4ec57fa5ae3dc8a72137abdbefb7a63af85",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libt/libtirpc/libtirpc-common_1.3.3%2bds-1_all.deb"
+      ]
+    },
+    {
+      "name": "libtirpc-dev",
+      "version": "1.3.3+ds-1",
+      "architecture": "arm64",
+      "filename": "libtirpc-dev_1.3.3+ds-1_arm64.deb",
+      "size": 193960,
+      "sha256": "bec1ab917db9f30e08e209281ce5f073a2d4f7ac43aabb658780fccaa822341a",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libt/libtirpc/libtirpc-dev_1.3.3%2bds-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libtirpc3",
+      "version": "1.3.3+ds-1",
+      "architecture": "arm64",
+      "filename": "libtirpc3_1.3.3+ds-1_arm64.deb",
+      "size": 80940,
+      "sha256": "deaf9ea54f74cab6690b4bc0b427f05cbe62cc073580d84f5f18a8d9e2ece401",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/libt/libtirpc/libtirpc3_1.3.3%2bds-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libtsan2",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libtsan2_12.2.0-14+deb12u1_arm64.deb",
+      "size": 2178092,
+      "sha256": "c805db45db024c7c38bdf5b2ab8fd126a6c5572893bd8a458c541a555dae3334",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libtsan2_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "libubsan1",
+      "version": "12.2.0-14+deb12u1",
+      "architecture": "arm64",
+      "filename": "libubsan1_12.2.0-14+deb12u1_arm64.deb",
+      "size": 861608,
+      "sha256": "3c658e6b8091f133bac398a4629383d74bef230215224cd2add6dab38ca4e4d8",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/g/gcc-12/libubsan1_12.2.0-14%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "linux-libc-dev",
+      "version": "6.1.194-1",
+      "architecture": "arm64",
+      "filename": "linux-libc-dev_6.1.194-1_arm64.deb",
+      "size": 2527160,
+      "sha256": "aff01d29c44426e2e95b703c23f682f987f021d7b4803b6dea9a819803164771",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/l/linux/linux-libc-dev_6.1.194-1_arm64.deb"
+      ]
+    },
+    {
+      "name": "locales",
+      "version": "2.36-9+deb12u15",
+      "architecture": "all",
+      "filename": "locales_2.36-9+deb12u15_all.deb",
+      "size": 3904436,
+      "sha256": "f24a52d8e6332061c23b5205442b42273a986720ca47edbefa782ffde715496f",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/g/glibc/locales_2.36-9%2bdeb12u15_all.deb"
+      ]
+    },
+    {
+      "name": "make",
+      "version": "4.3-4.1",
+      "architecture": "arm64",
+      "filename": "make_4.3-4.1_arm64.deb",
+      "size": 391184,
+      "sha256": "7ef5f5c0e3f909c811f941598107119af0a0554641b5cc590f584cea6a55d204",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/m/make-dfsg/make_4.3-4.1_arm64.deb"
+      ]
+    },
+    {
+      "name": "openssl",
+      "version": "3.0.22-1~deb12u2",
+      "architecture": "arm64",
+      "filename": "openssl_3.0.22-1~deb12u2_arm64.deb",
+      "size": 1409768,
+      "sha256": "416af916dd59f08e996ec887acf3d267039169ef40ee4d38b44829b5ec3e92a4",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/o/openssl/openssl_3.0.22-1%7edeb12u2_arm64.deb"
+      ]
+    },
+    {
+      "name": "patch",
+      "version": "2.7.6-7+deb12u1",
+      "architecture": "arm64",
+      "filename": "patch_2.7.6-7+deb12u1_arm64.deb",
+      "size": 115284,
+      "sha256": "df8d26d9b7a2e6819a78d885628abbe6cee856648103caad0e73d3e159bde5b6",
+      "urls": [
+        "https://security.debian.org/debian-security/pool/updates/main/p/patch/patch_2.7.6-7%2bdeb12u1_arm64.deb"
+      ]
+    },
+    {
+      "name": "rpcsvc-proto",
+      "version": "1.4.3-1",
+      "architecture": "arm64",
+      "filename": "rpcsvc-proto_1.4.3-1_arm64.deb",
+      "size": 59716,
+      "sha256": "2915158484a5bcb7fe2124944e66f859e7fb030d8ec6a4478ce273d385708851",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.3-1_arm64.deb"
+      ]
+    }
+  ],
+  "server_dev_package": {
+    "name": "postgresql-server-dev-18",
+    "version": "18.6-1.pgdg12+2",
+    "architecture": "arm64",
+    "filename": "postgresql-server-dev-18_18.6-1.pgdg12+2_arm64.deb",
+    "size": 1391504,
+    "sha256": "59c3799d46aa350aa47456a4e690851614b18ebad894d629292392dafd051572",
+    "urls": [
+      "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-server-dev-18_18.6-1.pgdg12+2_arm64.deb"
+    ]
+  },
+  "source_archives": [
+    {
+      "name": "pg_textsearch",
+      "version": "fa142d049d08eac45a263f5abc250c8877ae076e",
+      "architecture": "all",
+      "filename": "pg_textsearch-fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz",
+      "size": 2298226,
+      "sha256": "445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0",
+      "urls": [
+        "https://github.com/timescale/pg_textsearch/archive/fa142d049d08eac45a263f5abc250c8877ae076e.tar.gz"
+      ]
+    }
+  ]
+}

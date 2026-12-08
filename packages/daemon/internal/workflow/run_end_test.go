@@ -24,10 +24,11 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	engine := stepEngine(nil)
 	moved := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		moved++
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key := fmt.Sprintf("LEGION-%d", 400+i)
@@ -95,10 +96,11 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 	engine := stepEngine(nil)
 	held := 0
 	for i, row := range Table {
-		from, _, _, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
+		s, runs := placeOnWalk(todaysWalk(), standingIn(row.From))
 		if !runs {
 			continue
 		}
+		from := s.place
 		name := fmt.Sprintf("%s --%s--> %s", row.From, row.Trigger, row.To)
 		key, child := fmt.Sprintf("LEGION-%d", 600+i), fmt.Sprintf("LEGION-%d", 900+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",

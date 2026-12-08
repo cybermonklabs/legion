@@ -796,15 +796,26 @@ func (d *aloneDeliveries) awaitSeen(t *testing.T, n int) {
 // ended, and it fails the test with Errorf, since it runs off the test goroutine. A run that
 // reaches no give-up never moves it, and under -timeout 0 there is no give-up to move it.
 func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
-	fake := clocktest.New(time.Unix(0, 0))
+	return heldToTheGiveUpOn(t, clocktest.New(time.Unix(0, 0)))
+}
+
+// heldToTheGiveUpOn is heldToTheGiveUp's move on fake, a fake its caller made, and returns fake:
+// once the shared give-up has come it fails the test naming the move and the deadlines armed on
+// fake, and then moves fake past every one of them, as heldToTheGiveUp's doc says; a cleanup stops
+// it for a row that ends before. fake is a clocktest.New fake, whose Now stands still until the
+// move (heldToTheGiveUp's), or a clocktest.Held one, whose Now reads the wall clock
+// (heldBoundsToTheGiveUp, heldClient's).
+func heldToTheGiveUpOn(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return fake
 	}
-	// The fake stands still until the move, so a bound armed on it is due its own length after the
-	// fake's start: one no longer than the time left to the give-up falls inside span, and the move
-	// goes to the latest deadline still armed when that is further, so a longer bound (an hour's
-	// timer, a report's five-minute budget under a short -timeout) ends there too.
+	// A bound armed on the fake before the move is due its own length after the fake's Now when it
+	// was armed, which is no later than its Now at the move: the fake's start on a fake that stands
+	// still, the wall clock on a held one. So one no longer than the time left to the give-up falls
+	// inside span past the fake's Now at the move, and the move goes to the latest deadline still
+	// armed when that is further, so a longer bound (an hour's timer, a report's five-minute budget
+	// under a short -timeout) ends there too.
 	left := end.Sub(testwait.Now())
 	span := left + time.Minute
 	// mu orders the function against the cleanup, and done is whether the cleanup has run.

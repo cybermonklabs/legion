@@ -154,6 +154,7 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 // it is. The same move whose map also reads other/**, and so rewrites other/app.ts, which its
 // writes do not hold, fails, naming that importer.
 func TestMoveRegeneratesATypeScriptMove(t *testing.T) {
+	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
 	ctx := context.Background()
 	const (

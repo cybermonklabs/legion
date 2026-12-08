@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -23,6 +24,7 @@ import (
 // queued head "Not judged: the reviews of #1"; one that judges them before the read bound names
 // the reviews of #1 past the bound, where #2's verdict names the read.
 func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "A")
@@ -41,7 +43,7 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 	// verdict is the window's verdict of head, judged from the snapshot the evaluator loads.
 	verdict := func(when, head string) mergewindow.HeadVerdict {
 		t.Helper()
-		snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+		snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

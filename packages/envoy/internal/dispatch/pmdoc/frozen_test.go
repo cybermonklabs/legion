@@ -281,7 +281,7 @@ func markedRuns(prefix string, count int) []*Node {
 	runs := make([]*Node, count)
 	for index := range runs {
 		runs[index] = &Node{Type: "text", Text: "x", Marks: []Mark{
-			{Type: "proofComment", Attrs: Attrs{"id": fmt.Sprintf("%s%d", prefix, index), "by": "user:alice"}},
+			{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(fmt.Sprintf("%s%d", prefix, index)), By: Some("user:alice")}}},
 		}}
 	}
 	return runs
@@ -487,8 +487,8 @@ var fuzzMarkSets = [][]Mark{
 	{{Type: "strong"}},
 	{{Type: "emphasis"}},
 	{{Type: "strong"}, {Type: "emphasis"}},
-	{{Type: "link", Attrs: Attrs{"href": "https://example.test/a", "title": nil}}},
-	{{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}},
+	{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.test/a"), Title: Null[string]()}}}},
+	{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}},
 }
 
 // fuzzTextRuns is value split into text runs of one to three characters, each carrying one of

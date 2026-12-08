@@ -1106,14 +1106,23 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
-	// StartWaitsForPod are the roles whose start waits for the issue's pod, built before the
-	// deployment defined them or, for a start on a task's own branch, by a daemon whose shim cannot
-	// adopt that branch (record.Store.StartsWaitingForPod), each once in the order their starts
-	// were queued: the pod runs no process of that start yet, and only the pod's update round or
-	// its release lets them start. A role whose claim exists already, a resume's or a retry's,
-	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
-	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
-	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
+	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
+	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
+	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
+	// its claim another role in a slot whose launcher was built before the credential wait; or the
+	// pod refused the launch of the start's claim. Each is named by its role and the token of the
+	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
+	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists
+	// already, a resume's or a retry's, is under `workers` too. Absent where none waits, and absent
+	// from every issue of the body the route serves a caller below startWaitsForPodContract
+	// (shapeIssue, withoutStartWaitsForPod). A caller below startWaitTokenContract is served the role
+	// of each start, each role once (withoutStartWaitTokens).
+	StartWaitsForPod []StartWaitView `json:"startWaitsForPod,omitempty"`
+	// startWaitsHidden is set on the copy the state route serves a caller below startWaitsForPodContract
+	// (withoutStartWaitsForPod), whose reader knows no `startWaitsForPod`: MarshalJSON leaves the key
+	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
+	// contracts between, finds the same list and writes its own line whichever of the two runs first.
+	startWaitsHidden bool
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1312,12 +1321,16 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet.
+// MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
+// `startWaitsForPod` off the copy served a caller below startWaitsForPodContract (startWaitsHidden).
 func (i Issue) MarshalJSON() ([]byte, error) {
 	type wire Issue
 	out := wire(i)
 	if out.Workers == nil {
 		out.Workers = map[claim.Role]PhaseView{}
+	}
+	if i.startWaitsHidden {
+		out.StartWaitsForPod = nil
 	}
 	return json.Marshal(out)
 }
@@ -1627,6 +1640,48 @@ func CapabilityReportViewOf(report capabilities.Report) *CapabilityReportView {
 		}
 	}
 	return view
+}
+
+// StartWaitView is one start that waits for its issue's pod (Issue.StartWaitsForPod): the role of the
+// start's step and the token of the claim it acts on, which the outbox starts when the pod is
+// replaced (record.SuperviseRequest.ClaimOf). The role alone does not name it, since a second agent of the role
+// names its own claim (ClaimNameInIssue says why).
+//
+// asRole is set on each entry of the copy the state route serves a caller below startWaitTokenContract
+// (withoutStartWaitTokens): that caller reads the list as the roles of the starts, a list of
+// strings, and MarshalJSON writes such an entry as its role alone.
+type StartWaitView struct {
+	Role   claim.Role  `json:"role"`
+	Token  claim.Token `json:"token"`
+	asRole bool
+}
+
+// MarshalJSON writes the entry as an object of its role and its token, and as its role alone on the
+// copy served a caller below startWaitTokenContract (asRole).
+func (v StartWaitView) MarshalJSON() ([]byte, error) {
+	if v.asRole {
+		return json.Marshal(v.Role)
+	}
+	type wire StartWaitView
+	return json.Marshal(wire(v))
+}
+
+// UnmarshalJSON reads an entry in either shape a daemon serves it: the object of its role and its
+// token, and the role alone, read as the start of that role with no token. A daemon below
+// startWaitTokenContract, such as the release before it after a rollback, serves the role alone, and
+// `legion state` decodes that daemon's whole state into State, so an entry read only as an object
+// would fail the whole decode.
+func (v *StartWaitView) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var role claim.Role
+		if err := json.Unmarshal(data, &role); err != nil {
+			return err
+		}
+		*v = StartWaitView{Role: role}
+		return nil
+	}
+	type wire StartWaitView
+	return json.Unmarshal(data, (*wire)(v))
 }
 
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
@@ -2292,6 +2347,27 @@ func StrandedByMove(stranded []StrandedClaim, suspended Suspenders) map[Stranded
 		grouped[move] = append(grouped[move], strandedKey(c.Issue, c.Role))
 	}
 	return grouped
+}
+
+// ClaimName is a claim of issue on role whose token is token as `legion state`'s pause line names it
+// (cmd/legion's pausedSummary, its one caller): the issue, then the claim as a line that has named
+// the issue already names it (ClaimNameInIssue). The boot's line and the stranded summary name a
+// claim by its issue and role alone (StrandedByMove, which carries no token).
+func ClaimName(issue string, role claim.Role, token claim.Token) string {
+	return issue + " " + ClaimNameInIssue(role, token)
+}
+
+// ClaimNameInIssue is a claim on role whose token is token as a line that has named the claim's issue
+// already names it, the rule `legion state`'s pause line and the `why` at claim_stopped name a claim
+// by: `<role>` where the token's agent is the role (and for a token no agent spells), and
+// `<role> (claim <token>)` for every other claim — the agent of another role's name that holds the
+// role for a step, or a second agent of the role such as `implementer-2`. It reads the token's agent
+// alone (claim.Token.Cut), never the issue; the token is what `legion claims` takes.
+func ClaimNameInIssue(role claim.Role, token claim.Token) string {
+	if _, agent, ok := token.Cut(); ok && string(agent) != string(role) {
+		return string(role) + " (claim " + string(token) + ")"
+	}
+	return string(role)
 }
 
 // WakeWaiting is one wake the daemon's pacing holds until its turn, as the state names it

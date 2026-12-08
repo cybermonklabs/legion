@@ -45,7 +45,7 @@ const (
 // ask node's `invalid` (asks.PlanInvalidReasons) and the decision block's server-owned attributes
 // (docs' decision_blocks.go) read it in production. It is name itself except where name is a
 // base attribute every node carries (graphstore.IsBaseAttribute), whose value tuple would read as
-// the node's own visibility, state, project or parties: ask's `state` is stored as
+// the node's own visibility, state, project or parties: a waiting type's `state` is stored as
 // `answer_state`, and any other such attribute as its type's name, `_` and its own name.
 //
 // The mapping exists only while a markdown attribute carries a base attribute's name, as ask's
@@ -57,8 +57,8 @@ func StoreName(typeName, name string) string {
 	switch {
 	case !graphstore.IsBaseAttribute(name):
 		return name
-	case typeName == "ask" && name == "state":
-		return "answer_state"
+	case name == "state" && pmdoc.TypeWaitsOnPerson(typeName):
+		return graphstore.TupleAnswerState
 	default:
 		return typeName + "_" + name
 	}
@@ -69,10 +69,11 @@ func StoreName(typeName, name string) string {
 // block schema is the part of the store a build can address, and a kind it cannot address is
 // one more row, never a refusal.
 type supertagAttributes struct {
-	BlockType bool                   `json:"block_type"`
-	Content   pmdoc.BlockContentRule `json:"content"`
-	Render    string                 `json:"render"`
-	Version   int                    `json:"version"`
+	BlockType     bool                   `json:"block_type"`
+	Content       pmdoc.BlockContentRule `json:"content"`
+	Render        string                 `json:"render"`
+	Version       int                    `json:"version"`
+	WaitsOnPerson bool                   `json:"waits_on_person"`
 	// Position is the type's place in the schema, which is the order the server serves the
 	// types in and the order the seed read them from the file.
 	Position int `json:"position"`
@@ -171,6 +172,7 @@ func read(ctx context.Context, q graphstore.Queryer) (pmdoc.BlockSchema, error) 
 			Name:           node.ID,
 			Content:        carried.Content,
 			Render:         carried.Render,
+			WaitsOnPerson:  carried.WaitsOnPerson,
 			Attributes:     declared,
 			Parents:        carried.Parents,
 			Since:          carried.Since,

@@ -25,9 +25,9 @@ import (
 // were written, into one while fetches and comparisons go on, and holds questions off only for its
 // third stage, when it moves the rolled packs aside, renames alone (maintain): the passes bound pack
 // growth. A pass keeps every kept result and deletes no loose object in the object store. The loose
-// objects that comparisons write into the shared object store live until the repository's base
-// moves (enterBase), which moves them aside, and the next pass deletes those. A pass falls wherever
-// a base falls; 32768 bounds pack growth over uptime.
+// objects that comparisons and forward-merge answers write into the shared object store live until
+// a comparison request moves the repository's base (enterBase), which moves them aside, and the
+// next pass deletes those. A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
 var maintainEvery int64 = 32768
 
 // landingCacheSize bounds how many kept landings a repository retains in memory until its base
@@ -45,6 +45,10 @@ const renameCacheSize = 8192
 // blobHashCacheSize bounds how many unlabelled blob hashes a repository retains in memory.
 // Blob OIDs are immutable content hashes, so entries never go stale, and a base move keeps them.
 const blobHashCacheSize = 65536
+
+// conflictMergeCacheSize bounds the re-merge verdicts kept per repository. Each verdict
+// depends only on its merge commit and names no loose object, so base moves keep it.
+const conflictMergeCacheSize = 8192
 
 // maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
 const maxHaveCommits = 100_000
@@ -113,6 +117,7 @@ type repository struct {
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
+	conflictMerges   *memoCache[string, bool]
 	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
@@ -325,6 +330,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
+		conflictMerges:   newMemoCache[string, bool](conflictMergeCacheSize),
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
@@ -475,6 +481,7 @@ func (r *repository) create(ctx context.Context) error {
 	r.befores.clear()
 	r.renames.clear()
 	r.unlabelledHashes.clear()
+	r.conflictMerges.clear()
 	r.changeDiffs.clear()
 	r.protMeta.clear()
 	r.base.Store(nil)
@@ -547,8 +554,9 @@ func (r *repository) startMaintenance(ctx context.Context) {
 	})
 }
 
-// enterBase readies r's kept results for a request at base, once prepareAll has fetched the
-// request's commits and before anything lands or is judged. The kept landings, step-2 merges,
+// enterBase readies r's kept results for a comparison request at base, once prepareAll has
+// fetched the request's commits and before anything lands or is judged; a forward-merge request
+// reads no kept result and does not call it (forwardAll). The kept landings, step-2 merges,
 // renames, change diffs and protected-head summaries hold the results of r.base, and name loose
 // objects the comparisons wrote. A request at that base keeps them, and so does a request at an
 // older base, one the recorded base descends from: its heads land again beside the newer base's
@@ -614,7 +622,7 @@ func (r *repository) recordedBase() string {
 // git's merge-base --is-ancestor exits 0, false where it exits with status 1, and the error of any
 // other end, a ctx that has ended among them, on which enterBase keeps the recorded base. git
 // reads it with no remote, so it fetches nothing, under the store's read lock, as a forward-merge
-// answer's reads run, so no pass's third stage moves a pack under it.
+// answer's git runs, so no pass's third stage moves a pack under it.
 func (r *repository) precedes(ctx context.Context, base, recorded string) (bool, error) {
 	r.objects.RLock()
 	defer r.objects.RUnlock()
@@ -636,9 +644,10 @@ func (r *repository) precedes(ctx context.Context, base, recorded string) (bool,
 // clears the kept landings, step-2 merges, renames, change diffs and protected-head summaries,
 // records base, and moves each loose-object directory of the clone into a new base- directory of
 // maintenanceTrash, or deletes it under the lock where it cannot move it or make that directory,
-// so no kept result names a moved loose object after. Kept blob hashes and known commits name
-// packed or immutable objects, so they stay. It deletes nothing else, and the next pass collects
-// its trash (collectTrash). It answers how long it held r.objects, from asking for its lock to
+// so no kept result names a moved loose object after. Kept blob hashes, known commits and
+// conflict-merge verdicts name packed or immutable objects, or no object at all, so they stay.
+// It deletes nothing else, and the next pass collects its trash (collectTrash).
+// It answers how long it held r.objects, from asking for its lock to
 // releasing it.
 func (r *repository) moveBase(recorded, base string) (held time.Duration, moved bool, err error) {
 	r.fetch.Lock()
@@ -916,51 +925,108 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly answers whether pair.To only merges base into pair.From: From is an ancestor
-// of To, and every commit of From..To that base does not hold is a merge whose parents other than
-// its first base holds.
-func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, error) {
+// forwardMergeOnly answers whether pair.To only merges base into pair.From without resolving
+// a conflict or adding an edit. From must be an ancestor, and every added commit that base
+// lacks must be a two-parent merge of the base, with the tree a clean re-merge writes.
+// A merge of the base has a parent that base holds, whichever parent it is, so a merge that
+// `git merge` makes (branch first) and one that `jj new main@origin @` makes (base first) are
+// judged alike. It also lists every conflict merge among From..To that base lacks, even when
+// From is not an ancestor or another new commit prevents carry: a merge of the base that has
+// more than two parents or cannot be re-merged cleanly to its recorded tree.
+// Re-merges can fetch blobs under token and write loose objects, which the next comparison's
+// base move sets aside (moveBase). The range reads only the requested base, not r's recorded
+// base, and the re-merge memo keeps only a boolean by merge SHA. Moving the recorded base
+// invalidates neither, so forwardAll need not enterBase.
+func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, []string, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := gitRunner{repo: r, dir: r.dir, token: token}
-	if ancestor, err := g.isAncestor(ctx, pair.From, pair.To); err != nil || !ancestor {
-		return false, err
-	}
-	out, err := g.run(ctx, nil, "rev-list", "--parents", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
+	only, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
-		return false, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
+		return false, nil, err
 	}
-	var others []string
+	// Each commit as its SHA, its tree and its parents, one line each.
+	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
+	if err != nil {
+		return false, nil, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
+	}
+	merges := []string{}
+	// What To adds to base, read at the first commit with a parent to place: every parent of a
+	// commit To reaches is reached from To, so base holds such a parent exactly when it is not
+	// among them.
+	var added map[string]bool
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		commit := strings.Fields(line)
 		if len(commit) == 0 {
 			continue
 		}
-		if len(commit) < 3 {
-			return false, nil
+		if len(commit) != 4 {
+			only = false
 		}
-		others = append(others, commit[2:]...)
+		if len(commit) < 4 {
+			continue
+		}
+		if added == nil {
+			list, err := g.run(ctx, nil, "rev-list", "--end-of-options", pair.To, "^"+base, "--")
+			if err != nil {
+				return false, nil, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
+			}
+			shas := strings.Fields(string(list))
+			added = make(map[string]bool, len(shas))
+			for _, sha := range shas {
+				added[sha] = true
+			}
+		}
+		// A merge of the base: base holds one of its parents, the first (commit[2]) or a later one.
+		baseMerge := false
+		for _, parent := range commit[2:] {
+			if !added[parent] {
+				baseMerge = true
+				break
+			}
+		}
+		if !baseMerge {
+			only = false
+			continue
+		}
+		conflicted, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
+			if len(commit) > 4 {
+				return true, nil
+			}
+			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
+			if exitOne(err) {
+				return true, nil
+			}
+			if err != nil {
+				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
+			}
+			tree := strings.TrimSpace(string(out))
+			if !shaRule.MatchString(tree) {
+				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
+			}
+			return tree != commit[1], nil
+		})
+		if err != nil {
+			return false, nil, err
+		}
+		if conflicted {
+			only = false
+			merges = append(merges, commit[0])
+		}
 	}
-	if len(others) == 0 {
-		return true, nil
-	}
-	outside, err := g.run(ctx, nil, append(append([]string{"rev-list", "--max-count=1", "--end-of-options"}, others...), "^"+base, "--")...)
-	if err != nil {
-		return false, fmt.Errorf("read whether the base holds what %s merges: %w", pair.To, err)
-	}
-	return len(bytes.TrimSpace(outside)) == 0, nil
+	return only, merges, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
 // those of the latest fetches, and deletes what the repository's base moves and earlier passes
 // left in maintenanceTrash. The roll-up keeps every object of the packs it rolls, whether a ref
 // reaches it or not. A pass deletes no loose object in the object store, and keeps every kept
-// result, which names loose objects: only comparisons write loose objects, since a fetch from a
-// promisor remote always keeps its pack, and they live until the repository's base moves
-// (enterBase), which moves them into maintenanceTrash, where the next pass deletes them. It makes
-// its own trash directory in maintenanceTrash, then runs in four stages, and holds comparisons off
-// in only the third:
+// result, which names loose objects: only comparisons and the re-merges of forward-merge answers
+// write loose objects, since a fetch from a promisor remote always keeps its pack, and they live
+// until a comparison request moves the repository's base (enterBase), which moves them into
+// maintenanceTrash, where the next pass deletes them. It makes its own trash directory in
+// maintenanceTrash, then runs in four stages, and holds comparisons off in only the third:
 //   - under the fetch lock alone, which a base move holds while it renames into maintenanceTrash,
 //     it moves into its trash directory, or deletes where it has none, every other entry of
 //     maintenanceTrash (collectTrash), prunes the fetched refs, packs the refs (since fetches
@@ -991,7 +1057,8 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 // into a pack with no .promisor, so once the rolled packs are gone `git fsck --connectivity-only`
 // finds trees that link to blobs the clone lacks and may not fetch; `git repack -a` writes every
 // promisor object again whatever --keep-pack keeps; and `git repack -d` also runs prune-packed,
-// whose rmdir of an empty objects/<xx> races a comparison creating a loose object in it.
+// whose rmdir of an empty objects/<xx> races a comparison or a forward-merge answer creating a
+// loose object in it.
 //
 // It answers how long the third stage held the store, from asking for its lock to releasing it:
 // how long the pass held the questions off.

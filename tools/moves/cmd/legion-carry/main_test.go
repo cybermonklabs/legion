@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -378,12 +383,76 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 // A command line the program does not take is refused like any other refusal: exit 1, with a
 // Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
-	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}} {
+	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}, {"specifiers", "HEAD", "main"}, {"specifiers", "--", "../outside"}} {
 		out := legionCarry(args...)
 		if out.code != 1 || !strings.Contains(out.stderr, "legion-carry: REFUSED [usage]") || !strings.Contains(out.stderr, "\nNext: ") {
 			t.Fatalf("legion-carry %v:\n%s", args, out)
 		}
 	}
+}
+
+// A SIGTERM ends the command through its deferred calls: legion-carry specifiers, built and
+// started on a tree of 2,000 importers, gets the signal once the bridge's temporary directory is
+// there, so while the pass works; it removes that directory and exits non-zero on its own.
+func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
+	testrepo.RequireBun(t)
+	testrepo.Isolate(t)
+	files := map[string]string{"lib/lib.ts": "export const x = 1;\n"}
+	for i := range 2000 {
+		files[fmt.Sprintf("app/m%04d.ts", i)] = "import { x } from \"../lib/lib\";\nexport const y = x;\n"
+	}
+	dir := testrepo.Init(t, files)
+	bin := filepath.Join(t.TempDir(), "legion-carry")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	tmp := t.TempDir()
+	cmd := exec.Command(bin, "specifiers", "-C", dir)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for len(bridgeDirs(t, tmp)) == 0 {
+		select {
+		case err := <-ended:
+			t.Fatalf("legion-carry specifiers ended (%v) before the bridge's temporary directory was in %s:\n%s", err, tmp, stderr.String())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	if state := cmd.ProcessState; !state.Exited() || state.ExitCode() == 0 {
+		t.Errorf("after SIGTERM, legion-carry specifiers ended as %s, want an exit of its own with a non-zero code:\n%s", state, stderr.String())
+	}
+	if left := bridgeDirs(t, tmp); len(left) > 0 {
+		t.Errorf("after SIGTERM, %s still holds %s:\n%s", tmp, strings.Join(left, ", "), stderr.String())
+	}
+}
+
+// bridgeDirs are the names of the entries of dir that a bridge's temporary directory has.
+func bridgeDirs(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "legion-carry-ts-") {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // A shallow clone with a remote has no visible common history. Carry and apply must return the

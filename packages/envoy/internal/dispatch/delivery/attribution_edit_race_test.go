@@ -18,7 +18,7 @@ import (
 // each reads GitHub, after its read of the pull request and before its read of the commits. Each
 // case has a database of its own, so neither rests on the rows the other leaves.
 func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		number  int
@@ -28,6 +28,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 		{"the completion of a partial row", 506, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			pull := firstSourcePull{
@@ -111,7 +112,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 // rate-limited write is now an incomplete one, which keeps the row's issue and leaves the row
 // unread, so the reconcile's merged arm reads the edited pull request and the two rows agree.
 func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 507
@@ -132,8 +133,10 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 		return true
 	})
 
+	// The moment of the read before the edit and of the pass below, read once.
+	now := time.Now()
 	// The merge as Dispatch stores it: both rows credited to the issue the body's trailer names.
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, now); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
@@ -152,7 +155,7 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 
 	limited = false
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
-	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+	if err := reconcile.reconcilePullRequestHeads(ctx, now); err != nil {
 		t.Fatalf("re-read the pull request heads: %v", err)
 	}
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {

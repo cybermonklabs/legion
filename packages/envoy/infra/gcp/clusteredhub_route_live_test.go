@@ -126,18 +126,28 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		// at a port the kernel has since given a server here, would otherwise reach it, and a
 		// refused login it makes is the "authentication error" the rogue rows count.
 		host := testport.LoopbackIP().String()
-		drawn := reservePortsOn(t, host, 9)
-		var routeURLs []string
-		for i := range 3 {
-			routeURLs = append(routeURLs, fmt.Sprintf("nats://route:%s@%s", password, net.JoinHostPort(host, strconv.Itoa(drawn[3*i+2]))))
-		}
 		r := renders["authorization"]
-		servers := make([]*routeServer, 3)
-		for i := range servers {
-			servers[i] = startRouteServer(t, r, natsServer, fmt.Sprintf("%s-%d", r.release, i), host, drawn[3*i:3*i+3], []string{
-				"NATS_ROUTE_PASSWORD=" + password, "NATS_ROUTE_URLS=[" + strings.Join(routeURLs, ", ") + "]",
-			})
-		}
+		var servers []*routeServer
+		startFirstTime(t, "the three servers", func() ([]*cmdtest.Process, error) {
+			drawn := reservePortsOn(t, host, 9)
+			routeURLs := make([]string, 0, 3)
+			for i := range 3 {
+				routeURLs = append(routeURLs, fmt.Sprintf("nats://route:%s@%s", password, net.JoinHostPort(host, strconv.Itoa(drawn[3*i+2]))))
+			}
+			servers = make([]*routeServer, 0, 3)
+			started := make([]*cmdtest.Process, 0, 3)
+			for i := range 3 {
+				s, err := tryRouteServer(t, r, natsServer, fmt.Sprintf("%s-%d", r.release, i), host, drawn[3*i:3*i+3], []string{
+					"NATS_ROUTE_PASSWORD=" + password, "NATS_ROUTE_URLS=[" + strings.Join(routeURLs, ", ") + "]",
+				})
+				servers = append(servers, s)
+				started = append(started, s.proc)
+				if err != nil {
+					return started, err
+				}
+			}
+			return started, nil
+		})
 		within(t, 30*time.Second, "the three servers' mesh", func() error {
 			for _, s := range servers {
 				remotes, err := routeRemotesAt(host, s.monitor)
@@ -170,7 +180,7 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 				for i, s := range servers {
 					before[i] = strings.Count(s.proc.Output.String(), rogue.peerLog)
 				}
-				p := startRogue(t, natsServer, "rogue", host, reservePortsOn(t, host, 3), targets)
+				p := startRogue(t, natsServer, "rogue", host, targets)
 				within(t, 15*time.Second, "every peer refusing the rogue", func() error {
 					for i, s := range servers {
 						if strings.Count(s.proc.Output.String(), rogue.peerLog) == before[i] {
@@ -189,8 +199,8 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		}
 
 		t.Run("control: a server with no credential joins the env render", func(t *testing.T) {
-			open := startRouteServer(t, renders["env"], natsServer, renders["env"].release+"-0", host, reservePortsOn(t, host, 3), nil)
-			p := startRogue(t, natsServer, "rogue", host, reservePortsOn(t, host, 3), []string{"nats://" + net.JoinHostPort(host, strconv.Itoa(open.route))})
+			open := startRouteServer(t, renders["env"], natsServer, renders["env"].release+"-0", host, nil)
+			p := startRogue(t, natsServer, "rogue", host, []string{"nats://" + net.JoinHostPort(host, strconv.Itoa(open.route))})
 			within(t, 15*time.Second, "the rogue in the open server's routes", func() error {
 				remotes, err := routeRemotesAt(host, open.monitor)
 				if err != nil {
@@ -275,26 +285,44 @@ func routeServerArgs(t *testing.T, r *clusteredHubRender, dir, host string, clie
 		"-a", host, "-p", strconv.Itoa(client), "-m", strconv.Itoa(monitor), "-P", filepath.Join(dir, "nats.pid"))
 }
 
-// startRouteServer starts a server named name on r's nats.conf and auth.conf, on the three ports
-// drawn at host, with vars in its environment beside SERVER_NAME.
-func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, drawn []int, vars []string) *routeServer {
+// The returned server holds its process even if startup fails.
+func tryRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, drawn []int, vars []string) (*routeServer, error) {
 	t.Helper()
 	dir := t.TempDir()
 	writeRouteServerConf(t, r, dir, host, drawn[2], nil)
 	s := &routeServer{name: name, host: host, client: drawn[0], monitor: drawn[1], route: drawn[2]}
 	cmd := exec.Command(natsServer, routeServerArgs(t, r, dir, host, drawn[0], drawn[1])...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append([]string{"SERVER_NAME=" + name}, vars...)...)
-	s.proc = startReady(t, name, cmd, listeningForRoutesOn(host, drawn[2]))
+	var err error
+	s.proc, err = startReady(t, name, cmd, listeningForRoutesOn(host, drawn[2]))
+	return s, err
+}
+
+func startRouteServer(t *testing.T, r *clusteredHubRender, natsServer, name, host string, vars []string) *routeServer {
+	t.Helper()
+	var s *routeServer
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		var err error
+		s, err = tryRouteServer(t, r, natsServer, name, host, reservePortsOn(t, host, 3), vars)
+		return []*cmdtest.Process{s.proc}, err
+	})
 	return s
 }
 
-// startRogue starts a nats-server named name with no configuration file and no JetStream, in the
-// hub's cluster by name, soliciting routes, on the three reserved ports drawn at host.
-func startRogue(t *testing.T, natsServer, name, host string, drawn []int, routes []string) *cmdtest.Process {
+// NATS solicits routes only after its route listener binds (server/route.go, startRouteAcceptLoop).
+// A bind failure therefore adds no peer-refusal lines to the counts.
+func startRogue(t *testing.T, natsServer, name, host string, routes []string) *cmdtest.Process {
 	t.Helper()
-	return startReady(t, name, exec.Command(natsServer, "-n", name, "-a", host, "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
-		"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort(host, strconv.Itoa(drawn[2])), "--routes", strings.Join(routes, ",")),
-		listeningForRoutesOn(host, drawn[2]))
+	var p *cmdtest.Process
+	startFirstTime(t, name, func() ([]*cmdtest.Process, error) {
+		drawn := reservePortsOn(t, host, 3)
+		var err error
+		p, err = startReady(t, name, exec.Command(natsServer, "-n", name, "-a", host, "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
+			"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort(host, strconv.Itoa(drawn[2])), "--routes", strings.Join(routes, ",")),
+			listeningForRoutesOn(host, drawn[2]))
+		return []*cmdtest.Process{p}, err
+	})
+	return p
 }
 
 // stopRogue stops the rogue and waits for it to exit, so the next row starts with no rogue left.

@@ -245,13 +245,12 @@ func TestCreateIssueWaitsForProjectRankAllocationLock(t *testing.T) {
 	}
 }
 
-// TestNewChildRanksBelowItsParent: a new issue under a parent of its own project takes the rank
-// right after the lowest-ranked issue already under that parent in the project (its whole
-// subtree), or right below the parent when none is, and above the issue that followed, so the
-// board, which is the delivery order, keeps a tree's work together and its children in the order
-// they were made. A parent at the end of the board takes its child at the end, and a child under
-// another project's parent goes after its own project's last issue, as an issue with no parent
-// does.
+// TestNewChildRanksBelowItsParent: a new issue under a same-project parent takes the rank right
+// after that parent's lowest-ranked open descendant in the project, or right below the parent
+// when none is open. The subtree walk includes open descendants below done issues.
+// Creation leaves existing ranks unchanged, including manual board moves.
+// A parent at the end of the board takes its child at the end. A child under another project's
+// parent goes after its own project's last issue, as an issue with no parent does.
 func TestNewChildRanksBelowItsParent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -334,6 +333,121 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 	if !(child.Rank < afterMove.Rank && afterMove.Rank < follower.Rank) {
 		t.Fatalf("child after a rank move %q, want between the lowest-ranked descendant %q and follower %q", afterMove.Rank, child.Rank, follower.Rank)
 	}
+}
+
+// TestNewChildPlaceSkipsDoneIssues checks placement around done descendants, traversal through
+// them, parent fallback, and preservation of existing ranks after manual board moves.
+// It compares stored rank strings because the list orders issues by status before rank.
+func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "TEST", "OTHER")
+	readBoard := func() map[string]string {
+		t.Helper()
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		ranks := map[string]string{}
+		for _, issue := range decodeBody[[]rankedIssue](t, listed) {
+			ranks[issue.Key] = issue.Rank
+		}
+		return ranks
+	}
+	// board is each issue's rank as the board held it right after the last create.
+	var board map[string]string
+	// create files an issue in project, under parent when one is named, and fails when the create
+	// changed the rank of any issue already on the board.
+	create := func(project, title, parent string) string {
+		t.Helper()
+		before := readBoard()
+		body := map[string]any{"project": project, "title": title, "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		created := decodeBody[rankedIssue](t, response)
+		board = readBoard()
+		if board[created.Key] != created.Rank {
+			t.Fatalf("board after creating %s at %q = %#v, want the board before it %#v and the new issue", created.Key, created.Rank, board, before)
+		}
+		for key, rank := range before {
+			if board[key] != rank {
+				t.Fatalf("creating %s moved %s from rank %q to %q", created.Key, key, rank, board[key])
+			}
+		}
+		return created.Key
+	}
+	placed := func(key, above, below string) {
+		t.Helper()
+		if !(board[above] < board[key] && board[key] < board[below]) {
+			t.Fatalf("%s rank %q, want between %s %q and %s %q", key, board[key], above, board[above], below, board[below])
+		}
+	}
+
+	// A done issue at the bottom of the subtree anchors nothing: the child goes after the
+	// lowest-ranked open one, above the done one.
+	lastDoneParent := create("TEST", "Parent of a done last child", "")
+	lastDoneFollower := create("TEST", "After the parent of a done last child", "")
+	openChild := create("TEST", "Open child", lastDoneParent)
+	doneLast := create("TEST", "Done last child", lastDoneParent)
+	placed(doneLast, openChild, lastDoneFollower)
+	closeIssue(t, handler, doneLast)
+	aboveDone := create("TEST", "Child after the open child", lastDoneParent)
+	placed(aboveDone, openChild, doneLast)
+
+	// The walk goes through a done child to the open issues under it: an open grandchild under a
+	// done child, at the bottom of the subtree, anchors.
+	throughParent := create("TEST", "Parent of a done child with an open child", "")
+	throughFollower := create("TEST", "After the parent of a done child with an open child", "")
+	firstChild := create("TEST", "Open first child", throughParent)
+	doneChild := create("TEST", "Done child with an open child", throughParent)
+	openGrandchild := create("TEST", "Open grandchild under the done child", doneChild)
+	placed(doneChild, firstChild, openGrandchild)
+	placed(openGrandchild, doneChild, throughFollower)
+	closeIssue(t, handler, doneChild)
+	belowGrandchild := create("TEST", "Child after the open grandchild", throughParent)
+	placed(belowGrandchild, openGrandchild, throughFollower)
+
+	// With every issue under the parent in the project done, the child goes right below its
+	// parent, above the done ones; an open child of it in another project changes nothing.
+	allDoneParent := create("TEST", "Parent whose issues in the project are all done", "")
+	allDoneFollower := create("TEST", "After the parent whose issues are all done", "")
+	doneFirst := create("TEST", "Done child", allDoneParent)
+	doneGrandchild := create("TEST", "Done grandchild", doneFirst)
+	create("OTHER", "Open child in another project", allDoneParent)
+	placed(doneGrandchild, doneFirst, allDoneFollower)
+	closeIssue(t, handler, doneGrandchild)
+	closeIssue(t, handler, doneFirst)
+	belowParent := create("TEST", "Child right below its parent", allDoneParent)
+	placed(belowParent, allDoneParent, doneFirst)
+
+	// A create keeps a board move a person made: the child goes after the open child the person
+	// moved to the bottom of the open ones, not after the child made last, and the moved child
+	// keeps the rank the move gave it.
+	movedParent := create("TEST", "Parent of a moved child", "")
+	movedFollower := create("TEST", "After the parent of a moved child", "")
+	moved := create("TEST", "Child a person moves down", movedParent)
+	staying := create("TEST", "Child that stays", movedParent)
+	doneBelow := create("TEST", "Done child below the moved one", movedParent)
+	placed(doneBelow, staying, movedFollower)
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved, map[string]any{
+		"rank": map[string]string{"after": staying, "before": doneBelow},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("move %s: status=%d body=%s", moved, response.Code, response.Body.String())
+	}
+	movedRank := decodeBody[rankedIssue](t, response).Rank
+	closeIssue(t, handler, doneBelow)
+	afterMoved := create("TEST", "Child after the moved child", movedParent)
+	if board[moved] != movedRank {
+		t.Fatalf("moved child %s rank %q after the create, want %q, the rank the move gave it", moved, board[moved], movedRank)
+	}
+	placed(moved, staying, doneBelow)
+	placed(afterMoved, moved, doneBelow)
 }
 
 func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {

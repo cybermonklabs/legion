@@ -27,6 +27,9 @@ func NewClient(baseURL string, client *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
 
+// URL names the worker a client calls, so a compatibility warning identifies the older build.
+func (c *Client) URL() string { return c.baseURL }
+
 func (c *Client) post(ctx context.Context, path string, request, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -65,11 +68,14 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	return res, nil
 }
 
-// ForwardMerges asks the worker, for each pair, whether To only merges Base into From: From is an
-// ancestor of To, and every commit From..To adds that Base lacks is a merge whose other parents
-// Base holds. The worker answers at most 64 pairs a request and refuses more, so ForwardMerges
-// sends any number of pairs 64 at a time and joins the answers in the pairs' order. A failed
-// request, or a response of the wrong length, fails the whole call.
+// ForwardMerges asks the worker, for each pair, whether To only merges Base into From and resolves
+// no conflict doing so: From is an ancestor of To, and every commit From..To adds that Base lacks
+// is a merge of two parents of which Base holds at least one, the first or the second, and whose
+// tree is the tree a clean re-merge of its two parents writes (ForwardMergeAnswer). It also lists
+// the conflict merges of each range, even when From is not an ancestor of To. The worker answers
+// at most 64 pairs a request and refuses more, so ForwardMerges sends any number of pairs 64 at a
+// time and joins the answers in the pairs' order. A failed request, or a response of the wrong
+// length, fails the whole call.
 func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (ForwardMergeResponse, error) {
 	res := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, 0, len(req.Pairs))}
 	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {

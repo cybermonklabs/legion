@@ -169,24 +169,15 @@ The repository's branch protection and code-owner rules decide when it lands: a 
 only you can give is waited for. Legion turns auto-merge on nowhere, approves no pull request on
 your behalf and changes nobody's right to merge.
 
-The merge does not close the issue by itself. Once GitHub reports the pull request merged, the
-issue moves to `verifying`, with the status `testing`, and holds no slot. It closes when each check
-of its Verification document passes at the newest merge, its production check passes where your
-project runs one, no issue or open child beneath it is in the workflow, no defect waits and no
-next change is open. So a root with work still running beneath it waits there until the rest of
-its tree is done, and no child's finished work is cut off. The issue's document `close-wait.md`
-says what its close waits for: Legion writes it again at each change of the wait, and its last
-version says when the issue closed. A check that fails after the merge, or a failed production
-check, starts the next change of the same issue by itself: a new pull request on the same branch,
-for which nobody asks you to approve the design again. Only a new version of the Verification
-document that you approve removes or rewords a check. Where the issue's task has the architect's
-acceptance step, the architect accepted the change before the merge (on the default steps, once
-the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
-and each requirement of its spec among it; the daemon refuses that acceptance while an issue
-beneath it is still being worked, so a parent is accepted after its children. After the merge the
-role your project's `production_check` names — the tester, unless the setting is `off` — checks
-the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+The merge does not close the issue by itself.
+Once GitHub reports the pull request merged, the issue moves to `verifying`, with the status `testing`, and holds no slot.
+It closes when each check of its Verification document passes at a basis that counts for the recorded merge, its production check passes where your project runs one, no issue or open child beneath it is in the workflow, no defect waits and no next change is open.
+So a root with work still running beneath it waits there until the rest of its tree is done, and no child's finished work is cut off.
+The issue's document `close-wait.md` says what its close waits for: Legion writes it again at each change of the wait, and its last version says when the issue closed.
+A check that fails after the merge, or a failed production check, starts the next change of the same issue by itself: a new pull request on the same branch, for which nobody asks you to approve the design again.
+Only a new version of the Verification document that you approve removes or rewords a check.
+Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
+After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge, with each result's line on the pull request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after

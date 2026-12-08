@@ -65,6 +65,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "admin_late_test.go",
+        "built_test.go",
         "clones_test.go",
         "filled_test.go",
         "jit_test.go",

@@ -7,11 +7,14 @@
 package bus
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -353,50 +356,176 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	}
 }
 
-// earlyAnswerJetStream loses the answer to a start's first create: that send goes out through a
-// context of a millisecond, so the server takes the create and the answer, which the server gives
-// only at the stream's first leader election, finds nobody waiting. The start sends the create
-// again, and the server answers that equal create at once, while the stream has no leader: the
-// order a slow election makes, forced without holding the election.
+// earlyAnswerJetStream loses the answer to a start's first create of the stream. That send goes
+// out under a context the row ends the moment creates, a listener on the same connection, sees the
+// create reach the server, and it answers context.DeadlineExceeded, as a send whose wait ran out
+// does, whatever the server sent back. So the server has taken the first create, its answer never
+// reaches the start, and the start sends the create again (sentAgain), on any machine. It records
+// whether an answer the start took for a create sent again named no leader (answeredNoLeader).
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext
-	sent int
+	wait    context.Context
+	creates *nats.Subscription
+	sent    int
+	// first is the first create as the listener saw it reach the server, nil when it saw none.
+	first []byte
+	// answeredNoLeader is whether a create's answer the start took named no leader for the stream.
+	answeredNoLeader bool
 }
 
 func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if js.sent++; js.sent == 1 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-		defer cancel()
-		return js.JetStreamContext.AddStream(cfg, append(slices.Clone(opts), nats.Context(ctx))...)
+	if js.sent++; js.sent > 1 {
+		info, err := js.JetStreamContext.AddStream(cfg, opts...)
+		if err == nil && (info.Cluster == nil || info.Cluster.Leader == "") {
+			js.answeredNoLeader = true
+		}
+		return info, err
 	}
-	return js.JetStreamContext.AddStream(cfg, opts...)
+	cut, cancel := context.WithCancel(js.wait)
+	go func() {
+		defer cancel()
+		if seen, err := js.creates.NextMsgWithContext(js.wait); err == nil {
+			js.first = seen.Data
+		}
+	}()
+	_, _ = js.JetStreamContext.AddStream(cfg, append(slices.Clone(opts), nats.Context(cut))...)
+	<-cut.Done()
+	return nil, context.DeadlineExceeded
 }
 
-// A start whose create of the stream at three copies is answered before the stream's first
-// election ends answers only once the stream has a leader.
+// A start whose create of the stream at three copies is answered while the stream has no leader
+// answers only once the stream has a leader. The row loses the start's first create's answer and
+// lets the start send it again (earlyAnswerJetStream), reads the start's leader at once, then
+// checks that each create reached the server and was the first one again.
+//
+// Whether the server answers the create sent again while the stream has no leader is the
+// cluster's: the meta leader can take the resend before the first create, and the first election
+// can end before the resend lands. Then this run tests nothing of the order, and passes, since
+// the start's answer is right either way; it says which order it got.
 func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
-	cluster, js := startClusterJetStream(t)
+	cluster := testnats.StartCluster(t, 3)
+	wait := forgedWait(t)
+	conn := clusterConn(t, cluster)
+	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	creates, err := conn.SubscribeSync(jsAPI("STREAM.CREATE", Stream))
+	if err != nil {
+		t.Fatalf("listen for the start's creates: %v", err)
+	}
+	t.Cleanup(func() { _ = creates.Unsubscribe() })
+	if err := conn.FlushWithContext(wait); err != nil {
+		t.Fatalf("flush the listener: %v", err)
+	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
-	early := &earlyAnswerJetStream{JetStreamContext: js}
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
+	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
+	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
+	}
+	if !hasLeader(t, js, Stream) {
+		t.Fatal("the start answered while the stream it created had no leader")
+	}
+	if early.first == nil {
+		t.Fatal("the listener never saw the start's first create reach the server, so this row holds nothing")
 	}
 	if early.sent < 2 {
 		t.Fatalf("creates sent = %d, want the first one's answer lost and the create sent again", early.sent)
 	}
-	if !hasLeader(t, cluster.JetStream(t), Stream) {
-		t.Fatal("the start answered while the stream it created had no leader")
+	for i := 2; i <= early.sent; i++ {
+		again, err := creates.NextMsgWithContext(wait)
+		if err != nil {
+			t.Fatalf("create %d of the %d the start sent never reached the server: %v", i, early.sent, err)
+		}
+		if !bytes.Equal(again.Data, early.first) {
+			t.Fatalf("create %d the start sent was %s, want the first create's %s: an equal create", i, again.Data, early.first)
+		}
+	}
+	t.Logf("a create's answer the start took named no leader: %t", early.answeredNoLeader)
+}
+
+// scriptedCreate is the start's JetStream context in the row below, with no server behind it. The
+// first read finds no stream; the first create's answer is lost (context.DeadlineExceeded, as a
+// send whose wait ran out); the second create is answered with a three-copy stream with no leader,
+// as a server answers an equal create while the stream's first election runs
+// (jetstream_cluster.go:6957-6979); and the reads after that answer find no leader once and then
+// a leader that takes writes, one whose read carries LeaderSince (servingStreamInfo), since a
+// start's wait for the leader ends only on that (leaderNotServing). Every other call panics on the
+// nil JetStreamContext, so the start makes no call the script does not name. It records each
+// create's configuration as JSON taken the moment it is sent, so a map or slice the start changes
+// between two sends shows in the bytes, and the reads made after the creates.
+type scriptedCreate struct {
+	nats.JetStreamContext
+	mu      sync.Mutex
+	creates [][]byte
+	// config is the last create's configuration, which the reads after the creates answer.
+	config nats.StreamConfig
+	after  int
+}
+
+func (s *scriptedCreate) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.creates) < 2 {
+		return nil, nats.ErrStreamNotFound
+	}
+	s.after++
+	info := servingStreamInfo(stream)
+	info.Config = s.config
+	if s.after == 1 {
+		info.Cluster.Leader, info.Cluster.LeaderSince = "", nil
+	}
+	return info, nil
+}
+
+func (s *scriptedCreate) AddStream(cfg *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.creates = append(s.creates, sent)
+	s.config = *cfg
+	if len(s.creates) == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return &nats.StreamInfo{Config: *cfg, Cluster: &nats.ClusterInfo{}}, nil
+}
+
+// A start whose create of the stream at three copies is answered with no leader reads the stream
+// until it has a leader that takes writes before it answers, in the order a slow first election
+// makes, forced on any machine (scriptedCreate): the start sends the create again after the first
+// answer is lost, the resend is answered with no leader, and the start answers only after the read
+// that names a leader that takes writes. A start that took the create's answer as the stream's made
+// none of those reads.
+func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *testing.T) {
+	t.Parallel()
+	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
+	script := &scriptedCreate{}
+	if _, err := ensureStreamWithConfig(forgedWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+		t.Fatalf("a start whose create was answered with no leader: %v", err)
+	}
+	script.mu.Lock()
+	defer script.mu.Unlock()
+	if len(script.creates) != 2 || !bytes.Equal(script.creates[0], script.creates[1]) {
+		t.Fatalf("the start sent %d creates, %q; want the lost one and an equal one again", len(script.creates), script.creates)
+	}
+	if script.after < 2 {
+		t.Fatalf("the start read the stream %d times after the create was answered with no leader, want at least 2: the read that found no leader and the one that found it", script.after)
 	}
 }
 
 // A run of the reconnect hooks that finds the stream with no leader, as one whose other members
 // are lost is, goes on to the hooks after the stream's ensure rather than waiting the start's hang
 // guard for an election that run did not cause (atReconnect): those hooks rewatch the program's
-// state, and a run that ended at the ensure would leave every cache it rewatches stale. It once
-// waited the 36 s guard, failed the run with "the stream had no leader when the wait ended", and
-// ran no hook after the ensure. Here two of the stream's three members are stopped, so the one the
-// client is connected to answers the stream's read with no leader for as long as the row runs.
+// state, and a run that ended at the ensure would leave every cache it rewatches stale. Here two
+// of the stream's three members are stopped until the row's cleanup, so the one the client is
+// connected to answers the stream's read with no leader for as long as the row runs, and no
+// election can end while it does: a run that waited for one ends at its hang guard with an error
+// and runs no hook after the ensure, or, waiting with no guard, does not end before the row's
+// deadline, where the wait for the run gives up (testwait.Returns).
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -419,14 +548,9 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none
 	})
 
-	started := time.Now()
-	err = client.runReconnectHooks(client.Conn)
-	took := time.Since(started)
+	conn := client.Conn
+	testwait.Returns(t, "the run of the reconnect hooks to end", func() { err = client.runReconnectHooks(conn) })
 	if err != nil || !after.Load() {
-		t.Fatalf("a run that found the stream with no leader = %v after %s, the hook after the ensure ran: %t; want nil and the hook run",
-			err, took.Round(time.Millisecond), after.Load())
-	}
-	if took > 10*time.Second {
-		t.Fatalf("the run took %s, want it to wait for no election it did not cause", took.Round(time.Millisecond))
+		t.Fatalf("a run that found the stream with no leader = %v, the hook after the ensure ran: %t; want nil and the hook run", err, after.Load())
 	}
 }

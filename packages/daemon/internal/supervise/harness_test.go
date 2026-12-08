@@ -285,7 +285,7 @@ type memStore struct {
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
 	puts       []Claim
-	// writes is each write and retirement of a pending delivery, in order (deliveryLog).
+	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
@@ -523,6 +523,32 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	return nil
 }
 
+// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
+// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
+// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
+// under another id, as the retirement is. A failure injected on the delivery's own write
+// (fail("PutDelivery")) fails it too, as the one table both write.
+func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
+		if err := s.failures[method]; err != nil {
+			return err
+		}
+	}
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
+	case held.ID != deliveryID:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	s.writes = append(s.writes, "ran "+deliveryID)
+	return nil
+}
+
 // PutClaimStep is the store's narrow write of the step columns, with the rules the real one
 // holds to (store.Store.PutClaimStep): a zero At records the call without moving the claim's
 // last-step time, a zero TurnStartedAt leaves the stored turn start alone, an empty CallID
@@ -644,11 +670,11 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write and retirement of a pending delivery, in order, as "put <id>" and
-// "retire <id>". A case reads it to see how a delivery ended: the real store releases what a
-// delivery holds of a person's decisions in the delete alone (its releaseKeptDecisions), so a
-// row overwritten in place by the next delivery leaves those rows held by an id that is gone,
-// and a write under an id after its retirement is that fault.
+// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
+// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
+// releases what a delivery holds of a person's decisions in the delete alone (its
+// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
+// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

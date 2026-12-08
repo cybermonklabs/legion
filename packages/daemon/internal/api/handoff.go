@@ -157,16 +157,17 @@ func (a *completionAnswer) answered() int {
 // (CHECK_LOOK_ID_UNEXPECTED). A completion that names no check is the retro's report when the
 // caller's own live assignment is the task of that retro (supervise.Claim.ServingRetro, or the
 // retro's own turn that was running at the close: servedRetroRun), since no field of the request
-// names that retro, and a phase completion otherwise. On the phase path, the claim supplies the
-// run and entry, never the meaning of the call. The phase completion is held to its commit,
-// handoff record, role's verdict and entry (intake.EntryFence); the engine takes a late report
-// only where this run's role actually started its step (workflow's ranUnreported). A completion
-// that names no check from a claim that serves a look of an issue in verifying is the look's
-// report without its check: CHECK_LOOK_NOT_SERVED, before any fact, whatever commit it carries,
-// since only the checking role's claim serves a look and a merger's owed completion serves none.
-// A completion of a done issue, which runs no phase, that names no check and comes from a session
-// working no retro after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose
-// report the issue takes (doneNotServed).
+// names that retro, unless it carries no rating once the record holds that retro's own report
+// (retroReportRecorded); otherwise it is a phase completion. On the phase path, the claim
+// supplies the run and entry, never the meaning of the call. The phase completion is held to its
+// commit, handoff record, role's verdict and entry (intake.EntryFence); the engine takes a late
+// report only where this run's role actually started its step (workflow's ranUnreported). A
+// completion that names no check from a claim that serves a look of an issue in verifying is the
+// look's report without its check: CHECK_LOOK_NOT_SERVED, before any fact, whatever commit it
+// carries, since only the checking role's claim serves a look and a merger's owed completion
+// serves none. A completion of a done issue, which runs no phase, that names no check and is no
+// retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
+// takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -192,7 +193,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Claim, req.CheckOpenedAt)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -222,9 +223,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// One claim snapshot supplies the served retro, and the run and entry of a phase completion:
 	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
-	// retro's route (the doc above).
+	// retro's route (the doc above), but for a completion that carries no rating, by the test
+	// planRatingOf and checkReport read, once that retro's report is recorded.
 	c := machine.Claim()
-	if run := servedRetroRun(c, grant.Claim, position.retro); run > 0 {
+	run := servedRetroRun(c, grant.Claim, position.retro)
+	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
+	if run > 0 && !unratedAfterReport {
 		s.retroReport(w, r, grant, *issue, position.retro, run, req)
 		return
 	}
@@ -236,19 +240,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue))
 		return
 	}
-	// A done issue runs no phase, so a completion that names no check, from a session working no
-	// retro after its close, is none of the three, and the cause is named here rather than left
-	// to the phase path below, which would refuse an implementer's or a merger's completion that
-	// carries no commit for that field (MISSING_FIELD) rather than for its cause. A late implementer
-	// or merger turn after the close lands here, the turn of another phase the retro's agent was
-	// in at the close among them (its retro's task follows that turn), an architect's on a done
-	// root does, and so does a look's report that left out checkOpenedAt. Nothing of this call is
-	// recorded either way, so the answer is the whole of it, and it says who reports here and who
-	// has nothing to (doneNotServed). It reads the issue's own record (completionPosition.recorded),
-	// never where the completing task stands: a done task of an issue that runs its other tasks is
-	// refused below.
+	// A done issue runs no phase, so a completion that names no check and is no retro's report is
+	// none of the three, and the cause is named here rather than left to the phase path below,
+	// which would refuse an implementer's or a merger's completion that carries no commit for that
+	// field (MISSING_FIELD) rather than for its cause. A late implementer or merger turn after the
+	// close lands here, the turn of another phase the retro's agent was in at the close among them
+	// (its retro's task follows that turn), an architect's on a done root does, a look's report
+	// that left out checkOpenedAt does, and so does the retro's agent's completion with no rating
+	// once its retro's report is recorded. Nothing of this call is recorded either way, so the
+	// answer is the whole of it, and it says who reports here and who has nothing to
+	// (doneNotServed). It reads the issue's own record (completionPosition.recorded), never where
+	// the completing task stands: a done task of an issue that runs its other tasks is refused
+	// below.
 	if position.recorded.Phase == phase.Done {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.newestOpenCheck, position.retro))
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.newestOpenCheck, position.retro, unratedAfterReport))
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
@@ -317,6 +322,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// arrives as its next prompt, and the same completion in its turn is applied.
 	if serving != issue.Generation {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
+		return
+	}
+	// A completion from a claim that does not work its role's step is refused on the row the
+	// position read, before this route records the pull request GitHub shows
+	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
+	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
@@ -403,6 +415,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
 	// may not name (RETURN_REFUSED) as processed, so the same fail naming another step must be a
 	// fact of its own. A completion naming none keeps the key it had before returnTo existed.
+	//
+	// Who completed is in the key by its role, and by its claim's agent where that is not the role
+	// (completionWho): two claims of one issue can hold one role (record.WorkerClaim), and the same
+	// report from each is a fact of its own, so the workflow's refusal of the one recorded under the
+	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
+	// role's own claim keeps the key it had.
 	reported, received := req.Commit, "at commit "+req.Commit
 	if recordBacked {
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
@@ -411,7 +429,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, req.Verdict)
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), issue.Phase, counted, reported, req.Verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -466,6 +484,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
+// role, and `@<agent>` after it where the grant's claim is an agent of another name than the role,
+// a numbered agent on that role's step (record.WorkerClaim).
+func completionWho(grant credential.Grant) string {
+	who := string(grant.Role)
+	if _, agent, ok := grant.Claim.Cut(); ok && string(agent) != string(grant.Role) {
+		who += "@" + string(agent)
+	}
+	return who
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
@@ -937,10 +966,10 @@ func namesCurrentLook(check record.ProductionCheck, lookID string) bool {
 }
 
 // servedRetroRun is the run of the retro of no phase, after an issue's close or beside its merge,
-// that a completion from claim c, whose token is caller, reports, and 0 for none. It is the retro
-// whose task the claim's worker took (supervise.Claim.ServingRetro), or the retro's own turn that
-// was running at the close: that turn took the task of the retro phase before the close, which
-// names no retro after a close, and the record of the retro the close kept names its phase entry
+// that claim c, whose token is caller, serves, and 0 for none. It is the retro whose task the
+// claim's worker took (supervise.Claim.ServingRetro), or the retro's own turn that was running at
+// the close: that turn took the task of the retro phase before the close, which names no retro
+// after a close, and the record of the retro the close kept names its phase entry
 // (record.RunRetro.Entry), so a completion of the claim of the retro's agent serving that run and
 // that entry is that retro's report. Without it, the close of an issue in its retro would refuse
 // the very report the close kept the turn for.
@@ -953,6 +982,21 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 		return retro.Generation
 	}
 	return 0
+}
+
+// retroReportRecorded says whether retro, the newest record of an issue that holds a retro of no
+// phase (completionPosition.retro), is run's and ended by its own report (record.RetroEndReport).
+// A completion that carries no rating from a claim serving that retro is then no report of it
+// (answerCompletion): the report is in, and only the same report sent again, rated, is still read
+// as that retro's, to be answered as already recorded. The claim keeps the retro's marker until a
+// turn confirms a phase's or a look's task (supervise.Claim.ServingRetro), so the unrated
+// completion is the worker's other work: a phase completion whose task still waits behind the
+// retro's turn, which the phase path answers (HANDOFF_STALE_GENERATION, naming that task, where
+// the issue moved on to a later run), or a completion of a done issue (doneNotServed). A retro
+// that ended any other way holds no report, so a late report of it, rated or not, still reaches
+// retroReport and is refused RETRO_NOT_OPEN.
+func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
+	return retro != nil && retro.Generation == run && retro.EndedAt != nil && retro.EndedBy == record.RetroEndReport
 }
 
 // retroReport records the report of the retro of no phase the caller's own live assignment is
@@ -1089,14 +1133,16 @@ func retroNotOpen(key string, run uint64, retro *record.RunRetro, name string) s
 
 // doneNotServed is the refusal of a completion of key, a done issue, that names no check with
 // checkOpenedAt and comes from a session that works no retro Legion runs after its close
-// (CHECK_LOOK_NOT_SERVED). It says nothing was recorded and whose report the issue takes, so a
-// report of either from any other session says who has one to make: the check's role, which
-// reports on a look with a verdict and the check_opened_at and look_id its look's task gives
-// (intake.LookIDRule), and the retro's agent, which reports the retro with a rating of the plan.
-// It holds no look id. A retro that ended at its bound is named as ended, so its agent's late
-// report reads as late rather than as one nobody asked for. An issue with neither has nothing for
-// any role to report.
-func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunRetro) string {
+// (CHECK_LOOK_NOT_SERVED), or, where reported is set, that carries no rating and comes from the
+// session whose retro after the close already holds its report (retroReportRecorded), which the
+// refusal says rather than that the session works no retro. It says nothing was recorded and
+// whose report the issue takes, so a report of either from any other session says who has one to
+// make: the check's role, which reports on a look with a verdict and the check_opened_at and
+// look_id its look's task gives (intake.LookIDRule), and the retro's agent, which reports the
+// retro with a rating of the plan. It holds no look id. A retro that ended at its bound is named
+// as ended, so its agent's late report reads as late rather than as one nobody asked for. An
+// issue with neither has nothing for any role to report.
+func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunRetro, reported bool) string {
 	var whose []string
 	if check != nil && check.Open() {
 		whose = append(whose, fmt.Sprintf(
@@ -1116,8 +1162,12 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 				retro.Generation, retro.EndedHow())
 		}
 	}
-	return fmt.Sprintf("%s is done, and no phase of it is open. This completion names no check with checkOpenedAt, and this session works no retro after its close. This completion reported on nothing and recorded nothing. %s",
-		key, says)
+	works := "this session works no retro after its close"
+	if reported {
+		works = "the retro after its close that this session works already holds its report, and a completion with no rating does not report it again"
+	}
+	return fmt.Sprintf("%s is done, and no phase of it is open. This completion names no check with checkOpenedAt, and %s. This completion reported on nothing and recorded nothing. %s",
+		key, works, says)
 }
 
 // finishedTaskCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion of

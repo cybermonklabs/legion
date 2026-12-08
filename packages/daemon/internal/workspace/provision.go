@@ -239,26 +239,26 @@ func underDirectory(root, dir string) bool {
 	return filepath.IsLocal(relative)
 }
 
-// excludeLimit bounds how much of the shared clone's .git/info/exclude excludeCodegraphDirectory
-// reads: an exclude file a person or a tool wrote can pass gitdirLimit's 4 KiB, and one past a
-// MiB is no list of patterns anyone keeps, so it is refused rather than read whole into memory.
+// excludeLimit bounds how much of a clone's .git/info/exclude excludeCodegraphDirectory reads: an
+// exclude file a person or a tool wrote can pass gitdirLimit's 4 KiB, and one past a MiB is no
+// list of patterns anyone keeps, so it is refused rather than read whole into memory.
 const excludeLimit = 1 << 20
 
 // excludeCodegraphDirectory appends ".codegraph/" to cloneDir's ".git/info/exclude" unless a
 // line already matches it exactly, so repeated provisioning of the same clone writes it once. A
 // missing .git or info directory is made at 0700, and a missing exclude file at 0600.
 //
-// The file is on the issue's volume, which every role of the pod writes, and the call runs under
-// whatever Provision's caller holds: the tmux daemon's outbox, with the repository's store lock
-// held, which every later provision and removal of the repository waits on. So it is opened once,
-// read and appended to through that one descriptor, and opened as rolefile.OpenRegular opens a file
-// a role can write: a symlink there is refused rather than followed, which would grow whatever file
-// the link names, and a fifo or a device is refused rather than waited on, in its open or its read.
-// A directory, or a file larger than excludeLimit, is refused too, each naming the file. The clone
-// and the two directories between it and the file are opened the same way, without following a
-// link (rolefile.OpenDirectory), each under the descriptor of the one above it, so a link a role
-// leaves at .git or at info is refused as one at the file is, and nothing below the clone is
-// reached by a path a role could swap between two opens.
+// A role can write the file and the directories above it, and every call runs while something
+// waits on it: whatever waits on a store lock its caller holds, or a role's start. So the file is
+// opened once, read and appended to through that one descriptor, and opened as
+// rolefile.OpenRegular opens a file a role can write: a symlink there is refused rather than
+// followed, which would grow whatever file the link names, and a fifo or a device is refused
+// rather than waited on, in its open or its read. A directory, or a file larger than excludeLimit,
+// is refused too, each naming the file. The clone and the two directories between it and the file
+// are opened the same way, without following a link (rolefile.OpenDirectory), each under the
+// descriptor of the one above it, so a link a role leaves at .git or at info is refused as one at
+// the file is, and nothing below the clone is reached by a path a role could swap between two
+// opens.
 func excludeCodegraphDirectory(cloneDir string) error {
 	excludePath := filepath.Join(cloneDir, ".git", "info", "exclude")
 	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, cloneDir, cloneDir)

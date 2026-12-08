@@ -34,7 +34,11 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 
 	t.Run("an emptied task over a sublist", func(t *testing.T) {
 		item := func(checked any, children ...*pmdoc.Node) *pmdoc.Node {
-			return &pmdoc.Node{Type: "list_item", Attrs: pmdoc.Attrs{"checked": checked, "label": "•", "listType": "bullet", "spread": false}, Children: children}
+			state := pmdoc.Null[bool]()
+			if value, ok := checked.(bool); ok {
+				state = pmdoc.Some(value)
+			}
+			return &pmdoc.Node{Type: "list_item", Attrs: pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: state, Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}, Children: children}
 		}
 		paragraph := func(text string) *pmdoc.Node {
 			if text == "" {
@@ -43,7 +47,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 			return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
 		}
 		list := func(items ...*pmdoc.Node) *pmdoc.Node {
-			return &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: items}
+			return &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}, Children: items}
 		}
 		tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 			paragraph("Intro."),

@@ -280,7 +280,7 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
 				queueWaitingChecker(t, records, tx, at)
-				if waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil || !slices.Equal(waiting[podWaitIssue], []claim.Role{"checker"}) {
+				if waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil || len(waiting[podWaitIssue]) != 1 || waiting[podWaitIssue][0].Role != "checker" {
 					t.Fatalf("the starts of %s that wait for their pod before the write = %+v, %v; want [checker]", podWaitIssue, waiting[podWaitIssue], err)
 				}
 				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at)))
@@ -296,7 +296,7 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 				if since := awaitsPodSince(t, tx, id); since != nil {
 					t.Fatalf("the start of %s that EnqueueStart wrote waits for its pod from %s, want no wait", tc.next, since)
 				}
-				waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+				waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 				if err != nil {
 					t.Fatalf("list the starts that wait for their pod: %v", err)
 				}

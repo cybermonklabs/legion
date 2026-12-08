@@ -59,6 +59,12 @@ func ShadowedTables() []string {
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
+//     a review written before migration 20261130181700, which left it null. Every later review
+//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     before, which names none, takes it from that migration's insert trigger. Each writes the
+//     version the review's carry followed, or nothing, and a carry was a carry from its insert,
+//     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
@@ -170,9 +176,11 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
 // index's predicate also holds created_at is not null (events_ask_state), dated is true and the
 // subquery tests created_at > '-infinity', which every event passes: only a comparison of
-// created_at proves that predicate to the planner (AskUnchangedAfter), and a range of the whole
-// log is no cheaper read through events_created_at than the item's own index. Two other indexes
-// can serve a read that names more:
+// created_at in the where clause proves that predicate to the planner (migration
+// 20261120004316). Written as created_at is not null, the test of a column that is not null,
+// PostgreSQL 18.7 dropped it and read all of events for each ask. The range > '-infinity' is the
+// whole log, which is no cheaper read through events_created_at than the item's own index. Two
+// other indexes can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the

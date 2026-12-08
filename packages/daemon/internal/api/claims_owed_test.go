@@ -1127,3 +1127,89 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("a worker on an unrecorded issue is told %+v, want nothing at all", got)
 	}
 }
+
+// Two claims of one issue can hold one role: the agent of key a, `…-implementer`, on the tester's
+// step, beside the tester's own claim, `…-tester`, of an earlier version of the plan. The tester's
+// row names key a's claim at its step's entry. The claim that works that step owes the testing
+// phase, and the tester's own claim owes nothing, though it holds the role and stands behind the
+// row's entry: the completion route refuses its report of the step (HANDOFF_NOT_THE_STEPS_WORKER),
+// and the daemon sends it none of the step's work. The fault is a rule that judges a claim by its
+// role alone, under which both claims owe the phase. The twin: once the row runs no step (a new
+// generation cleared it), it names no worker, the completion route judges a report by its role,
+// and so both claims owe.
+func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Testing)
+	keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putTesterRow := func(stepTask string, place int) {
+		t.Helper()
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `delete from phases where issue = $1 and role = $2`, key, string(claim.RoleTester)); err != nil {
+				return err
+			}
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed,
+				StepTask: stepTask, StepPlace: place, Entry: 2, EntryTask: "Test the change."})
+		}); err != nil {
+			t.Fatalf("seed the tester's row of %s: %v", key, err)
+		}
+	}
+	putTesterRow("a", 2)
+	own := newLiveClaim(t, h, key, claim.RoleTester)
+	worker := liveClaimOnRole(t, h, key, keyed, claim.RoleTester)
+
+	worker.owes(t, "the testing phase of "+key)
+	own.owesNothing(t)
+
+	putTesterRow("", 0)
+	worker.owes(t, "the testing phase of "+key)
+	own.owes(t, "the testing phase of "+key)
+}
+
+// The implementer's row of LEGION-208 runs a step of the plan with Claim "", as enter writes it
+// until the first handoff: its worker is the role's own claim (record.WorkerClaim), which owes the
+// implementing phase, while a numbered agent of the role, `…-implementer-2`, owes nothing there.
+// The twin: a route that read the row's raw Claim ("") would find no worker, so the numbered agent
+// would owe the phase too.
+func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T) {
+	const key = "LEGION-208"
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, key, phase.Implementing)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+			StepTask: "a", StepPlace: 1, Entry: 2, EntryTask: "Implement the change."})
+	}); err != nil {
+		t.Fatalf("seed the implementer's row of %s: %v", key, err)
+	}
+	own := newLiveClaim(t, h, key, claim.RoleImplementer)
+	numbered, err := claim.AgentToken(testProject, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := liveClaimOnRole(t, h, key, numbered, claim.RoleImplementer)
+
+	own.owes(t, "the implementing phase of "+key)
+	second.owesNothing(t)
+}
+
+// liveClaimOnRole is newLiveClaim for the claim token on issue, which holds role though its agent
+// is named for another: the claim of a key's agent on role's step. The issue's tree lifecycle is
+// open already (newLiveClaim's launch opens it).
+func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, role claim.Role) liveClaim {
+	t.Helper()
+	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
+		State: supervise.StateQueued}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn %s: %v", token, err)
+	}
+	session := "ses_" + string(token)
+	registration := h.registered(h.bootToken(token), session)
+	working(t, h, token, issue)
+	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+}

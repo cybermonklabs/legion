@@ -85,7 +85,7 @@ var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
 // line holds, and its range in the source parsed (TypedSource).
 type typedSpan struct {
 	name     string
-	attrs    Attrs
+	attrs    BlockValues
 	from, to int
 }
 
@@ -170,7 +170,7 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 				continue
 			}
 			path := strconv.AppendInt(prefix, int64(index), 10)
-			block := SourceBlock{Path: string(path), Type: child.Type, SavedID: blockIDOf(child)}
+			block := SourceBlock{Path: string(path), Type: child.Type, SavedID: child.ID()}
 			if IsTypedBlock(child.Type) {
 				if next == len(spans) || spans[next].name != child.Type {
 					panic(fmt.Sprintf("the listing of a version reached typed block %s, a %s, past what the goldmark tree holds", block.Path, child.Type))

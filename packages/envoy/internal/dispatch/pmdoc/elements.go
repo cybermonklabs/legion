@@ -85,6 +85,25 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	return count
 }
 
+// spend charges the write weight more elements, with reserved more counted against its limit that
+// a later charge spends, and reports whether the write is still within that limit. A count with no
+// limit, on which a parse counts nothing (countParse), charges nothing and is always within it.
+func (c *elementCount) spend(weight, reserved int) bool {
+	if c.limit == 0 {
+		return true
+	}
+	c.made += weight
+	return c.made+reserved <= c.limit
+}
+
+// tooMany is the refusal of a write whose text, what names it (its markdown, an exchange), makes
+// more elements than the write may: passing names where it passed the limit, then line.
+// advice is any additional guidance for that write.
+func (c *elementCount) tooMany(what, passing string, line int, advice string) error {
+	return fmt.Errorf("%w: this write's %s makes more than %d elements, %s %d; %s. Shorten the change, or split the document%s",
+		ErrTooManyElements, what, c.limit, passing, line, weights, advice)
+}
+
 func (p *parseCount) charge(n, offset int) bool {
 	if p.passed() || offset < p.server {
 		return p.passed()
@@ -325,8 +344,7 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		if p.server > 0 && nodeOffset(node) < p.server {
 			continue
 		}
-		p.write.made += nodeWeight(node, source)
-		if p.write.made > p.write.limit {
+		if !p.write.spend(nodeWeight(node, source), 0) {
 			p.at = nodeOffset(node)
 			return
 		}
@@ -351,8 +369,7 @@ func (p *parseCount) refusal(source []byte, firstLine int) error {
 		passing = "too many to read past line"
 	}
 	line := firstLine + bytes.Count(source[:min(p.at, len(source))], []byte("\n"))
-	return fmt.Errorf("%w: this write's markdown makes more than %d elements, %s %d; %s. Shorten the change, or split the document; an upload of data rather than prose can go up as a file of another content type",
-		ErrTooManyElements, p.write.limit, passing, line, weights)
+	return p.write.tooMany("markdown", passing, line, "; an upload of data rather than prose can go up as a file of another content type")
 }
 
 // plainTextSyntax is the characters of plain text that its markdown writes escaped, or bare as the

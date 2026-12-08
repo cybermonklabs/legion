@@ -16,21 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A cluster member answers a stream lookup out of the JetStream metadata it has applied itself.
-// nats-server 2.10.29 routes a KV create to the meta leader, which answers the client as soon as
-// the bucket's stream is made, while every member applies the meta entry that carries the new
-// assignment on its own clock; until a member has applied it, that member answers "stream not
-// found" for the bucket that was just created, the member the create was sent through included.
-// Measured here with three in-process members on two CPUs, 67 of 75 member reads taken the moment
-// a create was answered still said so, the slowest for 206 ms.
+// A successful stream lookup through a cluster member does not prove that member has applied the
+// stream's assignment. Every server takes each JetStream API request, and jsStreamInfoRequest
+// selects which servers may answer (nats-server v2.15.1 server/jetstream_api.go:2051-2133). For a
+// stream its metadata does not hold, the meta leader answers "stream not found", and a member that
+// knows no meta leader may answer a delayed 503. For an assigned stream, its leader, a member of a
+// group with no leader, or a new group's preferred member may answer. The answering server reads
+// its own copy of the stream, so a lookup just after a create may still answer "stream not found"
+// (jetstream_api.go:2165-2178). Measured here with three in-process members
+// on two CPUs (nats-server 2.10.29), 67 of 75 lookups through the members taken the moment a create
+// was answered still said so, the slowest for 206 ms, through the member the create was sent
+// through too.
 //
 // Whatever reaches the bucket next reaches it through whichever member its own connection is on:
 // bus.EnsureKeyValue opens the jetstream handle its KeyValue carries, a rebuild calls
 // bus.OpenKeyValue, a second program looks the bucket up before it raises it, and a first put
 // writes to it. So a test that creates a bucket on a cluster and then has the code under test
 // open it, raise it, look it up or write to it creates it with CreateKeyValue, and one whose
-// code under test creates the bucket itself calls AwaitBucket after it, on the connection and
-// the JetStream context that code holds.
+// code under test creates the bucket itself calls AwaitBucket after it.
 
 // readWait bounds one read that a wait of this package sends again until it holds: Connect's
 // account info, a member's lookup of a stream (awaitStreamOn) and a read of a stream's or
@@ -264,7 +267,8 @@ func (o bucketOpen) String() string {
 }
 
 // AwaitBucket is AwaitStream for the stream of bucket and a subject of its keys: it returns once
-// every running member answers for the bucket's stream and routes a write to the bucket.
+// a lookup of the bucket's stream through every running member is answered and each member routes
+// a write to the bucket.
 func (c *Cluster) AwaitBucket(t testing.TB, bucket string) {
 	t.Helper()
 	// A subject of the bucket, which the stream's own `$KV.<bucket>.>` subscription matches: the
@@ -272,15 +276,20 @@ func (c *Cluster) AwaitBucket(t testing.TB, bucket string) {
 	c.AwaitStream(t, "KV_"+bucket, "$KV."+bucket+".a")
 }
 
-// AwaitStream waits until every running member of the cluster both answers for stream and holds
-// the interest a publish to subject, one of the stream's subjects, is routed by, each member until
-// the end of a wait on a server's own fact (testDeadline), read as its wait begins. A member
-// answers a lookup out of the metadata it has applied, and routes a publish by the subscription
-// the stream holds on its subjects, which reaches a member that does not host the stream over the
-// cluster's routes; the two arrive on their own clocks, and a publish through a member that has
-// neither yet is answered "no responders", which nats.go gives a caller as `nats: no response from
-// stream`. A create of a stream is answered once its group has a leader, which is no proof of
-// either, so a test that publishes through any member after a create waits here first.
+// AwaitStream waits until a lookup of stream through every running member of the cluster is
+// answered and each member holds the interest a publish to subject, one of the stream's subjects,
+// is routed by, each member until the end of a wait on a server's own fact (testDeadline), read as
+// its wait begins. The lookup is answered by whichever server answers for the stream (this file's
+// opening comment), so it says the stream is there, not that this member has applied it. The
+// member's own part is the interest: the subscription the stream holds on its subjects, which
+// reaches a member that does not host the stream over the cluster's routes. A publish through a
+// member that holds no such interest yet is answered "no responders", which nats.go gives a caller
+// as `nats: no response from stream`. After a create, that interest is a leader's that serves
+// writes, since a stream subscribes to its subjects only once it leads (server/stream.go:1479).
+// After a raise from one copy it is not: the old member keeps its subscription while its new
+// group elects, so this wait says nothing of a publish sent just after a raise. A create's answer
+// proves neither the lookup nor the interest, so a test that publishes through any member after
+// a create waits here first.
 func (c *Cluster) AwaitStream(t testing.TB, stream, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -291,8 +300,8 @@ func (c *Cluster) AwaitStream(t testing.TB, stream, subject string) {
 	}
 }
 
-// awaitStreamOn waits for member i to answer for stream and to hold the interest subject is
-// routed by, the member's own account read in this process.
+// awaitStreamOn waits for a lookup of stream through member i to be answered and for member i to
+// hold the interest subject is routed by, the member's own account read in this process.
 func (c *Cluster) awaitStreamOn(t testing.TB, i int, server *Server, stream, subject string) {
 	t.Helper()
 	conn := Connect(t, server.URL())

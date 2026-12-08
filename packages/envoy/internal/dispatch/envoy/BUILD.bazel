@@ -29,6 +29,7 @@ go_test(
         "client_test.go",
         "client_transport_test.go",
         "google_identity_test.go",
+        "identity_unchecked_test.go",
     ],
     embed = [":envoy"],
     deps = [

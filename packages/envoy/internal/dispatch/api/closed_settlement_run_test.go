@@ -132,8 +132,7 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	stored := storedUpdateCount(t, database, spec.id)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		kept := slices.DeleteFunc(slices.Clone(tree.Children), func(child *pmdoc.Node) bool {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			return id == "deleted-decision"
+			return child.ID() == "deleted-decision"
 		})
 		if len(kept) == len(tree.Children) {
 			return fmt.Errorf("the document holds no block %q to delete", "deleted-decision")

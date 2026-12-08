@@ -291,6 +291,43 @@ func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
 	})
 }
 
+// Two claims can hold one role of an issue: a keyed agent on a step of another role, here the
+// agent `implementer` on the tester's step, beside the tester's own claim from an earlier version
+// of the plan. Each is a claim of its own whose turns can keep failing, so the keyed agent's notice
+// names its claim (record.Notice.Claim), the tester's own names none, as a row the release before
+// wrote names none, and the claim is the key: each of the two gets its notice, and the same claim
+// failing again finds its own notice waiting.
+func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	registerController(t, pool)
+	const keyed = claim.Token("legion-legion-legion-209-implementer")
+	notice := func(named claim.Token) record.ControllerNotice {
+		return record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: named,
+			Reason: "6 turns in a row ended in a provider error"}
+	}
+	tell := func(named claim.Token) {
+		t.Helper()
+		ctx := context.Background()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return admission.TellController(ctx, tx, notice(named), "LEGION-209")
+		}); err != nil {
+			t.Fatalf("tell the controller of the provider errors of the claim named %q: %v", named, err)
+		}
+	}
+
+	tell(keyed)
+	tell("")
+	tell(keyed)
+	tell("")
+
+	assertControllerNotices(t, pool, []effect{
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice(keyed)},
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice("")},
+	})
+}
+
 // The slot wakes keep their own rule: one pending notice of the kind per project, whatever issue
 // each names. Two roots whose slots are released in two facts wake the controller once, and the
 // second release's issue is not a second wake.

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -27,19 +26,21 @@ import (
 // replace_with in its margin record, so their 889 KB is the document itself, which compaction
 // must keep whole, and what a cold read of it costs is the size of the live document, which no
 // fold of the log bounds; their reads are logged rather than held to the bound. The writer is
-// killed rather than stopped, so its shutdown compacts nothing and every read meets the log the
-// writes left, as it meets one stored before LEGION-496; then a server that holds the room stops
-// as a deploy stops it, which compacts it once its rows are older than the tail a compaction
-// leaves as written (two minutes), as a document left at rest is.
+// killed rather than stopped, so its shutdown compacts nothing. The parent builds each history's
+// log first, one after another, and snapshots the log the writes left, as a reader might meet
+// before LEGION-496, and each row reads it on its own clones. The cold text read and websocket
+// load run on separate copies of that history. A cold edit starts from the websocket load's
+// snapshot; then a server holds the edited room and stops as in a deploy. This compacts the room
+// after the test backdates its rows past the two-minute tail that compaction leaves as written.
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
+	requireMemoryLinux(t)
 	words := make([]string, 0, 600)
 	for index := range 600 {
 		words = append(words, fmt.Sprintf("w%03d", index))
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
-	for _, history := range []struct {
+	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
 		// holds reports what the compacted document should still hold beyond its text.
@@ -117,36 +118,71 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			},
 			live: true,
 		},
-	} {
-		t.Run(history.name, func(t *testing.T) {
-			writer := memory.start(t)
+	}
+	// The parent builds every history's log, one after another, before any row starts, because a
+	// row waits for its go test slot behind the other tests.
+	templates := make([]memoryTemplate[createdIssue], len(histories))
+	for index, history := range histories {
+		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
+			t.Logf("building the log of the history %q", history.name)
+			writer := memory.startWriter(t)
 			issue := history.write(t, writer)
 			artifactID := issue.PrimaryArtifactID
-			memory.waitForSettlement(t, uploadResult{status: http.StatusCreated, artifactID: artifactID})
+			memory.waitForSettled(t, artifactID)
 			writer.kill(t)
 			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+			return issue
+		})
+		templates[index].open(t)
+	}
+	for index, history := range histories {
+		writes := templates[index]
+		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
+			run := memorySnapshotRunKey(t)
+			textDB, issue := writes.open(t)
+			artifactID := issue.PrimaryArtifactID
+			dispatchSlots.reserve(t, 2)
 
-			for _, read := range []struct {
-				name string
-				run  func(t *testing.T, server *memoryServer)
-			}{
-				{"GET /text", func(t *testing.T, server *memoryServer) { server.text(t, artifactID) }},
-				{"a websocket load", func(t *testing.T, server *memoryServer) { server.loadOverWebsocket(t, artifactID) }},
-				{"a one-word edit", func(t *testing.T, server *memoryServer) {
-					if answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}); answer.status != http.StatusOK {
-						t.Fatalf("edit: status %d body %.300s", answer.status, answer.body)
-					}
-					memory.waitForSettlement(t, uploadResult{status: http.StatusCreated, artifactID: artifactID})
-				}},
-			} {
-				cold := memory.start(t)
-				peak := cold.peakAboveIdle(t, func() { read.run(t, cold) })
-				cold.kill(t)
-				t.Logf("a cold %s: %d MiB above idle", read.name, peak>>20)
+			recordRead := func(name string, peak int64) {
+				t.Logf("a cold %s: %d MiB above idle", name, peak>>20)
 				if !history.live && peak > requestMemoryBound {
-					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", read.name, peak>>20, requestMemoryBound>>20)
+					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
 				}
 			}
+			group := atOnce(t)
+			textRead := &memoryWindow{
+				name: "GET /text", harness: textDB, kill: true,
+				during: func(p *memoryServer) error {
+					_, err := p.tryText(artifactID)
+					return err
+				},
+			}
+			group.start(textRead)
+			afterWebsocket := memorySnapshot(t, "after websocket "+run, &writes.built, func(t *testing.T, memory *memoryHarness) struct{} {
+				cold := memory.start(t)
+				peak := cold.peakAboveIdle(t, func() { cold.loadOverWebsocket(t, artifactID) })
+				cold.kill(t)
+				recordRead("a websocket load", peak)
+				return struct{}{}
+			})
+			memory, _ := afterWebsocket.open(t)
+			edit := &memoryWindow{
+				name: "a one-word edit", harness: memory, kill: true,
+				during: func(p *memoryServer) error {
+					answer, err := p.tryEdit(artifactID, sentinelEdit)
+					if err != nil {
+						return err
+					}
+					if answer.status != http.StatusOK {
+						return fmt.Errorf("edit: status %d body %.300s", answer.status, answer.body)
+					}
+					return memory.tryWaitForSettled(p.waitCtx, p.testName, artifactID)
+				},
+			}
+			group.start(edit)
+			group.waitFor(edit)
+			recordRead(edit.name, edit.peak)
 
 			holder := memory.start(t)
 			holder.loadOverWebsocket(t, artifactID)
@@ -168,6 +204,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			}
 			reader.kill(t)
 			history.holds(t, marks)
+			group.wait()
+			recordRead(textRead.name, textRead.peak)
 		})
 	}
 }
@@ -189,13 +227,9 @@ func (p *memoryServer) comment(t *testing.T, issue string, body map[string]any) 
 // kill ends the server at once, as a crash does: its shutdown runs nothing, so it compacts no room.
 func (p *memoryServer) kill(t *testing.T) {
 	t.Helper()
-	select {
-	case <-p.exited:
-		return
-	default:
+	if err := p.tryEnd(t, true); err != nil {
+		t.Fatal(err)
 	}
-	_ = p.command.Process.Signal(syscall.SIGKILL)
-	<-p.exited
 }
 
 // storedUpdateBytes is the size of the document's stored update log.

@@ -105,9 +105,9 @@ func (r *idleRig) awaitedWake(t *testing.T) {
 		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
 		t.Fatalf("arm the earlier release's backstop: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)
-		values (0, 'legion', $1, 'implementer', $2, now())`,
-		r.issue.Key, pods.WakeChecks); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, 'legion', $1, 'implementer', $3, $2, now())`,
+		r.issue.Key, pods.WakeChecks, string(r.token)); err != nil {
 		t.Fatalf("seed the open resume the earlier release's wake left: %v", err)
 	}
 }

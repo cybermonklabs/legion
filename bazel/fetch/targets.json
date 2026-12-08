@@ -18,6 +18,8 @@
     { "label": "//.github/scripts:shellcheck_check" },
     { "label": "//.github/scripts:testcontainers_links" },
     { "label": "//:browser_image", "exception": true },
+    { "label": "//:pgvector_textsearch_image_amd64" },
+    { "label": "//:pgvector_textsearch_image_arm64" },
     { "label": "//bazel:test_inventory" },
     { "label": "//docs/site:build" },
     { "label": "//packages/claude-envoy:bun_test" },

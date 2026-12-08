@@ -159,7 +159,15 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		version, tasks, steps := e.defaultRows(issue, earlierSteps)
+		held, err := e.store.KeyNames(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		claims, err := e.nameClaims(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		version, tasks, steps := e.defaultRows(issue, earlierSteps, held, claims)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -201,13 +209,20 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
-// earlier, every plan_steps row of the issue (record.NameAgents), so a step keeps the name its place
-// had; while no plan names a key, each step is named for its role.
-func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
+// held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
+// that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
+// plan the group passed over, at this first step, among them). The default steps cannot be refused
+// as an owner's version is: an agent whose name a key holds is given a name of its own instead, the
+// role with the first free number (record.NameAgents). Each start runs its step on the claim the
+// step runs as (PlanStep.RunsAsAgent, record.PlaceClaim), which the design news follows
+// (record.PlaceAgents, record.RunningStep.RunsAsAgent). On an issue whose plans name no key, each
+// step is named for its role.
+func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), nil)
+	steps := record.NameAgents(earlier, held, claims, planSteps(e.cfg.Deployment, issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps))
 	return version, []record.PlanTask{task}, steps
 }
 

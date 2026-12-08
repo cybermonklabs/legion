@@ -125,7 +125,7 @@ func (rig *copiesRig) handoverUnread(t *testing.T, sessionID, instance, source s
 		role = append(role, rig.publish(t, name, "", "an unread role message of "+name, sessionID))
 	}
 	all := append(append([]string{read}, direct...), role...)
-	seqs := copiesSeqs(t, standIn.collect(t, len(all), copiesWatchBound), all...)
+	seqs := copiesSeqs(t, receiveFrames(t, standIn, len(all)), all...)
 	awaitAckState(t, rig.consumers, sessionID, len(all)-1, seqs[read])
 	return standIn, direct, role
 }
@@ -168,6 +168,7 @@ func (rig *copiesRig) requireNoneHandedOver(t *testing.T, received copiesReceive
 func TestASessionThatReplacesAnotherReceivesItsUnreadMessages(t *testing.T) {
 	t.Parallel()
 	t.Run("1 the replaced session's claim still stands: it crashed and is past its live window", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
 		old, direct, role := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 2, handoverRole)
@@ -208,6 +209,7 @@ func TestASessionThatReplacesAnotherReceivesItsUnreadMessages(t *testing.T) {
 	})
 
 	t.Run("2 the role was free: the replaced session handed it back and stopped", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
 		old, direct, role := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 2, handoverRole)
@@ -248,6 +250,7 @@ func TestASessionThatReplacesAnotherReceivesItsUnreadMessages(t *testing.T) {
 func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 	t.Parallel()
 	t.Run("1 the replaced session held two roles, and the new session claims both", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(role string, seq uint64) error {
 			return errors.Join(copiesRelayCopyHeld(handoverRole)(role, seq), copiesRelayCopyHeld(handoverOther)(role, seq))
@@ -275,6 +278,7 @@ func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 	})
 
 	t.Run("2 the replaced session held two roles, and the new session claims one of them", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(role string, seq uint64) error {
 			return errors.Join(copiesRelayCopyHeld(handoverRole)(role, seq), copiesRelayCopyHeld(handoverOther)(role, seq))
@@ -306,6 +310,7 @@ func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 	})
 
 	t.Run("3 a session a person messaged handed its role back and stopped, and a session of its principal replaces it", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
 		addressed, direct, role := rig.handoverUnread(t, handoverAddressed, handoverAddressedProcess, "dispatch", 2, handoverRole)
@@ -325,6 +330,7 @@ func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 	})
 
 	t.Run("4 a session names a session a person messaged that is still live", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
 		addressed, direct, role := rig.handoverUnread(t, handoverAddressed, handoverAddressedProcess, "dispatch", 1, handoverRole)

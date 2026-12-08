@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  An answer or reply dismisses the writer's eligible Inbox thread in the same transaction.
+  A later reply from somebody else brings it back unread.
+  Each issue row of the Inbox and Dismissed reads shows the approval state of its spec and Verification document.
+  A list row can disappear sooner when its form stays held in the reading pane or reading view.
+  After an Answer from the reading view and Back to the Inbox list, or when your own Answer, Reply, Dismiss or Move to Inbox takes away the last row of the Inbox, the focus goes to the list and no longer falls to the page.
+time: 2026-12-03T09:45:23Z
+custom:
+  Issue: inbox-own-dismissal-and-approval

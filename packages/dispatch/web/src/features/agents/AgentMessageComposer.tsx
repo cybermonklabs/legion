@@ -26,6 +26,7 @@ import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
@@ -224,11 +225,13 @@ export function AgentMessageComposer({
         onSent={(answer) => {
           sentJustNow.current = true;
           onCancelReply();
-          void queryClient.invalidateQueries({
-            queryKey: agentMessagesQuery(agent.session_id).queryKey,
-          });
-          // A focus left on the document goes back to the field (`refocusComposer`).
-          refocusComposer();
+          // Direct sends are already refreshed by the held-send store.
+          if (!useDirectChannel) {
+            void queryClient.invalidateQueries({
+              queryKey: agentMessagesQuery(agent.session_id).queryKey,
+            });
+          }
+          if (inboxThreadSentBy(sendKey) === undefined) refocusComposer();
           onSent?.(answer);
         }}
         owner={composerOwner}

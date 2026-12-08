@@ -410,14 +410,14 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	p0Tree(t, pool, "LEGION-A", "B", record.P2, true)
-	p0Member(t, pool, "LEGION-A", "LEGION-A1", "B1", phase.Admitted, "todo", record.NoPriority)
-	p0Tree(t, pool, "LEGION-B", "C", record.P0, true)
-	p0Member(t, pool, "LEGION-B", "LEGION-B1", "C1", phase.Admitted, "todo", record.P1)
+	p0Tree(t, pool, "LEGION-980", "B", record.P2, true)
+	p0Member(t, pool, "LEGION-980", "LEGION-981", "B1", phase.Admitted, "todo", record.NoPriority)
+	p0Tree(t, pool, "LEGION-982", "C", record.P0, true)
+	p0Member(t, pool, "LEGION-982", "LEGION-983", "C1", phase.Admitted, "todo", record.P1)
 	inTx(t, pool, func(tx pgx.Tx) {
 		for key, resolved := range map[string]record.Resolved{
-			"LEGION-A": {Priority: record.P2, Known: true}, "LEGION-A1": resolvedFrom(record.P0),
-			"LEGION-B": {Priority: record.P0, Known: true}, "LEGION-B1": {Priority: record.P1, Known: true},
+			"LEGION-980": {Priority: record.P2, Known: true}, "LEGION-981": resolvedFrom(record.P0),
+			"LEGION-982": {Priority: record.P0, Known: true}, "LEGION-983": {Priority: record.P1, Known: true},
 		} {
 			stored, err := record.NewStore().Issue(context.Background(), tx, key)
 			if err != nil || stored == nil {
@@ -433,11 +433,11 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	if !holdsSlot(t, pool, "LEGION-A1") {
-		t.Fatal("LEGION-A1, which Dispatch resolves to P0 from outside its P2 tree, holds no slot at a full cap")
+	if !holdsSlot(t, pool, "LEGION-981") {
+		t.Fatal("LEGION-981, which Dispatch resolves to P0 from outside its P2 tree, holds no slot at a full cap")
 	}
-	if holdsSlot(t, pool, "LEGION-B1") {
-		t.Fatal("LEGION-B1, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
+	if holdsSlot(t, pool, "LEGION-983") {
+		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
 	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
 	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
@@ -446,12 +446,12 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
-	line := issueView(t, body, "LEGION-B1")["waitingLine"].(map[string]any)
+	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)
 	if line["priority"] != float64(1) {
-		t.Fatalf("LEGION-B1 waits at the line's priority %v, want 1: an issue Dispatch resolves below P0 entered the P0 band", line["priority"])
+		t.Fatalf("LEGION-983 waits at the line's priority %v, want 1: an issue Dispatch resolves below P0 entered the P0 band", line["priority"])
 	}
 	if reason, _ := line["reason"].(string); !strings.Contains(reason, "its own priority") {
-		t.Fatalf("LEGION-B1's reason is %q, want it to name its own priority", reason)
+		t.Fatalf("LEGION-983's reason is %q, want it to name its own priority", reason)
 	}
 }
 

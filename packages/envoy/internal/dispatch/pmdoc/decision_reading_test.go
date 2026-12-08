@@ -40,7 +40,7 @@ func TestAnAskAttributeNamesOneAskOfAnIssue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a decision naming the ask it settles is refused: %v", err)
 	}
-	if got := doc.Children[0].Attrs["from_ask"]; got != ask {
+	if got := doc.Children[0].Attrs.Block["from_ask"]; got != ask {
 		t.Fatalf("the decision's from_ask = %#v, want %q", got, ask)
 	}
 	rendered, err := Render(doc)
@@ -67,7 +67,7 @@ func TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead(t *testing.T) {
 	}
 	decision := doc.Children[0]
 	for _, name := range never {
-		decision.Attrs[name] = "user:alice"
+		decision.Attrs.Block[name] = "user:alice"
 	}
 	rendered, err := Render(doc)
 	if err != nil {
@@ -89,11 +89,11 @@ func TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead(t *testing.T) {
 		t.Fatalf("markdown naming attributes markdown never carries is refused: %v", err)
 	}
 	for _, name := range never {
-		if value, held := parsed.Children[0].Attrs[name]; held {
+		if value, held := parsed.Children[0].Attrs.Block[name]; held {
 			t.Errorf("markdown claiming %s gives the decision %s = %#v, want none", name, name, value)
 		}
 	}
-	if value, held := parsed.Children[1].Attrs["invalid"]; held {
+	if value, held := parsed.Children[1].Attrs.Block["invalid"]; held {
 		t.Errorf("markdown claiming invalid gives the ask invalid = %#v, want none", value)
 	}
 
@@ -106,10 +106,10 @@ func TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse a claim: %v", err)
 	}
-	if got, held := claim.Children[0].Attrs["note"]; held {
+	if got, held := claim.Children[0].Attrs.Block["note"]; held {
 		t.Errorf("the claim's note = %#v, want it dropped since markdown never carries it", got)
 	}
-	claim.Children[0].Attrs["note"] = "on the node"
+	claim.Children[0].Attrs.Block["note"] = "on the node"
 	rendered, err = Render(claim)
 	if err != nil {
 		t.Fatalf("render a claim: %v", err)
@@ -202,12 +202,12 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 // one is refused as before.
 func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T) {
 	paragraph := func(id, text string) *Node {
-		return &Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}, Children: []*Node{{Type: "text", Text: text}}}
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{{Type: "text", Text: text}}}
 	}
 	reading := func() *Node {
-		return &Node{Type: "reading", Attrs: Attrs{BlockIDAttr: "r1"}, Children: []*Node{paragraph("rp", "The agent reads it as Friday.")}}
+		return &Node{Type: "reading", Attrs: Attrs{BlockID: Some("r1")}, Children: []*Node{paragraph("rp", "The agent reads it as Friday.")}}
 	}
-	decision := &Node{Type: "decision", Attrs: Attrs{BlockIDAttr: "d1", "replaced": false}, Children: []*Node{
+	decision := &Node{Type: "decision", Attrs: Attrs{BlockID: Some("d1"), Block: BlockValues{"replaced": false}}, Children: []*Node{
 		paragraph("p1", "We ship on Friday."), reading(), paragraph("p2", "And we say so."),
 	}}
 	doc := &Node{Type: "doc", Children: []*Node{decision}}
@@ -215,7 +215,7 @@ func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T)
 		t.Fatalf("a decision holding a paragraph after its reading is refused: %v", err)
 	}
 	list := &Node{Type: "bullet_list", Children: []*Node{{Type: "list_item", Children: []*Node{paragraph("o1", "Friday")}}}}
-	ask := &Node{Type: "ask", Attrs: Attrs{BlockIDAttr: "a1"}, Children: []*Node{
+	ask := &Node{Type: "ask", Attrs: Attrs{BlockID: Some("a1")}, Children: []*Node{
 		paragraph("q1", "Which day?"), list, reading(), paragraph("p3", "An afterthought."),
 	}}
 	if err := (&Node{Type: "doc", Children: []*Node{ask}}).Validate(); err != nil {
@@ -233,7 +233,7 @@ func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T)
 	// A paragraph's id is not written in the markdown, so the read-back is compared without block
 	// ids, and the typed blocks' own ids, which are, one by one.
 	held := back.Children[0]
-	if !back.Equal(doc) || held.Attrs[BlockIDAttr] != "d1" || len(held.Children) != 3 || held.Children[1].Attrs[BlockIDAttr] != "r1" {
+	if !back.Equal(doc) || held.ID() != "d1" || len(held.Children) != 3 || held.Children[1].ID() != "r1" {
 		t.Fatalf("the decision's rendering %q reads back as %s, want the tree it was rendered from", rendered, BlockNames(held.Children))
 	}
 	_, err = ParseForWrite(rendered, nil)
@@ -241,7 +241,7 @@ func TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn(t *testing.T)
 		t.Fatalf("markdown written in whole holding a paragraph after a decision's reading = %v, want it refused with %q", err, want)
 	}
 
-	callout := &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{BlockIDAttr: "k1", "kind": "note", "title": ""}, Children: []*Node{
+	callout := &Node{Type: "doc", Children: []*Node{{Type: "callout", Attrs: Attrs{BlockID: Some("k1"), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{
 		paragraph("p4", "A note."), reading(),
 	}}}}
 	if err := callout.Validate(); err == nil || !strings.Contains(err.Error(), `typed block "reading" "r1" stands only`) {
@@ -276,12 +276,12 @@ func TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse(
 			got := BlockNames(decision.Children)
 			t.Errorf("decision content = %v, want the paragraph, list and callout", got)
 		}
-		if got, ok := decision.Attrs["uncertainty"]; ok != (value != "") || ok && got != value {
+		if got, ok := decision.Attrs.Block["uncertainty"]; ok != (value != "") || ok && got != value {
 			t.Errorf("uncertainty %q reads %v (present %t), want no default and each declared choice read back", value, got, ok)
 		}
 		// A build that cannot create an attribute yet writes no default of it, and the
 		// declaration supplies the value when the stored block does not name it.
-		got, present := decision.Attrs["replaced"]
+		got, present := decision.Attrs.Block["replaced"]
 		if !present {
 			attrs, _ := BlockTypeAttributes(decision.Type)
 			got = attrs.Get("replaced").Default
@@ -302,7 +302,7 @@ func TestTheShapedPointerOfAnAskIsReadAsABlockListAndAMalformedOneIsRefused(t *t
 	if err != nil {
 		t.Fatalf("read shaped on an ask: %v", err)
 	}
-	if got, _ := doc.Children[0].Attrs["shaped"].([]string); !slices.Equal(got, []string{first, second}) {
+	if got, _ := doc.Children[0].Attrs.Block["shaped"].([]string); !slices.Equal(got, []string{first, second}) {
 		t.Fatalf("ask shaped = %v, want [%s %s] in that order", got, first, second)
 	}
 	_, err = read("not-a-block-address")

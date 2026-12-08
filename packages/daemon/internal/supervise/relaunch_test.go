@@ -519,7 +519,7 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	if sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
 		t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
 	}
-	if lines := h.logs.lines("the issue has left the phase this task was queued for"); len(lines) != 1 {
+	if lines := h.logs.lines("the issue has left the phase, run or entry this task was queued for"); len(lines) != 1 {
 		t.Errorf("the drop logged %q, want one line", lines)
 	}
 

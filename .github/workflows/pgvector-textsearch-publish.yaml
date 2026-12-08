@@ -1,0 +1,40 @@
+name: Postgres Textsearch Image Publish
+
+# Publishes the registered multi-platform Postgres recipe from main, never from CI's router.
+# why: .github/ci-notes/ci.md#why-only-main-publishes-the-postgres-image
+on:
+  push:
+    branches: [main]
+    # The context, shared build workflow and hash module are the recipe's inputs.
+    paths:
+      - .github/pgvector-textsearch/**
+      - .github/workflows/ci-image-build.yaml
+      - .github/workflows/pgvector-textsearch-publish.yaml
+      - .github/scripts/ci_images.py
+      - .github/ci-tools.yaml
+      - tools/go.mod
+      - tools/bazelci/cmd/browser-inputs/**
+      - tools/bazelci/pins/*.go
+
+permissions: {}
+
+# why: .github/ci-notes/browser-image-publish.md#why-each-main-commit-publishes-its-own-image
+concurrency:
+  group: pgvector-textsearch-publish-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  # why: .github/ci-notes/ci.md#why-only-main-publishes-the-postgres-image
+  build:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+      context: .github/pgvector-textsearch
+      job: pgvector-textsearch-image

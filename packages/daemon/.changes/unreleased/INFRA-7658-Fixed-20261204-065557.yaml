@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+    After a daemon restart, or after the daemon reads a claim again from the store because the store
+    refused a claim write, a pending task whose confirmation rests on no recorded result of its
+    prompt is no longer retired as served at the end of the turn that confirmed it. That turn may
+    have been another input's, so the task now waits for its own result, which comes live after
+    `agent_end` for a turn still running at the restart and for any turn after a refused write, and
+    which the shim replays after its hello for a turn that ended while the daemon was down. The task
+    goes out again under a new id when no result comes within `worker_rpc_timeout_seconds` after
+    the turn's end as the daemon sees it (the hello, for a claim whose turn ended while the daemon
+    was down), or by the end of the write window after a refused write, whichever is later. The
+    confirmation the restart's question makes on the agent's word that it is in a turn waits the
+    same way. The daemon now stores the result at every clean prompt result (`Delivery.Ran`, the
+    existing `carried_ran` column), so a task whose result came before the rebuild is retired once
+    and not sent twice, and the late outcome of a send the rebuild forgot is dropped for a delivery
+    that holds its result. Two Info lines say what happens: `supervise: the task's confirmation
+    rests on no result of its prompt; it waits for that result, and the task goes out again if none
+    comes` at the rebuild or the question, and `supervise: no result came for a task whose
+    confirmation was in doubt; it is taken back and goes out again` at the bound, each with
+    `delivery` and `event`, the second with `sentAs`. A newer task that takes the place of a task a
+    turn confirmed in doubt, and the workflow's stop of that task's phase, now give back what the
+    confirmation told (the records of the session the claim abandoned and of the last let-go), so
+    the next prompt carries that sentence again. An unconfirmed pending task whose phase the issue
+    has already left, such as one taken back from a doubtful confirmation on a stopped claim, is now
+    retired when a newer task arrives, as long as no send or prompt of it is still outstanding, and
+    no new delivery is written while an earlier retirement is still owed.
+time: 2026-12-04T06:55:57Z
+custom:
+    Issue: INFRA-7658

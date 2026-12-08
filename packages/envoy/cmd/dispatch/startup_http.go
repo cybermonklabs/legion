@@ -26,7 +26,7 @@ func (state *startupState) prepareServer() {
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
-	answersLatency, waitIntakes := state.answersLatency, state.waitIntakes
+	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
@@ -125,15 +125,17 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
+	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
+	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
+	// goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitCancel()
 		os.Exit(1)
 	}
 	state.announcer = announcer
@@ -156,7 +158,7 @@ func (state *startupState) serve() {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -219,6 +221,7 @@ func (state *startupState) serve() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
@@ -233,6 +236,32 @@ func (state *startupState) serve() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	// The embedding queue starts only now, with this process's row live, and never before: it
+	// embeds and drops only while its embedder's identity is the active one, which every process
+	// decides from the live registry rows and, when no live row carries an identity, takes as its
+	// own (embedqueue, active.go). A process that looked before it registered is in no live row,
+	// so two processes booting at once with different embedders and no live carrier would each
+	// find its own identity active and drop the other's vectors - and one the registration then
+	// refused would exit having dropped them. Registered, every process that looks is a live
+	// carrier of its own identity, so all of them keep the identity a live process carries or
+	// take the same earliest-started carrier's. Nothing written while this process waited for
+	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
+	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
+	// (pglisten.Hub.Wake).
+	//
+	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so serve always starts it here: the
+	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
+	// place to embed needs no other wiring change and no person-run step to cover existing content.
+	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped (embedder, the
+	// Embedder option configureRuntime gives BuildAppContext): pacing only the queue's calls -
+	// never a live search request's own query embedding, which always goes straight through the
+	// unwrapped client - is what keeps saturating background work from taking live search down
+	// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
+	// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
+	// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
+	// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
+	// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
+	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: state.wakes.embeddings}.Paced())
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -240,12 +269,14 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
+	// releases through the pool the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,

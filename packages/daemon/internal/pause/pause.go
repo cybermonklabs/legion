@@ -508,7 +508,10 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 // do the daemon's catch-up after a pause and its boot's pass while paused
 // (store.Store.AskPauseStops, AskLivePauseStops), so every stop of a pause is one row of one
 // shape. A row keyed by the project names the claim's issue in its payload
-// (record.SuperviseRequest.Issue), which the executor reads its claim from.
+// (record.SuperviseRequest.Issue), which the executor reads its claim from. The row names the
+// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed): two
+// claims of one issue can hold one role (record.WorkerClaim), and a row naming none stops the role's own claim
+// (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {
@@ -516,7 +519,7 @@ func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, erro
 	}
 	named, err := record.SuperviseClaimNamed(project, stop.Issue, stop.Role, stop.Claim)
 	if err != nil {
-		return store.PauseRow{}, err
+		return store.PauseRow{}, fmt.Errorf("the claim %s a pause of %s stops: %w", stop.Claim, pause.Project, err)
 	}
 	request := record.SuperviseRequest{Op: "pause_stop", Tree: stop.Tree, Role: stop.Role, Claim: named,
 		Generation: stop.Generation, Pause: pause.ID,

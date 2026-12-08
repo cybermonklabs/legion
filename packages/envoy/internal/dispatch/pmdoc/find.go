@@ -526,7 +526,7 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 		}
 		if item.Checked != nil {
 			// textblockMarker found a list item's first paragraph, so its parent is that item.
-			checked, task := nodeAtPath(doc, path[:len(path)-1]).Attrs["checked"].(bool)
+			checked, task := attrsOf[ListItemAttrs](nodeAtPath(doc, path[:len(path)-1]).Attrs.Core).Checked.Get()
 			if !task || checked != *item.Checked {
 				return true
 			}
@@ -676,9 +676,8 @@ type linkTarget struct {
 
 // markLinkTarget is the URL and the title the link mark carries.
 func markLinkTarget(mark Mark) linkTarget {
-	href, _ := mark.Attrs["href"].(string)
-	title, _ := mark.Attrs["title"].(string)
-	return linkTarget{href: href, title: title}
+	attrs, _ := mark.Attrs.Core.(LinkAttrs)
+	return linkTarget{href: attrs.Href.Value(), title: attrs.Title.Value()}
 }
 
 // linkIn is the URL and title of the first link over a unit of span, and none where no link
@@ -1336,17 +1335,15 @@ func FindMark(doc *Node, markType, id string) (Range, string, bool) {
 	return f.Range, f.Quote, ok
 }
 
-// MarkFound is what FindMark and MarkAttrs read for one mark identity. Attrs is the attributes
-// map of the identity's first mark in the tree itself, not a copy: callers read it and must not
-// modify it.
+// MarkFound is the first mark's attributes together with its range and quote.
 type MarkFound struct {
 	Range Range
 	Quote string
-	Attrs Attrs
+	Attrs MarkAttrs
 }
 
-// FindMarks is FindMark and MarkAttrs for many mark identities in one walk: each key it finds maps
-// to the range and quote FindMark returns and the attributes MarkAttrs reads, uncopied, and a key it
+// FindMarks is FindMark and FindMarkAttrs for many mark identities in one walk: each key it finds maps
+// to the range and quote FindMark returns and the attributes FindMarkAttrs reads, uncopied, and a key it
 // does not find is absent. A write refreshes every open anchor's range and quote, and a walk per
 // anchor would make that refresh quadratic in a document carrying many of them; here a run costs
 // only its own marks and the identities open at it.
@@ -1369,12 +1366,12 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 		}
 		run++
 		for _, mark := range node.Marks {
-			id, ok := mark.Attrs["id"].(string)
+			id, ok := mark.Attrs.ID().Get()
 			if !ok {
 				continue
 			}
 			search := wanted[MarkRef{Type: mark.Type, ID: id}]
-			// A run carrying one identity twice counts once, and MarkAttrs reads the first of them.
+			// A run carrying one identity twice counts once, and FindMarkAttrs reads the first of them.
 			if search == nil || search.run == run || search.state == markClosed {
 				continue
 			}
@@ -1516,7 +1513,7 @@ func ListMarks(doc *Node) []Marked {
 			if !strings.HasPrefix(mark.Type, "proof") && mark.Type != "dispatchAsk" {
 				continue
 			}
-			id, ok := mark.Attrs["id"].(string)
+			id, ok := mark.Attrs.ID().Get()
 			if !ok {
 				continue
 			}
@@ -1525,7 +1522,7 @@ func ListMarks(doc *Node) []Marked {
 				continue
 			}
 			seen[ref] = struct{}{}
-			by, _ := mark.Attrs["by"].(string)
+			by := mark.Attrs.By().Value()
 			marked = append(marked, Marked{MarkRef: ref, By: by})
 		}
 		return true
@@ -1533,10 +1530,10 @@ func ListMarks(doc *Node) []Marked {
 	return marked
 }
 
-func MarkAttrs(doc *Node, markType, id string) (Attrs, bool) {
+func FindMarkAttrs(doc *Node, markType, id string) (MarkAttrs, bool) {
 	key := MarkRef{Type: markType, ID: id}
 	f, ok := FindMarks(doc, []MarkRef{key})[key]
-	return cloneAttrs(f.Attrs), ok
+	return cloneMarkAttrs(f.Attrs), ok
 }
 
 // nodeHasMarkID reports whether node carries a markType mark whose id is id. A record mark's type
@@ -1555,7 +1552,7 @@ func markHasID(mark Mark, markType, id string) bool {
 	if mark.Type != markType {
 		return false
 	}
-	markID, ok := mark.Attrs["id"].(string)
+	markID, ok := mark.Attrs.ID().Get()
 	return ok && markID == id
 }
 
@@ -1586,7 +1583,7 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	if !active.Load().marks[mark.Type] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
-	if err := attrNestingError("mark", mark.Type, mark.Attrs, maxMarkAttrNesting); err != nil {
+	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {
 		return err
 	}
 
@@ -1633,9 +1630,9 @@ func markAllowedInTextblock(markType, textblock string) bool {
 }
 
 func markAttributeValue(mark Mark) crdt.Attributes {
-	value := make(crdt.Attributes, len(mark.Attrs))
-	for key, attr := range mark.Attrs {
-		value[key] = attr
+	value := mark.Attrs.asMap(mark.Type, false)
+	if value == nil {
+		return make(crdt.Attributes)
 	}
 	return value
 }
@@ -1799,7 +1796,7 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 				return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 			}
 			for attributeName, attributeValue := range operation.Attributes {
-				if yattrToMarkName(attributeName) == markType && markAttributeID(attributeValue) == id {
+				if yattrToMarkName(attributeName) == markType && markAttributeID(markType, attributeValue) == id {
 					span.text.Format(txn, offset, len16(value), crdt.Attributes{attributeName: nil})
 					found = true
 				}
@@ -1813,13 +1810,12 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 	return nil
 }
 
-func markAttributeID(value any) string {
-	attrs, err := attrsFromY(value)
+func markAttributeID(typ string, value any) string {
+	attrs, err := attrsFromY(typ, value, false)
 	if err != nil {
 		return ""
 	}
-	id, _ := attrs["id"].(string)
-	return id
+	return attrs.ID().Value()
 }
 
 // StripAnchorMarks is a copy of node without the marks the rendering does not write

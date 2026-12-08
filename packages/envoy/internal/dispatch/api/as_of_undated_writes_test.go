@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -104,7 +103,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 		writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 			Kind:  docs.MarkSuggestion,
 			ID:    "m-accept",
-			Attrs: pmdoc.Attrs{"id": "m-accept", "by": "user:alice", "kind": "insert"},
+			Attrs: browserSuggestionAttrs("m-accept", "user:alice", "insert"),
 		}, words+" ")
 		suggestion := createThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",

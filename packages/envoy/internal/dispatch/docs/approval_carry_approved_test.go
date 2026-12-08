@@ -46,7 +46,7 @@ func TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 		kept := tree.Children[:0]
 		seen := false
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); child.Type == "ask" && id == "region" {
+			if child.Type == "ask" && child.ID() == "region" {
 				if seen {
 					continue
 				}

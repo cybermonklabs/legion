@@ -514,7 +514,9 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // test that asserts the bound moves a clocktest.Fake past it rather than waiting it out:
 //   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
 //     writeSessionRegistration), the claim route's (roleSetHandler's read of its claimant on a
-//     cache miss, roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's
+//     cache miss, roleSupersessionVerdict), its handover rule's reads of the principal a session
+//     last registered as (handoverRefusal, recordedPrincipal, under handoverReadBound), the
+//     successors route's (handoverSuccessors), the role lookup's (roleGetHandler) and a role send's
 //     resolutions and confirmations (roleSend, resolveRoleHolderFromLeaders);
 //   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
 //     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
@@ -525,11 +527,8 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 //   - a reaper's on the clock its caller passes (sessionMayBeLive, roleHolderMayBeLive), which
 //     main.go passes as clock.Real.
 //
-// The claim and successors routes read the principal a session last registered as on
-// listenerDeps.clock too (handoverRefusal, handoverSuccessors, recordedPrincipal, under
-// handoverReadBound). One read under this bound stays on the real clock, and no fake a test sets
-// reaches it: the session list route's, one context.WithTimeout around every read the list makes
-// (sessionsHandler).
+// One read under this bound stays on the real clock, and no fake a test sets reaches it: the
+// session list route's, one context.WithTimeout around every read the list makes (sessionsHandler).
 const roleHolderReadTimeout = 2 * time.Second
 
 // roleHolderReadBound is the bound of a read under roleHolderReadTimeout that no route wraps, so

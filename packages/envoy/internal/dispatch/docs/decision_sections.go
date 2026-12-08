@@ -57,8 +57,7 @@ type decisionSection struct {
 //
 // kept for one release: decisions-step
 func (section decisionSection) headingID() string {
-	id, _ := section.heading.Attrs[pmdoc.BlockIDAttr].(string)
-	return id
+	return section.heading.ID()
 }
 
 // blockIDs is the id of the section's heading and of each block it holds, wherever it stands in
@@ -70,7 +69,7 @@ func (section decisionSection) blockIDs() []string {
 	ids := []string{section.headingID()}
 	for _, block := range section.body {
 		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 			return true

@@ -27,9 +27,10 @@ func oracleAsWritten(doc *Node) *Node {
 
 func oracleWriteNulsAsReplacement(node *Node) {
 	node.Text = nulAsReplacement(node.Text)
-	writeNulsInAttrs(node.Attrs)
-	for _, mark := range node.Marks {
-		writeNulsInAttrs(mark.Attrs)
+	node.Attrs, _ = node.Attrs.mapStrings(node.Type, false, nulAsReplacement)
+	for i := range node.Marks {
+		mark := &node.Marks[i]
+		mark.Attrs, _ = mark.Attrs.mapStrings(mark.Type, false, nulAsReplacement)
 	}
 	for _, child := range node.Children {
 		oracleWriteNulsAsReplacement(child)
@@ -49,11 +50,11 @@ func oracleWriteLineBreaksIn(node *Node) {
 }
 
 func writtenCommentMark(id string) Mark {
-	return Mark{Type: "proofComment", Attrs: Attrs{"id": id, "by": "user:alice"}}
+	return Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}}
 }
 
 func writtenAskMark(id string) Mark {
-	return Mark{Type: "dispatchAsk", Attrs: Attrs{"id": id, "by": "user:alice"}}
+	return Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:alice")}}}
 }
 
 // writtenCases are documents holding every shape asWritten writes otherwise than it reads, and
@@ -62,18 +63,20 @@ func writtenCases() map[string]*Node {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
 	doc := func(children ...*Node) *Node { return &Node{Type: "doc", Children: children} }
-	link := func(href string) Mark { return Mark{Type: "link", Attrs: Attrs{"href": href}} }
+	link := func(href string) Mark { return Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href)}}} }
 	strong, emphasis, code := Mark{Type: "strong"}, Mark{Type: "emphasis"}, Mark{Type: "inlineCode"}
 	comment, ask := writtenCommentMark("c1"), writtenAskMark("a1")
-	inlineBreak := func() *Node { return &Node{Type: "hardbreak", Attrs: Attrs{"isInline": true}} }
+	inlineBreak := func() *Node {
+		return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
+	}
 	item := func(children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"spread": false}, Children: children}
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Spread: Some(false)}}, Children: children}
 	}
 	list := func(items ...*Node) *Node {
-		return &Node{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: items}
+		return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: items}
 	}
 	callout := func(id string, children ...*Node) *Node {
-		return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: id, "kind": "note", "title": ""}, Children: children}
+		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some(id), Block: BlockValues{"kind": "note", "title": ""}}, Children: children}
 	}
 	nested := func() *Node {
 		inner := list(
@@ -88,28 +91,29 @@ func writtenCases() map[string]*Node {
 	}
 	return map[string]*Node{
 		"plain":                  doc(paragraph(text("plain text")), &Node{Type: "code_block", Children: []*Node{text("x := 1")}}),
+		"plain with attributes":  doc(&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1")}, Children: []*Node{text("link", link("https://example.com/"))}}),
 		"anchor-only marks":      doc(paragraph(text("all of it", comment)), paragraph(text("a", ask, comment), text("b", comment))),
 		"an anchor in a word":    doc(paragraph(text("Use snake_"), text("ca", comment), text("se here."))),
 		"an anchor under strong": doc(paragraph(text("bo", strong), text("ld", strong, comment), text(" end"))),
 		"equal runs":             doc(paragraph(text("a", strong), text("b", strong), text("c"), text("d"))),
 		"empty text":             doc(paragraph(text("a", strong), text("", emphasis), text("b", strong)), paragraph(text(""))),
-		"text with attributes":   doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{"note": "y"}}, text("z"))),
-		"empty attributes":       doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{}, Marks: []Mark{}}), &Node{Type: "hr", Attrs: Attrs{}}),
+		"text with attributes":   doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{"note": "y"}}}, text("z"))),
+		"empty attributes":       doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{}}, Marks: []Mark{}}), &Node{Type: "hr", Attrs: Attrs{carried: carriedAttrs{}}}),
 		"hard breaks": doc(paragraph(text("a"), inlineBreak(), text("b"),
-			&Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, text("c"), &Node{Type: "hardbreak"}, text("d"))),
+			&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text("c"), &Node{Type: "hardbreak"}, text("d"))),
 		"line feed before text":       doc(paragraph(text("one\ntwo"), text(" three", strong))),
 		"line feed before whitespace": doc(paragraph(text("one\n  ")), paragraph(text("one\n"), text("  "))),
-		"line feed in a heading":      doc(&Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{text("a\nb"), text("c", comment)}}),
+		"line feed in a heading":      doc(&Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text("a\nb"), text("c", comment)}}),
 		"line feed in inline code":    doc(paragraph(text("a\nb", code), text("c"))),
 		"nul in text":                 doc(paragraph(text("a\x00b"), text("c\x00", strong))),
-		"nul in a node attribute": doc(paragraph(&Node{Type: "image", Attrs: Attrs{"src": "https://example.com/a\x00b", "alt": "a\x00b", "title": "t"}}),
-			&Node{Type: "code_block", Attrs: Attrs{"language": "g\x00o"}, Children: []*Node{text("a\x00b")}}),
+		"nul in a node attribute": doc(paragraph(&Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("https://example.com/a\x00b"), Alt: Some("a\x00b"), Title: Some("t")}}}),
+			&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("g\x00o")}}, Children: []*Node{text("a\x00b")}}),
 		"nul in an href":          doc(paragraph(text("label", link("https://example.com/a\x00b"), strong))),
 		"nul in a typed id":       doc(callout("c\x00d", paragraph(text("inside")))),
-		"nul in a typed title":    doc(&Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": "t\x00t"}, Children: []*Node{paragraph(text("inside"))}}),
+		"nul in a typed title":    doc(&Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": "t\x00t"}}, Children: []*Node{paragraph(text("inside"))}}),
 		"nul and replacement":     doc(paragraph(text("a", link("u\x00")), text("b", link("u\uFFFD")), text("c", link("u\uFFFD")), text("d", link("u\x00")))),
 		"nul hrefs alike":         doc(paragraph(text("a", link("u\x00")), text("b", link("u\x00"), comment))),
-		"split code block":        doc(&Node{Type: "code_block", Attrs: Attrs{"language": "go"}, Children: []*Node{text("x :"), text("= 1", comment), text("\ny\n")}}),
+		"split code block":        doc(&Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("go")}}, Children: []*Node{text("x :"), text("= 1", comment), text("\ny\n")}}),
 		"split frontmatter":       doc(&Node{Type: "frontmatter", Children: []*Node{text("a: "), text("b")}}, paragraph(text("x"))),
 		"split table cell":        doc(writtenTable(text("he"), text("ad", comment))),
 		"untouched beside one":    doc(paragraph(text("kept")), list(item(paragraph(text("kept")))), paragraph(text("ch"), text("anged", comment))),
@@ -121,7 +125,7 @@ func writtenCases() map[string]*Node {
 
 func writtenTable(header ...*Node) *Node {
 	cell := func(kind string, children ...*Node) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": 1}, Children: []*Node{{Type: "paragraph", Children: children}}}
+		return &Node{Type: kind, Attrs: tableCellAttrs(Null[string]()), Children: []*Node{{Type: "paragraph", Children: children}}}
 	}
 	return &Node{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{cell("table_header", header...)}},
@@ -247,10 +251,10 @@ func addWrittenBranches(doc *Node) {
 				children = append(children, &Node{Type: "text", Text: value, Marks: child.Marks})
 			}
 			if textblock && count%9 == 0 {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": true}}, &Node{Type: "text", Text: "after"})
+				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}, &Node{Type: "text", Text: "after"})
 			}
 			if textblock && count%13 == 0 {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, &Node{Type: "text", Text: "next"})
+				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, &Node{Type: "text", Text: "next"})
 			}
 		}
 		node.Children = children
@@ -323,12 +327,16 @@ func TestAsWrittenIsTheOldPipelineOnRealSizeDocuments(t *testing.T) {
 // itself, written with no allocation, and beside a changed run every untouched block is shared.
 func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	cases := writtenCases()
-	plain := cases["plain"]
-	if got := asWritten(plain); got != plain {
-		t.Fatal("asWritten copied a document it writes as it is")
-	}
-	if allocations := testing.AllocsPerRun(10, func() { asWritten(plain) }); allocations != 0 {
-		t.Fatalf("asWritten allocated %v times for a document it writes as it is", allocations)
+	for _, name := range []string{"plain", "plain with attributes"} {
+		t.Run(name, func(t *testing.T) {
+			plain := cases[name]
+			if got := asWritten(plain); got != plain {
+				t.Fatal("asWritten copied a document it writes as it is")
+			}
+			if allocations := testing.AllocsPerRun(10, func() { asWritten(plain) }); allocations != 0 {
+				t.Fatalf("asWritten allocated %v times for a document it writes as it is", allocations)
+			}
+		})
 	}
 	beside := cases["untouched beside one"]
 	got := asWritten(beside)
@@ -394,7 +402,7 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.com"
-	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": url}}, {Type: "strong"}}}
+	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}, {Type: "strong"}}}
 	want := slices.Clone(node.Marks)
 	written := writtenMarks(node, false, false)
 	if len(written) != 1 || written[0].Type != "strong" {

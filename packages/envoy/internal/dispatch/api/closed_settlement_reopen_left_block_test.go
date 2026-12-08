@@ -53,8 +53,7 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		held := len(tree.Children)
 		tree.Children = slices.DeleteFunc(tree.Children, func(child *pmdoc.Node) bool {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			return id == "leaving-decision"
+			return child.ID() == "leaving-decision"
 		})
 		if len(tree.Children) == held {
 			return fmt.Errorf("the document holds no block under %q", "leaving-decision")
@@ -232,7 +231,7 @@ func rewordWithdrawnDecisionWhileClosed(t *testing.T) rewordedWhileClosed {
 	stored := storedUpdateCount(t, database, spec)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "rewording-decision" {
+			if child.ID() != "rewording-decision" {
 				continue
 			}
 			if len(child.Children) == 0 || len(child.Children[0].Children) != 1 || child.Children[0].Children[0].Text != askedQuestion {

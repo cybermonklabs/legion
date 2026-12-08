@@ -74,12 +74,11 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
 // the bus project (`busProjectNames`, the same module), in one listing.
 // They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
-// `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
-// this head's wall-clock listing - and with the default listing alone this generation refused
-// outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
-// nested-directive.e2e.ts", measured by running the tool before the second listing was added,
-// when those two were the whole of the set. Neither listing names a process count, so both run
+// project holds none of the 53 clock rows in five files, including
+// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
+// listing, this tool originally refused with "the listing names no real-stack row in them:
+// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
+// Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),

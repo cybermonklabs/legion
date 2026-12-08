@@ -104,7 +104,11 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	pr.MergeForward = next
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, mergeForwardMessageOf(issue, *pr, to.role, steps[to.role])); err != nil {
+		message, err := mergeForwardMessageOf(issue, *pr, to.role, to.token, steps[to.role])
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, message); err != nil {
 			return err
 		}
 	}
@@ -455,7 +459,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 			return nil, err
 		}
 	}
-	if queued, err := queueAsk(ctx, store, tx, issue, *pr, asked, launch, now); err != nil || !queued {
+	if queued, err := queueAsk(ctx, store, tx, issue, *pr, asked, token, launch, now); err != nil || !queued {
 		return nil, err
 	}
 	return pr, nil
@@ -465,12 +469,15 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // (mergeForwardMessageOf), unless a row of that ask is still queued for that role and head
 // (record.Store.QueuedMergeForwardAsk), which reaches the role by its own delivery, or issue's tree
 // lingers (record.TreeLingers), where every role is suspended. It answers whether it queued one.
-// The row names the asked role, whichever role's launch brought the send (askAgain), and carries
-// launch (record.MergeForwardMessage.SentLaunch), and its delivery tells no launch below that one.
-// Its callers are askAgain, which sends at a known launch of the claim of the worker on the asked
-// role's step, and askAtReopen, which sends at the launch after the one last told. It writes
+// The row names the asked role, whichever role's launch brought the send (askAgain), and token,
+// the claim of the worker on the asked role's step, where that claim is not the role's own token
+// (claimNamed), and carries launch (record.MergeForwardMessage.SentLaunch), and its delivery tells
+// no launch below that one. Its callers are askAgain, which sends at a known launch of token, the
+// claim of the worker on the asked role's step, and askAtReopen, which reads that claim from the
+// issue's phases rows (stepWorkers.of) and sends at the launch after the one last told. It writes
 // through store, as askAgain must.
-func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, launch uint64, now time.Time) (bool, error) {
+func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest, asked record.MergeForward, token claim.Token,
+	launch uint64, now time.Time) (bool, error) {
 	role := asked.Asked()
 	if queued, err := store.QueuedMergeForwardAsk(ctx, tx, issue.Key, role, asked.Head); err != nil || queued {
 		return false, err
@@ -478,7 +485,10 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	ask := mergeForwardMessageOf(issue, pr, role, record.MergeForwardAsk)
+	ask, err := mergeForwardMessageOf(issue, pr, role, token, record.MergeForwardAsk)
+	if err != nil {
+		return false, err
+	}
 	ask.SentLaunch = launch
 	row, err := queuedRow(ctx, tx, store, issue.Key, ask, now)
 	if err != nil {
@@ -495,28 +505,38 @@ func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // (record.OwedMergeForward). While the pull request was closed the ask may have reached no live
 // launch of the asked role: the re-send at a launch's ready sends nothing to a pull request that
 // is not open (askAgain), and the delivery of a row of the ask refuses one (leftMergeForwardAt).
-// So the ask is queued once for the asked role (queueAsk). The workflow knows no launch of the
-// role's claim, so the row is sent at the launch after the one the record's ask was last delivered
+// So the ask is queued once for the asked role (queueAsk), naming the claim of the worker on its
+// step as the issue's phases rows give it (stepWorkers.of). The workflow knows no launch of that
+// claim, so the row is sent at the launch after the one the record's ask was last delivered
 // to (record.MergeForward.SentLaunch): the first launch it may tell. Its delivery, which reads the
 // launch, tells no launch below it (the daemon's mergeForwardMessage). A live launch told before
 // the close is told nothing again, and a launch the close kept the ask from is told. A row of the
 // ask still queued for the role and head is not doubled (queueAsk), and a ready that comes while
 // this row is queued leaves the ask to it (askAgainAtLaunch). The worker of the phase the merge
-// keeps waiting is held again (holdStartedWorker), since no hold reached a worker while the pull
-// request was closed, unless its claim is the asked role's, one agent on both steps, whom the ask
-// covers (holdOf). A worker its hold already reached reads it again, which changes nothing it
-// does. The ask of implementing reopened outside implementing is owed to nobody and gets neither
-// message. An issue out of the workflow and a tree that lingers tell nobody.
+// keeps waiting is held again (holdStartedWorker, addressed from the same read of the rows), since
+// no hold reached a worker while the pull request was closed, unless its claim is the asked
+// role's, one agent on both steps, whom the ask covers (holdOf). A worker its hold already reached
+// reads it again, which changes nothing it does. The ask of implementing reopened outside
+// implementing is owed to nobody and gets neither message. An issue out of the workflow and a tree
+// that lingers tell nobody.
 func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) error {
 	asked, owed := record.OwedMergeForward(pr, record.StandsAt(issue))
 	if !owed || !record.MergeForwardReaches(record.MergeForwardAsk, asked.Asked()) || !record.InWorkflow(issue) {
 		return nil
 	}
-	queued, err := queueAsk(ctx, e.store, tx, issue, pr, asked, asked.SentLaunch+1, e.now())
+	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if err := e.holdStartedWorker(ctx, tx, issue, &pr, nil); err != nil {
+	token, err := workers.of(asked.Asked())
+	if err != nil {
+		return err
+	}
+	queued, err := queueAsk(ctx, e.store, tx, issue, pr, asked, token, asked.SentLaunch+1, e.now())
+	if err != nil {
+		return err
+	}
+	if err := e.holdStartedWorker(ctx, tx, issue, &pr, &workers); err != nil {
 		return err
 	}
 	if queued {
@@ -531,12 +551,11 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
 // (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
-// executor of this release builds it from the row's role, that role's own token (the daemon's
-// roleToken), whatever claim works the role's step. delivered says whether the row was delivered;
-// told is the launch of that claim the delivery reached, which the executor reads before the
-// publish, and 0 for a row that ends undelivered; launch is the claim's launch as the executor
-// reads it in tx, 0 where the claim has failed or retired or the daemon holds none. It answers
-// whether it sent the ask again.
+// claim of the worker on the row's role's step as the executor read it when the row ran (the
+// daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
+// claim the delivery reached, which the executor reads before the publish, and 0 for a row that
+// ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
+// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -687,7 +706,7 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr r
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
-// (mergeForwardMessageOf).
+// (mergeForwardMessageOf), naming the claim of the worker on role's step it reaches.
 // workers is the issue's phases rows where the caller read them in this fact, nil for none
 // (addressRoles).
 func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep,
@@ -697,7 +716,11 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 		return err
 	}
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, mergeForwardMessageOf(issue, *pr, role, step)); err != nil {
+		message, err := mergeForwardMessageOf(issue, *pr, role, to.token, step)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, message); err != nil {
 			return err
 		}
 	}
@@ -705,21 +728,26 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 }
 
 // mergeForwardMessageOf is the merge-forward message of step to role about the record's ask of pr's
-// head (record.PullRequest.MergeForward), naming the phase issue stands at and the ask's why: what
-// mergeForward, tellRole and queueAsk queue. The ask and the hold, which state the reason
-// (record.MergeForwardMessage.Message), name the checks the record's ask names
+// head (record.PullRequest.MergeForward), naming the phase issue stands at, the ask's why, and
+// token, the claim of the worker on role's step it is for, where that claim is not role's own
+// token (claimNamed): what mergeForward, tellRole and queueAsk queue. The ask and the hold, which
+// state the reason (record.MergeForwardMessage.Message), name the checks the record's ask names
 // (record.MergeForward.Checks: the required checks with no pass on the head, for
 // required-check-not-green), so an ask sent again and a hold at a later start name what the first
 // ask named, and an ask a release before the checks made names none. A withdrawal states no
 // reason and names none.
-func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
+func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim.Role, token claim.Token, step record.MergeForwardStep) (record.MergeForwardMessage, error) {
+	named, err := claimNamed(issue, role, token)
+	if err != nil {
+		return record.MergeForwardMessage{}, err
+	}
 	asked := pr.MergeForward
-	message := record.MergeForwardMessage{Role: role, Step: step, Head: asked.Head, Base: asked.Base,
+	message := record.MergeForwardMessage{Role: role, Claim: named, Step: step, Head: asked.Head, Base: asked.Base,
 		Phase: record.StandsAt(issue), PullRequest: pr.Number, Why: asked.Why}
 	if step == record.MergeForwardAsk || step == record.MergeForwardHold {
 		message.Checks = asked.Checks
 	}
-	return message
+	return message, nil
 }
 
 // holdStartedWorker holds the worker that has just started in the phase issue stands at, where
@@ -855,8 +883,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 		return err
 	}
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Step: record.MergeForwardLanded, Head: asked.Head,
-			Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
+		named, err := claimNamed(issue, to.role, to.token)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Claim: named, Step: record.MergeForwardLanded,
+			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
 			return err
 		}
 	}
@@ -974,9 +1006,9 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // agentTask is the task of issue's run whose pull request a reader of the merge forward owed to or
 // holding role's agent reads (holdSentWorker, askAgain, owedAskClause), and the conflict notices a
 // phase worker's launch is told (conflictNoticesAtLaunch) are of, as record.PullRequest.Task
-// keys it: the task whose running step the agent of token holds (record.Issue.StepOfAgent, the
-// agent read as factAgent reads a fact's claim of role, a held step among them). An agent that
-// holds no running step - an implementer whose ask is owed, or whose claim failed, while its task
+// keys it: the task whose running step the claim token runs (record.Issue.StepOfClaimAgent, the
+// claim's agent read as factAgent reads a fact's claim of role, a held step among them). An agent
+// that holds no running step - an implementer whose ask is owed, or whose claim failed, while its task
 // stands at a later step - is read on the task of the step whose entry wrote its claim on role's
 // phases row (record.PhaseRow.StepTask, the step record.WorkerClaim reads that claim from), else
 // on the task that merges (record.StoredPlan.MergingTask). workers is the issue's phases rows
@@ -995,7 +1027,7 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 	if stored == nil {
 		return "", nil
 	}
-	if step, ok := issue.StepOfAgent(factAgent(role, token)); ok {
+	if step, ok := issue.StepOfClaimAgent(factAgent(role, token)); ok {
 		return step.Task, nil
 	}
 	var rows []record.PhaseRow

@@ -10,10 +10,16 @@ go_library(
 
 go_test(
     name = "testlimits_test",
-    srcs = ["testlimits_test.go"],
+    srcs = [
+        "budget_test.go",
+        "testlimits_test.go",
+    ],
     data = [
         "//packages/daemon:docker/legion-testpg",  # keep
     ],
     embed = [":testlimits"],
-    deps = ["//packages/envoy/internal/docnumbers"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/docnumbers",
+    ],
 )

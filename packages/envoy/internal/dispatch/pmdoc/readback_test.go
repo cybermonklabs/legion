@@ -58,9 +58,9 @@ func TestParsePadsAShortRowAndStoresWhatReadsBackAlike(t *testing.T) {
 	row := doc.Children[0].Children[1]
 	var got []any
 	for _, cell := range row.Children {
-		got = append(got, cell.Attrs["alignment"])
+		got = append(got, attrsOf[TableCellAttrs](cell.Attrs.Core).Alignment)
 	}
-	if want := []any{"left", "center", "right", nil}; !slices.Equal(got, want) {
+	if want := []any{Some("left"), Some("center"), Some("right"), Null[string]()}; !slices.Equal(got, want) {
 		t.Errorf("Parse(%q) pads the short row with alignments %v, want %v", markdown, got, want)
 	}
 	stored, err := ParseForWrite(markdown, nil)

@@ -26,9 +26,8 @@ import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
- *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`), and
- *  whose own selection it reads a key against (`confineKey`). `doc/editor.ts`'s `EditorHandle` is
- *  one. */
+ *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`).
+ *  `doc/editor.ts`'s `EditorHandle` is one. */
 export interface RowEditor {
   readonly view: EditorView;
 }
@@ -673,12 +672,7 @@ export function useNodeEditing({
       (event) => {
         const row = box.querySelector<HTMLElement>(rowSelector);
         if (row === null) return;
-        confineKey(
-          row,
-          hold.current === "on" ? editingBlock : undefined,
-          event,
-          editorView.current
-        );
+        confineKey(row, hold.current === "on" ? editingBlock : undefined, event);
       },
       { capture: true, signal: listening.signal }
     );

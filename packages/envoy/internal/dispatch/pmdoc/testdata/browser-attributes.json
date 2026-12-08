@@ -1,0 +1,224 @@
+{
+  "command": "cd packages/envoy/internal/dispatch/pmdoc/gen && bun browser-attributes.ts > ../testdata/browser-attributes.json",
+  "fixtures": [
+    {
+      "name": "suggestion",
+      "yjs_update_v1_b64": "AQYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgYAAQEZcHJvb2ZTdWdnZXN0aW9uLS1FZmpkakduMcECeyJpZCI6InN1Z2dlc3Rpb24tMSIsImtpbmQiOiJpbnNlcnQiLCJieSI6ImVkaXRvciIsImNvbnRlbnQiOiJyZXBsYWNlbWVudCB0ZXh0Iiwic3RhdHVzIjoicGVuZGluZyIsImNyZWF0ZWRBdCI6IjIwMjYtMDEtMDFUMDA6MDA6MDBaIiwicnVuSWQiOm51bGwsImZvY3VzQXJlYUlkIjpudWxsLCJmb2N1c0FyZWFOYW1lIjpudWxsLCJhZ2VudElkIjpudWxsLCJwcm9wb3NhbElkIjpudWxsLCJwcm92aXNpb25hbCI6bnVsbCwib3JjaGVzdHJhdG9yIjpudWxsLCJkZWJ1Z0F1dG9GaXhlZFF1b3RlcyI6bnVsbCwiZGVidWdBdXRvRml4ZWRRdW90ZXNSZWFzb24iOm51bGx9hAECDnN1Z2dlc3RlZCB0ZXh0hgEQGXByb29mU3VnZ2VzdGlvbi0tRWZqZGpHbjEEbnVsbCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "proofSuggestion",
+                    "attrs": {
+                      "id": "suggestion-1",
+                      "kind": "insert",
+                      "by": "editor",
+                      "content": "replacement text",
+                      "status": "pending",
+                      "createdAt": "2026-01-01T00:00:00Z",
+                      "runId": null,
+                      "focusAreaId": null,
+                      "focusAreaName": null,
+                      "agentId": null,
+                      "proposalId": null,
+                      "provisional": null,
+                      "orchestrator": null,
+                      "debugAutoFixedQuotes": null,
+                      "debugAutoFixedQuotesReason": null
+                    }
+                  }
+                ],
+                "text": "suggested text"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "task-items",
+      "yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwdjaGVja2VkKAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeCgAAQEHYmxvY2tJZAF3CGItMDAwMDAyhwEBAwlsaXN0X2l0ZW0HAAERAwlwYXJhZ3JhcGgHAAESBgQAARMJdW5jaGVja2VkKAABEgdibG9ja0lkAXcIYi0wMDAwMDUoAAERBWxhYmVsAXcD4oCiKAABEQhsaXN0VHlwZQF3BmJ1bGxldCgAAREGc3ByZWFkAXkoAAERB2NoZWNrZWQBeSgAAREHYmxvY2tJZAF3CGItMDAwMDA0KAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bullet_list",
+            "attrs": {
+              "spread": false,
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": true,
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "checked"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list_item",
+                "attrs": {
+                  "label": "•",
+                  "listType": "bullet",
+                  "spread": false,
+                  "checked": false,
+                  "blockId": "b-000004"
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "attrs": {
+                      "blockId": "b-000005"
+                    },
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "unchecked"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "image-title",
+      "yjs_update_v1_b64": "AQYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEAAwVpbWFnZSgAAQEDc3JjAXcdaHR0cHM6Ly9leGFtcGxlLmNvbS9pbWFnZS5wbmcoAAEBA2FsdAF3EEFuIGV4YW1wbGUgaW1hZ2UoAAEBBXRpdGxlAXcLSW1hZ2UgdGl0bGUoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "image",
+                "attrs": {
+                  "src": "https://example.com/image.png",
+                  "alt": "An example image",
+                  "title": "Image title"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "table-colwidth",
+      "yjs_update_v1_b64": "ARoBAAcBC3Byb3NlbWlycm9yAwV0YWJsZQcAAQADEHRhYmxlX2hlYWRlcl9yb3cHAAEBAwx0YWJsZV9oZWFkZXIHAAECAwlwYXJhZ3JhcGgHAAEDBgQAAQQGSGVhZGVyKAABAwdibG9ja0lkAXcIYi0wMDAwMDQoAAECB2NvbHNwYW4BfQEoAAECB3Jvd3NwYW4BfQEoAAECCGNvbHdpZHRoAXUBfbgBKAABAglhbGlnbm1lbnQBdwRsZWZ0KAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMocBAQMJdGFibGVfcm93BwABEgMKdGFibGVfY2VsbAcAARMDCXBhcmFncmFwaAcAARQGBAABFQRDZWxsKAABFAdibG9ja0lkAXcIYi0wMDAwMDcoAAETB2NvbHNwYW4BfQEoAAETB3Jvd3NwYW4BfQEoAAETCGNvbHdpZHRoAXUBfbgBKAABEwlhbGlnbm1lbnQBdwRsZWZ0KAABEwdibG9ja0lkAXcIYi0wMDAwMDYoAAESB2Jsb2NrSWQBdwhiLTAwMDAwNSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+      "pm_json": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "table",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "table_header_row",
+                "attrs": {
+                  "blockId": "b-000002"
+                },
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "colspan": 1,
+                      "rowspan": 1,
+                      "colwidth": [
+                        120
+                      ],
+                      "alignment": "left",
+                      "blockId": "b-000003"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000004"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Header"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "b-000005"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "colspan": 1,
+                      "rowspan": 1,
+                      "colwidth": [
+                        120
+                      ],
+                      "alignment": "left",
+                      "blockId": "b-000006"
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "b-000007"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Cell"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

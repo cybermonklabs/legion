@@ -31,8 +31,8 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	// repair to make and something to version.
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == "ask-block" {
-				node.Attrs["state"], node.Attrs["answered_by"] = "answered", "mallory"
+			if node.ID() == "ask-block" {
+				node.Attrs.Block["state"], node.Attrs.Block["answered_by"] = "answered", "mallory"
 				return false
 			}
 			return true
@@ -56,7 +56,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 		// write no version at all.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == "ask-block" {
+				if node.ID() == "ask-block" {
 					withoutStoredAskAttributes(node)
 					return false
 				}
@@ -123,7 +123,7 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 		// update.
 		release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.EnsureBlockIDs(tree)
-			copyID.Store(tree.Children[len(tree.Children)-1].Attrs[pmdoc.BlockIDAttr])
+			copyID.Store(tree.Children[len(tree.Children)-1].ID())
 			return tree
 		})
 	}
@@ -149,7 +149,7 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
 		t.Fatalf("the room has %d blocks left to stamp, want none", repairs)
 	}
-	if held, _ := tree.Children[len(tree.Children)-1].Attrs[pmdoc.BlockIDAttr].(string); held != stamped {
+	if held := tree.Children[len(tree.Children)-1].ID(); held != stamped {
 		t.Fatalf("the pasted callout carries id %q, want %q, the other writer's: the settlement's stamp minted one", held, stamped)
 	}
 	markdown, offsets := roomRendering(t, service, artifactID)

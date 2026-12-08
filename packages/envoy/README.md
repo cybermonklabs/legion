@@ -188,20 +188,16 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the
-commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server
-sends only what the clone does not hold. The existence probe cannot fetch: it runs without a
-promisor remote. If the batch fetch fails, each question fetches its own commits. A commit the
-origin no longer serves then fails only the questions that name it. The worker merges
-with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
-configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
-can run. After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance
-pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as
-git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by
-fetch time, never by a commit's own dates. The landings and merges it keeps for a base, and the
-loose objects they name, stay until the first request at a base that the recorded one does not
-descend from (a newer base, the first base, or a base after a force-push), which clears them and
-moves those loose objects aside for the next pass to delete. The method needs git 2.43 or later.
+It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+The existence probe cannot fetch: it runs without a promisor remote.
+If the batch fetch fails, each question fetches its own commits.
+A commit the origin no longer serves then fails only the questions that name it.
+The worker merges with `git merge-tree` and checks out no tree.
+Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
+After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
+The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+A forward-merge request moves no base, since its answer reads only the base it names.
+The method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment,
 lazy blob reads included: no argument, configuration file or answer holds it. The worker has

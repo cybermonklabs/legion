@@ -41,13 +41,13 @@ func (startup *startupState) openLeasePool() {
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
-	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
-	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
-	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
-	//     rows another writer held) and the search items fill (api.RunSearchItemsFill), which runs
-	//     once overall under the lease search-items-fill, with no period, and which a process that
-	//     finds the lease held tries for again every five minutes until the fill's record reads
-	//     done.
+	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
+	//     on a process with an embedder once it has registered, and part of which it then repeats
+	//     on a timer of its own (runCoverage), the task progress reconciliation (retrying,
+	//     briefly, rows another writer held) and the search items fill (api.RunSearchItemsFill),
+	//     which runs once overall under the lease search-items-fill, with no period, and which a
+	//     process that finds the lease held tries for again every five minutes until the fill's
+	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval

@@ -434,6 +434,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// reads the pod's drift through it and opens over it. A launch whose slot and role the pod was
 		// built with goes on as before.
 		if lacks.Any() {
+			// A role the deployment no longer defines names no App (namesApp), so the pod can never
+			// be built with its slot and the launch would wait forever: it is refused here, naming
+			// the role, before any start, where a slot the pod was not yet built with still waits
+			// for the pod's update round.
+			if !r.namesApp(spec.Role) {
+				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which the deployment no longer defines",
+					spec.Claim, pod.UID, spec.Issue, spec.Role)
+			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
 				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
 		}
@@ -1975,7 +1983,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, role), l.spec.Repository)
+			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, launching, role), l.spec.Repository)
 		}
 		cancel()
 		switch {
@@ -2015,16 +2023,28 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // the stored claim that runs in it where that role names an App, else the App of a plan agent's
 // first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
 // claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
-// slot it runs in holds its agent's first step's App instead, so the build does not fail for it.
-func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, role claim.Role) claim.Role {
+// slot it runs in holds its agent's first step's App instead, so the build does not fail for it
+// (the build without a dropped role's slot). But the launching claim's own slot, where it is
+// a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
+// step's role names no App fails to mint that slot's bundle and is refused, naming the role:
+// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
+func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
 	slot := slotOf(role)
-	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && r.namesApp(h.role) {
-		return h.role
-	}
-	if first, planned := l.agentRoles[slot]; planned {
+	first, planned := l.agentRoles[slot]
+	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
 		return first
 	}
-	return role
+	app := r.slotAppRole(holders, l.name, slot, "")
+	if r.namesApp(app) {
+		return app
+	}
+	if planned {
+		return first
+	}
+	if slot == launching {
+		return app
+	}
+	return launcherOf(slot)
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

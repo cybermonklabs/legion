@@ -32698,6 +32698,563 @@
     }
   },
   {
+    "name": "hard-break-before-inline-html-then-a-paragraph",
+    "markdown": "x\\\n<i>a</i>\n\nThe second paragraph is here.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<i>",
+                "blockId": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "</i>",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "The second paragraph is here."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARABAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEBeIcBAQMJaGFyZGJyZWFrKAABAwhpc0lubGluZQF5hwEDAwRodG1sKAABBQV2YWx1ZQF3AzxpPocBBQYEAAEHAWGHAQcDBGh0bWwoAAEJBXZhbHVlAXcEPC9pPigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEMBgQAAQ0dVGhlIHNlY29uZCBwYXJhZ3JhcGggaXMgaGVyZS4oAAEMB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "x\\\n<i>a</i>\n\nThe second paragraph is here.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<i>a</i>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "The second paragraph is here."
+        }
+      ]
+    }
+  },
+  {
+    "name": "hard-breaks-before-inline-html",
+    "markdown": "x\\\n<i>a</i>\n\n- x\\\n  <i>a</i>\n\n> x\\\n> <i>a</i>\n\nx\\\n    <!-- c -->\n\n- x\\\n      <!-- c -->\n\n> x\\\n>     <!-- c -->\n\nx\\\n    <div>\n\n- x\\\n      <div>\n\n> x\\\n>     <div>\n\nx\\\n<meta\t>\n\nx\\\n<meta\tname=\"a\">more\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<i>",
+                "blockId": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "</i>",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<i>",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": "a"
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "</i>",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "<i>",
+                    "blockId": null
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "a"
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "</i>",
+                    "blockId": null
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<!-- c -->",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- c -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000012"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "<!-- c -->",
+                    "blockId": null
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<div>",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000014"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000015"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000016"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "x"
+                    },
+                    {
+                      "type": "hardbreak",
+                      "attrs": {
+                        "isInline": false
+                      }
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<div>",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000017"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000018"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "x"
+                },
+                {
+                  "type": "hardbreak",
+                  "attrs": {
+                    "isInline": false
+                  }
+                },
+                {
+                  "type": "html",
+                  "attrs": {
+                    "value": "<div>",
+                    "blockId": null
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000019"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<meta\t>",
+                "blockId": null
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000020"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "x"
+            },
+            {
+              "type": "hardbreak",
+              "attrs": {
+                "isInline": false
+              }
+            },
+            {
+              "type": "html",
+              "attrs": {
+                "value": "<meta\tname=\"a\">",
+                "blockId": null
+              }
+            },
+            {
+              "type": "text",
+              "text": "more"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AYQBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBAXiHAQEDCWhhcmRicmVhaygAAQMIaXNJbmxpbmUBeYcBAwMEaHRtbCgAAQUFdmFsdWUBdwM8aT6HAQUGBAABBwFhhwEHAwRodG1sKAABCQV2YWx1ZQF3BDwvaT4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEMAwlsaXN0X2l0ZW0HAAENAwlwYXJhZ3JhcGgHAAEOBgQAAQ8BeIcBDwMJaGFyZGJyZWFrKAABEQhpc0lubGluZQF5hwERAwRodG1sKAABEwV2YWx1ZQF3AzxpPocBEwYEAAEVAWGHARUDBGh0bWwoAAEXBXZhbHVlAXcEPC9pPigAAQ4HYmxvY2tJZAF3CGItMDAwMDA0KAABDQVsYWJlbAF3A+KAoigAAQ0IbGlzdFR5cGUBdwZidWxsZXQoAAENBnNwcmVhZAF5KAABDQdibG9ja0lkAXcIYi0wMDAwMDMoAAEMBnNwcmVhZAF5KAABDAdibG9ja0lkAXcIYi0wMDAwMDKHAQwDCmJsb2NrcXVvdGUHAAEgAwlwYXJhZ3JhcGgHAAEhBgQAASIBeIcBIgMJaGFyZGJyZWFrKAABJAhpc0lubGluZQF5hwEkAwRodG1sKAABJgV2YWx1ZQF3AzxpPocBJgYEAAEoAWGHASgDBGh0bWwoAAEqBXZhbHVlAXcEPC9pPigAASEHYmxvY2tJZAF3CGItMDAwMDA2KAABIAdibG9ja0lkAXcIYi0wMDAwMDWHASADCXBhcmFncmFwaAcAAS4GBAABLwF4hwEvAwloYXJkYnJlYWsoAAExCGlzSW5saW5lAXmHATEDBGh0bWwoAAEzBXZhbHVlAXcKPCEtLSBjIC0tPigAAS4HYmxvY2tJZAF3CGItMDAwMDA3hwEuAwtidWxsZXRfbGlzdAcAATYDCWxpc3RfaXRlbQcAATcDCXBhcmFncmFwaAcAATgGBAABOQF4hwE5AwloYXJkYnJlYWsoAAE7CGlzSW5saW5lAXmHATsDBGh0bWwoAAE9BXZhbHVlAXcKPCEtLSBjIC0tPigAATgHYmxvY2tJZAF3CGItMDAwMDEwKAABNwVsYWJlbAF3A+KAoigAATcIbGlzdFR5cGUBdwZidWxsZXQoAAE3BnNwcmVhZAF5KAABNwdibG9ja0lkAXcIYi0wMDAwMDkoAAE2BnNwcmVhZAF5KAABNgdibG9ja0lkAXcIYi0wMDAwMDiHATYDCmJsb2NrcXVvdGUHAAFGAwlwYXJhZ3JhcGgHAAFHBgQAAUgBeIcBSAMJaGFyZGJyZWFrKAABSghpc0lubGluZQF5hwFKAwRodG1sKAABTAV2YWx1ZQF3CjwhLS0gYyAtLT4oAAFHB2Jsb2NrSWQBdwhiLTAwMDAxMigAAUYHYmxvY2tJZAF3CGItMDAwMDExhwFGAwlwYXJhZ3JhcGgHAAFQBgQAAVEBeIcBUQMJaGFyZGJyZWFrKAABUwhpc0lubGluZQF5hwFTAwRodG1sKAABVQV2YWx1ZQF3BTxkaXY+KAABUAdibG9ja0lkAXcIYi0wMDAwMTOHAVADC2J1bGxldF9saXN0BwABWAMJbGlzdF9pdGVtBwABWQMJcGFyYWdyYXBoBwABWgYEAAFbAXiHAVsDCWhhcmRicmVhaygAAV0IaXNJbmxpbmUBeYcBXQMEaHRtbCgAAV8FdmFsdWUBdwU8ZGl2PigAAVoHYmxvY2tJZAF3CGItMDAwMDE2KAABWQVsYWJlbAF3A+KAoigAAVkIbGlzdFR5cGUBdwZidWxsZXQoAAFZBnNwcmVhZAF5KAABWQdibG9ja0lkAXcIYi0wMDAwMTUoAAFYBnNwcmVhZAF5KAABWAdibG9ja0lkAXcIYi0wMDAwMTSHAVgDCmJsb2NrcXVvdGUHAAFoAwlwYXJhZ3JhcGgHAAFpBgQAAWoBeIcBagMJaGFyZGJyZWFrKAABbAhpc0lubGluZQF5hwFsAwRodG1sKAABbgV2YWx1ZQF3BTxkaXY+KAABaQdibG9ja0lkAXcIYi0wMDAwMTgoAAFoB2Jsb2NrSWQBdwhiLTAwMDAxN4cBaAMJcGFyYWdyYXBoBwABcgYEAAFzAXiHAXMDCWhhcmRicmVhaygAAXUIaXNJbmxpbmUBeYcBdQMEaHRtbCgAAXcFdmFsdWUBdwc8bWV0YQk+KAABcgdibG9ja0lkAXcIYi0wMDAwMTmHAXIDCXBhcmFncmFwaAcAAXoGBAABewF4hwF7AwloYXJkYnJlYWsoAAF9CGlzSW5saW5lAXmHAX0DBGh0bWwoAAF/BXZhbHVlAXcPPG1ldGEJbmFtZT0iYSI+hwF/BgQAAYEBBG1vcmUoAAF6B2Jsb2NrSWQBdwhiLTAwMDAyMAA=",
+    "rendered_by_milkdown": "x\\\n<i>a</i>\n\n* x\\\n  <i>a</i>\n\n> x\\\n> <i>a</i>\n\nx\\\n    <!-- c -->\n\n* x\\\n      <!-- c -->\n\n> x\\\n>     <!-- c -->\n\nx\\\n    <div>\n\n* x\\\n      <div>\n\n> x\\\n>     <div>\n\nx\\\n<meta\t>\n\nx\\\n<meta\tname=\"a\">more\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<i>a</i>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<i>a</i>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<i>a</i>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<!-- c -->"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<!-- c -->"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<!-- c -->"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<div>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<div>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<div>"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<meta >"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x<meta name=\"a\">more"
+        }
+      ]
+    }
+  },
+  {
     "name": "heading-line-breaks",
     "markdown": "First line\\\nsecond line\n===\n\nText.\n\nAnother  \nbreak\n---\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ---\n\n> Heading\\\n> in a quote\n> ===\n",
     "pm_json": {

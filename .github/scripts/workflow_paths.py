@@ -181,7 +181,22 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
         yield start, *_command(pending)
 
 
-def copy_operands(arguments: str) -> tuple[list[str], str] | None:
+def instruction_flags(arguments: str) -> tuple[list[str], str]:
+    """Leading Dockerfile flags and the untouched command or operand text after them."""
+    flags = []
+    while arguments.startswith("--"):
+        match = re.match(r"""(--[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s]+))?)\s+""", arguments)
+        if not match:
+            raise DockerfileUnreadable("unparseable instruction flags; write each as --name=value")
+        flags.extend(shlex.split(match.group(1)))
+        arguments = arguments[match.end():].lstrip()
+    return flags, arguments
+
+
+def copy_operands(arguments: str, *, include_from: bool = False) -> tuple[list[str], str] | None:
+    flags, arguments = instruction_flags(arguments)
+    if any(flag.startswith("--from=") for flag in flags) and not include_from:
+        return None
     if arguments.startswith("["):
         try:
             entries = json.loads(arguments)
@@ -190,18 +205,13 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
                 f"malformed JSON-array form: {error.msg}; write it as valid JSON, or as a "
                 f"plain argument list"
             ) from error
-        flags = []
     else:
         try:
-            words = shlex.split(arguments)
+            entries = shlex.split(arguments)
         except ValueError as error:
             raise DockerfileUnreadable(
                 f"unparseable: {error}; balance its quotes so a shell could read it"
             ) from error
-        flags = [word for word in words if word.startswith("--")]
-        entries = [word for word in words if not word.startswith("--")]
-    if any(flag.startswith("--from=") for flag in flags):
-        return None
     if not isinstance(entries, list) or len(entries) < 2:
         raise DockerfileUnreadable("no source and destination; give it both")
     sources = []
@@ -217,24 +227,51 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
     return sources, entries[-1]
 
 
+def mount_options(arguments: str) -> Iterator[dict[str, str]]:
+    """Options of RUN's leading --mount flags, never mount-like words in its shell command."""
+    flags, _ = instruction_flags(arguments)
+    for flag in flags:
+        if flag.startswith("--mount="):
+            yield dict(
+                item.split("=", 1) if "=" in item else (item, "")
+                for item in flag[len("--mount="):].split(",")
+            )
+
+
 def bind_mounts(arguments: str) -> list[tuple[str, str | None]]:
-    try:
-        words = shlex.split(arguments)
-    except ValueError as error:
-        raise DockerfileUnreadable(f"unparseable: {error}; balance its quotes so a shell could read it") from error
     mounts = []
-    for word in words:
-        if not word.startswith("--mount="):
-            continue
-        options = dict(
-            item.split("=", 1) if "=" in item else (item, "")
-            for item in word[len("--mount=") :].split(",")
-        )
+    for options in mount_options(arguments):
         if options.get("type", "bind") == "bind" and "from" not in options:
             source = options.get("source", options.get("src", "."))
             target = options.get("target", options.get("dst", options.get("destination")))
             mounts.append((source, target))
     return mounts
+
+
+def named_context_sources(command: str, arguments: str) -> list[tuple[str, str]]:
+    """(from name, source) for COPY/ADD and RUN mounts that read a stage or named context.
+
+    The caller decides whether a name is a declared context or a stage/image reference.
+    Main-context sources stay in copy_operands and bind_mounts.
+    """
+    if command not in {"COPY", "ADD", "RUN"}:
+        return []
+    if command in {"COPY", "ADD"}:
+        flags, _ = instruction_flags(arguments)
+        names = [flag.removeprefix("--from=") for flag in flags if flag.startswith("--from=")]
+        if not names:
+            return []
+        if len(names) != 1:
+            raise DockerfileUnreadable("multiple --from flags; name one source context")
+        operands = copy_operands(arguments, include_from=True)
+        return [(names[0], source) for source in operands[0]]
+    found = []
+    for options in mount_options(arguments):
+        if "from" in options:
+            if options.get("type", "bind") not in {"bind", "cache"}:
+                raise DockerfileUnreadable("from= on an unsupported mount type")
+            found.append((options["from"], options.get("source", options.get("src", "."))))
+    return found
 
 
 class Filter:

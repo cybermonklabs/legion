@@ -7,6 +7,22 @@ in the shard jobs now, in the configurations of `.github/ci/configurations.json`
 sets come from daemon-go (x86-64-daemon, x86-64-race-900, x86-64-race-1800 and x86-64-stamped).
 A value's own arithmetic stays beside the value.
 
+## Why the PostgreSQL installer avoids the LLVM dependency chain
+
+The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters through `packages/daemon/docker/legion-testpg`.
+That script preloads `pg_textsearch` 1.5.1 and creates `vector` and `pg_textsearch` in `template1`.
+The host installer uses PGDG's server and pgvector and builds textsearch from `worker.Dockerfile`'s `PG_TEXTSEARCH_COMMIT`.
+It downloads the server development package at the installed server's exact version against the signed PGDG index, then extracts its headers into the temporary source directory.
+Both make calls receive that tree's `includedir_server`; no development package is registered with unsatisfied dependencies.
+`with_llvm=no` disables PGXS bitcode targets, not apt's Clang/LLVM dependency resolution, so extracting the headers avoids that unused dependency chain.
+The source directory is removed on exit.
+The installed client supplies `pg_config` and PGXS, `build-essential` supplies GCC, and `libpq-dev` supplies the internal client headers.
+
+`legion-testpg check` proves only that the server and extension control files exist.
+The real `newPGDiskRig` setup runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations.
+Missing programs or extensions fail these tests on GitHub Actions rather than skipping them.
+Read the configured target's results as `docs/testing/which-tests-a-ci-job-ran.md` describes.
+
 ## Why internal/daemon's tests run in three legs
 
 One leg of internal/daemon alone was the race job's time: 616 s with the Postgres service's crash

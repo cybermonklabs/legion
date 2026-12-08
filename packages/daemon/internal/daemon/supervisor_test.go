@@ -253,6 +253,9 @@ func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return s.PutClaim(ctx, c)
 }
 
+// MarkDeliveryRan marks nothing: this fake keeps no delivery.
+func (s *relaunchingStore) MarkDeliveryRan(context.Context, claim.Token, string) error { return nil }
+
 // PutClaimStep records the step columns on the current row, as the store's own narrow write
 // does; this fake's tests read none of them.
 func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

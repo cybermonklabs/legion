@@ -5,20 +5,18 @@ builds, the hash of the whole recipe its image is built from and the tag that na
 of that recipe.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh, check-playwright-version.sh,
-browser-image.sh and the `row` and `export` steps of .github/workflows/browser-image.yaml
-import it from the repository they work on. They run
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
-The workflow's `row` step and the native helper hash the build recipe with recipe_sha256.
-Rule 10 reads that hash from the pinned image's label.
-The `export` step takes the exported image's tags from row_tag and recipe_tag.
-The gate and the copy must read a row the same way.
-A library/golang row only the gate recognizes would escape the copy's Go check.
-A row one reader counts as built and another as copied would be copied from a Dockerfile.
+browser-image.sh and the registered build workflows import this module from the repository
+they work on, using `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`.
+The build and the gate share each Dockerfile's workflow, recipe label and platforms.
+The browser export also uses row_tag and recipe_tag for main's publication.
 """
 
 import hashlib
+import json
 import re
+import sys
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
@@ -69,11 +67,35 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 # ---------------------------------------------------------------- a row's kind, and its tag
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying
-# `built:` is an image this repository builds from the Dockerfile that key names, which
-# .github/workflows/browser-image.yaml builds and .github/workflows/browser-image-publish.yaml
-# publishes from main. A row carries exactly one of them.
+# `built:` is an image this repository builds from its registered Dockerfile and workflow.
 UPSTREAM = "upstream"
 BUILT = "built"
+
+
+class BuiltImage(NamedTuple):
+    """A Dockerfile's build workflow, recipe label and required platforms."""
+
+    workflow: str
+    label: str
+    platforms: tuple[str, ...]
+
+
+# Each registered Dockerfile, its recipe label and the platforms the row must run on.
+BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
+BUILT_IMAGES = {
+    ".github/docker/browser.Dockerfile": BuiltImage(
+        ".github/workflows/browser-image.yaml",
+        "legion.browser-image.source-sha256", ("linux/amd64",)
+    ),
+    ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
+        BUILT_WORKFLOW,
+        "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
+}
+
+
+def built_image(source: str) -> BuiltImage | None:
+    return BUILT_IMAGES.get(Path(source).as_posix())
 
 
 def row_kind(row: object) -> tuple[str, str] | None:
@@ -115,10 +137,8 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     .Dockerfile suffix, then those same eight characters.
 
     The rule is here and not in its gate because the build writes the tag and the gate holds the
-    row to it: .github/workflows/browser-image.yaml's export step computes the tag
-    .github/workflows/browser-image-publish.yaml pushes, and check-ci-images.sh refuses a row
-    whose tag is not what this returns, so a second copy of the rule would be a tag the build
-    writes and the gate refuses. The eight characters are what keep one tag on one digest."""
+    row to it. Each image's build computes its tag here, and check-ci-images.sh refuses a row
+    whose tag differs. The eight characters keep one tag on one digest."""
     short = digest.partition(":")[2][:8]
     if kind == BUILT:
         # A repository path, so PurePosixPath and not Path: the separator is the one the row is
@@ -143,15 +163,49 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
 BUILD_HELPER = ".github/scripts/browser-image.sh"
 SOURCE_LABEL = "legion.browser-image.source-sha256"
+# These paths also delimit the historical preparation recipe that rule 10 extracts.
+PREPARATION_PATHS = (
+    ".github/ci-tools.yaml",
+    "tools/go.mod",
+    "tools/bazelci/cmd/browser-inputs",
+    "tools/bazelci/pins",
+)
+
+
+def preparation_sources() -> list[Path]:
+    """The module and non-test Go sources compiled by browser-inputs."""
+    sources = [Path("tools/go.mod")]
+    for directory in PREPARATION_PATHS[2:]:
+        package = sorted(
+            path for path in Path(directory).rglob("*.go")
+            if not path.name.endswith("_test.go") and path.is_file()
+        )
+        if not package:
+            raise FileNotFoundError(f"{directory} holds no preparation Go source")
+        sources.extend(package)
+    return sources
+
+
+def preparation_key_row() -> bytes:
+    """The first pgdg-key row, as browser-inputs reads it through pins.ParseRows."""
+    import yaml
+
+    path = Path(".github/ci-tools.yaml")
+    document = yaml.safe_load(path.read_text())
+    for row in document.get("pins", []):
+        if row.get("name") == "pgdg-key":
+            return json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    raise ValueError(f"{path} holds no pgdg-key preparation row")
 
 
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and BUILD_HELPER's shared build/probe code.
-    All paths are relative to the repository root, where every reader runs.
+    in, and its build workflow. The browser recipe also hashes BUILD_HELPER.
+    PostgreSQL includes its native platform list, preparation Go sources, module and pgdg-key row.
+    Its lock files already belong to its complete context.
 
-    Context files are folded in path order, followed by the workflow and helper.
+    Context files are folded in path order, followed by the workflow, helper or preparation.
     Each file contributes its path and the sha256 of its bytes, separated by NULs.
     A byte edit, addition or rename therefore changes the recipe hash.
 
@@ -174,8 +228,8 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     that runs the build and the pin of the BuildKit image it runs in each decide what the push
     leaves in the package while no file of the context has moved.
 
-    The reusable workflow and native helper stamp this hash into the image as the
-    legion.browser-image.source-sha256 label.
+    The build workflow and, for the browser, the native helper stamp this hash into the image
+    under the registered recipe label.
     Rule 10 of .github/scripts/check-ci-images.sh compares that label with this hash.
     .github/scripts/mirror-ci-images.sh pin-built uses it to find and check main's image.
     These readers share the rule so the build cannot make an image its own gate refuses,
@@ -200,7 +254,16 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
-    for path in (*context, Path(workflow), Path(BUILD_HELPER)):
+    image = built_image(dockerfile)
+    files = (*context, Path(workflow))
+    if source.as_posix() == ".github/docker/browser.Dockerfile":
+        files += (Path(BUILD_HELPER),)
+    elif image is not None:
+        # Preserve the multi-platform recipe's platform prefix before folding its inputs.
+        folded.update(json.dumps(image.platforms).encode())
+        folded.update(b"\0")
+        files += (*preparation_sources(),)
+    for path in files:
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
         # keeps one file's bytes from running into the next one's.
@@ -208,4 +271,40 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         folded.update(b"\0")
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
         folded.update(b"\0")
+    if image is not None and source.as_posix() != ".github/docker/browser.Dockerfile":
+        folded.update(b".github/ci-tools.yaml#pgdg-key\0")
+        folded.update(hashlib.sha256(preparation_key_row()).hexdigest().encode())
+        folded.update(b"\0")
     return folded.hexdigest()
+
+
+def build_outputs(dockerfile: str, context: str) -> None:
+    """Write the build's row and recipe metadata as GitHub Actions step outputs."""
+    import yaml
+
+    image = BUILT_IMAGES.get(dockerfile)
+    if image is None:
+        raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
+    if context != Path(dockerfile).parent.as_posix():
+        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    images = Path(".github/ci-images.yaml")
+    document = yaml.safe_load(images.read_text())
+    rows = [
+        row for row in document["images"]
+        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
+    ]
+    if len(rows) > 1:
+        raise SystemExit(f"::error file={images}::{len(rows)} rows are built from {dockerfile}. Leave one row.")
+    # The first push publishes without a row. A later push records the digest it printed.
+    print(f"registry={document['registry']}")
+    print(f"digest={rows[0]['digest'] if rows else ''}")
+    print(f"label={image.label}")
+    print(f"platforms={json.dumps(image.platforms)}")
+    print(f"image-key={Path(dockerfile).stem}")
+    print(f"source={recipe_sha256(dockerfile, image.workflow)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: ci_images.py <dockerfile> <context>")
+    build_outputs(*sys.argv[1:])

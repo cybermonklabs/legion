@@ -178,12 +178,18 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
+// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
+// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
+// today those are one set of grants, since each owner is an architect and each architect owns the
+// plans of its tree's issues. A release that makes an owner of another role splits them here: the
+// plan routes keep this check, and a tree architect's operations take a check of the architect
+// role, which claim.OwnsPlan then no longer names.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
 		return credential.Grant{}, false
 	}
-	if grant.Controller || grant.Role != claim.RoleArchitect {
+	if grant.Controller || !claim.OwnsPlan(grant.Role) {
 		s.writeFailure(w, r, http.StatusForbidden, "ARCHITECT_REQUIRED", "architect grant required")
 		return credential.Grant{}, false
 	}
@@ -1624,14 +1630,14 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		entry = machine.Claim().ServingEntry()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
-// taskOfAgent is the task of the plan of issue key whose step the agent of token runs
-// (record.Issue.StepOfAgent), read in a snapshot of its own, for a plan of any count of tasks, and
-// whether the issue's run has plan rows: "" and false for an issue with no plan rows and an issue
-// the record does not hold, whose move is the issue's as before, and "" and true for an agent that
-// runs no step, whose move the workflow refuses.
+// taskOfAgent is the task of the plan of issue key whose step the claim token runs (by the name of
+// each step's claim, record.Issue.StepOfClaimAgent), read in a snapshot of its own, for a plan of
+// any count of tasks, and whether the issue's run has plan rows: "" and false for an issue with no
+// plan rows and an issue the record does not hold, whose move is the issue's as before, and "" and
+// true for a claim that runs no step, whose move the workflow refuses.
 func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token) (string, bool, error) {
 	var task string
 	var planned bool
@@ -1646,7 +1652,7 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 		}
 		planned = true
 		_, agent, _ := token.Cut()
-		if step, ok := issue.StepOfAgent(agent); ok {
+		if step, ok := issue.StepOfClaimAgent(agent); ok {
 			task = step.Task
 		}
 		return nil

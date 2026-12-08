@@ -11,6 +11,18 @@ index 829f6f0..ef6a8e6 100644
  	// Match the subscriptions. We will use our own L1 map if
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
+diff --git a/server/consumer.go b/server/consumer.go
+index c2f6961..5e7b2a2 100644
+--- a/server/consumer.go
++++ b/server/consumer.go
+@@ -3921,6 +3921,7 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
+ 		case <-o.ackMsgs.ch:
+ 			acks := o.ackMsgs.pop()
+ 			for _, ack := range acks {
++				measureAck(s, mset, o, ack.subject, "ack.process")
+ 				o.processAck(ack.subject, ack.reply, ack.hdr, ack.msg)
+ 				ack.returnToPool()
+ 			}
 diff --git a/server/filestore.go b/server/filestore.go
 index da5acb1..e049a8a 100644
 --- a/server/filestore.go
@@ -187,3 +199,15 @@ index 77cd75c..9efacb9 100644
  
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
+diff --git a/server/stream.go b/server/stream.go
+index dbf23fb..3e2ff88 100644
+--- a/server/stream.go
++++ b/server/stream.go
+@@ -4822,6 +4822,7 @@ func (mset *stream) signalConsumersLoop() {
+ 			for _, m := range cms {
+ 				seq, subj := m.seq, m.subj
+ 				m.returnToPool()
++				measureApply(s, mset, subj, seq, false, "stream.signal")
+ 				// Signal all appropriate consumers.
+ 				mset.signalConsumers(subj, seq)
+ 			}

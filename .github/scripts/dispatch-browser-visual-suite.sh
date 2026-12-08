@@ -31,15 +31,11 @@ usage() {
 [ "$#" -eq 1 ] || usage "$@"
 connections=$1
 
-# The stack's run directory is made under TMPDIR, the test's own, which dispatch-browser-target.sh
-# exported.
-#
-# pgvector, the copy in ghcr.io/cybermonklabs/legion/ci (.github/ci-images.yaml),
-# started per stack by e2e/harness-postgres.ts. The shard and alone legs take their
-# stacks' PostgreSQL out of the image they run in (DISPATCH_E2E_PG_BIN) instead, which
-# is no route here: this leg runs on the runner and only its Playwright command is in
-# a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+# dispatch-browser-target.sh exports the test's own TMPDIR for the stack's run directory.
+# The harness starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack.
+# Shard and alone legs use PostgreSQL from their own image (DISPATCH_E2E_PG_BIN); this leg
+# starts the stack on the runner and runs only Playwright in a container.
+export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
 # Playwright run inside the container reads DISPATCH_E2E_REUSE_SERVERS=1 among that

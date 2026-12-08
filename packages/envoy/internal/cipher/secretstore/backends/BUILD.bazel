@@ -73,18 +73,3 @@ go_test_part(
         "//packages/envoy:tree",
     ],
 )
-
-# Non-test Go files parsed by cmd/cipher-refgen (run by //packages/envoy/internal/dispatch/api).
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

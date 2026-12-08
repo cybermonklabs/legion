@@ -1,12 +1,20 @@
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
+import type {
+  ApprovalGateLine,
+  Artifact,
+  AskBlockArtifact,
+  InboxRow,
+  MyReplyRow,
+} from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
@@ -23,12 +31,59 @@ import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { threadReferenceRoute } from "./list-row";
+import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { gateLineState, gateLineWords } from "./RowMarks";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import { useControlName } from "./useControlName";
+
+/** One line per step, unless the gate is absent. A review chip replaces its document's pill. */
+function ApprovalLines({
+  gate,
+  review,
+  reviewDocument,
+}: {
+  gate: readonly ApprovalGateLine[] | undefined;
+  review?: ReactNode;
+  reviewDocument?: string | undefined;
+}): ReactNode {
+  if (gate === undefined || gate.length === 0) return null;
+  return (
+    <ul
+      aria-label="Approvals"
+      className="flex w-full min-w-0 flex-col gap-1"
+      data-inbox-approval-lines=""
+    >
+      {gate.map((line) => {
+        const step = gateStepLabel(line.step);
+        const state = line.approval?.state ?? "draft";
+        return (
+          <li
+            className="flex min-w-0 flex-wrap items-center gap-2"
+            data-inbox-approval-line={line.step ?? ""}
+            key={line.step ?? "primary"}
+          >
+            {step === undefined ? null : (
+              <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
+            )}
+            {reviewDocument === line.artifact_id ? (
+              review
+            ) : (
+              <span
+                className={approvalPillClassName(state)}
+                data-inbox-approval-state={gateLineState(state)}
+              >
+                {gateLineWords(line.approval)}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /** What names an issue document in an address: its slug, and whether it is the issue's primary
  *  document, which opens as its spec. Each document field of an ask row carries both. */
@@ -149,9 +204,10 @@ export interface ReadingPaneHeadProps {
  * to me" while nobody holds the issue, Snooze and Copy ref. A question in a project document
  * carries the project key and the document name, "Open page", Snooze and Copy ref — a project
  * document has no assignee and no priority, so neither control applies to it. "Open page" opens
- * the page `openPagePath` names. An approval request also carries each document it covers with
- * its version and state, and Approve while any of them waits on the reader
- * (`ApprovalRequestReview`), then the shown document's chip with Request changes.
+ * the page `openPagePath` names. Issue rows show their gate lines. An approval request also lists
+ * its documents with their versions and states and offers Approve for the whole request
+ * (`ApprovalRequestReview`). The lead document's chip and Request changes take the place of its
+ * gate pill when the line names that document.
  *
  * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
  * row (`hand()` returns the column in `Inbox.tsx`), and the selected short row beside it draws no
@@ -180,12 +236,32 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
-  // approval only once every one reads approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
   // Only Request changes tells the Inbox through this context that the row is leaving.
   const reviews = useContext(HeadReviewsContext);
+  const lead = approval === undefined ? undefined : artifact;
+  const gate = rowApprovalGate({ ask, kind: "ask" });
+  // The document's chip, with Request changes: Approve is the request's own
+  // (`ApprovalRequestReview`).
+  const leadChip =
+    lead === undefined ? undefined : (
+      <ApprovalChip
+        approve={false}
+        artifact={lead}
+        onReviewFailed={() => reviews?.failed(ask.id)}
+        onReviewSent={() => reviews?.sent(ask.id)}
+        onReviewed={() => onAnswered(ask.id)}
+        variant="header"
+      />
+    );
+  // A draft has no chip. Keep its gate pill, and show the chip on its own if no line names it.
+  const reviewDocument =
+    lead?.approval !== undefined &&
+    lead.approval.state !== "draft" &&
+    gate?.some((line) => line.artifact_id === lead.id)
+      ? lead.id
+      : undefined;
 
   return (
     <PaneHead>
@@ -236,26 +312,19 @@ export function ReadingPaneHead({
           Next change
         </button>
       )}
-      {artifact === undefined || approval === undefined ? null : (
-        <>
-          <ApprovalRequestReview
-            artifact={artifact}
-            ask={ask}
-            documents={requestDocuments}
-            onAnswered={onAnswered}
-          />
-          {/* The document's chip, with Request changes: Approve is the request's own, above. */}
-          <ApprovalChip
-            approve={false}
-            artifact={artifact}
-            onReviewFailed={() => reviews?.failed(ask.id)}
-            onReviewSent={() => reviews?.sent(ask.id)}
-            onReviewed={() => onAnswered(ask.id)}
-            variant="header"
-          />
-          {allApproved ? <EarlierApproval approval={approval} /> : null}
-        </>
+      {lead === undefined ? null : (
+        <ApprovalRequestReview
+          artifact={lead}
+          ask={ask}
+          documents={requestDocuments}
+          onAnswered={onAnswered}
+        />
       )}
+      {reviewDocument === undefined ? leadChip : null}
+      <ApprovalLines gate={gate} review={leadChip} reviewDocument={reviewDocument} />
+      {lead !== undefined && approval !== undefined && allApproved ? (
+        <EarlierApproval approval={approval} />
+      ) : null}
     </PaneHead>
   );
 }
@@ -318,6 +387,7 @@ export function ThreadPaneHead({
       </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
+      <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
     </PaneHead>
   );
 }

@@ -32,8 +32,9 @@ import (
 // writes one at least every minute. This package's tests set it shorter (TestMain).
 var ghCallReportEvery = 50 * time.Second
 
-// ghGuardCountsVar names, to the leak guard's own visibility reads, the file the call that runs
-// the guard reads their counts from (ghCallRecord.openGuardFile).
+// ghGuardCountsVar names, to a read a separate `legion gh` makes for a call's guard (the guard's
+// own visibility reads, and the shared check's visibility read and fork-parent lookup), the file
+// the call that runs the guard reads their counts from (ghCallRecord.openGuardFile).
 const ghGuardCountsVar = "LEGION_GH_GUARD_COUNTS"
 
 // ghLogWriteBound bounds a write to the container's log: a log nobody reads takes no line.
@@ -54,10 +55,12 @@ const (
 	// ghKindCredential is `legion gh auth git-credential`, git's credential helper: a line of the
 	// call log, and a line on the container's log only where it observed a fork read.
 	ghKindCredential
-	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
-	// of the call log, since the call that ran the guard writes one naming the read's source; its
-	// counts go to that call's line (handGuardCounts), or, where that call names no file for them,
-	// on a line of its own.
+	// ghKindGuardRead is a read a separate `legion gh` makes for a call's guard: one of the leak
+	// guard's own visibility reads, or the shared check's visibility read or fork-parent lookup.
+	// It writes no line of the call log; its counts are handed to the enclosing call's guard
+	// counts (handGuardCounts), or, where that call names no file for them, written on a line of
+	// its own marked visibility_read. As a relay's kind, it marks the guard's reads made in the
+	// call's own process, whose requests count as the guard's (countRequest).
 	ghKindGuardRead
 	// ghKindPrePush owns the pre-push process's guard and parent reads. It writes no gh call
 	// log, and no container line unless it made or refused a request.

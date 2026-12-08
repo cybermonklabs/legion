@@ -186,7 +186,7 @@ export interface WriteKind<D, K = D> {
     write: Write<D>,
     answer: unknown,
     awaited: boolean
-  ) => void;
+  ) => Promise<void> | void;
   /** What a write of this kind undoes once it is refused, discarded or dropped. */
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
   /** Whether a surface takes `refusal`, a conflict only the reader can settle (`isConflict`), to
@@ -313,6 +313,8 @@ interface WriteSpecBase<D, K> {
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
    *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
   readonly inline?: InlineRefusal;
+  /** The press handles a landing with no response by refreshing its own queries in onSuccess. */
+  readonly refreshesUnanswered?: boolean;
   /** Writes to one target go out in press order: a later one waits while an earlier one is still
    *  being tried. A write of a kind that is made again from its request (no `resume`) is made
    *  from its `request` alone when it names a target. */
@@ -348,7 +350,12 @@ export interface UnsentClaimSpec<D, K>
 /** What became of a write: it landed (with Dispatch's answer, `null` for none), was refused, or
  *  the reader discarded its refusal. */
 export type WriteOutcome =
-  | { readonly kind: "landed"; readonly write: Write; readonly answer: unknown }
+  | {
+      readonly kind: "landed";
+      readonly write: Write;
+      readonly answer: unknown;
+      readonly readBack?: Promise<void>;
+    }
   | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
   | { readonly kind: "discarded"; readonly write: Write };
 
@@ -411,6 +418,7 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
   /** Ends a quiet write left unconfirmed five minutes after its press. */
@@ -630,6 +638,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      refreshesUnanswered: spec.refreshesUnanswered,
       request: request ?? null,
       stop: new AbortController(),
       turn: undefined,
@@ -1448,9 +1457,11 @@ export class Writes {
       this.#remove(entry);
     }
     this.#outdate(entry.write);
-    const refreshedAll = kind?.landed === undefined && (!awaited || answer === null);
-    if (kind?.landed !== undefined) kind.landed(this.#client, entry.write, answer, awaited);
-    this.#emit({ answer, kind: "landed", write: entry.write });
+    const refreshedAll =
+      kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
+    const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
+    const landed = { answer, kind: "landed", write: entry.write } as const;
+    this.#emit(readBack === undefined ? landed : { ...landed, readBack });
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);

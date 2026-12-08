@@ -162,7 +162,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 }
 
 // The retro beside the merge is run by the claim of the worker on the implementer's step
-// (retroAgent, record.WorkerClaim), as the retro after a close is
+// (retroAgent, record.StepWorkerAt), as the retro after a close is
 // (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names the claim
 // retroHoldsRole and stopIssueAfterRetro read of that role: here the implementer's phases row names
 // the planner's claim on its step, an agent that started as the planner, so the sign-off's retro
@@ -186,7 +186,7 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			agent := treeRoleToken(t, key, claim.RoleImplementer)
 			if tc.one {
 				agent = treeRoleToken(t, key, claim.RolePlanner)
-				if tag, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = $2 and role = 'implementer'`,
+				if tag, err := r.pool.Exec(t.Context(), `update phases set claim = $1 where issue = $2 and role = 'implementer'`,
 					agent, key); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("name the planner's claim on the implementer's step: %d rows, %v; want the implementer's one row", tag.RowsAffected(), err)
 				}
@@ -204,6 +204,45 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A retro beside the merge starts the agent of the task's last implementation step on that
+// agent's numbered claim, just as the retro after a close does. Only that claim can complete it.
+func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	seedStepsPlan(t, r.pool, key, 1, "implementer:first", "implementer:second", "tester")
+	if _, err := r.pool.Exec(t.Context(), `update plan_steps set agent = 'implementer-2' where issue = $1 and position = 2`, key); err != nil {
+		t.Fatalf("name the second implementation agent: %v", err)
+	}
+	move(t, r.pool, r.engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	mark := lastOutboxID(t, r.pool)
+	move(t, r.pool, r.engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	start := assertOneRetroStart(t, r.pool, key, 1, mark)
+	want := claim.Token(treeRoleToken(t, key, claim.RoleImplementer) + "-2")
+	if start.Claim != want || start.Agent != "key:second" {
+		t.Fatalf("the retro's start = %+v, want claim %s and agent key:second", start, want)
+	}
+	if row, found := runRetroOf(t, r.pool, key, 1); !found || row.agent != string(want) {
+		t.Fatalf("the run's retro = %+v (found %t), want agent %s", row, found, want)
+	}
+	report := intake.RetroReport{Issue: key, Generation: 1, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
+		PlanRating: record.PlanRating{Rating: 4, Reason: "Each step had its own worker."}}
+	if result := r.apply("retro-own-claim", report); result.Refusal == nil || result.Refusal.Code != "RETRO_AGENT_MISMATCH" {
+		t.Fatalf("the role's own claim completed the numbered agent's retro: %+v", result)
+	}
+	report.Claim = want
+	if result := r.apply("retro-numbered-claim", report); result.Refusal != nil {
+		t.Fatalf("the numbered agent's retro completion was refused: %+v", result.Refusal)
+	}
+	if row, found := runRetroOf(t, r.pool, key, 1); !found || row.ended == nil {
+		t.Fatalf("the numbered agent's retro stayed open after its completion: %+v (found %t)", row, found)
+	}
+	issueStandsIn(t, r.pool, key, phase.Merging)
 }
 
 // The retro beside the merge holds neither the merge nor the close. While it is open in merging,

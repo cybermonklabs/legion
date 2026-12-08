@@ -258,7 +258,7 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", tc.markdown, err)
 		}
-		if got := tree.Children[0].Attrs["serves"]; !reflect.DeepEqual(got, tc.want) {
+		if got := tree.Children[0].Attrs.Block["serves"]; !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("parsed serves = %#v, want %#v", got, tc.want)
 		}
 		if rendered, err := Render(tree); err != nil || rendered != tc.markdown {

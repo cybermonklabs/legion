@@ -49,12 +49,11 @@ import {
   IPHONE_13,
   identityBand,
   issueHeader,
-  LABELS_READING,
-  type LabelsAgainstTheCount,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
   priorityTrigger,
@@ -2018,12 +2017,11 @@ test("the labels' count names every label the line leaves out, at every width of
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
       // the row's: each width is set, drawn and read in the page, with the reading
-      // `labelsAgainstTheCount` makes (`LABELS_READING`), and only what is wrong comes back.
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
       const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, reading }) => {
-          const read = new Function(`return ${reading}`)() as (
-            line: Element
-          ) => LabelsAgainstTheCount;
+        async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           for (let by = 0; by <= 260; by += 1) {
@@ -2045,7 +2043,7 @@ test("the labels' count names every label the line leaves out, at every width of
           line.style.maxWidth = "";
           return wrong;
         },
-        { labels: TWENTY_LABELS.length, reading: LABELS_READING }
+        { labels: TWENTY_LABELS.length, read }
       );
       expect
         .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)

@@ -633,8 +633,8 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 // step's end (endStep), as on every other line.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
 	at := func(stands record.TaskPlace, p phase.Phase) bool {
-		step, _, _, ok := placeOnWalk(w, placeNamed(stands, p))
-		return ok && step == place
+		s, ok := placeOnWalk(w, placeNamed(stands, p))
+		return ok && s.place == place
 	}
 	for i, p := range w.Line {
 		if at(placeAt(w.Line, i), p) {

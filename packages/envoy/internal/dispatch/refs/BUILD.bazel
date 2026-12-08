@@ -37,6 +37,7 @@ go_library(
         "reply_blocks.go",
         "repos.go",
         "resolver.go",
+        "retired_document.go",
         "scope.go",
         "stale_lenses.go",
         "target_prefixes.go",

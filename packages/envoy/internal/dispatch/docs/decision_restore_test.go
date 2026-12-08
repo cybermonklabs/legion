@@ -448,7 +448,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 			t.Fatalf("render a decision block: %v", err)
 		}
 		if strings.Contains(markdown, words) {
-			decisionID, _ = block.Attrs[pmdoc.BlockIDAttr].(string)
+			decisionID = block.ID()
 			break
 		}
 	}
@@ -592,7 +592,7 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.Type == readingType {
 					t.Errorf("the spec's newest version holds the reading %v %q, want none: the section under `## Replaced` is a decision, not a reading of ask %s",
-						node.Attrs[pmdoc.BlockIDAttr], pmdoc.TextContent(node), ask)
+						node.ID(), pmdoc.TextContent(node), ask)
 				}
 				return true
 			})
@@ -934,7 +934,7 @@ func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 }
 
 // A block that has no ask row and is no copy of an ask holds none of the eight server-owned
-// attributes (askServerAttributeNames) in any version the restore writes, whatever its live tree
+// attributes (pmdoc.ServerAttributes) in any version the restore writes, whatever its live tree
 // gives it (R10). No release's API makes such a block: alice's browser, connected to the document's
 // room while DOC-1 is open, writes it there, and the block opens no ask and copies none. In each
 // case the restore runs on a fleet of one build and writes a version of the document holding the
@@ -1124,7 +1124,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 }
 
 // blocksHoldingNoneOfTheEight answers how many ask blocks id markdown holds, and fails t for each
-// of the eight server-owned attributes (askServerAttributeNames) one of them holds, naming what
+// of the eight server-owned attributes (pmdoc.ServerAttributes) one of them holds, naming what
 // markdown is and printing the block's opening line and markdown: a block that has no ask row and
 // is no copy of an ask holds none of the eight (R10).
 func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
@@ -1136,7 +1136,7 @@ func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
 			continue
 		}
 		held++
-		for _, name := range askServerAttributeNames {
+		for _, name := range pmdoc.ServerAttributes("ask") {
 			if value, holds := attrs[name]; holds {
 				t.Errorf("%s holds %s=%v on the block with no ask row that is no copy:\n%s\nwant none of the eight; it reads:\n%s",
 					what, name, value, line, markdown)
@@ -1426,7 +1426,7 @@ func TestTheConversionWritesAReadingIntoAPresentAskBlockThatIsNotTheSpecsFirst(t
 // moved_to names a block that holds none of the section's words; the same reading written passes.
 func TestThePassRefusesASectionWhoseReadingItWroteIntoNoBlock(t *testing.T) {
 	t.Parallel()
-	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "r9"}}
+	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("r9")}}
 	spec := issueDocument{id: "spec-id", address: "dispatch://DOC-1/spec"}
 	r := &issueRestore{
 		issue: "DOC-1", decisions: &issueDocument{address: "dispatch://DOC-1/artifact/decisions-md"},
@@ -1932,7 +1932,7 @@ func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeeps
 			t.Errorf("the step's version %d of the spec opens the moved copy %q, want it holding %s", result.SpecVersion, opener, want)
 		}
 	}
-	for _, name := range answerWords {
+	for _, name := range []string{"selected", "answer"} {
 		if strings.Contains(opener, " "+name+"=") {
 			t.Errorf("the step's version %d of the spec opens the moved copy %q, want none of the answer's words, %s among them", result.SpecVersion, opener, name)
 		}

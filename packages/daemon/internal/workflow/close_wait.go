@@ -289,9 +289,9 @@ const (
 // readFailedCause is the cause of a stored read that failed, with what the read said of why.
 func readFailedCause(failure string) string { return "the read failed: " + failure }
 
-// unreadCause is why the newest read does not count: none since the entry, a failed one, one in
-// flight across the entry, an answer that does not decode, or checks whose bases name no merge
-// commit of the newest merge, with what Dispatch said of each where it said anything.
+// unreadCause is why the newest read does not count: none since the entry, a failed one,
+// one in flight across the entry, an undecodable answer, or a check without a basis that
+// counts for the recorded merge. It includes Dispatch's diagnostics where available.
 func unreadCause(issue record.Issue, view closeView) string {
 	read := view.facts.Read
 	switch {
@@ -310,7 +310,7 @@ func unreadCause(issue record.Issue, view closeView) string {
 			said = append(said, fmt.Sprintf("%s: %s", check.BlockID, check.ComparedNothing))
 		}
 	}
-	cause := fmt.Sprintf("no basis of the read names the merge commit %s", issue.Merge.SHA)
+	cause := fmt.Sprintf("the read has a check whose basis does not count for recorded merge commit %s", issue.Merge.SHA)
 	if len(said) > 0 {
 		cause += ". Dispatch said:" + bulleted(said)
 	}
@@ -364,10 +364,11 @@ func (e *Engine) publishWait(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.enqueue(ctx, tx, issue.Key, record.CloseWaitPublish{Generation: issue.Generation})
 }
 
-// closeReadAgain is when a read that did not decide is made again (readAgainSince): one whose
-// basis named no merge commit of the newest merge, or one with a check Dispatch could not place
-// or read. It is as long after now as the wait has stood so, between a minute and an hour, so a
-// merge Dispatch orders soon is read soon and one it never orders costs a read an hour.
+// closeReadAgain is when a read that did not decide is made again (readAgainSince): one with a
+// check whose basis does not count for the recorded merge (record.CloseWait.Unread), or one with a
+// check Dispatch could not place or read. It is as long after now as the wait has stood so, between
+// a minute and an hour, so a merge Dispatch orders soon is read soon and one it never orders costs
+// a read an hour.
 func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	wait := min(max(now.Sub(unreadSince), time.Minute), time.Hour)
 	return now.Add(wait)
@@ -519,15 +520,17 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 
 // openCheckAtRead opens the production check of issue, which waits in verifying, at a fresh read
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
-// basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
-// reason of a next change waiting, a reported one or a check Dispatch computes as failed, and no
-// change open, where no check stands for the issue's merge (checkStands, openCheck): in verifying,
-// only a check the close's production term counts, of the issue's generation and merge
+// basis counting for the recorded merge (record.CloseWait.Unread; an after_merge check's by
+// record.CloseFacts.AfterMergeBasis), with nothing beneath it in the workflow, no reason of a next
+// change waiting, a reported one or a check Dispatch computes as failed, and no change open, where
+// no check stands for the issue's merge (checkStands, openCheck): in verifying, only a check the
+// close's production term counts, of the issue's generation and merge
 // (record.ProductionCheck.CountsFor), since the opening and the term read one rule, or the close
 // would wait for an opening that nothing makes. So the bound never counts from a read that names an
-// earlier merge, and a fail's next change opens the check of its own merge. A merged root whose
-// children still run opens its check at the read its last child's leave queues, so its bound
-// counts from that open. A project that runs no production check opens nothing.
+// earlier merge, and a fail's next change opens the check of its own merge. A read that counts at a
+// later merge opens the check of the recorded merge all the same. A merged root whose children
+// still run opens its check at the read its last child's leave queues, so its bound counts from
+// that open. A project that runs no production check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if e.checkRole() == "" {
 		return nil
@@ -772,7 +775,7 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 // item came, went or changed its state, makes its one close-wait.md row due (publishWait), tells
 // the owning architect at once of a check newly failed, newly unknown for a pass and a fail at one
 // commit, or newly changed without approval, and reads again later a read that did not decide: a
-// basis named no merge commit of the newest merge, or Dispatch could not place or read a check.
+// check's basis did not count for the recorded merge, or Dispatch could not place or read a check.
 func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	return e.judgeCloseNoting(ctx, tx, issue, nil)
 }
@@ -844,9 +847,11 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 
 // readAgainSince is since when stored, the stored wait of view, has waited for what only a read
 // again decides, and false where it waits for nothing of the kind (D4). That is a read that
-// counts after the entry with a basis naming no merge commit of the newest merge (Unread), and
-// each check Dispatch answers unknown because it could not place a result or could not make the
-// read (not_placed, read_failed). The earliest of their since sets the backoff (closeReadAgain).
+// answered after the entry and left the wait unread, a check's basis not counting for the recorded
+// merge (Unread), and each check Dispatch answers unknown because it could not place a result or
+// could not make the read (not_placed, read_failed). Such a check at a basis that counts is listed
+// whether that basis is the recorded merge or a later one (record.CloseFacts.AfterMergeBasis), so
+// each is read again alike. The earliest of their since sets the backoff (closeReadAgain).
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
 	var since time.Time
 	found := false
@@ -871,8 +876,8 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 // check unknown for a pass and a fail at one commit; and checks changed since the approved version,
 // which a person must approve. Under `production_check: off` it also tells, at the first read that
 // counts after the entry, each check with no pass, which an eligible agent must run (D5). A read
-// before it that counted only in part, some checks at no merge commit of the newest merge, told
-// nothing, since it left the wait unread.
+// before it that counted only in part, some check's basis not counting for the recorded merge,
+// told nothing, since it left the wait unread.
 func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait, wait record.CloseWait) error {
 	stood := func(check record.WaitCheck) bool {
 		for _, was := range old.Checks {

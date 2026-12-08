@@ -54,7 +54,7 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 		{
 			name: "an insert on the list's own block",
 			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
-				listID, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+				listID := tree.Children[0].ID()
 				return model.EditOp{Op: "insert", Markdown: "- c", After: "block:" + listID}
 			},
 			want: "- a\n  - x\n  - y\n- b\n- c\n\n" + askFixture,
@@ -125,10 +125,10 @@ func listItemBlockID(t *testing.T, tree *pmdoc.Node, text string) string {
 	var found string
 	var walk func(node *pmdoc.Node, item string)
 	walk = func(node *pmdoc.Node, item string) {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "list_item" && id != "" {
+		if id := node.ID(); node.Type == "list_item" && id != "" {
 			item = id
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == paragraph && item != "" {
+		if node.ID() == paragraph && item != "" {
 			found = item
 		}
 		for _, child := range node.Children {

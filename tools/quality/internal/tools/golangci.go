@@ -489,19 +489,14 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 	return findings, nil
 }
 
-// golangciInstall returns golangci-lint at GolangciVersion from <env.Cache>/golangci-lint-<version>,
-// and first installs it there with go install, outside any workspace and with no GOFLAGS, when
-// that binary does not exist. The install builds into a directory of its own and renames it into
-// place, so a binary there is always a whole one.
+// golangciInstall returns golangci-lint from <env.Cache>/golangci-lint-<version>-<goversion>.
+// It uses go install outside any workspace and with no GOFLAGS when that binary does not exist.
+// The install builds into a directory of its own and renames it into place, so a binary there
+// is always a whole one.
 func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	cache, err := filepath.Abs(env.Cache)
 	if err != nil {
 		return "", err
-	}
-	dir := filepath.Join(cache, "golangci-lint-"+GolangciVersion)
-	bin := filepath.Join(dir, "golangci-lint")
-	if golangciIsFile(bin) {
-		return bin, nil
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return "", err
@@ -515,7 +510,21 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 			log.Printf("quality: remove linter staging directory %s: %v", staging, err)
 		}
 	}()
-	out, err := command(ctx, staging, []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}, "go", "install", golangciPackage+"@"+GolangciVersion)
+	goEnv := []string{"GOBIN=" + staging, "GOWORK=off", "GOFLAGS="}
+	out, err := command(ctx, staging, goEnv, "go", "env", "GOVERSION")
+	if err != nil {
+		return "", err
+	}
+	if out.Exit != 0 {
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go env GOVERSION exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+	}
+	goVersion := strings.TrimSpace(string(out.Stdout))
+	dir := filepath.Join(cache, "golangci-lint-"+GolangciVersion+"-"+goVersion)
+	bin := filepath.Join(dir, "golangci-lint")
+	if golangciIsFile(bin) {
+		return bin, nil
+	}
+	out, err = command(ctx, staging, goEnv, "go", "install", golangciPackage+"@"+GolangciVersion)
 	if err != nil {
 		return "", err
 	}
@@ -526,7 +535,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	if err := os.Rename(staging, dir); err != nil {
-		// Another report installed the same version first.
+		// Another report installed the same release with the same Go version first.
 		if golangciIsFile(bin) {
 			return bin, nil
 		}

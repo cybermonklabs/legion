@@ -58,6 +58,7 @@ go_test(
     srcs = [
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
+        "expert_press_test.go",
         "keyword_fill_test.go",
         "refusal_test.go",
         "seed_shapes_test.go",
@@ -73,6 +74,7 @@ go_test(
     ],
     embed = [":dispatch-seed_lib"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",

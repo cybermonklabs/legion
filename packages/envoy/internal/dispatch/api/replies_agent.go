@@ -8,13 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
-// reads them through, the statement picker, the row read and the session names the page shows. The
+// reads them through, the statement picker, and the row read.
 // /api/v1 route's handler (v2_logs.go holds the /api/v2 one's), the Reply rows and everything both
 // halves share - the kinds, the states, the paging, the cursor and readMyReplies, which merges the
 // two - are api/replies.go's.
@@ -336,8 +335,8 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 // readMyAgentRows reads one state's Agent rows under the parameters myRepliesPageArgs built, and
 // the state's own total when the query carries it (counted), which is the same number for every
 // row of the page and 0 when the page holds none - the read having matched no root at all, since
-// the route cuts the offset itself and the statement takes none. Their sessions are named once the
-// merged page is cut, by nameAgentSessions.
+// the route cuts the offset itself and the statement takes none. readMyReplies names the sessions
+// once the merged page is cut.
 func (s *server) readMyAgentRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
 ) ([]model.MyReplyRow, int, error) {
@@ -378,29 +377,4 @@ func (s *server) readMyAgentRows(
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	return read, total, nil
-}
-
-// nameAgentSessions names the session of every Agent row on the page. A session's name is the
-// newest title it stamped on anything it wrote (delivery.ResolveSessionTitles, the Delivery page's
-// own read), which outlives the session; one it never stamped is named by its id.
-func nameAgentSessions(ctx context.Context, tx pgx.Tx, rows []model.MyReplyRow) error {
-	sessions := []string{}
-	for _, row := range rows {
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
-		}
-	}
-	if len(sessions) == 0 {
-		return nil
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, tx, sessions)
-	if err != nil {
-		return fmt.Errorf("name my agent threads' sessions: %w", err)
-	}
-	for index := range rows {
-		if rows[index].Session != nil {
-			rows[index].Session.Name = delivery.SessionTitle(titles, rows[index].Session.ID)
-		}
-	}
-	return nil
 }

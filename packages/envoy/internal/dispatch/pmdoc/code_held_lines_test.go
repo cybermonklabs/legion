@@ -58,7 +58,7 @@ func TestCodesHeldLinesInATypedBlockSpaceNoItem(t *testing.T) {
 				}
 				list := doc.Children[0]
 				item := list.Children[1]
-				if spread, _ := item.Attrs["spread"].(bool); spread {
+				if listSpread(item).Value() {
 					t.Errorf("%s: the item holding the typed block reads spread, want it tight", reader.name)
 				}
 			}

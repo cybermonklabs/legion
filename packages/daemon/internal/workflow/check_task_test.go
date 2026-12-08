@@ -32,7 +32,7 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	opened := time.Date(2026, 10, 19, 6, 0, 0, 123456000, time.UTC)
 	issue := record.Issue{Key: "LEGION-208", Title: "a production check"}
 	for _, last := range []bool{false, true} {
-		task := checkTask(issue, record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2}, checkTaskLookID, "merge", "merge-43", last, nil, "")
+		task := checkTask(issue, record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2}, checkTaskLookID, "merge", "merge-43", last, nil, "", "")
 		_, value, ok := strings.Cut(task, "check_opened_at `")
 		if !ok {
 			t.Fatal("the task gives no check identity to report")
@@ -115,7 +115,7 @@ func checkTaskFor(cause, detail string, last bool) string {
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 		OpenedAt: checkOpened, Looks: 2}
-	return checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "")
+	return checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "", "")
 }
 
 // The task tells the checking agent what woke this look, and nothing else does: the session may be
@@ -270,7 +270,7 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 			checks: []dispatch.CheckBlock{after, branch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checks, unread := lookChecksOf(tc.read)
+			checks, unread, _ := lookChecksOf(tc.read)
 			if unread != tc.unread || !reflect.DeepEqual(checks, tc.checks) {
 				t.Fatalf("the look's checks of %s = %+v, unread %q; want %+v, unread %q", tc.name, checks, unread, tc.checks, tc.unread)
 			}
@@ -293,14 +293,14 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 2}
 	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
 	for _, last := range []bool{false, true} {
-		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "")
+		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "", "")
 		if !strings.Contains(empty, checkTaskNamesNoCheck) {
 			t.Fatalf("the task (last %t) of a decoded read that names no check a look runs = %q, want it to say %q", last, empty, checkTaskNamesNoCheck)
 		}
 		if strings.Contains(empty, "each check above") {
 			t.Errorf("the task (last %t) of a decoded read that names no check a look runs = %q, want no reference to checks above when none are listed", last, empty)
 		}
-		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "")
+		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "", "")
 		if strings.Contains(listed, checkTaskNamesNoCheck) {
 			t.Fatalf("the task (last %t) with a check = %q, want no word that the document names no check", last, listed)
 		}
@@ -311,7 +311,7 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 			}
 		}
 		for _, unread := range []string{"no read of the checks", "the read failed: 502 BAD_GATEWAY", "the read's answer does not decode"} {
-			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread)
+			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread, "")
 			if strings.Contains(task, "names no check for this look to run") {
 				t.Fatalf("the task (last %t) of a read that is not usable (%s) = %q, want no word that the document names no check", last, unread, task)
 			}

@@ -2,11 +2,8 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // claimSessionAgentVersion is the version of the migration this file tests, so the test can migrate
@@ -59,52 +56,8 @@ func TestTheClaimRecordsTheAgentOfItsSessionAndTheWayBackForgetsIt(t *testing.T)
 	exec(`update claims set session_agent = 'key:a' where token = 'legion-legion-legion-208-implementer'`)
 
 	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","entry":2,"task":"Build it.","agent":"key:a"}`
-	const notice = `{"kind":"task-stopped","role":"implementer","agent":"key:a"}`
-	var startID, noticeID int64
-	for _, row := range []struct {
-		kind, payload string
-		id            *int64
-	}{{"supervise", start, &startID}, {"notice", notice, &noticeID}} {
-		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-			values ($1, 'LEGION-208', $2, 0, now(), '', '') returning id`, row.kind, row.payload).Scan(row.id); err != nil {
-			t.Fatalf("queue the %s row: %v", row.kind, err)
-		}
-	}
-
-	exec(wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease))
-
-	columns := rowsAsText(t, store, `select column_name::text from information_schema.columns where table_name = 'claims' and column_name = 'session_agent'`)
-	if len(columns) != 0 {
-		t.Fatalf("the columns of claims after the way back hold %v, want no session_agent", columns)
-	}
-	var payload []byte
-	if err := store.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startID).Scan(&payload); err != nil {
-		t.Fatalf("read the start after the way back: %v", err)
-	}
-	var before, after map[string]any
-	if err := json.Unmarshal([]byte(start), &before); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(payload, &after); err != nil {
-		t.Fatal(err)
-	}
-	delete(before, "agent")
-	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("the start after the way back = %v, want %v: the agent taken off and every other key kept", after, before)
-	}
-	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: startID, Kind: record.OutboxKind("supervise"), Payload: payload})
-	if err != nil {
-		t.Fatalf("decode the start after the way back: %v", err)
-	}
-	if got := decoded.(record.SuperviseRequest).Agent; got != "" {
-		t.Fatalf("the start after the way back names the agent %q, want none", got)
-	}
-	if got := rowsAsText(t, store, "select (payload ? 'agent')::text from outbox where id = $1", noticeID); !reflect.DeepEqual(got, []string{"true"}) {
-		t.Fatalf("the notice after the way back = %v, want it as it was: the way back takes the key off supervise rows alone", got)
-	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, claimSessionAgentVersion); !reflect.DeepEqual(got, []string{"0"}) {
-		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
-	}
+	checkWayBackTakesKeyOff(t, store, claimSessionAgentVersion, claimSessionAgentRelease, "agent", start,
+		[]droppedColumn{{"claims", "session_agent"}})
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)

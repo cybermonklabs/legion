@@ -17,6 +17,7 @@ import (
 )
 
 func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"invalid cursor", "rate limit", "canceled continuation"} {
 		t.Run(mode, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -62,12 +63,13 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 				fake.app.mux.ServeHTTP(w, req)
 			}})
 			err := r.Pass(passCtx)
-			wantContinuations := 1
+			wantContinuations, wantErr := 1, true
 			if mode == "invalid cursor" {
-				wantContinuations = 0
+				// Every read of #7 meets a cursor that does not advance again, so it fails no pass.
+				wantContinuations, wantErr = 0, false
 			}
-			if err == nil || continued != wantContinuations {
-				t.Fatalf("mode=%s continuations=%d want=%d pass error=%v", mode, continued, wantContinuations, err)
+			if (err != nil) != wantErr || continued != wantContinuations {
+				t.Fatalf("mode=%s continuations=%d want=%d pass error=%v want error=%t", mode, continued, wantContinuations, err, wantErr)
 			}
 			t.Logf("the pass reports %s: %v", mode, err)
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")

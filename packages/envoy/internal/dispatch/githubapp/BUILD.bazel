@@ -4,6 +4,7 @@ go_library(
     name = "githubapp",
     srcs = [
         "artifact.go",
+        "cancel_client.go",
         "check_run.go",
         "client.go",
         "commits.go",
@@ -39,6 +40,7 @@ go_test(
     srcs = [
         "artifact_test.go",
         "branch_test.go",
+        "cancel_client_test.go",
         "check_run_test.go",
         "client_statuses_test.go",
         "client_test.go",
@@ -60,6 +62,7 @@ go_test(
         "ratereading_test.go",
         "real_github_test.go",
         "repository_token_cancel_test.go",
+        "request_counter_test.go",
         "request_endpoint_test.go",
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",

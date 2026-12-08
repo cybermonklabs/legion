@@ -1,0 +1,346 @@
+{
+  "command": "cd packages/envoy/internal/dispatch/pmdoc/gen && bun editor-attributes.ts > ../testdata/editor-attributes.json",
+  "nodes": {
+    "blockquote": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "bullet_list": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "spread": {
+        "hasDefault": true,
+        "default": false
+      }
+    },
+    "code_block": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "language": {
+        "hasDefault": true,
+        "default": ""
+      }
+    },
+    "doc": {},
+    "footnote_definition": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "label": {
+        "hasDefault": true,
+        "default": ""
+      }
+    },
+    "footnote_reference": {
+      "label": {
+        "hasDefault": true,
+        "default": ""
+      }
+    },
+    "frontmatter": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "hardbreak": {
+      "isInline": {
+        "hasDefault": true,
+        "default": false
+      }
+    },
+    "heading": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "id": {
+        "hasDefault": true,
+        "default": ""
+      },
+      "level": {
+        "hasDefault": true,
+        "default": 1
+      }
+    },
+    "hr": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "html": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "value": {
+        "hasDefault": true,
+        "default": ""
+      }
+    },
+    "image": {
+      "alt": {
+        "hasDefault": true,
+        "default": ""
+      },
+      "src": {
+        "hasDefault": true,
+        "default": ""
+      },
+      "title": {
+        "hasDefault": true,
+        "default": ""
+      }
+    },
+    "list_item": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "checked": {
+        "hasDefault": true,
+        "default": null
+      },
+      "label": {
+        "hasDefault": true,
+        "default": "•"
+      },
+      "listType": {
+        "hasDefault": true,
+        "default": "bullet"
+      },
+      "spread": {
+        "hasDefault": true,
+        "default": true
+      }
+    },
+    "ordered_list": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "order": {
+        "hasDefault": true,
+        "default": 1
+      },
+      "spread": {
+        "hasDefault": true,
+        "default": false
+      }
+    },
+    "paragraph": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "table": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "table_cell": {
+      "alignment": {
+        "hasDefault": true,
+        "default": "left"
+      },
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "colspan": {
+        "hasDefault": true,
+        "default": 1
+      },
+      "colwidth": {
+        "hasDefault": true,
+        "default": null
+      },
+      "rowspan": {
+        "hasDefault": true,
+        "default": 1
+      }
+    },
+    "table_header": {
+      "alignment": {
+        "hasDefault": true,
+        "default": "left"
+      },
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "colspan": {
+        "hasDefault": true,
+        "default": 1
+      },
+      "colwidth": {
+        "hasDefault": true,
+        "default": null
+      },
+      "rowspan": {
+        "hasDefault": true,
+        "default": 1
+      }
+    },
+    "table_header_row": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "table_row": {
+      "blockId": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "text": {}
+  },
+  "marks": {
+    "dispatchAsk": {
+      "by": {
+        "hasDefault": true,
+        "default": "unknown"
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "emphasis": {
+      "marker": {
+        "hasDefault": true,
+        "default": "*"
+      }
+    },
+    "inlineCode": {},
+    "link": {
+      "href": {
+        "hasDefault": false
+      },
+      "title": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "proofApproved": {
+      "by": {
+        "hasDefault": true,
+        "default": "unknown"
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "proofAuthored": {
+      "by": {
+        "hasDefault": true,
+        "default": "human:unknown"
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "proofComment": {
+      "by": {
+        "hasDefault": true,
+        "default": "unknown"
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "proofFlagged": {
+      "by": {
+        "hasDefault": true,
+        "default": "unknown"
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "proofSuggestion": {
+      "agentId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "by": {
+        "hasDefault": true,
+        "default": "unknown"
+      },
+      "content": {
+        "hasDefault": true,
+        "default": null
+      },
+      "createdAt": {
+        "hasDefault": true,
+        "default": null
+      },
+      "debugAutoFixedQuotes": {
+        "hasDefault": true,
+        "default": null
+      },
+      "debugAutoFixedQuotesReason": {
+        "hasDefault": true,
+        "default": null
+      },
+      "focusAreaId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "focusAreaName": {
+        "hasDefault": true,
+        "default": null
+      },
+      "id": {
+        "hasDefault": true,
+        "default": null
+      },
+      "kind": {
+        "hasDefault": true,
+        "default": "replace"
+      },
+      "orchestrator": {
+        "hasDefault": true,
+        "default": null
+      },
+      "proposalId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "provisional": {
+        "hasDefault": true,
+        "default": null
+      },
+      "runId": {
+        "hasDefault": true,
+        "default": null
+      },
+      "status": {
+        "hasDefault": true,
+        "default": null
+      }
+    },
+    "strike_through": {},
+    "strong": {
+      "marker": {
+        "hasDefault": true,
+        "default": "*"
+      }
+    }
+  }
+}

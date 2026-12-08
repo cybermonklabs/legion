@@ -420,7 +420,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	// and its bytes are its own: an update that wrote nothing has the same bytes as any other that
 	// wrote nothing, and would take the marker's classification.
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Attrs[pmdoc.BlockIDAttr] = "marker"
+		tree.Children[0].Attrs.BlockID = pmdoc.Some("marker")
 		return tree
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -451,14 +451,14 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 		answerBlockAsk(t, service, artifactID)
 		paragraph := fmt.Sprintf("round %d", round)
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-			tree.Children[0].Attrs["state"] = "open"
+			tree.Children[0].Attrs.Block["state"] = "open"
 			return appendUnidentifiedBlocks(t, paragraph)(tree)
 		})
 		settleCurrentGeneration(t, service, artifactID)
 		if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
 			t.Fatalf("round %d: settlement left %d unstamped blocks, so it never stamped", round, repairs)
 		}
-		if state := liveTree(t, service, artifactID).Children[0].Attrs["state"]; state != "answered" {
+		if state := liveTree(t, service, artifactID).Children[0].Attrs.Block["state"]; state != "answered" {
 			t.Fatalf("round %d: ask block state = %v, so settlement never repaired it", round, state)
 		}
 		requireNoSuppressedSlots(t, service, artifactID, fmt.Sprintf("round %d", round))

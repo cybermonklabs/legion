@@ -23,7 +23,11 @@ import (
 // again or is started again. The engine cannot walk a plan of two tasks in this release
 // (record.StoredPlan.Task refuses one), so a case of two tasks writes each step's place and each
 // agent's entry itself, the entry as the engine's writes it (record.Store.BaselineAgentTold), and
-// reads what a start carries as the start's executor reads it (outbox.newsForStart).
+// reads what a start carries as the start's executor reads it (outbox.newsForStart). The plans
+// name their agents apart from their roles (p, q, …), as a plan's rows keep the names it gives, but
+// a record is kept under the name of the claim that runs the step (record.PlaceAgents,
+// record.RunningStep.RunsAsAgent), which in this release is the step's role's own: each case writes
+// and reads its records by that name, claim.Agent of the step's role.
 
 // agentStep is one step of a task of a plan these cases seed: the role that works it and its agent.
 type agentStep struct {
@@ -33,8 +37,9 @@ type agentStep struct {
 
 // agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
 // order, written as plan rows since register_plan refuses a plan of two tasks in this release,
-// every task waiting. Each agent the steps name has an idle claim of the root (stepToken), in
-// session "ses-<agent>", given entry 1. It answers each agent's claim token.
+// every task waiting. The rows hold the plan's names of the agents. Each agent the steps name has
+// an idle claim of the root, its first step's role's own (stepToken), in session "ses-<agent>",
+// given entry 1. It answers each agent's claim token, by the plan's name.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Step)
@@ -98,8 +103,9 @@ func (r *newsReconcileRig) endTask(task string) {
 }
 
 // enter writes agent's record of issue's holder audience as the entry of its step writes it
-// (record.Store.BaselineAgentTold, the fresh agent's rule): its claim runs session, and before (""
-// where the task ran none) is the agent of the step of its task that ran last before it.
+// (record.Store.BaselineAgentTold, the fresh agent's rule): agent is the name the step's agent
+// takes (record.PlaceAgents' claimAgent), its claim runs session, and before ("" where the task ran
+// none) is the name of the agent of the step of its task that ran last before it.
 func (r *newsReconcileRig) enter(issue string, agent claim.Agent, session string, before claim.Agent) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -163,70 +169,74 @@ func (r *newsReconcileRig) wantRecord(when, issue string, agent claim.Agent, ver
 }
 
 // An agent that moves to another task before it is told its news is told it there. Agent q works
-// task b's step and is owed the spec from 4 to 5, and agent p, at task a, takes it. q's step in b
-// ends and its next step is task a's second: its entry there keeps its own record, written for its
-// session, so its start hands it version 5 since version 4, and p's record stays as p took it.
-// With one record for each task, q would start from what task a's agent took and be handed
-// nothing.
+// task b's step on the critic's claim and is owed the spec from 4 to 5 on the critic's record, and
+// agent p, at task a on the checker's claim, takes it on the checker's record. q's step in b ends
+// and its next step is task a's second: its entry there keeps the critic's record, written for its
+// session, so its start hands it version 5 since version 4, and the checker's record stays as p
+// took it. With one record for each task, q would start from what task a's agent took and be
+// handed nothing.
 func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "p"}, {"critic", "q"}}, "b": {{"critic", "q"}}})
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["p"], 1)
 	r.runStep("b", 1, "critic", tokens["q"], 2)
-	r.enter(reconcileRoot, "p", "ses-p", "")
-	r.enter(reconcileRoot, "q", "ses-q", "")
-	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
-		t.Fatalf("q's start at task b carries %+v, want the spec from 4 to 5 on q's record: the case's premise", got)
+	r.enter(reconcileRoot, checker, "ses-p", "")
+	r.enter(reconcileRoot, critic, "ses-q", "")
+	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(critic)}) {
+		t.Fatalf("q's start at task b carries %+v, want the spec from 4 to 5 on the critic's record: the case's premise", got)
 	}
 
-	r.takes("p")
+	r.takes(checker)
 	r.endTask("b")
 	r.runStep("a", 2, "critic", tokens["q"], 3)
-	r.enter(reconcileRoot, "q", "ses-q", "p")
-	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
-		t.Fatalf("q's start at task a carries %+v, want the spec from 4 to 5 on q's record: q was never told it", got)
+	r.enter(reconcileRoot, critic, "ses-q", checker)
+	if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(critic)}) {
+		t.Fatalf("q's start at task a carries %+v, want the spec from 4 to 5 on the critic's record: q was never told it", got)
 	}
-	r.wantRecord("after q moved to task a", reconcileRoot, "p", 5)
-	r.wantRecord("after q moved to task a", reconcileRoot, "q", 4)
+	r.wantRecord("after q moved to task a", reconcileRoot, checker, 5)
+	r.wantRecord("after q moved to task a", reconcileRoot, critic, 4)
 }
 
 // An agent that comes back to its task is told an approved change it never took. In the first row
-// two tasks run: q leaves task b's first step owing version 5, p takes 5 at b's review and
-// requests changes, and q's step of b comes back; q's entry keeps its own record, written for its
-// session, so it is handed 4 to 5. In the second, an issue of one task, through the engine: its
-// implementer leaves owing version 5, the reviewer, a fresh agent starting from the tester's record
-// at 4, takes 5 by its phase task and requests changes, and the implementer's step comes back: its
-// entry keeps its record, so it is handed 4 to 5. With one record for the issue, the reviewer's
-// credit would raise the row the implementer reads, and the implementer would be handed nothing.
-// With one record for each task, neither q nor the implementer would be handed it.
+// two tasks run, each step on its role's own claim: q leaves task b's first step owing version 5
+// on the critic's record, p takes 5 on the checker's at b's review and requests changes, and q's
+// step of b comes back; its entry keeps the critic's record, written for its session, so it is
+// handed 4 to 5. In the second, an issue of one task, through the engine: its implementer leaves
+// owing version 5, the reviewer, a fresh agent starting from the tester's record at 4, takes 5 by
+// its phase task and requests changes, and the implementer's step comes back: its entry keeps its
+// record, so it is handed 4 to 5. With one record for the issue, the reviewer's credit would raise
+// the row the implementer reads, and the implementer would be handed nothing. With one record for
+// each task, neither q nor the implementer would be handed it.
 func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks", func(t *testing.T) {
 		t.Parallel()
 		r := newNewsReconcileRig(t)
 		tokens := r.agentPlan(map[string][]agentStep{"a": {{"auditor", "s"}}, "b": {{"critic", "q"}, {"checker", "p"}}})
+		auditor, critic, checker := claim.Agent("auditor"), claim.Agent("critic"), claim.Agent("checker")
 		r.told(reconcileRoot, record.AudienceHolder, 4)
 		r.record(reconcilePair, "")
 		r.runStep("a", 1, "auditor", tokens["s"], 1)
 		r.runStep("b", 1, "critic", tokens["q"], 2)
-		r.enter(reconcileRoot, "s", "ses-s", "")
-		r.enter(reconcileRoot, "q", "ses-q", "")
+		r.enter(reconcileRoot, auditor, "ses-s", "")
+		r.enter(reconcileRoot, critic, "ses-q", "")
 
 		r.runStep("b", 2, "checker", tokens["p"], 3)
-		r.enter(reconcileRoot, "p", "ses-p", "q")
-		if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("p")}) {
-			t.Fatalf("p's start at b's review carries %+v, want the spec from 4 to 5 on p's record: the case's premise", got)
+		r.enter(reconcileRoot, checker, "ses-p", critic)
+		if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(checker)}) {
+			t.Fatalf("p's start at b's review carries %+v, want the spec from 4 to 5 on the checker's record: the case's premise", got)
 		}
-		r.takes("p")
+		r.takes(checker)
 		r.runStep("b", 1, "critic", tokens["q"], 4)
-		r.enter(reconcileRoot, "q", "ses-q", "p")
-		if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("q")}) {
-			t.Fatalf("q's start back at b carries %+v, want the spec from 4 to 5 on q's record: q never took it", got)
+		r.enter(reconcileRoot, critic, "ses-q", checker)
+		if got := r.carries("critic", tokens["q"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(critic)}) {
+			t.Fatalf("q's start back at b carries %+v, want the spec from 4 to 5 on the critic's record: q never took it", got)
 		}
-		r.wantRecord("after q came back to b", reconcileRoot, "p", 5)
+		r.wantRecord("after q came back to b", reconcileRoot, checker, 5)
 	})
 	t.Run("one task", func(t *testing.T) {
 		t.Parallel()
@@ -298,78 +308,83 @@ func (r *newsPathRig) requestChanges(key string) {
 	}
 }
 
-// A name given to a new session starts as a fresh agent. Agent name n took version 5 in its
-// session at task a. Task a is done, and task b's next step is n's, the name now given to a new
-// session (as NameAgents gives it), whose record was written for the old one: its entry writes it
-// afresh from what m, the agent of b's step before it, took, version 4, so its start hands it 4 to
-// 5, and m's record stays as m took it. With a record keyed by the name alone, the new session
-// would keep the old one's version 5 and be handed nothing.
+// A name given to a new session starts as a fresh agent. The checker's claim, which runs agent n's
+// steps, took version 5 on the checker's record in its session at task a. Task a is done, and task
+// b's next step is n's, on the checker's claim again but now in a new session, while the checker's
+// record was written for the old one: its entry writes that record afresh from what the critic's,
+// the record of m's step before it, took, version 4, so its start hands it 4 to 5, and the critic's
+// record stays as m took it. With a record keyed by the name alone, the new session would keep the
+// old one's version 5 and be handed nothing.
 func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.agentPlan(map[string][]agentStep{"a": {{"checker", "n"}}, "b": {{"critic", "m"}, {"checker", "n"}}})
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
 	r.runStep("a", 1, "checker", tokens["n"], 1)
 	r.runStep("b", 1, "critic", tokens["m"], 2)
-	r.enter(reconcileRoot, "n", "ses-n", "")
-	r.enter(reconcileRoot, "m", "ses-m", "")
-	r.takes("n")
+	r.enter(reconcileRoot, checker, "ses-n", "")
+	r.enter(reconcileRoot, critic, "ses-m", "")
+	r.takes(checker)
 
 	r.endTask("a")
 	r.runStep("b", 2, "checker", tokens["n"], 3)
-	r.enter(reconcileRoot, "n", "ses-n-again", "m")
-	if got := r.carries("checker", tokens["n"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("n")}) {
-		t.Fatalf("the new session's start as n carries %+v, want the spec from 4 to 5 on n's record: it starts from m's", got)
+	r.enter(reconcileRoot, checker, "ses-n-again", critic)
+	if got := r.carries("checker", tokens["n"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(checker)}) {
+		t.Fatalf("the new session's start of n's step carries %+v, want the spec from 4 to 5 on the checker's record: it starts from the critic's", got)
 	}
-	if told := r.recordOf(reconcileRoot, record.AudienceHolder, "n"); told.Session != "ses-n-again" {
-		t.Fatalf("n's record is %+v, want it written for the new session", told)
+	if told := r.recordOf(reconcileRoot, record.AudienceHolder, checker); told.Session != "ses-n-again" {
+		t.Fatalf("the checker's record is %+v, want it written for the new session", told)
 	}
-	r.wantRecord("after n's new session started", reconcileRoot, "m", 4)
+	r.wantRecord("after n's new session started", reconcileRoot, critic, 4)
 }
 
 // A stopped task's agent that a later version starts again is told what its record lacks. Agents
-// p, at task a, and q, at task b, each started at version 4 of the spec. The owner stops task a
-// before p is told version 5, and q takes it. A later version starts task a again at p's step: p's
-// entry keeps its own record, so its start hands it 4 to 5, and q's record stays as q took it.
-// With one record for the issue, q's credit would raise the record p reads, and p would be handed
-// nothing.
+// p, at task a on the checker's claim, and q, at task b on the critic's, each started at version 4
+// of the spec, each on its claim's record. The owner stops task a before p is told version 5, and
+// q takes it. A later version starts task a again at p's step: its entry keeps the checker's
+// record, so its start hands it 4 to 5, and the critic's record stays as q took it. With one
+// record for the issue, q's credit would raise the record p reads, and p would be handed nothing.
 func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.record(reconcilePair, "")
-	r.enter(reconcileRoot, "p", "ses-p", "")
-	r.enter(reconcileRoot, "q", "ses-q", "")
+	r.enter(reconcileRoot, checker, "ses-p", "")
+	r.enter(reconcileRoot, critic, "ses-q", "")
 
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.StopTask(r.ctx, tx, reconcileRoot, 1, "a", "the owner stopped it")
 	})
-	r.takes("q")
+	r.takes(critic)
 	r.runStep("a", 1, "checker", tokens["p"], 3)
-	r.enter(reconcileRoot, "p", "ses-p", "")
-	if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("p")}) {
-		t.Fatalf("p's start once task a runs again carries %+v, want the spec from 4 to 5 on p's record: q took it, p did not", got)
+	r.enter(reconcileRoot, checker, "ses-p", "")
+	if got := r.carries("checker", tokens["p"]); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(checker)}) {
+		t.Fatalf("p's start once task a runs again carries %+v, want the spec from 4 to 5 on the checker's record: q took it on the critic's, p did not", got)
 	}
-	r.wantRecord("after task a ran again", reconcileRoot, "p", 4)
-	r.wantRecord("after task a ran again", reconcileRoot, "q", 5)
+	r.wantRecord("after task a ran again", reconcileRoot, checker, 4)
+	r.wantRecord("after task a ran again", reconcileRoot, critic, 5)
 }
 
-// A retried agent carries its news. Agents p, at task a, and q, at task b, each started at version
-// 4 of the spec and are each owed version 5: the reconcile queues a news-only start for each, and
-// each is handed its task. q's turn takes its task, which raises q's record alone. p's claim fails
-// before its turn takes its task and is retried in the session its record names: the retry's entry
-// keeps p's record, and the send of p's task again tells it version 5 since version 4 on p's
+// A retried agent carries its news. Agents p, at task a on the checker's claim, and q, at task b on
+// the critic's, each started at version 4 of the spec on its claim's record and are each owed
+// version 5: the reconcile queues a news-only start for each, and each is handed its task. q's
+// turn takes its task, which raises the critic's record alone. p's claim fails before its turn
+// takes its task and is retried in the session its record names: the retry's entry keeps the
+// checker's record, and the send of p's task again tells it version 5 since version 4 on that
 // record. With one record for the issue, q's credit would raise the record p's task is weighed on,
 // and its send again would tell p nothing.
 func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	tokens := r.twoTaskAgents()
+	checker, critic := claim.Agent("checker"), claim.Agent("critic")
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.enter(reconcileRoot, "p", "ses-p", "")
-	r.enter(reconcileRoot, "q", "ses-q", "")
+	r.enter(reconcileRoot, checker, "ses-p", "")
+	r.enter(reconcileRoot, critic, "ses-q", "")
 	r.record(reconcilePair, "")
 
 	if err := r.reconcile(0); err != nil {
@@ -392,8 +407,8 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		if err := r.runner.execute(r.ctx, starts[i].row); err != nil {
 			t.Fatalf("run %s's news-only start: %v", agent, err)
 		}
-		if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(agent)}) {
-			t.Fatalf("%s's task carries %+v, want the spec from 4 to 5 on %s's record", agent, news.Items, agent)
+		if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem(claim.Agent(role))}) {
+			t.Fatalf("%s's task carries %+v, want the spec from 4 to 5 on the record of its claim, the %s's", agent, news.Items, role)
 		}
 	}
 	ran := *machines["q"].Claim().Pending
@@ -402,7 +417,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		t.Fatalf("confirm q's task and record that its turn ran: %v", err)
 	}
 
-	r.enter(reconcileRoot, "p", "ses-p", "")
+	r.enter(reconcileRoot, checker, "ses-p", "")
 	w := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}
 	held := machines["p"].Claim()
@@ -410,11 +425,11 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render p's task at its send again: %v", err)
 	}
-	if got := decodedItems(t, sent); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem("p")}) {
-		t.Fatalf("p's task sent again carries %+v, want the spec from 4 to 5 on p's record: q took it, p did not", got)
+	if got := decodedItems(t, sent); !reflect.DeepEqual(got, []record.DeliveryNewsItem{agentItem(checker)}) {
+		t.Fatalf("p's task sent again carries %+v, want the spec from 4 to 5 on the checker's record: q took it on the critic's, p did not", got)
 	}
-	r.wantRecord("after p's retry", reconcileRoot, "p", 4)
-	r.wantRecord("after p's retry", reconcileRoot, "q", 5)
+	r.wantRecord("after p's retry", reconcileRoot, checker, 4)
+	r.wantRecord("after p's retry", reconcileRoot, critic, 5)
 }
 
 // The news of an accepting member is credited to the record of its accepting step's agent alone.

@@ -1,7 +1,6 @@
 import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
 
 import type { DisplayTree } from "../../api/types";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -74,16 +73,14 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
  * editor take it as its own at once. The editor reads a selection put in it only once the
  * browser reports the change - its observer listens for the document's `selectionchange`
  * (`prosemirror-view`'s `DOMObserver`) - which the browser does a task later, and later still on
- * a busy page. Until then a key the editor handles itself (Delete, Backspace, Enter, through its
- * keymap) acts on the editor's own selection, and the editor writes that selection back over the
- * DOM's as it takes the focus (its focus handler, 20 ms after it) and as it redraws: measured in
- * Chromium on a busy page, the editor held the focus with its selection at the top of the
- * document for 0.27 to 0.84 s after Enter put the caret in a statement, and ten Deletes pressed
- * then removed the spec's first heading. So the report is made here, in the same task: the
- * editor reads the selection on it, and the browser's own report, when it comes, holds nothing
- * new. One move, rather than a selection emptied and then filled: where a change of the
- * selection is reported the moment it is made (happy-dom), the emptied one reads as a caret out
- * of the block (`caretOutOfBlock`), which places it again, and again.
+ * a busy page, or as it handles a key itself, which reads the page's caret first (its keydown
+ * flush, `patches/prosemirror-view@1.42.3.patch`). Until then the editor writes its own selection
+ * back over the DOM's as it takes the focus (its focus handler, 20 ms after it) and as it
+ * redraws. So the report is made here, in the same task: the editor reads the selection on it,
+ * and the browser's own report, when it comes, holds nothing new. One move, rather than a
+ * selection emptied and then filled: where a change of the selection is reported the moment it
+ * is made (happy-dom), the emptied one reads as a caret out of the block (`caretOutOfBlock`),
+ * which places it again, and again.
  */
 function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
@@ -104,10 +101,10 @@ export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined):
   return anchor === null || anchor === undefined || !drawn.block.contains(anchor);
 }
 
-/** The keys `confineKey` leaves to a row's editor wherever its selection stands, and has it read
- *  no caret for: Escape, which ends the editing (`useNodeEditing.ts`), and the modifiers, held for
- *  the next key. None of them edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`)
- *  can move a list item on Tab or Shift+Tab. */
+/** The keys `confineKey` leaves to a row's editor wherever its selection stands: Escape, which
+ *  ends the editing (`useNodeEditing.ts`), and the modifiers, held for the next key. None of them
+ *  edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) can move a list item on Tab or
+ *  Shift+Tab. */
 const PASSING_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
@@ -174,15 +171,11 @@ type Point = readonly [node: Node, offset: number];
  * extends the selection to the block's end it stops at. A Mac's Ctrl+A is the editor's own move
  * to the start of the line's paragraph (`prosemirror-commands`' `macBaseKeymap`), which stays in
  * the block, and is left to it.
- *
- * `view` is that editor's view, as the page handed it to the row (`useNodeEditing.ts`), whose own
- * selection a key the editor answers acts on.
  */
 export function confineKey(
   host: HTMLElement,
   blockId: string | undefined,
-  event: KeyboardEvent,
-  view: EditorView | undefined
+  event: KeyboardEvent
 ): void {
   if (event.defaultPrevented || PASSING_KEYS[event.key] === true) return;
   const editable = editableHolding(host, event.target);
@@ -206,42 +199,13 @@ export function confineKey(
   }
   const taken = keyAtBlock(event, block, ...selected);
   if (taken === undefined) {
-    // The editor answers a key on its own selection, which it reads from the page only once the
-    // browser reports a move of the caret, a task later: in a Job like CI's, Backspace right after
-    // ArrowRight at a heading's start acted at the start, and the letter before the caret stayed
-    // (2 runs of 10). If the page's selection differs from the editor's (`holdsSelection`),
-    // the condition below sends the document's `selectionchange` event before the key reaches
-    // the editor. Every listener on the page hears it. The editor's action bar reads
-    // each event on a touch selection as the reader's new selection, which it hides and shows again
-    // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the
-    // bar blinked at each Ctrl+C on a touch device with a keyboard. Not for an input method's key
-    // (`inputMethodKey`): the input method holds the caret then, and ProseMirror reads the page
-    // itself as a composition starts and as it ends, and leaves a key pressed in one alone
-    // (`inOrNearComposition`).
-    if (!inputMethodKey(event) && !holdsSelection(view, ...selected)) {
-      document.dispatchEvent(new Event("selectionchange"));
-    }
+    // The editor reads the page's caret itself as it handles a key outside a composition
+    // (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`), so the key
+    // acts where the browser's caret stands.
     return;
   }
   event.preventDefault();
   if (taken !== null) selectInEditor(...taken);
-}
-
-/** Whether the editor `view` holds the selection from `anchor` to `focus` the page shows as its
- *  own: its anchor and its head stand where those do. A place it cannot read - one outside its
- *  document, or any in an editor torn down, where `posAtDOM` throws - reads as another, as does
- *  every place where the row holds no view. */
-function holdsSelection(view: EditorView | undefined, anchor: Point, focus: Point): boolean {
-  if (view === undefined) return false;
-  try {
-    const { selection } = view.state;
-    return (
-      view.posAtDOM(anchor[0], anchor[1]) === selection.anchor &&
-      view.posAtDOM(focus[0], focus[1]) === selection.head
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** The elements the browser stops at for Tab unless a negative `tabindex` says otherwise, and

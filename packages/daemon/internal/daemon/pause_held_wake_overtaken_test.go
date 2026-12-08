@@ -72,7 +72,7 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, claim.RoleArchitect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
+	if took, err := podRecords.TakePodWake(ctx, other, pauseIssue, claim.RoleArchitect, architect, pods.WakeDelivery, time.Now(), held.ID); err != nil || !took {
 		t.Fatalf("the other row's take of the pause's held wake = %t, %v; want it taken", took, err)
 	}
 

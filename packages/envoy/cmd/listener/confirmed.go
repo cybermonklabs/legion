@@ -89,13 +89,22 @@ func (o sendOutcome) deliveryStatus() string {
 	}
 }
 
-// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less. That wait is for one answer of
-// the NATS server, timed on the wall clock inside the bus (bus.Client.StartRequestStoredTo), so a
-// client with a request wait of its own (bus.Client.RequestWait, which only a test sets: the time
-// left to its shared give-up, or a test build's storeRequestWaitBuild or
-// listenerRequestWaitOptions) waits that in place of roleForwardTimeout, and a forward the server
-// never answers ends where the test's wait does, not at 2 s of a loaded machine.
+// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it, read
+// from ctx, the send's window on the routes' clock as publishHandler shows it
+// (clock.WithShownDeadline): roleForwardTimeout, or what is left of the send when that is less. On
+// the real clock ctx reports the send's deadline. A fake's window context keeps its deadline to
+// itself and is shown one that bounds nothing, so the window is roleForwardTimeout, and the send
+// ends when ctx does: when a test moves the routes' clock past the send's window. The window is
+// the forward's bound: the forward (startRoleForward, through listenerDeliveryHandlerConfig's
+// forwardRole) is made with bus.Client.StartRequestStoredWithin under a context of that window on
+// the clock startRoleForward was built on (clock.Real in production; the held clock of a rig that
+// holds the configuration's bounds, holdDeliveryBounds), and its publish and its read of the
+// stream's acknowledgement end when that context does. A client with a request wait of its own
+// (bus.Client.RequestWait, which only a test sets: the time left to its shared give-up, or a test
+// build's storeRequestWaitBuild or listenerRequestWaitOptions) waits that in place of
+// roleForwardTimeout, so a forward the server answers late is not ended at 2 s of a loaded
+// machine: on the real clock one it never answers ends at that wait, and on a held clock the row
+// fails at its own wait.
 func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
 	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))

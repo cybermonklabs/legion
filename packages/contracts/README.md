@@ -32,6 +32,9 @@ Change the source and regenerate; never edit these by hand.
   are reflected from Dispatch's Go route table. In `packages/envoy`,
   `go run ./cmd/dispatch openapi --check` compares each with a fresh render and prints the command
   that rewrites it.
+  A conflict in either document resolves by running `go run ./cmd/dispatch openapi` in
+  `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
+  job checks both with `--check`.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
   a route never edit one generated file. Every `bun install` renders both, and so does the
@@ -63,7 +66,7 @@ granularity they need using wildcard patterns.
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
-| Merge group checks requested or destroyed | `notifications.github.{owner}.{repo}.merge_group` |
+| Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |
 | Issue event | `notifications.github.{owner}.{repo}.issue.{number}` |
 | Issue comment | `notifications.github.{owner}.{repo}.issue.{number}.comment` |
 | Mention (repo-level) | `notifications.github.{owner}.{repo}.mention` |

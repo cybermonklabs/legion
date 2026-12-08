@@ -213,8 +213,11 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
-/** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
- *  viewer (`dropped`). The page subscribes it again at once. */
+/** Dispatch ended this one subscription: it fell behind or lost frames (`behind`), as an agent
+ *  view does when Dispatch's connection to the sessions is lost while it is open, or when its
+ *  session stops answering while the view holds its frames for a replay; or the relay dropped the
+ *  viewer (`dropped`). The page subscribes it again at once, and an agent view rebuilds from the
+ *  session's replay, or hears that nobody answers. */
 export interface LiveEnded {
   readonly type: "ended";
   readonly sub: string;

@@ -71,9 +71,9 @@ func FromJSON(b []byte) (*Node, error) {
 }
 
 func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: j.Attrs, Text: j.Text}
+	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
-		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: m.Attrs})
+		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}
 	for _, c := range j.Content {
 		n.Children = append(n.Children, c.toNode())
@@ -132,7 +132,8 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"generated-indented-code-g22-g6846-round6", "generated-indented-code-g22-g7356-round6",
 		"generated-indented-code-g22-g7786-round6", "generated-indented-code-g22-g7832-round6",
 		"generated-indented-code-g22-g9407-round6", "generated-indented-code-g22-g9654-round6",
-		"generated-indented-code-g22-g9908-round6", "heading-line-breaks", "headings", "hr", "html-declarations", "html",
+		"generated-indented-code-g22-g9908-round6", "hard-break-before-inline-html-then-a-paragraph",
+		"hard-breaks-before-inline-html", "heading-line-breaks", "headings", "hr", "html-declarations", "html",
 		"image-alt-line-ends", "image-delimiters", "image", "indented-code-after-a-closed-callout",
 		"indented-code-ending-in-a-whitespace-line-with-no-line-feed", "indented-code-tab-lines",
 		"indented-code-trailing-whitespace-lines", "indented-delimiter-rows-before-setext-underlines",

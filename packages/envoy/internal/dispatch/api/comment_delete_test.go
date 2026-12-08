@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -409,7 +408,7 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 				writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 					Kind:  docs.MarkSuggestion,
 					ID:    "m-insert",
-					Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+					Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 				}, test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}
@@ -550,7 +549,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 				writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 					Kind:  docs.MarkSuggestion,
 					ID:    "m-insert",
-					Attrs: pmdoc.Attrs{"id": "m-insert", "by": "user:alice", "kind": "insert"},
+					Attrs: browserSuggestionAttrs("m-insert", "user:alice", "insert"),
 				}, words+" ")
 				input["anchor"] = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 				input["suggestion"] = map[string]string{"replace_with": words + " "}

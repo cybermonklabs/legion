@@ -662,6 +662,13 @@ type stateNarrowing struct {
 // before any band's half of an issue, none of which takes a worker off an issue, so they are the
 // claims the body would have carried.
 //
+// A fourth pair touches `startWaitsForPod`, both keeping the list: startWaitsForPodContract's band
+// leaves the key off the wire by a flag on the issue (Issue.startWaitsHidden, withoutStartWaitsForPod),
+// and startWaitTokenContract's writes each start as its role alone, each role once, in place of its
+// `{role, token}` object (withoutStartWaitTokens). Each finds the list the source answered whichever
+// runs first, so each reports its move and writes its line, and a caller below both is served no
+// `startWaitsForPod` (MarshalJSON reads the flag).
+//
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
 // ask (valueStrip). They are the rows of valueStrips, applied, recorded and described from there
@@ -2435,13 +2442,15 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
-// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
-// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
-// value, so the state the source answered is left as it was.
+// withoutStartWaitsForPod is the issue the state route serves a caller below startWaitsForPodContract,
+// which knows no `startWaitsForPod`: it leaves the key off the wire by a flag on the issue
+// (Issue.startWaitsHidden), which MarshalJSON reads, and keeps the list for the band of
+// startWaitTokenContract to find, so each band writes its own line whichever runs first. The band
+// reports a move only for an issue whose list holds a start. Issue is a value, so the state the source
+// answered is left as it was.
 func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	moved := len(issue.StartWaitsForPod) > 0
-	issue.StartWaitsForPod = nil
+	issue.startWaitsHidden = true
 	return issue, moved
 }
 

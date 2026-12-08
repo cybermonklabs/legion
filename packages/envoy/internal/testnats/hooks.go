@@ -37,8 +37,8 @@ import (
 )
 
 // Point names an instrumented point of the hooked server: one of the hold points below, or a
-// point the overlay reports without a constant here (store.loaded, write.done, delete.closed and
-// the others testdata/hooked/v<version>/server.patch calls measure at).
+// point the overlay reports without a constant here (ack.process, store.loaded, write.done,
+// delete.closed and the others testdata/hooked/v<version>/server.patch calls measure at).
 type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
@@ -137,11 +137,12 @@ type Event struct {
 	Err   string
 	// Server, Account, Subject, Stream, Client and Kind describe a server point's request or
 	// message: Account is the account that sent the request at APIWorker, the publishing
-	// connection's at ClientPublish, and the stream's at StreamApply and at MetaApply; Stream is
-	// the stream's name at StreamApply, at MetaApply, at msgget.timeSelected and at the
-	// duplicate-window points, DedupeReset and DedupePurged; Client is the publishing
-	// connection's name, Kind its kind. ServerID is the ID of the server's run at ServerShutdown
-	// and ServerDown.
+	// connection's at ClientPublish, and the stream's at StreamApply, at stream.signal, at
+	// ack.process and at MetaApply; Stream is the stream's name at StreamApply, at stream.signal, at
+	// ack.process, at MetaApply, at msgget.timeSelected and at the duplicate-window points,
+	// DedupeReset and DedupePurged; Subject is an acknowledgement's subject at ack.process; Client is
+	// the publishing connection's name, Kind its kind. ServerID is the ID of the server's run at
+	// ServerShutdown and ServerDown.
 	Server, ServerID, Account, Subject, Stream, Client, Kind string
 	// Recovering is set at StreamApply and at MetaApply while the server replays its log at start.
 	Recovering bool
@@ -234,9 +235,11 @@ func Consumer(name string) Match {
 	return Match{"consumer " + name, func(e Event) bool { return e.Consumer == name }}
 }
 
-// Stream takes the events of the stream named name: a StreamApply of it, a MetaApply of one of its
-// consumers, a message get from it (msgget.timeSelected), a duplicate-window point of it
-// (DedupeReset, DedupePurged), or a file store point of one of its consumers.
+// Stream takes the events of the stream named name: a StreamApply of it, a signal of one of its
+// stored messages to its consumers (stream.signal), an acknowledgement one of its consumers is about
+// to apply (ack.process), a MetaApply of one of its consumers, a message get from it
+// (msgget.timeSelected), a duplicate-window point of it (DedupeReset, DedupePurged), or a file
+// store point of one of its consumers.
 func Stream(name string) Match {
 	return Match{"stream " + name, func(e Event) bool {
 		if e.Stream != "" {
