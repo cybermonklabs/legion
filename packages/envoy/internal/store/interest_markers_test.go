@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -67,8 +68,8 @@ func jsonRecord(t *testing.T, records []map[string]any, msg string) map[string]a
 	return found[0]
 }
 
-// rawInterestBucket creates the interest bucket directly, so a test can seed it before Open, which
-// finds it already there.
+// rawInterestBucket creates the interest bucket directly, so a test can seed it before its registry
+// opens the bucket (completedRegistry, as Open does), which finds it already there.
 func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext, natsgo.KeyValue) {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -164,6 +165,53 @@ func openRegistry(t *testing.T, conn *natsgo.Conn) *Registry {
 	return registry
 }
 
+// completedRegistry waits for the interest watcher's first completed read, including its barrier,
+// before a collector takes physical snapshots. Ready alone also admits failed or timed-out reads.
+// Hold only the interest watcher's timers and confirmation age, and disable its probes, so no
+// automatic replacement read can write another barrier during a pass. The registry's application
+// clock, the role watcher and the collector's own scheduling keep real time.
+// Callers create the raw interest bucket first and capture logs before constructing this registry.
+func completedRegistry(t *testing.T, conn *natsgo.Conn) *Registry {
+	t.Helper()
+	js, err := conn.JetStream(natsgo.MaxWait(registryRequestWait))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	interests, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	roles, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("open the role bucket: %v", err)
+	}
+	registry := &Registry{
+		requestWait: registryRequestWait,
+		roleKV:      roles,
+		log:         slog.Default(),
+		index:       newSubjectIndex(),
+		now:         time.Now,
+	}
+	registry.cache = newInterestCopy(registry)
+	registry.chunks = kvchunk.NewChunks(registry.now)
+	registry.roleHolders = newRoleHolderCopy(registry)
+	held := clocktest.New(time.Now())
+	registry.watcher = kvwatch.New("interest registry", interests, interestCache{registry},
+		kvwatch.WithLogger(registry.logger()), kvwatch.WithRequestWait(registry.requestWait), kvwatch.WithNow(held.Now),
+		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return held.AfterFunc(d, f) }),
+		kvwatch.WithStreamProbeInterval(0))
+	registry.roleWatcher = registry.newRoleWatcher(roles)
+	t.Cleanup(registry.StopWatch)
+	registry.watcher.Start()
+	registry.roleWatcher.Start()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := registry.watcher.WaitFollowing(ctx); err != nil {
+		t.Fatalf("the interest cache's first read did not complete: %v", err)
+	}
+	return registry
+}
+
 // A restart streams every delete marker in the interest bucket before its cache is ready, and
 // nothing else removes one, so they pile up behind the few live keys (LEGION-374). One
 // collection pass removes them, and every live key keeps its value and its revision: the floor is
@@ -181,7 +229,7 @@ func TestAPassCollectsTheDeleteMarkersAndKeepsEveryLiveKey(t *testing.T) {
 	revisions := seedLive(t, kv, live)
 
 	records := captureJSONLogs(t)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 
 	// The cost the restart pays today, off the registry's own warm-up line.
 	warmUp := jsonRecord(t, records(), "interest registry cache warm-up")
@@ -262,7 +310,7 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	js, kv := rawInterestBucket(t, conn)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const key = "ses_late_write"
@@ -334,7 +382,7 @@ func TestTheRunningMarkerCollectorKeepsAMarkerYoungerThanThePurgeAge(t *testing.
 		t.Fatalf("delete %s: %v", key, err)
 	}
 	seedLive(t, kv, 1)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := registry.StartInterestMarkerCollector(ctx, func() natsgo.JetStreamContext { return js }, time.Hour)
@@ -375,7 +423,7 @@ func TestWritesBetweenTheScanAndThePurgeSurvive(t *testing.T) {
 	js, kv := rawInterestBucket(t, conn)
 	seedMarkers(t, kv, 8)
 	revisions := seedLive(t, kv, 3)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 
 	var added uint64
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
@@ -428,16 +476,17 @@ func TestAPassWhoseScanReadAReplacedStreamPurgesNothing(t *testing.T) {
 	js, kv := rawInterestBucket(t, conn)
 	seedMarkers(t, kv, 12)
 	seedLive(t, kv, 3)
-	// Before Open: the registry takes slog.Default() as its logger when it opens.
+	// Before the registry opens: it takes slog.Default() as its logger then (completedRegistry).
 	records := captureJSONLogs(t)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 
+	var replacement map[string]uint64
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
 		if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
 			t.Fatalf("delete the interest bucket: %v", err)
 		}
 		recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
-		seedLive(t, recreated, 2)
+		replacement = seedLive(t, recreated, 2)
 	})
 	if err != nil {
 		t.Fatalf("pass: %v", err)
@@ -448,6 +497,18 @@ func TestAPassWhoseScanReadAReplacedStreamPurgesNothing(t *testing.T) {
 	state := bucketState(t, js, bus.InterestBucket)
 	if state.NumSubjects != 2 || state.Msgs != 2 {
 		t.Fatalf("the recreated bucket holds %d subjects and %d messages, want its 2 live keys", state.NumSubjects, state.Msgs)
+	}
+	for key, revision := range replacement {
+		entry, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("the replacement's live key %s is gone after the pass: %v", key, err)
+		}
+		if entry.Revision() != revision {
+			t.Fatalf("the replacement's live key %s is at revision %d, want %d", key, entry.Revision(), revision)
+		}
+		if want := liveRow(key); string(entry.Value()) != want {
+			t.Fatalf("the replacement's live key %s reads %q after the pass, want %q", key, entry.Value(), want)
+		}
 	}
 	refusal := jsonRecord(t, records(), "interest marker collection refused")
 	if refusal["level"] != "WARN" || !strings.Contains(fmt.Sprint(refusal["reason"]), "replaced") {
@@ -464,7 +525,7 @@ func TestAFloorAboveTheStreamsLastSequencePurgesNothing(t *testing.T) {
 	seedMarkers(t, kv, 6)
 	seedLive(t, kv, 3)
 	records := captureJSONLogs(t)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 	before := bucketState(t, js, bus.InterestBucket)
 
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
@@ -496,7 +557,7 @@ func TestASequenceSpaceThatMovedBackwardsPurgesNothing(t *testing.T) {
 	seedMarkers(t, kv, 6)
 	seedLive(t, kv, 3)
 	records := captureJSONLogs(t)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 	before := bucketState(t, js, bus.InterestBucket)
 
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
@@ -523,10 +584,11 @@ func TestASequenceSpaceThatMovedBackwardsPurgesNothing(t *testing.T) {
 // space: a young bucket whose first sequence is still 1 is replaced by one that starts at 1 too,
 // and a replacement written as far as the original passes every sequence check. Here the original
 // holds a marker at sequence 1 (a delete of a key never put, which the admin delete and a reaper
-// that lost a race both write) and two live keys at 2 and 3, so the scan's floor is 2; the
-// replacement holds three live keys at 1-3, and a purge below 2 would delete the first of them.
-// Only the creation time tells the two streams apart, so it bounds identity where the sequences
-// cannot.
+// that lost a race both write), two live keys at 2 and 3, so the scan's floor is 2, and the read
+// barrier the registry's first read wrote at 4; the replacement holds three live keys at 1-3 and
+// one more at 4, so it ends where the original does, and a purge below 2 would delete the first of
+// them. Only the creation time tells the two streams apart, so it bounds identity where the
+// sequences cannot.
 func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -536,12 +598,13 @@ func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *tes
 	}
 	seedLive(t, kv, 2)
 	records := captureJSONLogs(t)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 	// The registry's first read wrote its read barrier at sequence 4 (bus.BarrierKey).
 	if original := bucketState(t, js, bus.InterestBucket); original.FirstSeq != 1 || original.LastSeq != 4 {
 		t.Fatalf("the original stream runs %d-%d, want 1-4, the read barrier last", original.FirstSeq, original.LastSeq)
 	}
 
+	const padding = "ses_padding"
 	var replacement map[string]uint64
 	purged, err := collectorOf(registry).pass(js, func(pass *interestPass) {
 		if pass.floor != 2 {
@@ -550,7 +613,15 @@ func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *tes
 		if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
 			t.Fatalf("delete the interest bucket: %v", err)
 		}
-		replacement = seedLive(t, testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage}), 3)
+		recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+		replacement = seedLive(t, recreated, 3)
+		// One more application write takes the replacement to sequence 4, where the original
+		// ends, so neither sequence moves backward between the reads.
+		revision, err := recreated.Put(padding, []byte(liveRow(padding)))
+		if err != nil {
+			t.Fatalf("put %s: %v", padding, err)
+		}
+		replacement[padding] = revision
 	})
 	if err != nil {
 		t.Fatalf("pass: %v", err)
@@ -559,8 +630,8 @@ func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *tes
 		t.Fatalf("the pass purged %d messages from the replacement stream, want 0", purged)
 	}
 	state := bucketState(t, js, bus.InterestBucket)
-	if state.FirstSeq != 1 || state.LastSeq != 3 || state.Msgs != 3 {
-		t.Fatalf("the replacement stream runs %d-%d with %d messages after the pass, want its 3 live keys at 1-3",
+	if state.FirstSeq != 1 || state.LastSeq != 4 || state.Msgs != 4 {
+		t.Fatalf("the replacement stream runs %d-%d with %d messages after the pass, want its 4 live keys at 1-4",
 			state.FirstSeq, state.LastSeq, state.Msgs)
 	}
 	for key, revision := range replacement {
@@ -570,6 +641,9 @@ func TestAPassWhoseStreamWasReplacedFromTheSameFirstSequencePurgesNothing(t *tes
 		}
 		if entry.Revision() != revision {
 			t.Fatalf("the replacement's live key %s is at revision %d, want %d", key, entry.Revision(), revision)
+		}
+		if want := liveRow(key); string(entry.Value()) != want {
+			t.Fatalf("the replacement's live key %s reads %q after the pass, want %q", key, entry.Value(), want)
 		}
 	}
 	refusal := jsonRecord(t, records(), "interest marker collection refused")
@@ -590,7 +664,7 @@ func TestAPassThatCannotReadTheStreamSaysWhichReadFailed(t *testing.T) {
 		seedMarkers(t, kv, 3)
 		seedLive(t, kv, 2)
 		records := captureJSONLogs(t)
-		registry := openRegistry(t, conn)
+		registry := completedRegistry(t, conn)
 		if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
 			t.Fatalf("delete the interest bucket: %v", err)
 		}
@@ -609,7 +683,7 @@ func TestAPassThatCannotReadTheStreamSaysWhichReadFailed(t *testing.T) {
 		seedMarkers(t, kv, 3)
 		seedLive(t, kv, 2)
 		records := captureJSONLogs(t)
-		registry := openRegistry(t, conn)
+		registry := completedRegistry(t, conn)
 		purged, _ := collectorOf(registry).pass(js, func(*interestPass) {
 			if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
 				t.Fatalf("delete the interest bucket: %v", err)
@@ -633,7 +707,7 @@ func TestAPassThatCannotReadTheStreamSaysWhichReadFailed(t *testing.T) {
 		seedMarkers(t, kv, 3)
 		seedLive(t, kv, 2)
 		records := captureJSONLogs(t)
-		registry := openRegistry(t, conn)
+		registry := completedRegistry(t, conn)
 		gone := purgeThenDelete{JetStreamContext: js, bucket: bus.InterestBucket}
 		if _, err := collectorOf(registry).pass(gone, nil); err == nil {
 			t.Fatal("a pass whose purged stream could not be read returned no error")
@@ -680,7 +754,7 @@ func TestAnUndecodableLiveValueIsKept(t *testing.T) {
 		t.Fatalf("put ses_undecodable: %v", err)
 	}
 	seedLive(t, kv, 2)
-	registry := openRegistry(t, conn)
+	registry := completedRegistry(t, conn)
 	if _, cached := registry.Cached("ses_undecodable"); cached {
 		t.Fatal("the cache kept an undecodable value; this test needs the eviction that makes the cache incomplete")
 	}
@@ -870,8 +944,9 @@ type grantedServer struct {
 }
 
 // startGrantedServer starts a tracing NATS server whose one nkey user may publish to everything
-// except deny, opens a registry on it as the listener does (one connection, its own JetStream
-// context) and seeds the interest bucket with markers behind live keys.
+// except deny, seeds the interest bucket on it with markers behind live keys, and builds a registry
+// on it as the listener opens its own (one connection, its own JetStream context), whose interest
+// cache's first read has completed (completedRegistry).
 func startGrantedServer(t *testing.T, deny []string) grantedServer {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -901,12 +976,7 @@ func startGrantedServer(t *testing.T, deny []string) grantedServer {
 	}
 	seedMarkers(t, kv, 6)
 	seedLive(t, kv, 3)
-	registry, err := Open(t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	waitFor(t, 30*time.Second, registry.watcher.Ready)
+	registry := completedRegistry(t, conn)
 	return grantedServer{srv: srv, conn: conn, registry: registry, js: js, kv: kv}
 }
 
