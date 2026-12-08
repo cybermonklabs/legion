@@ -33,6 +33,9 @@ body: |-
   of its rows, so a heartbeat sends one `last_seen` entry and no row. The roster refresher, which
   an agents or inbox view starts, builds the state rows of each listener answer once and counts
   each of its reads as the agents kind's `listener` read.
+  The browser keeps Send in place while draft references change. A pointer press can finish
+  its click before the reference picker closes; a drag's end, a context menu or loss of window
+  focus also ends the press, so later keyboard focus changes leave no picker open.
 time: 2026-12-06T04:38:47Z
 custom:
   Issue: INFRA-7334

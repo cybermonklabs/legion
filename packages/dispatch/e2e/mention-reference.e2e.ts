@@ -208,14 +208,12 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
-    await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
-    // The press is held across the pills' redraw, because a press of Send must send even when
-    // the draft's references redraw under it: the pills read the draft once its typing rests
-    // (`useDraftPills`), so the refused draft's role pills are still drawn as the press begins,
-    // and go while it is held.
+    // Press Send before replacing the refused draft, so the role pills disappear only while
+    // the press is held. Releasing Send after that redraw must still send the person-only draft.
     const answer = commentAnswer(page, issue.key);
     await composer.getByRole("button", { exact: true, name: "Send" }).hover();
     await page.mouse.down();
+    await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
     await expect(firstRolePill).toHaveCount(0);
     await page.mouse.up();
     const person = await answer;
