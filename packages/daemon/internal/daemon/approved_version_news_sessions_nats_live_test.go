@@ -44,8 +44,6 @@ func TestSessionsNATSURLNamesNatsdsOwnAddress(t *testing.T) {
 	}
 }
 
-// natsInfoAt dials address and reads its first line, and says why that line is not a NATS INFO
-// line, or nil when it is.
 func natsInfoAt(address string) error {
 	conn, err := net.Dial("tcp", address)
 	if err != nil {

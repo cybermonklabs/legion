@@ -205,7 +205,8 @@ With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, a
 agent-secrets-helper, natsd and natsprobe in <dir> in place of building them, and
 dev-airlock-stands too under --project-access; a directory short of any of them, or holding one
 that is not an executable file, is refused, naming each, before anything is created or started.
-Build them from this revision: an older natsd refuses -claim-for, which this run passes it.
+Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
+passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.

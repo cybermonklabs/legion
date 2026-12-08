@@ -323,12 +323,13 @@ stop_nats() {
 # wait_for_nats returns once the server this script started is answering, and sets nats_url to
 # nats://<address>:<port>, the address and port that server reports; it fails otherwise. natsd
 # listens on a loopback address of its own (127.0.0.1 off Linux), which it names on the line that
-# names its port, so no client of another stack on this machine reaches it. It must never pass on
-# another server: something already holding an E2E_NATS_PORT — a run left behind, or another
-# program — greets a connection exactly as ours would. On Linux it holds 127.0.0.1 or another
-# address, never the one ours claimed; off Linux ours exits with "address already in use". So the
-# address is read from our own server's log once it says it is ready, and the wait ends the moment
-# our own process is gone.
+# names its port, so no client of another stack that claims its address the same way
+# (internal/testport's Claim) reaches it. It must never pass on another server: something already
+# holding an E2E_NATS_PORT — a run left behind, or another program — greets a connection exactly as
+# ours would. On Linux such a stack holds 127.0.0.1 or an address of its own, never the one ours
+# claimed, while a program that claims nothing can bind any address; off Linux ours exits with
+# "address already in use". So the address is read from our own server's log once it says it is
+# ready, and the wait ends the moment our own process is gone.
 wait_for_nats() {
   local deadline=$((SECONDS + 30))
   local banner address
