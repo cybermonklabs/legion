@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -702,6 +703,84 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	if got := len(acceptedEvents(t, database, root.ID)); got != 1 {
 		t.Fatalf("message.accepted events = %d, want one", got)
 	}
+}
+
+// An accept is judged fresh when it holds the message's lock, not when its transaction began. A
+// stopped process's accept can begin inside the attempt's minute and wait for that lock while the
+// restarted host's recovery and its fresh accept, refused as stale, lead the host to retire the
+// attempt; judged at its transaction's start, the waiting accept would then commit, and the Send
+// would read as accepted with no turn behind it. Here the accept runs on a backend of its own and
+// queues behind the test's hold of the message row, and the attempt is then dated so that it was
+// fresh when that accept's transaction began and is past its minute by the database's clock.
+func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	created := postAgentMessage(t, handler, "s1", map[string]any{
+		"body": "Where is the dashboard?", "delivery": "aside",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
+	}
+	root := decodeBody[model.Message](t, created)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the message row: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select 1 from messages where id = $1 for no key update`, root.ID); err != nil {
+		t.Fatalf("hold the message row: %v", err)
+	}
+	// The wait watches the accept's own backend, so no other session queued on the row stands in
+	// for it.
+	callHandler, callPID := oneConnectionHandler(t, deps)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- acceptDelivery(t, callHandler, root.ID, 1, "s1") }()
+	if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
+		t.Fatalf("the accept answered %d before it queued behind the message row: %s", response.Code, response.Body.String())
+	}
+
+	// The accept's transaction began before it queued. Its now() is that xact_start, so an attempt
+	// opened one microsecond less than a minute before it is fresh at that start, and past its
+	// minute at any moment more than a microsecond later, as every statement from here on is.
+	var began time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select xact_start from pg_stat_activity where pid = $1 and datname = current_database()
+	`, callPID).Scan(&began); err != nil {
+		t.Fatalf("read when backend %d's transaction began: %v", callPID, err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `
+		update message_deliveries set created_at = $2::timestamptz - interval '1 minute' + interval '1 microsecond'
+		where message_id = $1 and attempt = 1
+	`, root.ID, began); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date attempt 1 against the accept's transaction start %s: %v, %v", began.Format(time.RFC3339Nano), tag, err)
+	}
+	var freshAtBegin, staleNow bool
+	if err := database.Pool.QueryRow(ctx, `
+		select created_at >= $2::timestamptz - interval '1 minute', created_at < statement_timestamp() - interval '1 minute'
+		from message_deliveries where message_id = $1 and attempt = 1
+	`, root.ID, began).Scan(&freshAtBegin, &staleNow); err != nil {
+		t.Fatalf("read attempt 1's age: %v", err)
+	}
+	if !freshAtBegin || !staleNow {
+		t.Fatalf("attempt 1 reads fresh at the accept's transaction start %t and past its minute now %t, want both",
+			freshAtBegin, staleNow)
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the message row: %v", err)
+	}
+	response := awaitResponse(t, answered)
+	if response.Code != http.StatusConflict || responseCode(t, response) != "ACCEPT_STALE" {
+		t.Fatalf("the accept that waited for the message row past the minute: status=%d body=%s, want 409 ACCEPT_STALE",
+			response.Code, response.Body.String())
+	}
+	assertNothingAccepted(t, database, root.ID, 1, 0)
 }
 
 // The accept, a claim of the message's next attempt and the session's reply to the same attempt

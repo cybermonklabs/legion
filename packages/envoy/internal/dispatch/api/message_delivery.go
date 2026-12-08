@@ -88,14 +88,20 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 const acceptedAsUserTurn = "user_turn"
 
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
-// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
-// claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
-// can be taken, and one that reached its session as a card - an older plugin, a card fallback of
-// the last minute's accept - can never be taken as a turn later.
+// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute. It reads
+// created_at, not claimed_at, because a resume moves claimed_at. So only an attempt a person has
+// just asked for can be taken, and one that reached its session as a card - an older plugin, a
+// card fallback of the last minute's accept - can never be taken as a turn later.
 // Inside that minute the session itself keeps a carded attempt a card, since only it knows that
 // frame already reached it (the handled attempts of `@legion/pi-shared/dispatch-user-turn`, kept
 // in an Oh My Pi session's transcript and in claude-envoy's `turns/<session id>.json`).
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+//
+// The minute is measured back from statement_timestamp(), the start of the accept's read once it
+// holds the message's lock (acceptDeliveryAs), not from now(), the start of its transaction. An
+// accept can begin inside the minute and wait for that lock while a recovery and a fresh accept
+// find the attempt stale and its host retires it; judged at its transaction's start, that accept
+// would then commit, leaving the Send accepted though no session took it as a turn.
+const acceptFresh = `created_at >= statement_timestamp() - interval '1 minute'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
 // the person who wrote message $1, so a message becomes a session's turn only on its author's own
