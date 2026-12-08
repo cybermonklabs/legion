@@ -1111,8 +1111,8 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 
 // mergedForwardHead says whether pr stands at the head a landed merge forward left
 // (mergeForwardLanded): the record's ask landed, and the head is still the one the merge left. The
-// merger's task reads it (task), so a merger started at that head follows its role's procedure
-// for affected checks and any approval of that head. The merge restarts no phase.
+// merger's task reads it (task), so a merger started at that head is told to merge it once the
+// checks the repository requires pass, with no new review.
 func mergedForwardHead(pr record.PullRequest) bool {
 	asked := pr.MergeForward
 	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA

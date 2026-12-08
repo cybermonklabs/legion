@@ -305,8 +305,7 @@ label_worlds() {
 }
 
 # forward_subjects LABEL prints each base subject exactly as it occurs in the pull request. Only
-# ctl-thread reverts its commits: the reverts of the other text controls conflict with the merge of
-# main, so those apply committed patches built at that merge (forward_label_tree).
+# ctl-thread reverts its commits.
 forward_subjects() {
   case $1 in
   ctl-thread) printf '%s\n' 'docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back' ;;

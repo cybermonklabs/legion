@@ -531,7 +531,6 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
 Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
-A retro, which returns no task, reports the stale part with `report_defect` instead.
 The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
 The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf.
 
@@ -657,15 +656,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded or refused as the next item says. A merge forward
-  restarts no phase, before the reviewer's approval or after it. The finished worker that decided
-  each check judges its earlier pass at the new head, and each check the merge affects runs again.
-  A merge that resolved no conflict needs no new approval beyond the repository's own required
-  reviews. A merge that resolved a conflict needs an approving GitHub review of the exact new head
-  by an agent that made neither the merge nor an implementation commit of the change. After the
-  reviewer's approval the daemon starts no review round for either: in `accepting` the architect
-  then signs off the head the merge left, and in `merging` the merger merges it. A reviewer step
-  still to come reviews the new head when it runs.
+  phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
+  approval asks no new review: in `accepting` the architect reads the head the merge left and signs
+  it off, and in `merging` the merger merges that head once the checks the repository requires
+  pass. A reviewer step still to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
@@ -786,24 +780,17 @@ queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger's own merge of the base, below, is no exception when it resolved no conflict: its new
-head needs no new approval, and the merger merges it once the checks the repository requires pass
-and each check the merge affects has run again. A merge of the base that resolved a conflict also
-needs an approving review of the exact new head by an agent that made neither the merge nor an
-implementation commit of the change, and the merger asks for it and merges once it is given. Where
-the base's own rules require an approving review and drop an approval on a push, or require an
-approval of the last push, the merger asks the reviewer for that approval and merges once it is
-given.
+The merger's own merge of the base, below, is no exception: its new head needs no new review, and
+the merger merges it once the checks the repository requires pass. Where the base's own rules
+require an approving review and drop an approval on a push, or require an approval of the last
+push, the merger asks the reviewer for that approval and merges once it is given.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
-A pull request whose base is the head of another Legion issue's pull request in the same project
-and repository is no merge of the merger's: it merges and enqueues nothing, tells the
-architect which base it waits on, and waits until that base's change is on the default branch and
-the pull request targets it. On a repository that deletes a merged branch, GitHub points the
-pull request at the default branch by itself when the base merges. A merge into such a base made
+On a repository that deletes a merged branch, GitHub points a pull request whose base is another
+Legion issue's branch at the default branch by itself when the base merges. A merge into such a base
 all the same, by a person or by a merger of an older release, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
@@ -816,13 +803,10 @@ and the issue stays in `merging`: the work passed every step of its task, and wh
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
 uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
-head conflicting, and starts no review round for the head the merge leaves. The finished workers
-judge their earlier passes at that head, and each check the merge affects runs again. A merge that
-resolved a conflict also needs an approving review of that exact head by an agent that made neither
-the merge nor an implementation commit of the change, and the merger merges the head once the
-approval it needs stands and the checks the repository requires pass. It may ask the implementer,
-the tester or the reviewer what they know over Envoy. For the merge itself, it sends the issue back
-with `request_backward_move` only for a conflict it cannot resolve, or for a check the repository
+head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
+once the checks the repository requires pass. It may ask the implementer, the tester or the
+reviewer what they know over Envoy. For the merge itself, it sends the issue back with
+`request_backward_move` only for a conflict it cannot resolve, or for a check the repository
 requires that the change itself fails, where the fix is a change to the change's own logic that
 no merge of the base resolves, saying why. A design change that makes the head stale still sends
 it back under the design gate's rule. A merge queue that takes the pull request out because its
@@ -915,9 +899,8 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro moves no work back, for any cause: a `before_merge` check with no pass at the head (but a
-failed `ci_check`, which is the merger's), a requirement it finds unmet and a stale design each go
-to `report_defect` too.
+The retro moves no work back, for any cause: its task and its skill name where each defect it finds
+goes.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its

@@ -2077,17 +2077,12 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`. It merges the new head once the checks the repository
-  requires pass and each check the merge affects has run again. The daemon starts no review round
-  for that head, and a merge that resolved no conflict needs no approval beyond the repository's
-  own required reviews. A merge that resolved a conflict also waits until an agent that made
-  neither the merge nor an implementation commit of the change approves that exact head in a
-  GitHub review. On a merge-queue base it enqueues whatever the repository's
+  while the issue stays in `merging`, and it merges the new head once the checks the repository
+  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
-  only for a conflict it cannot resolve or a check the base requires that the change itself fails,
-  or tell the architect what only a person can change. A pull
+  for a change to the change's own logic, or tell the architect what only a person can change. A pull
   request a person already merged needs nothing: the daemon reads that merge and closes the
   issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
   parked.
@@ -2194,10 +2189,8 @@ a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothi
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). The daemon starts no review round for a
-merge forward after the reviewer's approval, and a merge that resolved a conflict still waits for
-the independent approval of its new head that the merger asks for. A red check sends nothing back
-from anywhere.
+([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
+approval asks no new review. A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:
 
