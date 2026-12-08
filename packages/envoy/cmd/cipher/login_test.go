@@ -29,7 +29,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -793,7 +792,11 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			writeLoginJSON(w, map[string]any{"error": "invalid_grant", "error_description": revoked})
 		}}, exit: 1, stderr: revoked, page: answerPage},
 		{name: "interrupted", polls: []loginTrade{func(w http.ResponseWriter, r *http.Request) {
-			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			self, err := os.FindProcess(os.Getpid())
+			if err == nil {
+				err = self.Signal(os.Interrupt)
+			}
+			if err != nil {
 				t.Errorf("interrupt login: %v", err)
 			}
 			hang(w, r)
