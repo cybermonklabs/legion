@@ -341,9 +341,6 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // write does. Passing upload also lets the write rebuild the document's stored history, with no
 // person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload).
 //
-// decisionsStep is set only by applyDecisionsStep for issueRestore's three mutating writes,
-// which take the same rebuild and refusals. Ordinary live writes always pass false.
-//
 // kept for one release: decisions-step
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, decisionsStep bool, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)

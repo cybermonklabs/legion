@@ -404,11 +404,7 @@ func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, 
 // (restoreCase), since carryVerdict renders the trees they leave, and the renderer refuses a
 // container with no block children (pmdoc.Render): without the paragraph the two trees would not
 // render at all, and the carry would fail where an answered block stood alone in its container.
-// WithoutAskBlocks calls it for the same reason: the change set renders the tree it leaves. The
-// decisions step's write of the decisions document calls it for the live document it writes
-// (writeDecisionsDocument): the schema refuses a document, a blockquote or a footnote definition
-// with no block children (pmdoc's validateNode), and a document that held nothing but the sections
-// the pass converts would hold none.
+// WithoutAskBlocks calls it for the same reason: the change set renders the tree it leaves.
 func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
 	return cutBlocks(tree, drop, true)
 }

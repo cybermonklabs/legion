@@ -239,6 +239,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
 		t.Fatalf("the conversion did %+v, want both sections converted to decisions, none left and the document retired", result)
 	}
+	if len(result.Rebuilt) != 1 || result.Rebuilt[0].Artifact != issue.spec || result.Rebuilt[0].RemovedUpdates <= 0 {
+		t.Errorf("the committed pass reports the rebuilds %+v, want the spec's alone, with its removed updates", result.Rebuilt)
+	}
 	issue.requireRetiredAndOwedNothing(decisions)
 	markdown := issue.latest(issue.spec)
 	if count := strings.Count(markdown, paragraph); count != 8192 || !strings.Contains(markdown, other) {

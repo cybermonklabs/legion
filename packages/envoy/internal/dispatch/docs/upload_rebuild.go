@@ -99,12 +99,21 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.fork = fork
-	message := "dispatch: an upload past the decode cap rebuilt its document's history"
 	// kept for one release: decisions-step
 	if op.decisionsStep {
-		message = "dispatch: a decisions step write past the decode cap rebuilt its document's history"
+		// A later write of the step's pass can still roll this rebuild back, so the step logs it
+		// once the pass has committed, or ended as a dry run (DecisionIssue.Rebuilt).
+		ledger := ledgerFrom(ctx)
+		if ledger == nil {
+			return nil, 0, fmt.Errorf("record the decisions step's rebuild of %s: its write joined no ledger", artifactID)
+		}
+		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
+			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
+			Head: report.Head, ReplacedHistoryClients: len(retired),
+		})
+		return seed, persistence.Version(report.Head), nil
 	}
-	s.log().Info(message,
+	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil

@@ -8,4 +8,4 @@ body: |-
   empty paragraph, which both parsers read an empty container as.
 time: 2026-12-08T05:42:31Z
 custom:
-    Issue: decisions-document-of-sections-only
+    Issue: pr7962

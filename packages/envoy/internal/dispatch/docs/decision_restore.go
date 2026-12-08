@@ -71,6 +71,21 @@ type DecisionIssue struct {
 	SpecApproval string
 	// Superseded is each approval the phase superseded, with the asks whose restore did it.
 	Superseded []DecisionSupersededApproval
+	// Rebuilt is each document whose history the pass rebuilt past the decode cap
+	// (applyDecisionsStep).
+	Rebuilt []RebuiltDocument
+}
+
+// RebuiltDocument is one document whose stored history a write of the third phase rebuilt past the
+// decode cap (rebuildUpload): its artifact id, what the rebuild removed (RebuildReport), the head
+// of its fresh history, and how many clients of the replaced history it retired.
+//
+// kept for one release: decisions-step
+type RebuiltDocument struct {
+	Artifact                         string
+	RemovedUpdates, RemovedSnapshots int64
+	Head                             int64
+	ReplacedHistoryClients           int
 }
 
 // RestoredAsk is one ask block the restore wrote: its ask's id, "" for a block of the decisions

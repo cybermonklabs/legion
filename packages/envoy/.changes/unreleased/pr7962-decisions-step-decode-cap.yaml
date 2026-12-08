@@ -8,4 +8,4 @@ body: |-
   margin record. Ordinary live writes gain no rebuild permission.
 time: 2026-12-08T05:58:23Z
 custom:
-    Issue: decisions-step-decode-cap
+    Issue: pr7962

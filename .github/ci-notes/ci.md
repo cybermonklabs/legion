@@ -3940,10 +3940,7 @@ package measures the heap a room keeps, which the detector's shadow memory and i
 move, and holds three regressions at a size that cannot shrink: an upload past the decode cap of
 1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
 1.6 GiB under the detector; the decisions step's write past that same cap
-(TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap), which independently grows the
-spec's history using the upload fixture's technique and proves an ordinary live write still
-refuses, an unanswered room probe rolls the pass back with its debt unchanged, and a successful
-rebuild preserves saved versions, block ids, anchor marks and margin records; and a settlement
+(TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap); and a settlement
 that stamps 150,000 blocks, more than ygo's default pending queue of 100,000
 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the binary by about 2.7 GB under
 it. None starts a goroutine of its own, and the parallel tests of
