@@ -46,22 +46,25 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 			move(t, pool, engine, "LEGION-208", TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		}},
 		{name: "the acceptance's end, the retro's start, end and rating, and the merge's start", from: phase.Accepting, writes: 5, marked: "rating", walk: func(t *testing.T, pool *pgxpool.Pool) {
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
 			engine := stepEngine(nil)
 			move(t, pool, engine, "LEGION-208", TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
-				Claim: "implement-claim", Summary: "retro done", Commit: "head",
+				Claim: implementer, Summary: "retro done", Commit: "head",
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}})
 			assertPhase(t, pool, phase.Merging)
 		}},
 		// The review's run is one the boot opens (OpenUncountedRuns, which bootBefore runs before
-		// each fact), so its start queues no row. The reviewer's step started: that run holds the
-		// reviewer's entry and its task (entryOnOpenRun), so its completion after the approval is a
-		// late report of that step: a claim alone proves no start (ranUnreported).
+		// each fact), so its start queues no row: the review started under the release before,
+		// which counted no start of it (startedUncounted). The reviewer's step started: that run
+		// holds the reviewer's entry and its task (entryOnOpenRun), so its completion after the
+		// approval is a late report of that step: a claim alone proves no start (ranUnreported).
 		{name: "the review's end, the acceptance's start, and the reviewer's late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
 			engine := returnEngine()
 			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
+			startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
 			openUncountedRuns(t, pool, engine)
 			entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4), record.RunEntry{Entry: 1, Task: "review this change"})
 			reviewApprovedNow(t, pool, engine, "LEGION-208")
@@ -79,7 +82,9 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				pool := migratedPool(t)
-				stepRoot(t, pool, walk.from)
+				// LEGION-208 stands at from on the default plan, today's line, as the walk before
+				// it left it (seedAt).
+				seedAt(t, pool, stepRoot(t, pool, walk.from), walk.from)
 				if drawn {
 					drawnInto(t, pool, "LEGION-208", "planning", "b", "default")
 				}
@@ -123,7 +128,7 @@ func TestTheStartTheBootOpensNamesTheVariantOfItsIssue(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 			if drawn {
 				drawnInto(t, pool, "LEGION-208", "planning", "b", "default")
 			}

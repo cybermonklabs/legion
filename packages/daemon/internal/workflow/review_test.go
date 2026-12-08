@@ -1006,8 +1006,8 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	for i, fact := range []intake.Fact{
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 2", headOne)},
@@ -1701,11 +1701,14 @@ func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
 
 // seedRoundOneRows seeds LEGION-208's implementer and reviewer rows as a first review round holds
-// them. The implementer's row names the claim its completion carried. The reviewer stands on the
-// entry the round's start raised, with its task, raised before any review of the round, on the run
-// that start opened (seedEntry, record.RunEntry and record.Run.StartedAt), as every round's entry
-// does: only a review submitted after that entry moves the commit the reviewer read (workflow's
-// review). Its row names no claim yet: the reviewer submits its review before it completes, and
+// them. The implementer's row names the claim its completion carried, the implementer's own (the
+// claim of the run its step ran, seedAt). The reviewer stands on the entry the round's start
+// raised, with its task, raised before any review of the round, on the run that start opened
+// (roundEntryOnOpenRun, record.RunEntry and record.Run.StartedAt), as every round's entry does:
+// only a review submitted after that entry moves the commit the reviewer read (workflow's review).
+// Where the issue stands short of reviewing, so no run of the reviewer's is open, the entry is
+// raised on a run of its step that starts and ends at once (seedEntry), and the issue stands where
+// it stood. Its row names no claim yet: the reviewer submits its review before it completes, and
 // only a completion writes a row's claim (record.PhaseRow.Claim, which the engine's completion
 // handler writes). The reviewer's claim is recorded as the daemon records it, under the token the
 // daemon names it by (reviewClaim) and with the session its agent registered, the session
@@ -1713,10 +1716,29 @@ const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
 func seedRoundOneRows(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
-	seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
-		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."}, seededRaisedAt)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	roundOne := record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."}
+	if !roundEntryOnOpenRun(t, pool, "LEGION-208", claim.RoleReviewer, roundOne, seededRaisedAt) {
+		seedEntry(t, pool, "LEGION-208", claim.RoleReviewer, roundOne, seededRaisedAt)
+	}
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+}
+
+// roundEntryOnOpenRun writes entry, raised at raised, on role's open run of key at its generation,
+// as the start that opened that run writes them (record.RunStart's Entry and StartedAt, and the
+// moment of the record it keeps), and answers whether role works such a run. The run keeps its
+// count, and so the id of its record, where a second start of its place (seedEntry) would end it
+// and count the next.
+func roundEntryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raised time.Time) bool {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update step_starts set entry = $3, entry_task = $4, given_task = $5, started_at = $6,
+			record = jsonb_set(record, '{started_at}', to_jsonb($6::timestamptz))
+		where issue = $1 and role = $2 and run = 'open' and generation = (select generation from issues where key = $1)`,
+		key, string(role), entry.Entry, entry.Task, entry.Given, raised)
+	if err != nil || tag.RowsAffected() > 1 {
+		t.Fatalf("write entry %d on the %s's open run of %s: %d rows, %v", entry.Entry, role, key, tag.RowsAffected(), err)
+	}
+	return tag.RowsAffected() == 1
 }
 
 // seedClaimSession records the claim's session identity for byReviewer's ClaimSession read.

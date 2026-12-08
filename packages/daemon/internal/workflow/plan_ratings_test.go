@@ -186,11 +186,13 @@ func TestTheRetrosRatingReachesItsRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Accepting)
-			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedAt(t, pool, root, phase.Accepting)
+			implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 			engine := stepEngine(nil)
 			move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-				Claim: "implement-claim", Summary: "retro done", Commit: "head", PlanRating: tc.rating})
+				Claim: implementer, Summary: "retro done", Commit: "head", PlanRating: tc.rating})
 			assertPhase(t, pool, phase.Merging)
 
 			ends, rated := retroEndsAndRatings(t, pool, root.Key)
@@ -233,14 +235,15 @@ func TestASecondRetroOfARunRatesItsOwnRecord(t *testing.T) {
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Accepting)
 	root.Generation = 3
-	seedIssue(t, pool, root)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedAt(t, pool, root, phase.Accepting)
+	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	retro := func(rating int, reason string) {
 		t.Helper()
 		engine := stepEngine(nil)
 		move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 3, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: "implement-claim", Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: rating, Reason: reason}})
+			Claim: implementer, Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: rating, Reason: reason}})
 		assertPhase(t, pool, phase.Merging)
 	}
 	retro(2, "The plan put the tests after the review.")
@@ -282,9 +285,15 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Retro)
+	// The retro's run started under the release before, which counted none of its starts: the
+	// issue stands at its retro on the default plan the upgrade gives it (seedAt), and the retro's
+	// place holds no run (startedUncounted).
+	seedAt(t, pool, root, phase.Retro)
+	startedUncounted(t, pool, root.Key, retroPlace)
 	// The release before raised the implementer's entry on its row, which this release neither
 	// writes (record.Store.PutPhase) nor reads for the retro's run, whose place holds none.
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 	place := retroPlace
 	var ran bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -298,7 +307,7 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	}
 
 	applyRefusingNothing(t, pool, stepEngine(nil), intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-		Claim: "implement-claim", Summary: "retro done", Commit: "head",
+		Claim: implementer, Summary: "retro done", Commit: "head",
 		PlanRating: &record.PlanRating{Rating: 3, Reason: "The plan split the work where the review could see it."}})
 	assertPhase(t, pool, phase.Merging)
 

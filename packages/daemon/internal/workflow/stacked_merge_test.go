@@ -36,7 +36,14 @@ func seedStackedArchitects(t *testing.T, pool *pgxpool.Pool, root, child string)
 
 func stackedArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken("acme", issue, claim.RoleArchitect)
+	return stackedClaim(t, issue, claim.RoleArchitect)
+}
+
+// stackedClaim is role's own claim token of issue in project ACME, the claim each run SeedAt seeds
+// of role's step names.
+func stackedClaim(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken("acme", issue, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,9 +202,9 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			seedPR(t, pool, pr)
 			if name == "before_merging" {
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "review-claim",
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer),
 					Decision: &record.ReviewDecision{State: "approved", Head: merge.HeadSHA, Person: true}})
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: stackedClaim(t, child, claim.RoleImplementer)})
 			}
 
 			closeBase := func() {
@@ -250,7 +257,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			case "before_merging":
 				apply("api", "review", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleReviewer,
-					Claim: "review-claim", Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
+					Claim: stackedClaim(t, child, claim.RoleReviewer), Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
 				architect := stackedArchitect(t, root)
 				var entry record.StepEntry
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -260,7 +267,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				})
 				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Generation: 1, Entry: entry})
 				apply("api", "retro", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-					Claim: "implementer-claim", Summary: "retro done", Commit: merge.HeadSHA})
+					Claim: stackedClaim(t, child, claim.RoleImplementer), Summary: "retro done", Commit: merge.HeadSHA})
 				assertStanding(phase.Merging, "retro")
 			}
 

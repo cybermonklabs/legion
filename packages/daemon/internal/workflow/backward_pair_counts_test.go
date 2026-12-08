@@ -31,13 +31,14 @@ func workBackEngine(reviewRoundCap int, hooks ...Hook) *Engine {
 }
 
 // seedWorkBackIssue puts the issue in implementing with an open pull request at head, and the
-// implementer's row the counts are kept on, which is what every move back below starts from.
+// implementer's row the counts are kept on, naming the implementer's own claim, the claim of its
+// step's run (seedAt), which is what every move back below starts from.
 func seedWorkBackIssue(t *testing.T, pool *pgxpool.Pool, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Implementing, "in_progress")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 }
 
 // backwardMoves is the count of the issue's moves back, each under the "<from>-<to>" pair it was
@@ -48,15 +49,18 @@ func backwardMoves(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	return returnCountsOf(t, pool, "LEGION-208").BackwardMoves
 }
 
-// testerFails is the tester's fail of the round named, which sends the work back from testing.
-// The tester's row is seeded afresh each time because the transition before it cleared the
-// handoff the completion writes (clearHandoff).
+// testerFails is the tester's fail of the round named, which sends the work back from testing,
+// under the tester's own claim, the claim of its step's run (seedAt): once a move back into
+// testing has raised the tester's entry, its row stands on its step, and only that run's claim
+// reports the step. The tester's row is seeded afresh each time because the transition before it
+// cleared the handoff the completion writes (clearHandoff).
 func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string) {
 	t.Helper()
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	standsIn(t, pool, phase.Testing, "testing")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail",
+		Role: claim.RoleTester, Claim: tester, Summary: "the fix is not in", Verdict: "fail",
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
@@ -67,7 +71,7 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		HandoffCommit: "review-" + round})
 	reviewAppRequestsChanges(t, pool, engine, round, head)
 }

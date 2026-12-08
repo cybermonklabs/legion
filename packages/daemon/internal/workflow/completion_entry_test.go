@@ -33,8 +33,9 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 
 // A completion of a phase its role has left is recorded on the role's row, and moves nothing,
-// where the daemon started the role and the role's run has reported nothing (leftItsPhase): on an
-// issue with no plan rows, the tester's findings after the daemon moved the issue on without it.
+// where the daemon started the role and the role's run has reported nothing (leftItsPhase): on the
+// default plan, today's line, which an issue that ran with no plan rows takes at the upgrade
+// (seedAt), the tester's findings after the daemon moved the issue on without it.
 // The route judged its entry on a read before the fact's lock; the workflow judges it again on the
 // run of the role's entry its own transaction reads (entryRunOn), with the route's one rule
 // (intake.EntryFence). Here, on today's line, the tester's turn took the task of entry `first`; a
@@ -59,6 +60,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			root := stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, root, phase.Implementing)
 			tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertPhase(t, pool, phase.Testing)
