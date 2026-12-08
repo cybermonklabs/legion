@@ -3,9 +3,9 @@ import * as path from "node:path";
 import { connect, type NatsConnection } from "nats";
 import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline, natsServer } from "./nats-server";
 
-// Bun resolves docker from its starting PATH, so the row starts this child with its wrapper
-// first. One front holds the monitor address across both stops: it relays to the real monitor
-// (or answers 503), then answers as another server's monitor after the first stop.
+// Each row calls this helper with its own docker wrapper on PATH. One front holds the monitor
+// address across both stops: it relays to the real monitor (or answers 503), then answers as
+// another server's monitor after the first stop.
 
 export type StopProbeScenario = "leak" | "read-error" | "remove-error";
 
@@ -34,7 +34,7 @@ interface AfterStop {
 
 /** What a probe that ran to its end saw. */
 export interface StopProbeResult {
-  /** The container's name, which the child also wrote to `<state>/target` before the start. */
+  /** The container's name, also written to `<state>/target` before the start. */
   name: string;
   /** The server's configuration file. */
   config: string;
@@ -53,7 +53,7 @@ export interface StopProbeResult {
 }
 
 /**
- * The child's report: what it saw, or, when something other than the two stops threw, the message
+ * The row's report: what it saw, or, when something other than the two stops threw, the message
  * of what threw beside whatever it had reached by then.
  */
 export type StopProbeReport =
@@ -70,19 +70,6 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function variable(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name];
-  if (value === undefined || value === "") throw new Error(`${name} is not set`);
-  return value;
-}
-
-function scenarioNamed(argument: string | undefined): StopProbeScenario {
-  if (argument === "leak" || argument === "read-error" || argument === "remove-error") {
-    return argument;
-  }
-  throw new Error(`the scenario is one of leak, read-error and remove-error, not ${argument}`);
-}
-
 /** The outcome of a stop, which this never throws. */
 async function settle(stop: Promise<void>): Promise<StopOutcome> {
   try {
@@ -93,7 +80,7 @@ async function settle(stop: Promise<void>): Promise<StopOutcome> {
   }
 }
 
-/** The front the stops read, bound once for the child's whole life on a port the kernel chose. */
+/** The front the stops read, bound once for the whole row on a port the kernel chose. */
 interface Front {
   readonly requests: Readonly<Record<FrontPhase, number>>;
   connz(): string | null;
@@ -174,8 +161,7 @@ async function readAfterStop(
 }
 
 /** What the wrapper recorded of the real monitor's `docker port`, or null. */
-function recordedMonitor(state: string | undefined): string | null {
-  if (state === undefined) return null;
+function recordedMonitor(state: string): string | null {
   const file = path.join(state, "monitor");
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
@@ -185,14 +171,13 @@ function recordedMonitor(state: string | undefined): string | null {
  * says. It calls `stop` at most twice on every path and removes no container of its own: a
  * container a failed probe leaves is the row's to remove.
  */
-async function probe(
-  argument: string | undefined,
-  env: NodeJS.ProcessEnv
+export async function runStopProbe(
+  scenario: StopProbeScenario,
+  options: { state: string; docker: string; directory: string; deadline: number }
 ): Promise<StopProbeReport> {
-  const started = performance.now();
+  const { state, docker, directory, deadline } = options;
   let report: StopProbeReport;
   const reached: Partial<StopProbeResult> = {};
-  let state: string | undefined;
   let front: Front | undefined;
   let leftover: NatsConnection | undefined;
   const seen = () => ({
@@ -201,15 +186,6 @@ async function probe(
     connz: front?.connz() ?? null,
   });
   try {
-    const scenario = scenarioNamed(argument);
-    state = variable(env, "NATS_STOP_PROBE_STATE");
-    const docker = variable(env, "NATS_STOP_PROBE_DOCKER");
-    const directory = variable(env, "NATS_STOP_PROBE_DIRECTORY");
-    const rowMs = Number(variable(env, "NATS_STOP_PROBE_ROW_MS"));
-    if (!Number.isFinite(rowMs) || rowMs <= 0) {
-      throw new Error(`NATS_STOP_PROBE_ROW_MS is no positive number of milliseconds: ${rowMs}`);
-    }
-    const rowDeadline = started + rowMs;
     front = startFront(state, scenario === "read-error" ? "error503" : "real");
     const server = natsServer(directory);
     const name = server.name;
@@ -217,7 +193,7 @@ async function probe(
     reached.name = name;
     reached.config = config;
     writeFileSync(path.join(state, "target"), `${name}\n`);
-    await server.start(natsHookDeadline(NATS_START_HOOK_MS));
+    await server.start(Math.min(deadline, natsHookDeadline(NATS_START_HOOK_MS)));
     if (scenario !== "read-error") {
       leftover = await connect({
         servers: [server.url],
@@ -228,21 +204,24 @@ async function probe(
       if (scenario === "remove-error") writeFileSync(path.join(state, "fail-first-removal"), "");
     }
     const first = await settle(
-      server.stop(natsHookDeadline(NATS_STOP_HOOK_MS), scenario === "read-error" ? [] : [LEFTOVER])
+      server.stop(
+        Math.min(deadline, natsHookDeadline(NATS_STOP_HOOK_MS)),
+        scenario === "read-error" ? [] : [LEFTOVER]
+      )
     );
     reached.first = first;
-    const afterFirst = await readAfterStop(docker, name, config, rowDeadline);
+    const afterFirst = await readAfterStop(docker, name, config, deadline);
     reached.afterFirst = afterFirst;
-    if (scenario === "leak") {
-      await leftover?.close();
-      leftover = undefined;
-    }
+    await leftover?.close();
+    leftover = undefined;
     front.answerForeign();
     // `leftOpen` names the foreign client only so that a stop which reads the front again ends
     // that read at once rather than at its bound.
-    const later = await settle(server.stop(natsHookDeadline(NATS_STOP_HOOK_MS), [FOREIGN]));
+    const later = await settle(
+      server.stop(Math.min(deadline, natsHookDeadline(NATS_STOP_HOOK_MS)), [FOREIGN])
+    );
     reached.later = later;
-    const afterLater = await readAfterStop(docker, name, config, rowDeadline);
+    const afterLater = await readAfterStop(docker, name, config, deadline);
     reached.afterLater = afterLater;
     const removal = `rm -f -v ${name}`;
     const removals = readFileSync(path.join(state, "calls"), "utf8")
@@ -261,8 +240,4 @@ async function probe(
     }
   }
   return report;
-}
-
-if (import.meta.main) {
-  console.log(JSON.stringify(await probe(process.argv[2], process.env)));
 }

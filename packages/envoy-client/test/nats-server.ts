@@ -151,6 +151,7 @@ async function docker(
   ...args: string[]
 ): Promise<{ stdout: string; stderr: string }> {
   const run = Bun.spawn(["docker", ...args], {
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     timeout: Math.max(1, Math.ceil(deadline - performance.now())),

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -12,12 +13,13 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "../../test/nats-server";
-import type {
-  ContainerRead,
-  StopOutcome,
-  StopProbeReport,
-  StopProbeResult,
-  StopProbeScenario,
+import {
+  type ContainerRead,
+  runStopProbe,
+  type StopOutcome,
+  type StopProbeReport,
+  type StopProbeResult,
+  type StopProbeScenario,
 } from "../../test/nats-stop-probe";
 import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
@@ -39,6 +41,8 @@ const makeDirectory = temporaryDirectories("nats-seed");
 const serverDirectory = useNatsServerDirectory();
 const makeStopProbeDirectory = temporaryDirectories("nats-stop-probe");
 const hostDocker = hostTool("docker");
+const STOP_PROBE_ENVIRONMENT_NAMES = ["PATH", "NATS_STOP_PROBE_STATE", "NATS_STOP_PROBE_DOCKER"];
+restoreEnvironment(STOP_PROBE_ENVIRONMENT_NAMES);
 
 function createUser(): { readonly seed: string; readonly publicKey: string } {
   const user = testKeys.createUser();
@@ -82,11 +86,11 @@ async function settleAll(steps: readonly Promise<void>[]): Promise<void> {
 }
 
 /** The guard of the leak, read-error and remove-error rows: Bun's kill (`test`'s third argument).
- *  Each starts one server in a probe child and stops it at most twice, so its bound is one
+ *  Each starts one server in its row and stops it at most twice, so its bound is one
  *  start's and two stops'; package.json's `"//"` note gives the leak row's reading. */
 const LEAK_CONTROL_ROW_MS = NATS_START_HOOK_MS + 2 * NATS_STOP_HOOK_MS;
 
-/** The docker wrapper is on the probe child's PATH from its start, when Bun resolves docker. */
+/** The docker wrapper is on PATH only while this row runs its stop scenario and cleanup. */
 const STOP_PROBE_DOCKER = `#!/bin/sh
 state="$NATS_STOP_PROBE_STATE"
 printf '%s\\n' "$*" >> "$state/calls"
@@ -119,7 +123,7 @@ function containerAbsent(read: ContainerRead): boolean {
   return read.exit === 1 && read.stderr.includes("No such container");
 }
 
-/** A captured stop again as a promise, for the same assertions as a stop called in this process. */
+/** A captured stop again as a promise for the row's rejection and fulfillment assertions. */
 function outcome(stop: StopOutcome): Promise<void> {
   return stop.ok ? Promise.resolve() : Promise.reject(new Error(stop.message));
 }
@@ -168,11 +172,12 @@ async function removeProbe(state: string, end: number): Promise<void> {
   }
 }
 
-/** Runs one server's two stops in a child, and removes by name whatever a failed probe left. */
+/** Runs one server's two stops in this row, then removes by name whatever a failed probe left. */
 async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> {
   const end = performance.now() + LEAK_CONTROL_ROW_MS;
   const deadline = natsHookDeadline(LEAK_CONTROL_ROW_MS);
   const state = makeStopProbeDirectory(scenario);
+  const restore = captureEnvironment(STOP_PROBE_ENVIRONMENT_NAMES);
   let report: StopProbeReport | undefined;
   try {
     if (hostDocker === null) throw new Error("the stop probe needs docker on PATH");
@@ -181,44 +186,29 @@ async function stopProbe(scenario: StopProbeScenario): Promise<StopProbeResult> 
     const wrapper = path.join(bin, "docker");
     writeFileSync(wrapper, STOP_PROBE_DOCKER);
     chmodSync(wrapper, 0o755);
-    const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
-    const child = Bun.spawn(
-      [process.execPath, path.join(import.meta.dir, "../../test/nats-stop-probe.ts"), scenario],
-      {
-        env: {
-          ...process.env,
-          PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-          NATS_STOP_PROBE_STATE: state,
-          NATS_STOP_PROBE_DOCKER: hostDocker,
-          NATS_STOP_PROBE_DIRECTORY: serverDirectory,
-          NATS_STOP_PROBE_ROW_MS: String(remaining),
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: remaining,
-        killSignal: "SIGKILL",
-      }
-    );
-    const [stdout, stderr, exit] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    if (stderr !== "") console.error(stderr);
-    if (exit !== 0 || child.signalCode !== null) {
-      throw new Error(`the stop probe exited ${exit} (${child.signalCode}): ${stdout}`);
-    }
-    report = JSON.parse(stdout.trim()) as StopProbeReport;
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+    process.env.NATS_STOP_PROBE_STATE = state;
+    process.env.NATS_STOP_PROBE_DOCKER = hostDocker;
+    report = await runStopProbe(scenario, {
+      state,
+      docker: hostDocker,
+      directory: serverDirectory,
+      deadline,
+    });
     console.log(`stop probe ${scenario}: ${JSON.stringify(report)}`);
   } finally {
-    const last = report?.afterLater ?? report?.afterFirst;
-    if (
-      report === undefined ||
-      report.failure !== undefined ||
-      last === undefined ||
-      !containerAbsent(last.container)
-    ) {
-      await removeProbe(state, end);
+    try {
+      const last = report?.afterLater ?? report?.afterFirst;
+      if (
+        report === undefined ||
+        report.failure !== undefined ||
+        last === undefined ||
+        !containerAbsent(last.container)
+      ) {
+        await removeProbe(state, end);
+      }
+    } finally {
+      restore();
     }
   }
   if (report.failure !== undefined) {
