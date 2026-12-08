@@ -109,6 +109,14 @@ Cloud Run service listing was refused.
 A Monitoring request-count read for the same hour without a service-name filter supplied the service-name inputs instead.
 The retained relay read filters the common prefix of the two relay services; it does not assume that there is only one service.
 
+The CI sweep reader exercises these Logging, Prometheus and Monitoring captures without importing the package-main readers under `loadtest/`.
+Its page-token tests derive multiple pages from the documented response envelopes, including an empty Logging page that still has a next-page token.
+The tests retain exact summary and failed messages, ignore the derived resuming message, and reject malformed logfmt.
+The Prometheus reader accepts the captured vector and matrix query-JSON forms and takes the maximum sequence for each pod.
+The sequence fixture above keeps leadership-split series separate rather than adding them.
+Monitoring's integer and double point forms both contribute to the relay delivery count.
+The live sweep command saves its raw answers and result outside the checkout; these fixtures are response-shape evidence, not the live reading's result.
+
 ## Derived answers
 
 Each file below is explicitly **derived**, not a recorded occurrence of its response.

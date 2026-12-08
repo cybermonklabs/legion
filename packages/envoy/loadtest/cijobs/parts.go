@@ -74,28 +74,10 @@ func appendSynced(path string, b []byte, offset int64) error {
 	return f.Sync()
 }
 func (e *Engine) appendAnswer(ctx context.Context, o Options, s *State, a Answer) error {
-	b, err := compressedAnswer(a)
-	if err != nil {
-		return err
-	}
-	if int64(len(b)+len(partEnd)) > MaxPartBytes {
-		return fmt.Errorf("answer %d exceeds the %d-byte part bound", a.Seq, MaxPartBytes)
-	}
-	if s.OpenPart != nil && s.OpenPart.Size+int64(len(b)+len(partEnd)) > MaxPartBytes {
-		if err = e.closePart(ctx, o, s); err != nil {
-			return err
-		}
-	}
-	if s.OpenPart == nil {
-		s.OpenPart = &Part{Name: fmt.Sprintf("ci-raw-%s-%05d.tar.gz", s.Installation, len(s.Parts)+1), First: a.Seq}
-	}
-	p := s.OpenPart
-	if err = appendSynced(filepath.Join(o.Dir, p.Name+".open"), b, p.Size); err != nil {
-		return err
-	}
-	p.Size += int64(len(b))
-	p.Last = a.Seq
-	return nil
+	writer := answerParts{dir: o.Dir, prefix: "ci-raw-" + s.Installation, parts: &s.Parts, open: &s.OpenPart, rollover: func() error {
+		return e.closePart(ctx, o, s)
+	}}
+	return writer.append(a)
 }
 func partDigest(path string) (int64, string, error) {
 	f, err := os.Open(path)

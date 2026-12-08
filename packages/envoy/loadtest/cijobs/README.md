@@ -1,7 +1,7 @@
 # CI job collection
 
 This package collects the records needed to measure CI jobs and preserves every response as a raw answer envelope.
-The `ci-jobs` command exposes `population`, `census`, `collect`, `next-at` and `scrub`.
+The `ci-jobs` command exposes `population`, `census`, `collect`, `next-at`, `sweep-readings` and `scrub`.
 Each subcommand has `-h` help.
 Action counting, inventory verification, one-day comparison and payload sizing are separate consumers of these records.
 A successful collection exit means that every scheduled read has a result or a recorded cause, not that the inventory is complete.
@@ -62,6 +62,10 @@ The live inventory still requires the deployed producer's independent proof; der
 
 The command lists every page of the selected installation's `installation/repositories?per_page=100` endpoint.
 It retains those answers in `ci-population-<installation>-<nnnnn>.tar.gz` files and records their hashes in `population.json`.
+Population pages append to one compressed open part for the installation.
+The part closes at the 20 MiB default threshold, before an append would exceed 25 MiB, on completion, or when the command pauses or stops.
+Every closed part has a name, byte count, SHA-256 and answer sequence range in the installation's manifest.
+Resume verifies and retains older single-answer parts, then appends new answers to a new part without re-reading completed pages.
 The operator supplies every authorized exclusion explicitly:
 
 ```sh
@@ -97,6 +101,12 @@ Measured request counts are separate from estimates for discovery pages, jobs, m
 The JSON records the assumptions behind the estimates and the hours at 20% of the observed installation limit.
 Observed collection page counts update the estimates when a saved collection exists.
 The estimates are planning inputs, never observed job counts or a completeness proof.
+
+Census answers use the same appendable gzip/tar records and 20 MiB closure rule as population.
+The saved `open_part` records only the synced answer frontier.
+A resumed command discards bytes after that frontier.
+Completion, pause and stop close the part and save its hash and sequence range in `ci-census-<installation>.json`.
+Both input commands retain their existing closed single-answer parts unchanged.
 
 ## One collection batch
 
@@ -241,6 +251,69 @@ done
 
 Keep `$dir`, its population/census inputs and its batch log on the private issue volume, never in the public repository.
 Do not resume an exit-20 job without the operator's authorization.
+
+## Sweep readings
+
+```sh
+ci-jobs sweep-readings -project "$project" \
+  -relay-service "$relay_service" -from 2026-12-07T21:00:00Z \
+  -to 2026-12-07T22:00:00Z -dir "$sweep_dir"
+```
+
+Project and relay service names are required runtime inputs.
+Repeat `-relay-service` for each relay service in the delivery population.
+The command uses Google Application Default Credentials for the deployed read identity.
+It does not acquire a personal identity or a GitHub grant.
+Credentials stay in memory and Authorization headers, never in saved records.
+Use a new private evidence directory for each reading.
+The command refuses to replace an existing reading.
+
+Cloud Logging's `entries:list` reads every page in timestamp order, including empty pages with a next-page token.
+It filters `textPayload` and parses slog's logfmt fields.
+Only the exact summary and failed messages count as sweeps.
+The resuming message is not a second sweep.
+Copied log entries are deduplicated by timestamp, pod and text.
+Requests are not deduplicated by GUID across sweeps.
+
+For sweeps with summaries, the observed request range is `redelivered + request_refused` through that sum plus `rate_limited + expired`.
+Failed sweeps have no summary counts.
+Each adds a MODEL contribution equal to the largest summary upper bound in the window.
+The model records that bound and the number of failed sweeps, including an explicit zero basis where every summary upper bound was zero.
+Without any summary, the request axis remains unknown.
+The profile basis is the summary upper end plus this failed-sweep model.
+
+Managed Prometheus reads `max by (pod)` of the stream's last sequence at both endpoints.
+The result keeps every pod's end-minus-start and uses the maximum replica delta for writes, never a sum of replicas or `rate()` of the raw series.
+A sequence delta counts writes, not retained messages.
+An empty endpoint, a changed pod set or a sequence reset leaves writes unknown.
+
+Cloud Monitoring reads every request-count page for the exact relay service names and sums their interval values.
+Both integer and double point values are accepted.
+An empty source or a zero delivery denominator leaves the failure share unknown.
+The share uses the profile's redelivery total, including the failed-sweep model.
+It applies to every event kind because these sources do not identify a kind.
+
+The list-request MODEL records the measured cadence, including failed sweeps.
+It uses 100 attempts per page and one first page per observed sweep.
+The delivery-dependent part is the relay delivery count times the mean listing horizon divided by the mean sweep gap and by 100.
+The steady horizon is 66 minutes, the first sweep uses 72 hours, and a gap can widen it.
+The summary timestamp minus its `since` is a conservative horizon proxy because it includes the sweep's duration.
+Failed sweeps use the largest observed summary horizon.
+
+`sweep-readings.json` records the window, completeness causes, summary and failed counts, observations, replica sequences and every value's measured/model label, source, command and basis.
+Unknown numeric values are JSON `null`, not zero.
+Each HTTP attempt is an `Answer` in `sweep-raw-<sequence>.json`, with its method, exact call, request body, size and SHA-256 in the evidence manifest.
+Refusals and bounded retries retain their raw answers too.
+An incomplete or refused reading exits 1 and still saves the evidence.
+Keep these files on the private issue volume or Dispatch, never in this public checkout.
+
+## Percentiles
+
+`NearestRank` is the shared helper for CI p50 and p99 values.
+For `n` ascending samples it returns the observed value at rank `ceil(p*n/100)`.
+An empty sample returns zero; callers must label an empty measurement rather than treating it as observed zero.
+The helper does not copy or sort its input.
+`PercentileRule` names this rule for inventory and corpus metadata.
 
 ## Scrubbing fixtures
 

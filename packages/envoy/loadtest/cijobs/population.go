@@ -162,7 +162,7 @@ func ReadPopulationLogs(ctx context.Context, project string, run CommandRunner) 
 	}
 	return o.Stdout, nil
 }
-func (e *Engine) Population(ctx context.Context, dir, id string, logs []byte, app string, excluded []string) (Population, error) {
+func (e *Engine) Population(ctx context.Context, dir, id string, logs []byte, app string, excluded []string) (result Population, resultErr error) {
 	p, err := PopulationFromLogs(logs, app)
 	if err != nil {
 		return p, err
@@ -202,6 +202,13 @@ func (e *Engine) Population(ctx context.Context, dir, id string, logs []byte, ap
 	if err != nil {
 		return p, err
 	}
+	writer := answerParts{dir: dir, prefix: "ci-population-" + id, parts: &installation.Parts, open: &installation.OpenPart}
+	if err = writer.restore(); err != nil {
+		return p, err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, writer.close(), save())
+	}()
 	if installation.Listed {
 		return p, nil
 	}
@@ -257,23 +264,9 @@ func (e *Engine) Population(ctx context.Context, dir, id string, logs []byte, ap
 		if err = e.accounted(dir, id, &meter, pacer); err != nil {
 			return p, err
 		}
-		b, e1 := compressedAnswer(a)
-		if e1 != nil {
-			return p, e1
-		}
-		b = append(b, partEnd...)
-		if int64(len(b)) > MaxPartBytes {
-			return p, errors.New("population answer exceeds 25 MiB")
-		}
-		name := fmt.Sprintf("ci-population-%s-%05d.tar.gz", id, len(installation.Parts)+1)
-		if err = os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+		if err = writer.append(a); err != nil {
 			return p, err
 		}
-		size, hash, e1 := partDigest(filepath.Join(dir, name))
-		if e1 != nil {
-			return p, e1
-		}
-		installation.Parts = append(installation.Parts, Part{Name: name, Size: size, SHA256: hash, First: a.Seq, Last: a.Seq})
 		if readErr == nil && a.Status >= 200 && a.Status < 300 {
 			var body struct {
 				Total *int `json:"total_count"`
@@ -302,6 +295,9 @@ func (e *Engine) Population(ctx context.Context, dir, id string, logs []byte, ap
 				}
 				installation.Listed = true
 			}
+		}
+		if err = writer.closeAtThreshold(); err != nil {
+			return p, err
 		}
 		if err = save(); err != nil {
 			return p, err

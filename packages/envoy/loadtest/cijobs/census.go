@@ -13,18 +13,19 @@ import (
 )
 
 type censusProgress struct {
-	End     time.Time `json:"window_end"`
-	Repo    int       `json:"repo"`
-	Pending []Request `json:"pending"`
-	Result  Census    `json:"result"`
-	Pace    PaceState `json:"pace"`
-	Seq     uint64    `json:"seq"`
-	Parts   []Part    `json:"parts"`
-	Probed  bool      `json:"probed"`
-	Done    bool      `json:"done"`
+	End      time.Time `json:"window_end"`
+	Repo     int       `json:"repo"`
+	Pending  []Request `json:"pending"`
+	Result   Census    `json:"result"`
+	Pace     PaceState `json:"pace"`
+	Seq      uint64    `json:"seq"`
+	Parts    []Part    `json:"parts"`
+	OpenPart *Part     `json:"open_part,omitempty"`
+	Probed   bool      `json:"probed"`
+	Done     bool      `json:"done"`
 }
 
-func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (Census, error) {
+func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (result Census, resultErr error) {
 	start, discovery, err := window(end)
 	if err != nil {
 		return Census{}, err
@@ -73,9 +74,6 @@ func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (Cen
 	if err = refreshCensus(dir, id, &c.Result); err != nil {
 		return c.Result, err
 	}
-	if c.Done {
-		return c.Result, atomicJSON(path, &c)
-	}
 	for _, name := range []string{"run-pages", "jobs-pages", "attempt-jobs", "earlier-attempt-records", "environments", "deployments", "deployment-statuses", "approvals", "commits", "pulls", "branches", "history-pages", "suite-check-runs", "check-suite-pages"} {
 		if _, ok := c.Result.Calls[name]; !ok {
 			c.Result.Calls[name] = 0
@@ -95,6 +93,16 @@ func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (Cen
 			return err
 		}
 		return atomicJSON(path, &c)
+	}
+	writer := answerParts{dir: dir, prefix: "ci-census-" + id, parts: &c.Parts, open: &c.OpenPart}
+	if err = writer.restore(); err != nil {
+		return c.Result, err
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, writer.close(), save())
+	}()
+	if c.Done {
+		return c.Result, atomicJSON(path, &c)
 	}
 	for !c.Done {
 		if c.Repo >= len(installation.Repositories) {
@@ -162,23 +170,9 @@ func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (Cen
 		if err = e.accounted(dir, id, &meter, pacer); err != nil {
 			return c.Result, err
 		}
-		b, e1 := compressedAnswer(a)
-		if e1 != nil {
-			return c.Result, e1
-		}
-		b = append(b, partEnd...)
-		if int64(len(b)) > MaxPartBytes {
-			return c.Result, errors.New("census answer exceeds 25 MiB")
-		}
-		name := fmt.Sprintf("ci-census-%s-%05d.tar.gz", id, len(c.Parts)+1)
-		if err = os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+		if err = writer.append(a); err != nil {
 			return c.Result, err
 		}
-		size, hash, e1 := partDigest(filepath.Join(dir, name))
-		if e1 != nil {
-			return c.Result, e1
-		}
-		c.Parts = append(c.Parts, Part{Name: name, Size: size, SHA256: hash, First: c.Seq, Last: c.Seq})
 		if readErr == nil && a.Status >= 200 && a.Status < 300 {
 			var body struct {
 				Total *int `json:"total_count"`
@@ -225,6 +219,9 @@ func (e *Engine) Census(ctx context.Context, dir, id string, end time.Time) (Cen
 				c.Result.Calls["earlier-attempt-records"] += n * (attempt - 1)
 				c.Result.Calls["attempt-jobs"] += n * (attempt - 1)
 			}
+		}
+		if err = writer.closeAtThreshold(); err != nil {
+			return c.Result, err
 		}
 		if err = save(); err != nil {
 			return c.Result, err

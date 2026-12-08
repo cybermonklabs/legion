@@ -30,6 +30,7 @@ type Installation struct {
 	Listed       bool         `json:"listed"`
 	Page         int          `json:"page"`
 	Parts        []Part       `json:"parts,omitempty"`
+	OpenPart     *Part        `json:"open_part,omitempty"`
 	Pace         PaceState    `json:"pace"`
 	Seq          uint64       `json:"seq"`
 }
