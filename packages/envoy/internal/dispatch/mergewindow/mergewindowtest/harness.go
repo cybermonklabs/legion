@@ -60,10 +60,12 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). BaseSHA is baseRefOid:
+// the base branch's head at the pull request's last push, unchanged by later pushes to the base.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
+	BaseSHA                       string
 	Labels                        []string
 	Cross, Queued                 bool
 	Stack                         *PullStack
@@ -184,6 +186,9 @@ func (g *GitHub) StaleSearch() {
 func (g *GitHub) SetPull(p Pull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if p.BaseSHA == "" {
+		p.BaseSHA = g.baseCommit(p.BaseRef)
+	}
 	g.pulls[p.Number] = p
 }
 
@@ -220,7 +225,11 @@ func (g *GitHub) update(n int, change func(*Pull)) {
 	defer g.mu.Unlock()
 	p := g.pulls[n]
 	p.Number = n
+	head, baseRef := p.Head, p.BaseRef
 	change(&p)
+	if p.Head != head || p.BaseRef != baseRef {
+		p.BaseSHA = g.baseCommit(p.BaseRef)
+	}
 	g.pulls[n] = p
 }
 
@@ -1114,8 +1123,8 @@ func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// node is the reconcile's selection of p, including its current base commit, current opinions
-// and independent approval history where the query asks for them.
+// node is the reconcile's selection of p, including the base commit at its last push, current
+// opinions and independent approval history where the query asks for them.
 func (g *GitHub) node(p Pull, query string) map[string]any {
 	project := func(list []Review, writersOnly, authority bool) []any {
 		reviews := []any{}
@@ -1149,18 +1158,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 	if p.Stack != nil {
 		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
 	}
-	base := ""
-	if p.BaseRef == "main" {
-		base = g.base
-	} else {
-		for _, lower := range g.sorted() {
-			if !lower.Cross && lower.HeadRef == p.BaseRef {
-				base = lower.Head
-				break
-			}
-		}
-	}
-	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef, "baseRefOid": base,
+	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef, "baseRefOid": p.BaseSHA,
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
@@ -1203,6 +1201,20 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		node["reviews"] = projected
 	}
 	return node
+}
+
+// baseCommit is a branch's current head, captured when a pull request is opened, pushed or
+// retargeted. The caller holds g.mu.
+func (g *GitHub) baseCommit(baseRef string) string {
+	if baseRef == "main" {
+		return g.base
+	}
+	for _, lower := range g.sorted() {
+		if !lower.Cross && lower.HeadRef == baseRef {
+			return lower.Head
+		}
+	}
+	return ""
 }
 
 // approved is whether GitHub's search finds p approved: an approval stands of an account that can

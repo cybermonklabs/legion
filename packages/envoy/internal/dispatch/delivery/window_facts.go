@@ -64,9 +64,10 @@ type PullRequestReview struct {
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. Mergeable is GitHub's answer for the current head and base.
-// MERGEABLE counts only while MergeableBaseSHA still names the base branch's recorded head.
-// UNKNOWN clears that affirmative answer but retains a known conflict.
+// it is sorted, each name once. Mergeable is GitHub's answer for the current head and base branch.
+// UNKNOWN clears that affirmative answer but retains a known conflict. MergeableBaseSHA records
+// GitHub's baseRefOid at the pull request's last push, not the base branch's current head, and is
+// not a readiness condition: the window's conflict worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
@@ -680,17 +681,6 @@ func readWindow(ctx context.Context, q refs.Queryer, pulls, repo string, check m
 		if selected[i] {
 			layer, found := byHeadRef[p.Head.HeadRef]
 			p.SelectedLayer = found && layer == i
-			if p.Facts != nil && p.Facts.Mergeable == mergewindow.MergeableYes {
-				base := ""
-				if read.Repository != nil && p.Head.BaseRef == read.Repository.DefaultBranch {
-					base = read.Repository.BaseSHA
-				} else if below, ok := byHeadRef[p.Head.BaseRef]; ok {
-					base = all[below].Head.HeadSHA
-				}
-				if base == "" || p.Facts.MergeableBaseSHA != base {
-					p.Facts.Mergeable = mergewindow.MergeableUnknown
-				}
-			}
 			read.PullRequests = append(read.PullRequests, p)
 		}
 	}
