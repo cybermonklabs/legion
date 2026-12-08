@@ -4,6 +4,7 @@ go_library(
     name = "githubapi",
     srcs = [
         "cache.go",
+        "doc.go",
         "proxy.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapi",
