@@ -1120,7 +1120,7 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 				inboxDismissReplyPrefix+thread.ID, inboxDismissAgentPrefix+root.ID); dismissed != 2 {
 				t.Fatalf("alice's dismissal of her Reply thread and her Agent row changed %d threads, want 2", dismissed)
 			}
-			restoreHandler, restorePID := heldRestoreHandler(t, deps)
+			restoreHandler, restorePID := heldDismissalHandler(t, deps)
 			agentHandler, agentPID := oneConnectionHandler(t, deps)
 			commentHandler, commentPID := oneConnectionHandler(t, deps)
 
@@ -1137,13 +1137,13 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
 				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
-			requireWaitsOnTheRestore(t, hold, agentPID, restorePID, "transactionid", "the reply under the Agent row")
+			requireWaitsOnBackend(t, hold, agentPID, restorePID, "transactionid", "the reply under the Agent row")
 			commentReply := serveRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 				map[string]any{"body": "Good, then it can ship.", "reply_to": thread.ID}, "alice")
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, commentPID, commentReply); early {
 				t.Fatalf("the reply in the Reply thread answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}
-			requireWaitsOnTheRestore(t, hold, commentPID, restorePID, "advisory", "the reply in the Reply thread")
+			requireWaitsOnBackend(t, hold, commentPID, restorePID, "advisory", "the reply in the Reply thread")
 			hold.release()
 
 			restoreAnswer := awaitResponse(t, restore)
@@ -1182,12 +1182,107 @@ func TestAnOwnReplyThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 	}
 }
 
-// heldRestoreHandler is oneConnectionHandler for a restore the test holds behind a lock of its
-// own: its server bounds the dismissal's statements by pastTheRun (server.inboxStatementBound),
+// A Dismiss that waited for the person's own reply under its Agent row names no dismissal on its
+// line: the reply took the thread out of the Inbox first, and the Dismiss only moved the reply's
+// mark. The test holds the session reply alice answers `for update`: her reply takes the thread's
+// root `for update` and then waits at its insert, whose foreign key takes that parent. A Dismiss
+// of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
+// /api/v2/me/marks, then waits at the root on the reply's transaction id
+// (inboxDismissLockAgentRoots), so the reply's dismissal commits before the Dismiss writes. Each
+// wait is read off the request's own backend (oneConnectionHandler, heldDismissalHandler). Once
+// the test lets go, the reply commits the thread's dismissal and names inbox_dismissed=1, and the
+// Dismiss passes its check and moves that mark to its own later moment: it answers that it changed
+// the thread, and its line names inbox_dismissed=0. The filter form's dismissed_through is read
+// once the reply has queued, so it is later than the reply's moment and the upsert moves the mark
+// rather than leaving it. No line carries an id or a text the test seeded.
+func TestADismissThatWaitedForAnOwnReplyNamesNoDismissal(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	for _, row := range []struct {
+		name, method, route string
+		// draw reads, before the reply starts, what the Dismiss of the Agent row root names
+		// carries, and answers how to build its body once the reply has queued, adding to marks
+		// each mark the body sends, which no line may carry.
+		draw func(t *testing.T, database *store.Store, root string) func(t *testing.T, marks *[]string) map[string]any
+		// dismissed is how many threads the Dismiss answers it changed.
+		dismissed func(*testing.T, *httptest.ResponseRecorder) int
+	}{
+		{name: "the dismiss route", method: http.MethodPost, route: "/api/v1/me/inbox/dismiss",
+			draw: func(t *testing.T, database *store.Store, root string) func(*testing.T, *[]string) map[string]any {
+				body := dismissBody(t, database, "alice", []string{inboxDismissAgentPrefix + root})
+				return func(*testing.T, *[]string) map[string]any { return body }
+			},
+			dismissed: dismissedBy},
+		{name: "the marks route's filter form", method: http.MethodPatch, route: "/api/v2/me/marks",
+			draw: func(_ *testing.T, database *store.Store, _ string) func(*testing.T, *[]string) map[string]any {
+				return func(t *testing.T, marks *[]string) map[string]any {
+					return map[string]any{"set": map[string]any{"dismissed_through": recordMark(t, database, marks)}}
+				}
+			},
+			dismissed: func(t *testing.T, response *httptest.ResponseRecorder) int {
+				return decodeBody[markUpdatesV2](t, response).Updated
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			live := true
+			var sent []map[string]any
+			listener := sessionListener(t, &live, &sent)
+			t.Cleanup(listener.Close)
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
+			body := row.draw(t, database, root.ID)
+			agentHandler, agentPID := oneConnectionHandler(t, deps)
+			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
+
+			hold := holdGateRow(t, database, "the session reply alice answers",
+				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			logged := captureLog(t)
+			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+			}
+			var marks []string
+			dismiss := serveRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
+			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, dismissPID, dismiss); early {
+				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
+			}
+			requireWaitsOnBackend(t, hold, dismissPID, agentPID, "transactionid", "the Dismiss")
+			hold.release()
+
+			agentAnswer := awaitResponse(t, agentReply)
+			requireOwnWriteStatus(t, agentAnswer, http.StatusCreated)
+			written := decodeBody[model.Message](t, agentAnswer)
+			dismissAnswer := awaitResponse(t, dismiss)
+			requireOwnWriteStatus(t, dismissAnswer, http.StatusOK)
+			if changed := row.dismissed(t, dismissAnswer); changed != 1 {
+				t.Fatalf("the Dismiss answered it changed %d threads, want 1: the Agent row whose mark it moved", changed)
+			}
+			if mark := agentThreadDismissal(t, database, "alice", root.ID); mark == nil || !mark.After(written.CreatedAt) {
+				t.Fatalf("alice's Agent row is dismissed at %v after the Dismiss committed, want later than the reply's moment %s",
+					mark, written.CreatedAt)
+			}
+
+			requestLine := func(method, route string) string {
+				t.Helper()
+				named := routeLines(t, logged, method, route)
+				if len(named) != 1 {
+					t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
+						len(named), method, route, strings.Join(accessLines(t, logged), "\n"))
+				}
+				return named[0]
+			}
+			requireDismissedFieldAlone(t, database,
+				requestLine(http.MethodPost, "/api/v1/agents/{session_id}/messages"), "inbox_dismissed=1")
+			requireDismissedFieldAlone(t, database, requestLine(row.method, row.route), "inbox_dismissed=0", marks...)
+		})
+	}
+}
+
+// heldDismissalHandler is oneConnectionHandler for a dismissal or a restore the test holds behind
+// a lock: its server bounds the dismissal's statements by pastTheRun (server.inboxStatementBound),
 // as seedHeldInboxRead's server does, since Postgres counts the production bound from the moment
-// the restore queues, and a loaded machine that took ten seconds over the steps the test takes
+// the request queues, and a loaded machine that took ten seconds over the steps the test takes
 // meanwhile would answer a correct run 500.
-func heldRestoreHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
+func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	deps.Store = callStore
@@ -1198,25 +1293,25 @@ func heldRestoreHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	return mux, pid
 }
 
-// requireWaitsOnTheRestore fails t unless backend pid, the one connection of the request what
-// names, waits for a lock of locktype that the restore's backend holds (pg_blocking_pids): the
-// lock at which that request waits for the restore to commit. It reads pg_locks through hold's
-// own connection, as storetest.QueuedBehind does, and where pid waits elsewhere it names what pid
+// requireWaitsOnBackend fails t unless backend pid, the one connection of the request what names,
+// waits for a lock of locktype that the backend holder holds (pg_blocking_pids): the lock at which
+// that request waits for holder's transaction to end. It reads pg_locks through hold's own
+// connection, as storetest.QueuedBehind does, and where pid waits elsewhere it names what pid
 // waits for (storetest.LockWaitsOf).
-func requireWaitsOnTheRestore(t *testing.T, hold gateHold, pid, restore uint32, locktype, what string) {
+func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, locktype, what string) {
 	t.Helper()
 	var waits bool
 	if err := hold.tx.QueryRow(t.Context(), `
 		select exists (
 			select 1 from pg_locks
 			where pid = $1 and not granted and locktype = $2 and $3 = any(pg_blocking_pids(pid))
-		)`, pid, locktype, restore).Scan(&waits); err != nil {
+		)`, pid, locktype, holder).Scan(&waits); err != nil {
 		t.Fatalf("read the lock %s's backend %d waits for: %v", what, pid, err)
 	}
 	if !waits {
 		waiting, err := storetest.LockWaitsOf(t.Context(), hold.tx, pid)
-		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock the restore's backend %d holds",
-			what, pid, waiting, err, locktype, restore)
+		t.Fatalf("%s's backend %d waits for %s (err %v), want a %s lock backend %d holds",
+			what, pid, waiting, err, locktype, holder)
 	}
 }
 

@@ -940,14 +940,14 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		if !pass.rows.named() {
 			continue
 		}
-		changed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
 		}
-		if !pass.restore {
-			dismissed = changed
-		}
+		// The line names the threads the dismiss pass took out of the Inbox; the restore pass
+		// answers 0 (dismissInboxThreadsIn).
+		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
 	}

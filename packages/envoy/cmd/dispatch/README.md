@@ -6848,6 +6848,7 @@ Each item below names a field of the line, then what it holds.
   One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it, as a reply sent from the Dismissed view has.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
+  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by the person's own reply that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.
 
 - `inbox_state`
