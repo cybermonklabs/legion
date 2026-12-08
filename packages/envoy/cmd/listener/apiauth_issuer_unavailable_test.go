@@ -19,8 +19,8 @@ import (
 // An identity token the listener reaches no verdict on, because its issuer's key set cannot be
 // read, is answered 503 with Retry-After: 1 and the code identity_unchecked, and not 401: a 401 is
 // the listener's refusal of Dispatch's identity, which Dispatch's client meets by a second try and
-// then, for a call that carries no role mark, by the shared token, and a send for a role it
-// refused twice fails for good rather than go out unmarked. The real Dispatch client, holding its
+// then, for a call that is no send (a read, an unsubscribe), by the shared token. A send it refused
+// twice fails rather than go out on another credential. The real Dispatch client, holding its
 // account token and the shared token, sends a marked message to the role's old holder A after B
 // took the role. With the keys unavailable the client makes the send again on its identity token
 // after each Retry-After while its window lasts, never on the shared token, and the send then fails
@@ -68,7 +68,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			client := dispatchenvoy.New(server.URL,
-				dispatchenvoy.WithAccountTokenFile(rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
+				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
 				dispatchenvoy.WithToken(rigSharedToken))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
