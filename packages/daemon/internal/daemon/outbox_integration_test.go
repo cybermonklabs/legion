@@ -297,6 +297,9 @@ func (d *blockingDispatch) EventsAfter(context.Context, string, int64) ([]json.R
 func (d *blockingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "blockingDispatch", key, id)
 }
+func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "blockingDispatch", project, id)
+}
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -514,6 +517,9 @@ func (d *refusingDispatch) EventsAfter(context.Context, string, int64) ([]json.R
 func (d *refusingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "refusingDispatch", key, id)
 }
+func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "refusingDispatch", project, id)
+}
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -601,6 +607,9 @@ func (d *boardDispatch) EventsAfter(context.Context, string, int64) ([]json.RawM
 }
 func (d *boardDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "boardDispatch", key, id)
+}
+func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "boardDispatch", project, id)
 }
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

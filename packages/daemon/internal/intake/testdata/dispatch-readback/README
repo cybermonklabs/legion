@@ -4,7 +4,8 @@ and Dispatch's answer to GET /api/v1/issues/<KEY>/events?ids=<id> for the same e
 (<variant>.ids.json), the read the daemon makes before it applies a Dispatch fact. Every event was
 written and published by a real scratch Dispatch: on 2026-12-01, but for the four of a check's
 result, its retraction, a pull request's attribution and a deploy, on 2026-12-06 (the d1066d6d run
-below). No file is written by hand but the synthetic pair named below. internal/dispatch's
+below), and for the four global-log captures, on 2026-12-08 (the rank-cue run at the end).
+No file is written by hand but the synthetic pair named below. internal/dispatch's
 testdata/reviews holds the reviews lists and the artifact reads captured in the 2026-12-01 runs;
 its README names them.
 
@@ -425,3 +426,68 @@ The helper programs, which lived only under $CAP:
     GET /repos/acme/widgets/commits/{sha}/pulls
                                 -> 200 [the pull request] for its head commit, [] for any other
     anything else               -> 404 {"message":"Not Found"}
+
+The rank-cue run, 2026-12-08. Four captures from a real scratch Dispatch built from this checkout,
+at 24eabce41b0ce6c3c1981d5aeb22ca2906238c72 with the daemon's project-event client edits; no Envoy source
+was changed. go1.27.3 built the binary, with GOMAXPROCS=2 GOGC=20:
+  cd packages/envoy && go build -p=1 -o "$CAP/dispatch" ./cmd/dispatch
+CAP was made with mktemp -d "$TMPDIR/r1-log-capture.XXXXXX". The server's environment was
+startScratchDispatchOn's above, with its own HOME and no inherited DISPATCH_, ENVOY_, NATS_ or
+XDG_CONFIG_HOME, except that it bound 127.0.0.1:24746 itself, no DISPATCH_LISTEN_FD. Its database
+was r1capture_3dyl4z, created with `createdb --maintenance-db="$LEGION_TEST_PG_DSN" r1capture_3dyl4z`,
+on the test Postgres, not the sessions database. Its own nats-server v2.15.3 ran as:
+  nats-server -js -a 127.0.0.1 -p 24745 -m 28745 -sd "$CAP/nats"
+The capture driver was `python3 "$CAP/capture.py"`, using Python's urllib.request for HTTP:
+JSON bodies as below, Content-Type application/json, X-Dispatch-User smoke for the person,
+Authorization Bearer scratchAgentToken for the agent and all reads. Its subscriber used Python's
+socket client and NATS's text protocol, before the first write: CONNECT with name
+r1-project-capture, SUB notifications.dispatch.project.ACME.project.updated 1, then PING and a wait
+for PONG. It saved the MSG frame's body unchanged; no stand-in published the envelope.
+
+The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000001"} and WRITE
+"00000000-0000-7000-8000-000000000011":
+  1 person POST /api/v1/projects {"key":"ACME","name":"Capture"} -> 201, project.created, event 1
+  2 agent POST /api/v1/issues {"project":"ACME","title":"A rolled-back marked status write",
+      "spec":"# Gap\n\nA write whose UUID is taken rolls back its event.\n","actor":ACTOR}
+      -> 201, ACME-1, issue.created, event 2
+  3 agent POST /api/v2/issues/ACME-1/status-writes
+      {"status":"todo","expected_sequence":1,"write_id":WRITE,"actor":ACTOR}
+      -> 200, issue.updated, event 3
+  4 agent POST /api/v2/issues/ACME-1/status-writes
+      {"status":"in_progress","expected_sequence":2,"write_id":WRITE,"actor":ACTOR}
+      -> 409 WRITE_ID_TAKEN. The transaction inserted event 4, then rolled back when the UUID's
+      insert failed: queueWriteID (api/route_api_v2_issues_{key}_status-writes+post.go) runs just
+      after the event insert. No SQL created this gap. Read-only SQL confirmed max(events.id)
+      stayed 3, events_id_seq.last_value became 4, and events held no row of id 4.
+  5 agent PATCH /api/v2/projects/ACME {"gated_steps":["spec"],"actor":ACTOR}
+      -> 200, project.updated of ACME, event 5, project sequence 2. The event carries rank_order
+      priority_first. rank_order is read-only; this patch changes gated_steps, not that setting
+      (api/v2_project_rank_order_test.go).
+
+The reads and the four files:
+  project-updated.log.json      GET /api/v1/events/log?after=4&limit=1 -> 200, event 5
+  log-beyond-horizon.json       GET /api/v1/events/log?after=9223372036854775806&limit=1 -> 200, []
+  project-updated.envelope.json MSG on notifications.dispatch.project.ACME.project.updated:
+                               event_id dispatch-5, the envelope Dispatch's outbox published
+  log-gap.json                  GET /api/v1/events/log?after=3&limit=1 -> 200, event 5
+The gap capture is real, not derived: id 4 is permanently absent after write 4's rollback, and
+the log's safe horizon covers event 5 from write 5, so the page skips id 4 and answers event 5.
+The two nonempty pages are independently captured answers, not copies of one another.
+
+Each log answer went through the walk filter recorded above, and the envelope's payload through
+`fromjson | <walk> | tojson`, with /usr/bin/jq (jaq 3.1.1). The driver checked that the filter
+changed none of these captures' JSON values; no actor here carries origin, act or owner. Nothing
+was anonymised: ACME, smoke and the neutral session id were used from the first write.
+The existing export's node_modules/.bin/biome (2.5.15) ran `format --write` on the four files,
+changing whitespace alone. The driver interrupted and waited for the exact Dispatch and NATS
+PIDs it started (both exited 0), then dropped its own database with dropdb.
+
+The malformed log answers in TestTheClientReadsOneProjectEventByItsID are synthetic exceptions,
+not captures: null and a 500 maintenance answer; project-updated.log.json's one event served
+without its enclosing array, twice in one array, or with id or project removed; its id replaced
+with null, "not-an-id" or 5.5, or its project replaced with null; its unchanged
+page served for requested id 6 (a lower event id), or for project OTHER (the wrong owner); and a
+307 pointing to a route that serves the hit. They derive from the captured shape, or have no
+event body to capture, to prove failed reads.
+The nonce-challenge answer is the signing transport's synthetic protocol control; its retry
+serves the captured hit, as TestTheClientReadsOneStoredEventByItsIssueAndID does.

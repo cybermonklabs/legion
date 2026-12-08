@@ -199,7 +199,7 @@ type statusRecorder struct {
 	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
 	// `plan:<id>@<version>`.
 	reads []string
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// t is the test IssueEvent and ProjectEvent fail, since the fake serves no stored Dispatch event
 	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
 	t testing.TB
 	// events is each issue's Dispatch event log, by key, as EventsAfter serves it: each event's
@@ -494,6 +494,9 @@ type statusEvent struct {
 
 func (r *statusRecorder) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", key, id)
+}
+func (r *statusRecorder) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", project, id)
 }
 
 // Approval answers Dispatch's document read. A document this fake knows that the case under test

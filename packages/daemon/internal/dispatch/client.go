@@ -35,8 +35,8 @@ type HTTPClient struct {
 	timeout    time.Duration
 	httpClient *http.Client
 	// readBack is httpClient's transport under a client that follows no redirect, for IssueEvent
-	// alone: httpClient follows one before its caller reads the status, so a redirect to an answer
-	// of `[]` would read as Dispatch storing no event of the id.
+	// and ProjectEvent: httpClient follows one before its caller reads the status, so a redirect to
+	// an answer of `[]` would hide the failed read.
 	readBack *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
 	// made with no option, whose writes name the session of the key's project (DaemonSession).
@@ -851,6 +851,54 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered an event that names no id or no issue", id, key)
 	case *event.ID != id || *event.IssueKey != key:
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered event %d of %s", id, key, *event.ID, *event.IssueKey)
+	}
+	return events[0], true, nil
+}
+
+// ProjectEvent reads event id of project's Dispatch event log through GET
+// /api/v1/events/log?after={id-1}&limit=1 and nothing else: the read-back of a delivered project
+// update before its fact is prepared or applied. Dispatch answers with a bare array, at most
+// one event, up to its safe horizon. One event whose id is id and whose project is project is
+// a hit, as Dispatch serves it; one whose id is higher is a miss, a gap below the horizon.
+// An empty page wraps ErrEventBeyondHorizon, a failed read rather than a miss. Every other answer
+// is an error, neither a hit nor a miss: a status that is not 2xx, a redirect, which the read does
+// not follow, null, a body that is no array, more than one event, an event with no id, one of a lower id,
+// or an event of the requested id that names no project or another project.
+// An id below 1 is refused with no request.
+func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	if id < 1 {
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
+	}
+	var events []json.RawMessage
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+		return nil, false, err
+	}
+	switch {
+	case events == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered null, not a list of events", id, project)
+	case len(events) == 0:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, ErrEventBeyondHorizon)
+	case len(events) > 1:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered %d events, not one", id, project, len(events))
+	}
+	var event struct {
+		ID      *int64  `json:"id"`
+		Project *string `json:"project"`
+	}
+	if err := json.Unmarshal(events[0], &event); err != nil {
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, err)
+	}
+	switch {
+	case event.ID == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no id", id, project)
+	case *event.ID < id:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered event %d", id, project, *event.ID)
+	case *event.ID > id:
+		return nil, false, nil
+	case event.Project == nil:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no project", id, project)
+	case *event.Project != project:
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, *event.Project)
 	}
 	return events[0], true, nil
 }

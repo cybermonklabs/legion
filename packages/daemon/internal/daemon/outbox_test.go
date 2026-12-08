@@ -148,7 +148,7 @@ type outboxDispatch struct {
 	gatedStepsErr error
 	// recordErr is what a step record's write and a plan's write answer.
 	recordErr error
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// t is the test IssueEvent and ProjectEvent fail, since the fake serves no stored Dispatch event
 	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
 	t testing.TB
 	// acceptanceWrites is every keyed acceptance write sent (SetAcceptanceStatus), and events the
@@ -295,6 +295,9 @@ func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) (
 }
 func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", key, id)
+}
+func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", project, id)
 }
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr

@@ -400,6 +400,9 @@ func (d *pilotDispatch) EventsAfter(context.Context, string, int64) ([]json.RawM
 func (d *pilotDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "pilotDispatch", key, id)
 }
+func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "pilotDispatch", project, id)
+}
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -487,6 +490,9 @@ func (d *filteringDispatch) EventsAfter(context.Context, string, int64) ([]json.
 }
 func (d *filteringDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "filteringDispatch", key, id)
+}
+func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "filteringDispatch", project, id)
 }
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

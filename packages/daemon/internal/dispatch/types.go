@@ -117,6 +117,11 @@ type Client interface {
 	// Dispatch stores no event of that id on that issue, and an error for every answer that is
 	// neither, which is no evidence either way. It is the read-back of a delivered Dispatch event.
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
+	// ProjectEvent reads one event of project's event log by its global id (GET
+	// /api/v1/events/log?after={id-1}&limit=1): the event and true for that id and project, false
+	// for a higher id, and an error for every other answer. An empty page wraps
+	// ErrEventBeyondHorizon: the safe horizon does not yet establish whether the event is stored.
+	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
 	// Ask reads one ask by its id (GET /api/v1/asks/{id}): its state and who resolved it (the
 	// type Ask).
@@ -1032,6 +1037,12 @@ type RankUnread struct {
 
 // ErrNoDeliveryRankRoute wraps the router's 404 from a Dispatch without the delivery-rank route.
 var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
+
+// ErrEventBeyondHorizon is ProjectEvent's empty page from Dispatch's global event log, whose read
+// stops at its safe horizon (packages/envoy/internal/dispatch/api/events.go, listEventLog). It
+// establishes no miss: the event may become readable on a later attempt, so ProjectEvent wraps it
+// as a failed read, which errors.Is can tell from every other failed answer.
+var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")
 
 // ErrNoChangesRoute is a Dispatch build that cannot say what changed between two versions: it
 // answered GET /api/v1/artifacts/{id}/changes with its router's 404 `no route for <METHOD> <path>`
