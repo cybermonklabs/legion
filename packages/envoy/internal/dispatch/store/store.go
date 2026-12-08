@@ -395,7 +395,7 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int, opt
 	return nil
 }
 
-// migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
+// MigrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
 // connection that serves nothing else while it is held: prepareVersionTable and
 // applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on its own
 // hijacked connection. The auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the
@@ -407,7 +407,9 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int, opt
 // read behind a held key. A change of key must change both:
 // TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
 // only one of the two moves.
-const migrationLockKey int64 = 8150001
+// The migration-lock observer uses this key to identify the runner's applying backend without
+// mistaking its lock-watch or diagnosis connections for that backend.
+const MigrationLockKey int64 = 8150001
 
 // migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
 // two tries for the key. The first is short enough that a boot queued behind a migration of a few
@@ -419,7 +421,7 @@ const (
 	migrationLockMaxPause   = time.Second
 )
 
-// lockMigrations takes migrationLockKey on conn, session-level, by polling: one
+// lockMigrations takes MigrationLockKey on conn, session-level, by polling: one
 // pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
 // clock (clk) with nothing open on the connection before the next try. The wait is unbounded, as
 // a boot's wait for a migration it must not run twice has to be; it ends when the key is granted
@@ -447,20 +449,20 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	waited := false
 	for {
 		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, migrationLockKey).Scan(&granted); err != nil {
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, MigrationLockKey).Scan(&granted); err != nil {
 			return fmt.Errorf("lock migrations: %w", err)
 		}
 		if granted {
 			if waited {
 				slog.Info("dispatch: the migration advisory lock was granted after a wait",
-					"key", migrationLockKey, "waited", time.Since(started).String())
+					"key", MigrationLockKey, "waited", time.Since(started).String())
 			}
 			return nil
 		}
 		if !waited {
 			waited = true
 			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
-				"key", migrationLockKey)
+				"key", MigrationLockKey)
 		}
 		select {
 		case <-ctx.Done():
@@ -471,7 +473,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
-// inMigrationLockTx runs fn under migrationLockKey, inside a transaction of its own on the
+// inMigrationLockTx runs fn under MigrationLockKey, inside a transaction of its own on the
 // connection that holds the key, and owns the whole sequence around it in one fixed order:
 // acquire a pooled connection, mark the context as holding it, take the key by polling
 // (lockMigrations), begin, run fn, end the transaction, release the key, reset the connection's
@@ -511,14 +513,14 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 }
 
-// migrationUnlock is the statement unlockMigrations and freeKeyThenClose free migrationLockKey
+// migrationUnlock is the statement unlockMigrations and freeKeyThenClose free MigrationLockKey
 // with. duty sends it in pgx's cache mode, so it is cached on every pooled connection the runner
 // held the key on until that connection's reset clears it
 // (TestMigrateClearsThePgxStatementCacheItReset). freeKeyThenClose sends it in exec mode, one
 // round trip, on a connection it closes next.
 const migrationUnlock = "select pg_advisory_unlock($1)"
 
-// unlockMigrations gives migrationLockKey and conn back through duty.FreeSessionLockThenReset,
+// unlockMigrations gives MigrationLockKey and conn back through duty.FreeSessionLockThenReset,
 // which returns conn to the pool only once Postgres answers true, so a connection that may still
 // hold the key never serves another caller and holds every later boot's migrations behind it.
 //
@@ -534,15 +536,15 @@ const migrationUnlock = "select pg_advisory_unlock($1)"
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
 func unlockMigrations(conn *pgxpool.Conn) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, migrationUnlock, migrationLockKey)
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, migrationUnlock, MigrationLockKey)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
 		slog.Info("dispatch: the migration advisory lock's connection was closed before the unlock; its session ended the key",
-			"key", migrationLockKey, "error", err)
+			"key", MigrationLockKey, "error", err)
 	default:
 		slog.Error("dispatch: the migration advisory lock was not released; its connection leaves the pool",
-			"key", migrationLockKey, "error", err)
+			"key", MigrationLockKey, "error", err)
 	}
 }
 
@@ -560,7 +562,7 @@ func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 	_ = conn.Close(cleanup)
 }
 
-// freeKeyThenClose ends the connection applyNonTransactionalMigration holds migrationLockKey on:
+// freeKeyThenClose ends the connection applyNonTransactionalMigration holds MigrationLockKey on:
 // it frees the key with migrationUnlock and reads Postgres's answer, then closes conn
 // (closeBounded). The unlock is what has the key free when the step returns. A close alone frees
 // it only once Postgres has ended the connection's backend, which pgx's Close does not wait for, so
@@ -578,16 +580,16 @@ func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 	defer s.closeBounded(ctx, conn)
 	if conn.IsClosed() {
-		return fmt.Errorf("the migration key %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", migrationLockKey)
+		return fmt.Errorf("the migration key %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", MigrationLockKey)
 	}
 	unlock, cancel := duty.LeaseCall()
 	defer cancel()
 	var freed bool
-	if err := conn.QueryRow(unlock, migrationUnlock, pgx.QueryExecModeExec, migrationLockKey).Scan(&freed); err != nil {
-		return fmt.Errorf("the migration key %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", migrationLockKey, err)
+	if err := conn.QueryRow(unlock, migrationUnlock, pgx.QueryExecModeExec, MigrationLockKey).Scan(&freed); err != nil {
+		return fmt.Errorf("the migration key %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", MigrationLockKey, err)
 	}
 	if !freed {
-		return fmt.Errorf("the migration key %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", migrationLockKey)
+		return fmt.Errorf("the migration key %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", MigrationLockKey)
 	}
 	return nil
 }
@@ -692,21 +694,13 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 // IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout in every deployment, not by its Timeout
 // (pgmigrate.IndexBuildLockTimeout says why). A migration that times out on every attempt fails
 // the runner and boot with it.
-func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, disciplines ...pgmigrate.Locking) error {
-	locking := s.locking
-	if len(disciplines) > 0 {
-		locking = disciplines[0]
-	}
+func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, locking pgmigrate.Locking) error {
 	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, migrations, migration, locking)
 	})
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, disciplines ...pgmigrate.Locking) error {
-	locking := s.locking
-	if len(disciplines) > 0 {
-		locking = disciplines[0]
-	}
+func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, locking pgmigrate.Locking) error {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, migrations, migration, locking)
 	}

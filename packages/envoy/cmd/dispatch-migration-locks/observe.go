@@ -12,13 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-)
 
-// migrationLockKey is the advisory key every Dispatch runner holds while it prepares its version
-// table and while it applies each migration (store.migrationLockKey, which the auto-deployer polls
-// too). The observer finds the runner's own backend by it: the runner's lock watch and its
-// holders' diagnosis connect under the same application name, but never take the key.
-const migrationLockKey int64 = 8150001
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // pollInterval is how often the observer reads the runner's backend's locks.
 const pollInterval = 10 * time.Millisecond
@@ -30,9 +26,10 @@ const queryPrefixLength = 256
 // observerSQL is the one statement each observation sends: on one connection of its own, in a
 // transaction of its own, with the simple protocol. It reads statement_timestamp() first and
 // clock_timestamp() last, which bracket the instant pg_locks and pg_stat_activity were read. It
-// reads each backend of application that holds migrationLockKey (the runner's, never its lock
-// watch's), with its transaction's start and its query's; each such backend's relation locks in
-// this database, its own transaction's virtualxid, which marks the transaction as open, and every
+// reads each backend of application that holds store.MigrationLockKey (the runner's, never its
+// lock watch's or holders' diagnosis, which connect under the same name but never take the key),
+// with its transaction's start and its query's; each such backend's relation locks in this
+// database, its transaction's virtualxid, which marks the transaction as open, and every
 // lock it waits for; and which of probes, the probes' backends, wait for a lock (lockwaittest's
 // predicate, read here for each pid, since a command imports no test support).
 func observerSQL(application string, probes []int32) string {
@@ -63,7 +60,7 @@ select statement_timestamp(),
 			or not l.granted), '[]'),
 	coalesce((select json_agg(distinct l.pid) from pg_locks l where l.pid = any(%s) and not l.granted), '[]'),
 	clock_timestamp()`,
-		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), migrationLockKey>>32, migrationLockKey&0xffffffff, pids)
+		queryPrefixLength, strings.ReplaceAll(application, "'", "''"), store.MigrationLockKey>>32, store.MigrationLockKey&0xffffffff, pids)
 }
 
 // backendState is the runner's backend as one observation read it.

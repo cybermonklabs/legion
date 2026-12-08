@@ -118,7 +118,7 @@ type appliedSession struct {
 // readAppliedSessions sets store's hook to record, on every marked migration the runner applies,
 // what the session that applied it holds, and answers where those records land. The status is
 // read before the statement the read itself sends, since that statement leaves the session as
-// it found it and says nothing on its own. Holding migrationLockKey is what proves the session
+// it found it and says nothing on its own. Holding MigrationLockKey is what proves the session
 // read is the runner's applying session and not another connection of the pool: the runner
 // takes the key on that session before it applies anything and holds it until it closes it.
 func readAppliedSessions(store *Store) *[]appliedSession {
@@ -130,7 +130,7 @@ func readAppliedSessions(store *Store) *[]appliedSession {
 			       exists (select 1 from pg_locks
 			               where locktype = 'advisory' and pid = pg_backend_pid() and granted
 			                 and objsubid = 1 and (classid::bigint << 32 | objid::bigint) = $1)`,
-			migrationLockKey).Scan(&session.pid, &session.assigned, &session.holdsKey); err != nil {
+			MigrationLockKey).Scan(&session.pid, &session.assigned, &session.holdsKey); err != nil {
 			return fmt.Errorf("read the session the statement was applied on: %w", err)
 		}
 		*sessions = append(*sessions, session)
@@ -152,7 +152,7 @@ func requireNoTransactionAround(t *testing.T, what string, sessions []appliedSes
 		switch {
 		case !session.holdsKey:
 			t.Fatalf("%s: the session the hook read (backend %d) does not hold the migration key %d, so it is not the session the runner applied the statement on",
-				what, session.pid, migrationLockKey)
+				what, session.pid, MigrationLockKey)
 		case session.assigned != nil:
 			t.Fatalf("%s: txid_current_if_assigned() on the session that applied the statement (backend %d) is %s: the runner held a transaction open around the statement",
 				what, session.pid, *session.assigned)
@@ -167,7 +167,7 @@ func requireNoTransactionAround(t *testing.T, what string, sessions []appliedSes
 	}
 	session := sessions[applications-1]
 	t.Logf("%s: the session that applied the statement (backend %d, holding migration key %d) is idle and txid_current_if_assigned() is null: the runner held no transaction open around it",
-		what, session.pid, migrationLockKey)
+		what, session.pid, MigrationLockKey)
 }
 
 // graphTuplesIndexState is the index's oid and whether Postgres has it as valid; the oid is 0

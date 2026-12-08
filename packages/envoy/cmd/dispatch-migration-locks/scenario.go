@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -187,30 +188,11 @@ type target struct {
 	VersionModes map[string]bool
 }
 
-// lockedBuffer is a child's combined output, written from the exec package's copying goroutines.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // child is a started apply process.
 type child struct {
-	cmd    *exec.Cmd
-	output *lockedBuffer
-	done   chan struct{}
-	run    childRun
+	cmd  *exec.Cmd
+	done chan struct{}
+	run  childRun
 }
 
 // applyFailed is the message the apply command logs its runner's error under.
@@ -225,13 +207,13 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	}
 	cmd := exec.CommandContext(ctx, c.applyBinary, args...)
 	cmd.Env = append(os.Environ(), childURLVariable+"="+c.server.databaseURL(database, "application_name="+application))
-	output := &lockedBuffer{}
+	output := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
-	ch := &child{cmd: cmd, output: output, done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
+	ch := &child{cmd: cmd, done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
 	go func() {
 		err := cmd.Wait()
 		ch.run.Exit = cmd.ProcessState.ExitCode()
@@ -578,7 +560,7 @@ type watched struct {
 // migration's transaction is observed, and back-to-back ones while a transaction holds a lock on
 // the probes' relation that blocks a release's reads or writes. With h it ends the holders as
 // policy says.
-func (c *checker) watch(ctx context.Context, t *target, database, label string, indexTimeout time.Duration, p *probes, h *holders, o runOptions) watched {
+func (c *checker) watch(ctx context.Context, t *target, database, label string, p *probes, h *holders, o runOptions) watched {
 	var w watched
 	observer, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_observer")
 	if err != nil {
@@ -591,7 +573,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	childCtx, cancel := context.WithTimeout(ctx, childDeadline)
 	defer cancel()
 	started := time.Now()
-	ch, err := c.startChild(childCtx, label, database, application, t.Set, indexTimeout)
+	ch, err := c.startChild(childCtx, label, database, application, t.Set, o.IndexBuildTimeout)
 	if err != nil {
 		w.observe = err
 		return w
@@ -750,7 +732,7 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout), running: map[int32]bool{}}
 	}
 	var polls []observation
-	first := c.watch(ctx, t, database, label, o.IndexBuildTimeout, p, h, o)
+	first := c.watch(ctx, t, database, label, p, h, o)
 	polls = append(polls, first.polls...)
 	result.Children = append(result.Children, first.child)
 	result.Probes = append(result.Probes, first.probes...)
@@ -927,7 +909,7 @@ func (c *checker) restart(ctx context.Context, t *target, result *runResult, con
 		}
 	}
 	h.release()
-	restarted := c.watch(ctx, t, result.Database, label+" restart", 0, nil, nil, runOptions{})
+	restarted := c.watch(ctx, t, result.Database, label+" restart", nil, nil, runOptions{})
 	*polls = append(*polls, restarted.polls...)
 	result.Children = append(result.Children, restarted.child)
 	if restarted.observe != nil {

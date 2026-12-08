@@ -252,7 +252,7 @@ func migrateSessionTitlesScaleFixture(t *testing.T, database *Store) int {
 			left++
 			continue
 		}
-		if err := database.applyMigration(ctx, migrations, migration); err != nil {
+		if err := database.applyMigration(ctx, migrations, migration, database.locking); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}

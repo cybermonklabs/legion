@@ -334,7 +334,7 @@ pg_client() {
 # the digest is what changes whenever the set changes.
 #
 # It reads under the advisory lock Dispatch's migration runner holds for each migration
-# (internal/dispatch/store/store.go, migrationLockKey): one psql session runs a script that tries
+# (internal/dispatch/store/store.go, MigrationLockKey): one psql session runs a script that tries
 # for the key and then, only once the try was granted, reads the versions. A migration
 # transaction still in flight, one a stopped image sent its commit for included, is waited out
 # only as far as the deadline below reaches: one that ends inside it ends before the read takes

@@ -457,7 +457,7 @@ func readerProbeTimeout(statements []pgmigrate.StatementLock, relation string, r
 func (j judgement) readProbe() verdict {
 	v := verdict{Judged: true}
 	for _, p := range j.Probes {
-		if p.Kind != "reader" {
+		if p.Kind != holdRead {
 			continue
 		}
 		bound, basis := readerBound(j.Statements, p.Relation, j.RunnerTimeout)
@@ -549,7 +549,7 @@ func (j judgement) writeBound() verdict {
 			Detail: "the lock bound in force is unknown (an observed lock that no statement of the migration explains)"}, "")
 	}
 	for _, p := range j.Probes {
-		if p.Kind != "writer" {
+		if p.Kind != holdWrite {
 			continue
 		}
 		switch {

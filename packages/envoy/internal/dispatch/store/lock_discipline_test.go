@@ -168,19 +168,19 @@ func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
 	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
 }
 
-// migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
+// migrationKeyHeld reports whether a session of store's database holds MigrationLockKey: one
 // reading of pg_locks, the granted rows of migrationKeyRows.
 func migrationKeyHeld(t *testing.T, store *Store) bool {
 	t.Helper()
 	var held bool
-	if err := store.Pool.QueryRow(context.Background(), "select exists (select 1 "+migrationKeyRows+" and granted)", migrationLockKey).Scan(&held); err != nil {
+	if err := store.Pool.QueryRow(context.Background(), "select exists (select 1 "+migrationKeyRows+" and granted)", MigrationLockKey).Scan(&held); err != nil {
 		t.Fatalf("read whether a session holds the migration key: %v", err)
 	}
 	return held
 }
 
 // awaitTheMigrationKeyFree waits through testwait until no session of store's database holds
-// migrationLockKey (migrationKeyHeld). A test on a fake clock calls it before it lets the runner
+// MigrationLockKey (migrationKeyHeld). A test on a fake clock calls it before it lets the runner
 // make a try for the key that a session the runner closed may still hold: before it moves the
 // clock past the pause after an attempt at a concurrent build, whose connection the runner closes.
 //
@@ -196,7 +196,7 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // testwait's give-up instead, naming the key.
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", MigrationLockKey), func() (string, bool) {
 		if migrationKeyHeld(t, store) {
 			return "a session holds the key", false
 		}

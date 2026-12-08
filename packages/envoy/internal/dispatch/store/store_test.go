@@ -1009,7 +1009,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	for _, conn := range held {
 		// No connection holds the key now, so the unlock answers false, which says nothing here.
 		var freed bool
-		if err := conn.QueryRow(ctx, migrationUnlock, migrationLockKey).Scan(&freed); err != nil {
+		if err := conn.QueryRow(ctx, migrationUnlock, MigrationLockKey).Scan(&freed); err != nil {
 			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
 		}
 	}
@@ -1247,7 +1247,7 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 		if before != nil {
 			before(migration)
 		}
-		if err := store.applyMigration(ctx, migrations, migration); err != nil {
+		if err := store.applyMigration(ctx, migrations, migration, store.locking); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}

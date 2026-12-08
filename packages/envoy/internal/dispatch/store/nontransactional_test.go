@@ -45,7 +45,7 @@ func waitForInvalidIndex(t *testing.T, store *Store, name string) uint32 {
 	})
 }
 
-// migrationKeyRows selects the rows of pg_locks that are advisory locks on migrationLockKey in
+// migrationKeyRows selects the rows of pg_locks that are advisory locks on MigrationLockKey in
 // the current database, with the key as $1. Postgres stores a lock on a bigint key in two oids, its
 // high 32 bits as classid and its low 32 bits as objid, with objsubid 1 (two int4 keys have
 // objsubid 2), and the rows are read by that split. migrationKeyLocks counts them,
@@ -56,21 +56,21 @@ const migrationKeyRows = `from pg_locks where locktype = 'advisory'
 	and database = (select oid from pg_database where datname = current_database())
 	and classid = ($1::bigint >> 32)::oid and objid = ($1::bigint & 4294967295)::oid and objsubid = 1`
 
-// migrationKeyLocks counts the advisory locks held on migrationLockKey in this store's database.
+// migrationKeyLocks counts the advisory locks held on MigrationLockKey in this store's database.
 // It reads pg_locks through store.Pool, which is where a leaked key would be: pg_locks is the
 // whole server's, so a pooled connection sees the rows of every session, its own included, and
 // the leak these tests are about is a pooled connection handed back while it still holds the key.
 func migrationKeyLocks(t *testing.T, store *Store) int {
 	t.Helper()
 	var held int
-	if err := store.Pool.QueryRow(context.Background(), "select count(*) "+migrationKeyRows, migrationLockKey).Scan(&held); err != nil {
+	if err := store.Pool.QueryRow(context.Background(), "select count(*) "+migrationKeyRows, MigrationLockKey).Scan(&held); err != nil {
 		t.Fatalf("count the migration key's advisory locks: %v", err)
 	}
 	return held
 }
 
 // migrationKeyWaitingRunners counts the runners that have said they are waiting for
-// migrationLockKey. lockMigrations writes one record the first time its try for the key is
+// MigrationLockKey. lockMigrations writes one record the first time its try for the key is
 // refused, and none at all for a runner granted the key straight away, so one such record is one
 // runner that is in the poll rather than still on its way to its first try. They are read by the
 // "key" attribute every record this runner writes about the key carries, the way
@@ -87,7 +87,7 @@ func migrationKeyWaitingRunners(records []slog.Record) int {
 			continue
 		}
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "key" && attr.Value.Kind() == slog.KindInt64 && attr.Value.Int64() == migrationLockKey {
+			if attr.Key == "key" && attr.Value.Kind() == slog.KindInt64 && attr.Value.Int64() == MigrationLockKey {
 				waiting++
 				return false
 			}
@@ -253,7 +253,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 				t.Helper()
 				// One round trip, with no statement to prepare first, so the reading lands as soon
 				// after migrate's return as the test can send it.
-				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, migrationLockKey)
+				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, MigrationLockKey)
 				if err != nil {
 					t.Fatalf("read the sessions holding the migration key: %v", err)
 				}
@@ -265,7 +265,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 					buildsMu.Lock()
 					ran := slices.Clone(builds)
 					buildsMu.Unlock()
-					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, migrationLockKey, ran)
+					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, MigrationLockKey, ran)
 				}
 			}
 			var fake *clocktest.Fake
@@ -353,7 +353,7 @@ func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T)
 }
 
 // migrationKeyErrorMessages are the messages of the records written at ERROR about
-// migrationLockKey: the level unlockMigrations uses for a key that may still be held, and the
+// MigrationLockKey: the level unlockMigrations uses for a key that may still be held, and the
 // "key" attribute every record this runner writes about the key carries. Reading them by that
 // attribute is what tells an ERROR about the key apart from any other ERROR a boot writes.
 func migrationKeyErrorMessages(records []slog.Record) []string {
@@ -364,7 +364,7 @@ func migrationKeyErrorMessages(records []slog.Record) []string {
 		}
 		aboutTheKey := false
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "key" && attr.Value.Kind() == slog.KindInt64 && attr.Value.Int64() == migrationLockKey {
+			if attr.Key == "key" && attr.Value.Kind() == slog.KindInt64 && attr.Value.Int64() == MigrationLockKey {
 				aboutTheKey = true
 				return false
 			}
@@ -433,11 +433,11 @@ func waitForPollingBackend(t *testing.T, store *Store) int32 {
 }
 
 // migrationKeyLockPids are the sessions holding or waiting for an advisory lock on
-// migrationLockKey in this store's database, so a test can say whose the locks left behind are
+// MigrationLockKey in this store's database, so a test can say whose the locks left behind are
 // rather than only how many there are.
 func migrationKeyLockPids(t *testing.T, store *Store) []int32 {
 	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), "select pid "+migrationKeyRows+" order by pid", migrationLockKey)
+	rows, err := store.Pool.Query(context.Background(), "select pid "+migrationKeyRows+" order by pid", MigrationLockKey)
 	if err != nil {
 		t.Fatalf("read the sessions holding the migration key: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {
 	logtest.SetDefault(t, records)
 	set := fstest.MapFS{"migrations/0001_loose.up.sql": {Data: []byte(fmt.Sprintf(
 		"create table loose (pid integer);\ninsert into loose values (pg_backend_pid());\nselect pg_advisory_unlock(%d);",
-		migrationLockKey))}}
+		MigrationLockKey))}}
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate a set whose migration releases the key: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&holderPid); err != nil {
 		t.Fatalf("read the holding session's pid: %v", err)
 	}
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", migrationLockKey); err != nil {
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", MigrationLockKey); err != nil {
 		t.Fatalf("take the migration key on the test's own session: %v", err)
 	}
 	booting, cancel := context.WithCancel(ctx)
@@ -934,12 +934,12 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 		t.Fatalf("connect the session that holds the key first: %v", err)
 	}
 	t.Cleanup(func() { holder.Close(context.WithoutCancel(ctx)) })
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", migrationLockKey); err != nil {
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", MigrationLockKey); err != nil {
 		t.Fatalf("take the migration key on the test's own session: %v", err)
 	}
 	applied := make(chan error, 2)
 	for _, booting := range []*Store{first, second} {
-		go func(booting *Store) { applied <- booting.applyMigration(ctx, migrations, pending) }(booting)
+		go func(booting *Store) { applied <- booting.applyMigration(ctx, migrations, pending, booting.locking) }(booting)
 	}
 	// Each runner says it is waiting for the key on its first refused try, which takes no sleep at
 	// all. The wait's one bound is the test binary's deadline less testwait's margin
@@ -955,7 +955,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	// comes free.
 	firstTries := fake.Now().Add(migrationLockFirstPause)
 	fake.AwaitArmedCountAt(t, "both runners' first pause between two tries for the key, on the store's clock", firstTries, 2)
-	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", migrationLockKey); err != nil {
+	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", MigrationLockKey); err != nil {
 		t.Fatalf("release the key the test's own session holds: %v", err)
 	}
 	holder.Close(ctx)

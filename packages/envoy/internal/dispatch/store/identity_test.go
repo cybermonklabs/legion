@@ -87,7 +87,7 @@ func TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion(t *test
 						t.Fatalf("record version 3 as the other boot: %v", err)
 					}
 				}
-				err = store.applyMigration(ctx, migrations, migrations[1])
+				err = store.applyMigration(ctx, migrations, migrations[1], store.locking)
 				var applied, recorded bool
 				if err := store.Pool.QueryRow(ctx, second.applied).Scan(&applied); err != nil {
 					t.Fatalf("look for what 0002 makes: %v", err)

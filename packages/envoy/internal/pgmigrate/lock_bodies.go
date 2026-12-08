@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"unicode/utf8"
 
 	pgquery "github.com/wasilibs/go-pgquery"
 )
@@ -17,25 +16,14 @@ type lockBody struct {
 	timeoutUnknown bool
 }
 
-func parseLockBody(definition string) (body lockBody, err error) {
-	if first := trappedLine.Load(); first != nil {
-		return body, parserTrappedError{first: *first}
-	}
-	if !utf8.ValidString(definition) {
-		return body, errNotUTF8
-	}
-	defer func() {
-		if recover() != nil {
-			line := firstLine(definition)
-			trappedLine.CompareAndSwap(nil, &line)
-			body, err = lockBody{}, errParserPanicked
+func parseLockBody(definition string) (lockBody, error) {
+	return guardedParse(definition, func() (lockBody, error) {
+		data, err := pgquery.ParsePlPgSqlToJSON(definition)
+		if err != nil {
+			return lockBody{}, err
 		}
-	}()
-	data, err := pgquery.ParsePlPgSqlToJSON(definition)
-	if err != nil {
-		return body, err
-	}
-	return readLockBodyJSON([]byte(data))
+		return readLockBodyJSON([]byte(data))
+	})
 }
 
 func readLockBodyJSON(data []byte) (lockBody, error) {

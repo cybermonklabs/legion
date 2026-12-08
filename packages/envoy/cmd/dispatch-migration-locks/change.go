@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path"
 	"strconv"
@@ -140,6 +141,95 @@ func (r repository) readTree(ctx context.Context, commit, dir string) (map[strin
 	return files, nil
 }
 
+// prefetchBlobs resolves paths through trees before checking object presence without lazy
+// fetching. A partial clone then requests all missing blobs from its promisor remote at once,
+// rather than letting cat-file start one fetch per missing blob. A complete local repository
+// never needs a remote. Missing paths and non-blobs remain the content reader's errors.
+func (r repository) prefetchBlobs(ctx context.Context, commit string, paths []string) error {
+	args := []string{"--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--"}
+	listing, err := r.git(ctx, append(args, paths...)...)
+	if err != nil {
+		return fmt.Errorf("resolve blob objects at %s: %w", commit, err)
+	}
+	objects := make(map[string]string, len(paths))
+	for entry := range strings.SplitSeq(strings.TrimRight(string(listing), "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		header, name, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(header)
+		if !ok || len(fields) != 3 {
+			return fmt.Errorf("resolve blob objects at %s: git ls-tree answered %q", commit, entry)
+		}
+		if fields[1] == "blob" {
+			objects[name] = fields[2]
+		}
+	}
+	var oids []string
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if oid := objects[p]; oid != "" && !seen[oid] {
+			seen[oid] = true
+			oids = append(oids, oid)
+		}
+	}
+	if len(oids) == 0 {
+		return nil
+	}
+	var stderr bytes.Buffer
+	presence := exec.CommandContext(ctx, "git", "-C", r.dir, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	presence.Dir = r.dir
+	presence.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	presence.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
+	presence.Stderr = &stderr
+	out, err := presence.Output()
+	if err != nil {
+		return fmt.Errorf("check local blob objects at %s: git cat-file --batch-check: %w: %s", commit, err, strings.TrimSpace(stderr.String()))
+	}
+	var missing []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		oid, kind, ok := strings.Cut(line, " ")
+		if !ok || !seen[oid] || kind != "blob" && kind != "missing" {
+			return fmt.Errorf("check local blob objects at %s: git cat-file --batch-check answered %q", commit, line)
+		}
+		if kind == "missing" {
+			missing = append(missing, oid)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	remotes, err := r.git(ctx, "config", "--type=bool", "--get-regexp", `^remote\..*\.promisor$`)
+	if err != nil {
+		return fmt.Errorf("find a promisor remote for missing blobs at %s: %w", commit, err)
+	}
+	var remote string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(remotes)), "\n") {
+		key, value, _ := strings.Cut(line, " ")
+		if value != "true" {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
+		if remote == "" || name == "origin" {
+			remote = name
+		}
+	}
+	if remote == "" {
+		return fmt.Errorf("fetch missing blobs at %s: the repository has no promisor remote", commit)
+	}
+	stderr.Reset()
+	fetch := exec.CommandContext(ctx, "git", "-C", r.dir, "-c", "fetch.negotiationAlgorithm=noop",
+		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--filter=blob:none", remote, "--stdin")
+	fetch.Dir = r.dir
+	fetch.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
+	fetch.Stdin = strings.NewReader(strings.Join(missing, "\n") + "\n")
+	fetch.Stderr = &stderr
+	if err := fetch.Run(); err != nil {
+		return fmt.Errorf("fetch missing blobs from promisor remote %s at %s: %w: %s", remote, commit, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // blobs reads each of paths at commit through one git cat-file --batch, in the order given.
 func (r repository) blobs(ctx context.Context, commit string, paths []string) ([][]byte, error) {
 	if len(paths) == 0 {
@@ -152,9 +242,13 @@ func (r repository) blobs(ctx context.Context, commit string, paths []string) ([
 		}
 		request.WriteString(commit + ":" + p + "\n")
 	}
+	if err := r.prefetchBlobs(ctx, commit, paths); err != nil {
+		return nil, err
+	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", "-C", r.dir, "cat-file", "--batch")
 	cmd.Dir = r.dir
+	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	cmd.Stdin = strings.NewReader(request.String())
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

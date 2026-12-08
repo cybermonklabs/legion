@@ -45,6 +45,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -108,7 +109,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "dispatch-migration-locks: find this program to start its apply children: %v\n", err)
 		return 2
 	}
-	var text summaryBuffer
+	var text bytes.Buffer
 	c := &checker{repository: *repository, databaseURL: *databaseURL, applyBinary: binary,
 		runnerTimeout: pgmigrate.LockTimeout, out: io.MultiWriter(stdout, &text), list: list}
 	passed, err := c.check(ctx)
@@ -121,7 +122,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		code = 1
 	}
 	if *summary != "" {
-		if err := text.appendTo(*summary); err != nil {
+		if err := appendTo(*summary, text.Bytes()); err != nil {
 			fmt.Fprintf(stderr, "dispatch-migration-locks: write the summary: %v\n", err)
 			if code == 0 {
 				code = 2
@@ -131,21 +132,13 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return code
 }
 
-// summaryBuffer keeps the check's output for the step summary.
-type summaryBuffer struct{ text []byte }
-
-func (b *summaryBuffer) Write(p []byte) (int, error) {
-	b.text = append(b.text, p...)
-	return len(p), nil
-}
-
 // appendTo appends the output to path as one Markdown block under the job's heading.
-func (b *summaryBuffer) appendTo(path string) error {
+func appendTo(path string, text []byte) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(file, "## dispatch-migration-locks\n\n```text\n%s```\n", b.text)
+	_, err = fmt.Fprintf(file, "## dispatch-migration-locks\n\n```text\n%s```\n", text)
 	return errors.Join(err, file.Close())
 }
 

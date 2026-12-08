@@ -45,21 +45,28 @@ func (e parserTrappedError) Error() string {
 // name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
 // one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
 // panic in the process keeps the text's firstLine, which the check has made valid UTF-8.
-func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
+func parseTree(sql string) (*pg_query.ParseResult, error) {
+	return guardedParse(sql, func() (*pg_query.ParseResult, error) { return pgquery.Parse(sql) })
+}
+
+// guardedParse shares the process-wide trap guard across the SQL and PL/pgSQL parsers.
+// parse includes all processing that must recover a panic as a parser failure.
+func guardedParse[T any](sql string, parse func() (T, error)) (result T, err error) {
 	if first := trappedLine.Load(); first != nil {
-		return nil, parserTrappedError{first: *first}
+		return result, parserTrappedError{first: *first}
 	}
 	if !utf8.ValidString(sql) {
-		return nil, errNotUTF8
+		return result, errNotUTF8
 	}
 	defer func() {
 		if recover() != nil {
 			line := firstLine(sql)
 			trappedLine.CompareAndSwap(nil, &line)
-			tree, err = nil, errParserPanicked
+			var zero T
+			result, err = zero, errParserPanicked
 		}
 	}()
-	return pgquery.Parse(sql)
+	return parse()
 }
 
 // firstLine is the first line of sql that is neither blank nor, once its leading white space is
