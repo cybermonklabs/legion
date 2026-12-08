@@ -172,6 +172,7 @@ packages/daemon:
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
       - internal/testenvoy                      # 8 s
+      - internal/supervise/holdmodel
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
   # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
