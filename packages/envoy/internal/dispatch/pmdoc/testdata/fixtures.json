@@ -81247,6 +81247,112 @@
     }
   },
   {
+    "name": "table-header-only",
+    "markdown": "| h1 | h2 |\n| --- | --- |\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "table",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "table_header_row",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h1"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "table_header",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "alignment": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h2"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "table_row",
+              "attrs": {
+                "blockId": "b-000007"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARYBAAcBC3Byb3NlbWlycm9yAwV0YWJsZQcAAQADEHRhYmxlX2hlYWRlcl9yb3cHAAEBAwx0YWJsZV9oZWFkZXIHAAECAwlwYXJhZ3JhcGgHAAEDBgQAAQQCaDEoAAEDB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQIHY29sc3BhbgF9ASgAAQIHcm93c3BhbgF9ASgAAQIHYmxvY2tJZAF3CGItMDAwMDAzhwECAwx0YWJsZV9oZWFkZXIHAAELAwlwYXJhZ3JhcGgHAAEMBgQAAQ0CaDIoAAEMB2Jsb2NrSWQBdwhiLTAwMDAwNigAAQsHY29sc3BhbgF9ASgAAQsHcm93c3BhbgF9ASgAAQsHYmxvY2tJZAF3CGItMDAwMDA1KAABAQdibG9ja0lkAXcIYi0wMDAwMDKHAQEDCXRhYmxlX3JvdygAARUHYmxvY2tJZAF3CGItMDAwMDA3KAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "| h1 | h2 |\n| -- | -- |\n",
+    "reading": {
+      "tables": [
+        [
+          [
+            "h1",
+            "h2"
+          ],
+          []
+        ]
+      ],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "h1"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "h2"
+        }
+      ]
+    }
+  },
+  {
     "name": "table-header-rows-of-other-cell-counts",
     "markdown": "A table header row holding other than its delimiter row's count of cells, in each place a row can stand.\n\nNext.\n\n-|\n-|-\n\nNext.\n\n=\n-|-\n\nNext.\n\n>q\n>-|-\n\nNext.\n\n>>-|\n>-|\n\nNext.\n\ne\n>-\n>-|-\n\nNext.\n\n>.\n>-|-\n\nNext.\n\n>:\n>-|-\n\nNext.\n\n>i\n>-|-\n[^f]:\n\nNext.\n\nq\n-|-\nx\n-|\n\nNext.\n\nx\n|---|---|\n\nNext.\n\n:::callout{#t1 kind=\"note\" title=\"\"}\n-|\n-|-\n:::\n\nNext.\n\n:::callout{#t2 kind=\"note\" title=\"\"}\nt\n-|-\n:::\n\nNext.\n\n:::callout{#t4 kind=\"note\" title=\"\"}\n:::callout{#t5 kind=\"note\" title=\"\"}\n=\n-|-\n:::\n:::\n\nNext.\n\n:::callout{#t6 kind=\"note\" title=\"\"}\n:::callout{#t7 kind=\"warning\"}\n>1. b\n>--\n:::\n:::\n\nNext.\n\n>:::callout{#t3 kind=\"note\" title=\"\"}\n>q\n>-|-\n",
     "pm_json": {

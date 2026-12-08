@@ -128,7 +128,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
 		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
-		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
+		SuspensionHeldBy: supervise.SuspendedByDaemon, SuspensionHeldStep: true, Compacting: true, ProcessGone: true, DeathCharged: true,
 		MessageMarkAt: at.Add(-90 * time.Second),
 		AwaitsPod: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 6),
@@ -139,7 +139,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		},
 		AwaitsPodSince: at.Add(-3 * time.Minute),
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
-		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",
+		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a", StepSuspended: true,
 		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3,
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),

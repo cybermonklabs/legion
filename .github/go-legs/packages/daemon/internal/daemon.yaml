@@ -429,6 +429,7 @@ elsewhere:
   - TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName  # 0.0 s
   - TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen  # 0.3 s
   - TestAnIssueThatRanBeforeTheReleaseGoesOn  # 17.3 s
+  - TestAnIssueWhosePullRequestMergedBeforeItsRunWaitsInVerifyingOnACompleteMergeSnapshot  # 24.9 s
   - TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds  # 0.2 s
   - TestAnIssuesCloseWaitsForTheWorkersTurnToEnd  # 0.2 s
   - TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox  # 0.7 s
