@@ -38,6 +38,7 @@ func DefaultCache() string {
 // the head's own tree. ConfigSource copies each base configuration file under temp, and the head
 // commit's copy where the base holds none; Classes reads each side's classes from that side's
 // commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
+// Each of their git reads ends with the context of the call that makes it.
 func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, error) {
 	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }
@@ -84,7 +85,8 @@ func newEnv(ctx context.Context, repo, base, head, temp, cache string, classify 
 }
 
 // classMemo answers each side's classes from one git check-attr per batch of paths it has not
-// seen, and keeps every answer. Env.Classes takes no context, so the batch runs to its end.
+// seen, and keeps every answer. The batch runs under the caller's context, and a batch that
+// fails, as one its context ended does, keeps no answer.
 type classMemo struct {
 	repo     string
 	sources  map[string]string
@@ -94,7 +96,7 @@ type classMemo struct {
 	known map[string]map[string]string
 }
 
-func (m *classMemo) classes(side string, paths []string) (map[string]string, error) {
+func (m *classMemo) classes(ctx context.Context, side string, paths []string) (map[string]string, error) {
 	source, ok := m.sources[side]
 	if !ok {
 		return nil, fmt.Errorf("no side %q: the sides are base and head", side)
@@ -111,7 +113,7 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 		}
 	}
 	if len(missing) > 0 {
-		got, err := m.classify(context.Background(), m.repo, source, missing)
+		got, err := m.classify(ctx, m.repo, source, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +129,9 @@ func (m *classMemo) classes(side string, paths []string) (map[string]string, err
 }
 
 // configStore copies each configuration file from the base commit into dir/base once, and the
-// head commit's copy into dir/head where the base holds none.
+// head commit's copy into dir/head where the base holds none. It keeps each answer but one whose
+// read the caller's context ended: that failure is the call's, not the file's, so the next call
+// reads again.
 type configStore struct {
 	repo, base, head, dir string
 
@@ -141,18 +145,20 @@ type configAnswer struct {
 	err      error
 }
 
-func (s *configStore) source(name string) (string, bool, error) {
+func (s *configStore) source(ctx context.Context, name string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.read[name]
 	if !ok {
-		a = s.copy(name)
-		s.read[name] = a
+		a = s.copy(ctx, name)
+		if a.err == nil || ctx.Err() == nil {
+			s.read[name] = a
+		}
 	}
 	return a.path, a.headCopy, a.err
 }
 
-func (s *configStore) copy(name string) configAnswer {
+func (s *configStore) copy(ctx context.Context, name string) configAnswer {
 	local := filepath.FromSlash(name)
 	if !filepath.IsLocal(local) {
 		return configAnswer{err: fmt.Errorf("the configuration file %q is not a path inside the repository", name)}
@@ -160,7 +166,7 @@ func (s *configStore) copy(name string) configAnswer {
 	for _, side := range []struct {
 		name, rev string
 	}{{"base", s.base}, {"head", s.head}} {
-		blobs, err := gitx.Blobs(context.Background(), s.repo, side.rev, []string{name})
+		blobs, err := gitx.Blobs(ctx, s.repo, side.rev, []string{name})
 		if err != nil {
 			return configAnswer{err: err}
 		}

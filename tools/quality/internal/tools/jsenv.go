@@ -193,7 +193,7 @@ func npmWholeTree(ctx context.Context, env run.Env, side run.Side, script, confi
 	if version, err = prepareJSToolVersion(ctx, side.Root, bin); err != nil {
 		return nil, "", false, err
 	}
-	configPath, err := env.Config(config)
+	configPath, err := env.Config(ctx, config)
 	if err != nil {
 		return nil, "", false, err
 	}

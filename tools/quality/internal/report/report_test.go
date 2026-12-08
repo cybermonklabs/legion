@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,7 +44,7 @@ func ranRow(tool string, newN, fixedN, unchangedN int) run.Row {
 func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 	var batches []string
 	env := run.Env{
-		Classes: func(side string, paths []string) (map[string]string, error) {
+		Classes: func(_ context.Context, side string, paths []string) (map[string]string, error) {
 			batches = append(batches, side)
 			out := map[string]string{}
 			for _, p := range paths {
@@ -53,7 +54,7 @@ func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 		},
 	}
 	changes := []gitx.Change{{Status: 'A', Path: "a.txt"}, {Status: 'M', Path: "b.txt"}, {Status: 'D', Path: "c.txt"}, {Status: 'A', Path: "d.txt"}}
-	got, err := Unread(env, changes)
+	got, err := Unread(context.Background(), env, changes)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,14 +1,15 @@
 name: Dispatch browser nightly
 
 # Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls neither this file nor the workflow it calls: it requests the full
-# lane's targets in every run, and the remote cache decides which run
-# (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router). The pull-request lane and
-# the references lane have no targets. This run
-# runs the full lane's shard legs, four alone legs, multiprocess, embedder and visual legs on
-# main's tip every night with no cache (.github/workflows/dispatch-browser.yaml, which holds
-# every step). The re-record job's own head, below, says what it guards and why it is here rather
-# than in a file of its own.
+# recordings. ci.yaml calls neither this file nor the workflow it calls. It requests the full
+# lane's targets on merge groups, ordinary full dispatches and the scheduled audit; an ordinary
+# pull request keeps embedder and needs lane:dispatch_browser to request the held-back suite.
+# A trusted large-PR approval also requests the held-back suites
+# (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router).
+# The former pull-request and references lanes have no targets. This separate nightly runs the
+# full lane's shard legs, four alone legs, multiprocess, embedder and visual legs on main's tip
+# every night with no remote cache reader (.github/workflows/dispatch-browser.yaml, which holds
+# every step). The re-record job's own head, below, says what it guards and why it is here.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
@@ -18,10 +19,10 @@ name: Dispatch browser nightly
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
-# the same of its own nightly). ci.yaml runs the same targets before main, in its own jobs; a
-# change to either file runs before main only as a
-# `gh workflow run dispatch-browser-nightly.yaml --ref <branch>`, which runs the branch's copy of
-# both (the re-record job's head, below).
+# the same of its own nightly). ci.yaml requests the same targets before main according to its
+# run policy, not this nightly's orchestration. An ordinary pull request's embedder run therefore
+# exercises neither the full lane nor that orchestration. A workflow_dispatch of this nightly
+# reads the selected ref's copy of both files (the re-record job's head, below).
 
 on:
   schedule:

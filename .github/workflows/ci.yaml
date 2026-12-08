@@ -590,7 +590,8 @@ jobs:
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
       # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
-      - name: Put the Bun Bazel fetched on PATH for the quality report
+      - id: quality-bun-path
+        name: Put the Bun Bazel fetched on PATH for the quality report
         if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: .github/scripts/quality-bun-path.sh
@@ -609,7 +610,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
-      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
+      - id: quality-upload
+        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -617,11 +619,11 @@ jobs:
           path: ${{ runner.temp }}/quality/report.json
           retention-days: 30
           if-no-files-found: error
-      # The report writes its conclusion beside summary.md; a report its step limit ended wrote
-      # none, and is posted as failure.
+      # A failed setup, build, execution or upload overrides any conclusion file. A report that
+      # never wrote its conclusion, including one its step limit ended, is posted as failure.
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - name: Post the quality-report check on the pull request's head
-        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.quality-build.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -630,8 +632,20 @@ jobs:
           SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EXTERNAL_ID: quality-report:${{ github.run_id }}
+          BUN_OUTCOME: ${{ steps.quality-bun-path.outcome }}
+          BUILD_OUTCOME: ${{ steps.quality-build.outcome }}
+          REPORT_OUTCOME: ${{ steps.quality-report.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.quality-upload.outcome }}
         run: |
-          CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
+          if [ "$BUN_OUTCOME" != success ] || [ "$BUILD_OUTCOME" != success ] ||
+             [ "$REPORT_OUTCOME" != success ] || [ "$UPLOAD_OUTCOME" != success ]; then
+            CONCLUSION=failure
+            SUMMARY_FILE="$RUNNER_TEMP/quality-failure-summary.md"
+            printf 'The quality report did not complete successfully.\n\nBun setup: %s; build: %s; report: %s; artifact upload: %s.\n\nSee the lint job log for the failed step.\n' \
+              "$BUN_OUTCOME" "$BUILD_OUTCOME" "$REPORT_OUTCOME" "$UPLOAD_OUTCOME" > "$SUMMARY_FILE"
+          else
+            CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
+          fi
           case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
           CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
       - name: Stop the cache reader

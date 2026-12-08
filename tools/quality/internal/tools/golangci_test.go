@@ -34,12 +34,12 @@ func golangciTestEnv(t *testing.T, repo, base, head string) run.Env {
 		Repo: repo, HeadRoot: repo, Base: base, Head: head,
 		Temp: t.TempDir(), Cache: t.TempDir(),
 		ConfigSource: configIn(repo),
-		Classes: func(side string, paths []string) (map[string]string, error) {
+		Classes: func(ctx context.Context, side string, paths []string) (map[string]string, error) {
 			source := ""
 			if side == "base" {
 				source = base
 			}
-			return census.ClassifyAt(context.Background(), repo, source, paths)
+			return census.ClassifyAt(ctx, repo, source, paths)
 		},
 		Deadline: 6 * time.Minute,
 	}

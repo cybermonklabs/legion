@@ -64,11 +64,18 @@ fi
 git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$scratch/shell-files"
 echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -cd '\0' < "$scratch/shell-files" | wc -c) shell-class files"
 
+# A process substitution loses du's status, even after valid rows. Partition only a complete
+# inventory, so an unreadable selected path cannot silently leave a smaller passing scan.
+if ! du -0b --files0-from="$scratch/shell-files" > "$scratch/sizes"; then
+  echo "::error::ShellCheck size inventory failed; refusing an incomplete file population" >&2
+  exit 1
+fi
+
 : > "$scratch/alone"
 : > "$scratch/together"
 while IFS=$'\t' read -r -d '' size file; do
   if [ "$size" -ge 409600 ]; then printf '%s\0' "$file" >> "$scratch/alone"; else printf '%s\0' "$file" >> "$scratch/together"; fi
-done < <(du -0b --files0-from="$scratch/shell-files")
+done < "$scratch/sizes"
 read -r jobs < <(awk '/^MemAvailable:/ { j = int($2 / 4194304); print (j < 1 ? 1 : j) }' /proc/meminfo)
 jobs=$((jobs > $(nproc) ? $(nproc) : jobs))
 

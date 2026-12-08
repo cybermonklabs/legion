@@ -58,7 +58,7 @@ func (golangciTool) Plan(ctx context.Context, env run.Env, base, head []string, 
 		if err != nil {
 			return run.Plan{}, err
 		}
-		classes, err := env.Classes(side.name, side.files)
+		classes, err := env.Classes(ctx, side.name, side.files)
 		if err != nil {
 			return run.Plan{}, err
 		}
@@ -84,7 +84,7 @@ func golangciModules(ctx context.Context, env run.Env, side, rev string) (map[st
 			goMods = append(goMods, p)
 		}
 	}
-	classes, err := env.Classes(side, goMods)
+	classes, err := env.Classes(ctx, side, goMods)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +347,7 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	if err != nil {
 		return run.Result{}, err
 	}
-	configPath, err := env.Config(golangciConfig)
+	configPath, err := env.Config(ctx, golangciConfig)
 	if err != nil {
 		return run.Result{}, err
 	}

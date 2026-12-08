@@ -143,7 +143,7 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if err != nil {
 		return false, err
 	}
-	selected, err := selectTools(all, env, changes)
+	selected, err := selectTools(ctx, all, env, changes)
 	if err != nil {
 		return false, err
 	}
@@ -202,7 +202,19 @@ func outputDir(out string) (string, error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
+	if err := removeConclusion(out); err != nil {
+		return "", err
+	}
 	return out, os.WriteFile(filepath.Join(out, "summary.md"), []byte(placeholder), 0o644)
+}
+
+// removeConclusion invalidates an earlier run before any output can fail.
+func removeConclusion(out string) error {
+	err := os.Remove(filepath.Join(out, "conclusion"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // commits resolves the repository and the two commits: the head, and the base (by default the
@@ -259,7 +271,7 @@ func readChange(ctx context.Context, repo, base, head, headRoot, temp string, al
 		return run.Env{}, nil, report.Report{}, err
 	}
 	env.HeadRoot = headRoot
-	unread, err := report.Unread(env, changes)
+	unread, err := report.Unread(ctx, env, changes)
 	if err != nil {
 		return run.Env{}, nil, report.Report{}, err
 	}
@@ -278,10 +290,10 @@ func readChange(ctx context.Context, repo, base, head, headRoot, temp string, al
 
 // selectTools is whether the change selects each tool (run.Select), asked of every tool before any
 // installs anything.
-func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string]bool, error) {
+func selectTools(ctx context.Context, all []run.Tool, env run.Env, changes []gitx.Change) (map[string]bool, error) {
 	selected := map[string]bool{}
 	for _, t := range all {
-		b, h, whole, err := run.Select(t, env, changes)
+		b, h, whole, err := run.Select(ctx, t, env, changes)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", t.Name(), err)
 		}
@@ -373,18 +385,18 @@ func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped
 	return out
 }
 
-// writeOutputs writes report.json, summary.md and conclusion into out, which the post step reads
-// (a report that never wrote conclusion, one its step limit ended, is posted as failure), and
-// the summary to f.summary or stdout.
+// writeOutputs writes report.json and summary.md into out and the summary to f.summary or stdout.
+// Only after every output write succeeds does it publish conclusion for the post step. A missing
+// conclusion, including after an interrupted or failed write, is posted as failure.
 func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) error {
+	if err := removeConclusion(out); err != nil {
+		return err
+	}
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
 		return err
 	}
 	summary := report.Markdown(r, report.SummaryLimit)
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(report.Conclusion(r)+"\n"), 0o644); err != nil {
 		return err
 	}
 	p := textout.Printer{W: stdout}
@@ -408,6 +420,9 @@ func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) 
 	}
 	if p.Err != nil {
 		return fmt.Errorf("write report summary: %w", p.Err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(report.Conclusion(r)+"\n"), 0o644); err != nil {
+		return errors.Join(err, removeConclusion(out))
 	}
 	return nil
 }
