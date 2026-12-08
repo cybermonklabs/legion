@@ -531,7 +531,7 @@ Each step's own key is above its runs' budget, so a run's report can fail it fir
 install-changie's 29 minutes, install-omp's 8 and the Go download's 18.
 Between the Go runs a step empties the module cache, so no run reads what an earlier one fetched.
 The job's key includes the recover half's 5652 s sum.
-.github/workflows/ci-job-download-retry.yaml's comment above the job's id derives
+The job's budget is
 13342 + 3416 = 16758 s and 280 minutes.
 
 ## How the proxy reaches an origin

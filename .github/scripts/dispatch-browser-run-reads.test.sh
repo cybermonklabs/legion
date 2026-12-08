@@ -345,9 +345,9 @@ timed_waits() {
 # for runs the real timeout this execs, so that attempt's gh is bounded as the script asked.
 #
 # gh-read.sh's own read of the rate_limit route, `timeout 30 gh api rate_limit ...`, is no
-# attempt: the helper makes it once, after a ladder whose last attempt exited 1, since a paginated
-# read leaves it no answer to read. It goes to the real timeout unrecorded, and the stand-in gh
-# answers it apart.
+# attempt: the helper makes it once, after a ladder whose last attempt exited 1. This stand-in gh
+# emits no request trace, so the helper uses its rate_limit fallback. It goes to the real timeout
+# unrecorded, and the stand-in gh answers it apart.
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1058,9 +1058,9 @@ TRACE
 # RATE_LIMITED: the jobs read refused for the repository's spent API budget, as run 44995550797's
 # merge job was at 07:10:31Z on 2026-11-22 (`gh: API rate limit exceeded for installation (HTTP
 # 403)`), where main's ladder made its three attempts in seconds and decided the read failed. The
-# read is retry_fetch's ladder run through gh-read.sh's gh_wait_reset. A paginated read leaves it
-# no answer of its own to read, so once the ladder's five attempts are refused it reads the spent
-# budget and its reset from `gh api rate_limit`, not from gh's words, and waits for the reset only
+# read is retry_fetch's ladder run through gh-read.sh's gh_wait_reset. This stand-in gh emits no
+# request trace, so after the ladder's five refusals the helper uses its rate_limit fallback to read
+# the spent budget and its reset from `gh api rate_limit`, not from gh's words, and waits for the reset only
 # when the reset, one more ladder (5 x 40 + 150 = 350 s) and 30 s end before the job's limit. The
 # stand-in `sleep` records every wait, the ladder's and the reset's, and returns at once, so no
 # case waits either out; `waited` reads their seconds in the order they were asked.
