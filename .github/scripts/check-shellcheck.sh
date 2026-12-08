@@ -44,45 +44,20 @@ if [ -n "$(git diff --name-only "$base" HEAD -- .gitattributes .github/scripts/c
 elif [ -n "$(git diff --name-only "$base" HEAD -- .github/ci-tools.yaml)" ]; then
   # Only the ShellCheck rows change which executable reads the selected files. An unreadable
   # manifest or an empty selection cannot establish that the executable stayed the same.
-  if ! PYTHONDONTWRITEBYTECODE=1 python3 - "$base" <<'PY'
-import pathlib
-import subprocess
-import sys
-
-import yaml
-
-
-def shellcheck_rows(raw):
-    document = yaml.safe_load(raw)
-    if not isinstance(document, dict):
-        raise ValueError("the tool manifest is not a mapping")
-    rows = []
-    for section in ("pins", "tools"):
-        entries = document.get(section, [])
-        if not isinstance(entries, list):
-            raise ValueError("the tool rows are not a list")
-        for row in entries:
-            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
-                raise ValueError("a tool row has no name")
-            name = row["name"]
-            if name == "shellcheck" or name.startswith("shellcheck-"):
-                rows.append((section, row))
-    if not rows:
-        raise ValueError("the tool manifest has no ShellCheck rows")
-    return rows
-
-
-try:
-    before = subprocess.run(
-        ["git", "show", f"{sys.argv[1]}:.github/ci-tools.yaml"],
-        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    ).stdout
-    after = pathlib.Path(".github/ci-tools.yaml").read_bytes()
-    sys.exit(shellcheck_rows(before) != shellcheck_rows(after))
-except (OSError, subprocess.CalledProcessError, ValueError, yaml.YAMLError):
-    sys.exit(1)
-PY
-  then
+  base_manifest="$scratch/base-ci-tools.yaml"
+  rows_unchanged=false
+  if git show "$base:.github/ci-tools.yaml" > "$base_manifest"; then
+    if [ -n "${BAZEL_PINS:-}" ]; then
+      if "$BAZEL_PINS" rows-changed --base "$base_manifest" --head .github/ci-tools.yaml --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    elif command -v go >/dev/null 2>&1; then
+      if GOWORK=off go run -C tools ./bazelci/cmd/bazel-pins rows-changed --base "$base_manifest" --head "$PWD/.github/ci-tools.yaml" --prefix shellcheck; then
+        rows_unchanged=true
+      fi
+    fi
+  fi
+  if [ "$rows_unchanged" != true ]; then
     scope=(ls-files -z)
   fi
 fi

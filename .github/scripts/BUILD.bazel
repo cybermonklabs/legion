@@ -1599,11 +1599,15 @@ step_test(
     ],
     data = ["//:tree"],
     tags = [
+        "exclusive",
         "manual",
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["shellcheck"],
+    tools = [
+        "bazel_pins",
+        "shellcheck",
+    ],
 )
 
 # The public private-name scan, the second job of the lint job's workflow before (it walks every
