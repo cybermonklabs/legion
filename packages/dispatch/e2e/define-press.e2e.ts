@@ -1,0 +1,676 @@
+/** @stack real the document editor over `/ws/doc` in its four places, and Define's popover over
+ *  the server's definition route and the stand-in model */
+
+import { setLiveSessions } from "./agents";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifactText,
+  patchIssue,
+} from "./api";
+import { defineRule, selectJoinedWords } from "./ask-card";
+import { documentEditor, openSpec, placeCaret, selectTextIn } from "./editor";
+import { setModelRules } from "./fake-model-helpers";
+import { inboxPane, selectRow } from "./inbox-pane";
+import { asSession, replyRowId } from "./inbox-threads";
+import { openMarginThread, referenceSession } from "./reference-surfaces";
+import { expect, type Locator, type Page, test } from "./test";
+import { keepDocumentView } from "./unread-caret";
+
+// Define opens on the words selected when its key is pressed, in each place a document is drawn:
+// the live document a reader edits, the Inbox reading pane's document, a closed issue's document,
+// which takes comments by quote, and a past version. The browser moves its selection at once and
+// tells ProseMirror of the move a task later, in a `selectionchange`; a view only read reads it
+// at no key, so a key pressed in that task is the case the controlled rows build: the page's
+// selection on words A, ProseMirror's not, the key, and the selection moved on to words B before
+// ProseMirror reads either. The rows of real gestures press the key straight after the gesture.
+//
+// Define leaves the words it defined selected. In a view only read, Chromium takes a press inside
+// a selection as a press on the selection: a click clears it to no selection at all, so a
+// Shift-click after it has no anchor, and a drag drags the selected text. The rows after Escape
+// press inside the defined words and hold the gesture to what it does on words not selected.
+//
+// The controlled rows read ProseMirror's own selection through the view `keepDocumentView` keeps,
+// which the DevTools protocol reaches, so the rows of this file run in Chromium alone; the keys
+// are Linux's, where the editor's `$mod` is Control.
+
+const PROJECT = "CORE";
+const AGENT = asSession(referenceSession);
+
+/** The spec's three paragraphs. The seeded comment thread is anchored to the second, which no
+ *  gesture lands in: a press on a thread's anchor opens the thread. */
+const FIRST = "The harbour crane lifts every crate before the tide turns.";
+const SECOND = "A tally clerk counts the boxes on the quay.";
+const THIRD = "The night pilot steers the barge past the breakwater.";
+/** What the spec's second version adds, which version 1's read view does not draw. */
+const LATER = "A later version.";
+
+/** The words the controlled rows select first, which Define must name, and the words they select
+ *  in the same task after the key. */
+const WORDS_AT_KEY = "harbour crane";
+const WORDS_AFTER_KEY = "night pilot";
+/** The words the gestures of the real-selection rows select. Shift with arrow keys selects
+ *  `ARROWED` from its start, or in a view only read from its double-clicked first word. */
+const DRAGGED = "every crate before";
+const DOUBLE_CLICKED = "barge";
+const ARROWED = "night pilot";
+const ARROWED_FIRST_WORD = "night";
+/** Words each row selects last, over which the selection bar says what the place offers. */
+const ACCESS_WORDS = "tide turns";
+/** The words the rows after Escape define first, and the words their one gesture selects, which
+ *  start inside the defined ones and end past them. */
+const DEFINED = "harbour crane lifts";
+const CROSSED = "crane lifts every crate";
+
+/** Define draws its popover within this long of its key: the reader's press-response target. */
+const OPENS_WITHIN_MS = 200;
+/** How long a row watches for a popover that must not open. */
+const QUIET_MS = 500;
+
+type Access = "comment" | "edit" | "read";
+
+/** A key that defines the selected words: what Playwright presses, and the keydown the page gets
+ *  for it, as the controlled rows dispatch it. */
+interface DefineKey {
+  readonly event: KeyboardEventInit;
+  readonly press: string;
+}
+
+/** `$mod+Alt+y`, the editor's own key, which acts while the editable editor has the focus. */
+const EDITOR_KEY: DefineKey = {
+  event: { altKey: true, code: "KeyY", ctrlKey: true, key: "y" },
+  press: "Control+Alt+y",
+};
+/** `d`, which acts outside editable text. */
+const D_KEY: DefineKey = { event: { code: "KeyD", key: "d" }, press: "d" };
+
+/** What the selection bar offers over selected words, by the view's access. */
+const OFFERS: Record<Access, readonly string[]> = {
+  comment: ["Comment", "Define"],
+  edit: ["Comment", "Suggest", "Ask", "Define"],
+  read: ["Define"],
+};
+
+/** The issue every row seeds: its spec and the comment thread anchored in it. */
+interface Seeded {
+  readonly artifactId: string;
+  readonly key: string;
+  readonly threadId: string;
+}
+
+/** A place a document is drawn in: its access, the key that defines there, and how a row opens
+ *  it, which answers its editor once it draws the spec. */
+interface Place {
+  readonly access: Access;
+  readonly key: DefineKey;
+  readonly name: string;
+  open(page: Page, seeded: Seeded): Promise<Locator>;
+}
+
+const EDITABLE: Place = {
+  access: "edit",
+  key: EDITOR_KEY,
+  name: "the editable live spec",
+  open: async (page, seeded) => {
+    await openSpec(page, seeded.key, FIRST);
+    const editor = documentEditor(page);
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    return editor;
+  },
+};
+
+/** The places a document is only read in. */
+const READ_PLACES: readonly Place[] = [
+  {
+    access: "read",
+    key: D_KEY,
+    name: "the Inbox reading pane's document",
+    open: async (page, seeded) => {
+      await page.goto("/");
+      await selectRow(page, replyRowId(seeded.threadId));
+      const editor = inboxPane(page)
+        .locator('[data-inbox-pane-body="document"]')
+        .getByRole("textbox", { name: "Document editor" });
+      await expect(editor).toContainText(FIRST);
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+      return editor;
+    },
+  },
+  {
+    access: "comment",
+    key: D_KEY,
+    name: "a closed issue's spec",
+    open: async (page, seeded) => {
+      await patchIssue(seeded.key, { status: "done" });
+      await openSpec(page, seeded.key, FIRST);
+      const editor = documentEditor(page);
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+      return editor;
+    },
+  },
+  {
+    access: "read",
+    key: D_KEY,
+    name: "a past version",
+    open: async (page, seeded) => {
+      await editArtifact(
+        seeded.artifactId,
+        { ops: [{ after: "end", markdown: LATER, op: "insert" }] },
+        AGENT
+      );
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await page.goto(`/issues/${seeded.key}/artifacts/spec?v=1`);
+      const editor = page
+        .getByTestId("version-view")
+        .getByRole("textbox", { name: "Document editor" });
+      await expect(editor).toContainText(FIRST);
+      await expect(editor).not.toContainText(LATER);
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+      return editor;
+    },
+  },
+];
+
+const PLACES: readonly Place[] = [EDITABLE, ...READ_PLACES];
+
+/** A point in the viewport, in CSS pixels. */
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** The editor's ProseMirror view, as far as these rows read it (`keepDocumentView`). */
+interface DefineView {
+  readonly state: {
+    readonly selection: {
+      readonly empty: boolean;
+      readonly from: number;
+      readonly head: number;
+      readonly to: number;
+    };
+  };
+  posAtCoords(coords: { left: number; top: number }): { pos: number } | null;
+  posAtDOM(node: Node, offset: number): number;
+}
+
+// What these rows keep on the page's window.
+declare global {
+  interface Window {
+    /** The range of the first reading of `words` under `root` (`findWordsOnEveryPage`). */
+    __definePressWords?: (root: Node, words: string) => Range;
+    /** When the page first drew a Define popover, by its own clock (`recordPopoverOpening`). */
+    __definePressOpenedAt?: number;
+  }
+}
+
+/** Seeds the issue: its spec, a thread alice started on its second paragraph with the agent's
+ *  reply under it, which the Inbox lists as her Reply row, and the stand-in's definition. */
+async function seed(): Promise<Seeded> {
+  await createProject({ key: PROJECT, name: "Core" });
+  await setLiveSessions([referenceSession]);
+  const issue = await createIssue({
+    project: PROJECT,
+    spec: `${[FIRST, SECOND, THIRD].join("\n\n")}\n`,
+    title: "Harbour night shift",
+  });
+  const thread = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: SECOND },
+    body: "Who counts the boxes at night?",
+  });
+  await createComment(
+    issue.key,
+    { body: "The tally clerk, until the pilot leaves.", reply_to: thread.id },
+    AGENT
+  );
+  await setModelRules([defineRule("the selected words", "What the reader asked about.", [])]);
+  return { artifactId: issue.primary_artifact_id, key: issue.key, threadId: thread.id };
+}
+
+/** Gives every document the page opens `window.__definePressWords`: the range of the first
+ *  reading of `words` in the text under `root`, its text nodes read as one text, so words a
+ *  mark's span splits are found too. */
+function findWordsOnEveryPage(page: Page): Promise<void> {
+  return page.addInitScript(() => {
+    window.__definePressWords = (root, words) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const runs: { end: number; node: Node; start: number }[] = [];
+      let text = "";
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const start = text.length;
+        text += node.textContent ?? "";
+        runs.push({ end: text.length, node, start });
+      }
+      const index = text.indexOf(words);
+      const end = index + words.length;
+      const first = runs.find((run) => run.start <= index && index < run.end);
+      const last = runs.find((run) => run.start < end && end <= run.end);
+      if (index < 0 || first === undefined || last === undefined) {
+        throw new Error(`no text under the editor holds ${JSON.stringify(words)}`);
+      }
+      const range = document.createRange();
+      range.setStart(first.node, index - first.start);
+      range.setEnd(last.node, end - last.start);
+      return range;
+    };
+  });
+}
+
+/** The popover Define draws beside the words. */
+function popover(page: Page): Locator {
+  return page.locator("[data-define-popover]");
+}
+
+/** The popover's name for `words` (`DefinePopover`). */
+function named(words: string): string {
+  return `What “${words}” means`;
+}
+
+/** The words the page's selection holds, as Define reads them: white space folded to one space. */
+function selectedWords(page: Page): Promise<string> {
+  return page.evaluate(() => window.getSelection()?.toString().replace(/\s+/g, " ").trim() ?? "");
+}
+
+/** Where `words` stand under `editor`, scrolled into view: a point in the first quarter of their
+ *  first character, which a press puts before it, one in the last quarter of their last, which a
+ *  press puts after it, and their middle. */
+function wordsBox(
+  editor: Locator,
+  words: string
+): Promise<{ end: Point; middle: Point; start: Point }> {
+  return editor.evaluate((root, words) => {
+    const find = window.__definePressWords;
+    if (find === undefined) throw new Error("the page has no word finder");
+    const range = find(root, words);
+    range.startContainer.parentElement?.scrollIntoView({ block: "nearest" });
+    const character = (node: Node, offset: number) => {
+      const one = document.createRange();
+      one.setStart(node, offset);
+      one.setEnd(node, offset + 1);
+      return one.getBoundingClientRect();
+    };
+    const first = character(range.startContainer, range.startOffset);
+    const last = character(range.endContainer, range.endOffset - 1);
+    const whole = range.getBoundingClientRect();
+    return {
+      end: { x: last.right - last.width / 4, y: last.top + last.height / 2 },
+      middle: { x: whole.left + whole.width / 2, y: whole.top + whole.height / 2 },
+      start: { x: first.left + first.width / 4, y: first.top + first.height / 2 },
+    };
+  }, words);
+}
+
+/** Whether a press at `point` lands inside `words` under `editor`, ends included, by the
+ *  position the browser puts a caret at there. */
+function landsIn(editor: Locator, point: Point, words: string): Promise<boolean> {
+  return editor.evaluate(
+    (root, { point, words }) => {
+      const find = window.__definePressWords;
+      if (find === undefined) throw new Error("the page has no word finder");
+      const at = document.caretRangeFromPoint(point.x, point.y);
+      if (at === null) throw new Error("no caret position under the point");
+      return find(root, words).isPointInRange(at.startContainer, at.startOffset);
+    },
+    { point, words }
+  );
+}
+
+/** Starts recording, by the page's clock, when the page first draws a Define popover. */
+function recordPopoverOpening(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    window.__definePressOpenedAt = undefined;
+    new MutationObserver((records, observer) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof Element &&
+            (node.matches("[data-define-popover]") ||
+              node.querySelector("[data-define-popover]") !== null)
+          ) {
+            window.__definePressOpenedAt = performance.now();
+            observer.disconnect();
+            return;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+}
+
+/** Selects `words` in `editor` as a drag would and tells the page, the editable editor focused
+ *  first, and holds the selection bar to what `place`'s access offers over them. */
+async function expectOffers(page: Page, place: Place, editor: Locator, words: string) {
+  if (place.access === "edit") await selectTextIn(page, editor, words);
+  else await selectJoinedWords(editor, words);
+  const bar = editor.locator("xpath=..").locator(".dispatch-action-bar");
+  await expect(bar, `the selection bar over words of ${place.name}`).toBeVisible();
+  await expect(bar.locator("button:not([hidden])")).toHaveText([...OFFERS[place.access]]);
+}
+
+/** Holds the page's selection to `words`, the words a gesture just selected, and Define, pressed
+ *  before, to naming them; then closes Define. */
+async function expectDefinedSelection(page: Page, words: string): Promise<void> {
+  await expect(popover(page)).toBeVisible();
+  const selected = await selectedWords(page);
+  expect(selected, "the words the gesture selected").toBe(words);
+  await expect(popover(page)).toHaveAttribute("aria-label", named(selected));
+  await page.keyboard.press("Escape");
+  await expect(popover(page)).toHaveCount(0);
+}
+
+/** Waits out the time Define takes to draw its popover, then holds that it drew none. */
+async function expectNoPopover(page: Page): Promise<void> {
+  // Define draws its popover within OPENS_WITHIN_MS of its key, which the controlled rows hold,
+  // so a popover still absent this long after the key is one the key never opened.
+  await page.waitForTimeout(QUIET_MS);
+  await expect(popover(page)).toHaveCount(0);
+}
+
+for (const place of PLACES) {
+  // SLOW(>=2s): a seeded issue opened in its place, and a definition.
+  test(`Define in ${place.name} names the words selected at its key before the editor read them`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await findWordsOnEveryPage(page);
+    const editor = await place.open(page, seeded);
+    // The editable editor has the focus and a caret of its own away from the words. A view only
+    // read keeps the empty caret it opened with.
+    if (place.access === "edit") await placeCaret(page, "after", "breakwater");
+    await keepDocumentView(page, editor);
+    await recordPopoverOpening(page);
+    const pressed = await editor.evaluate(
+      (root, { after, at, key }) => {
+        const view = window.__unreadCaretView as unknown as DefineView | undefined;
+        const find = window.__definePressWords;
+        const selection = window.getSelection();
+        if (view === undefined || find === undefined || selection === null) {
+          throw new Error("the page keeps no view, no word finder or no selection");
+        }
+        const select = (range: Range) =>
+          selection.setBaseAndExtent(
+            range.startContainer,
+            range.startOffset,
+            range.endContainer,
+            range.endOffset
+          );
+        const words = find(root, at);
+        select(words);
+        const wanted = {
+          from: view.posAtDOM(words.startContainer, words.startOffset),
+          to: view.posAtDOM(words.endContainer, words.endOffset),
+        };
+        const { empty, from, to } = view.state.selection;
+        const target = document.activeElement ?? document.body;
+        const keyAt = performance.now();
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true })
+        );
+        select(find(root, after));
+        return {
+          keyAt,
+          proseMirror: { empty, from, to },
+          target: {
+            editable: target instanceof HTMLElement && target.isContentEditable,
+            editor: target === root,
+            field: target.matches("input, textarea, select"),
+          },
+          wanted,
+        };
+      },
+      { after: WORDS_AFTER_KEY, at: WORDS_AT_KEY, key: place.key.event }
+    );
+    expect(
+      [pressed.proseMirror.from, pressed.proseMirror.to],
+      "ProseMirror's selection at the key is not the words selected"
+    ).not.toEqual([pressed.wanted.from, pressed.wanted.to]);
+    if (place.access === "edit") {
+      expect(pressed.target, "the key's target").toEqual({
+        editable: true,
+        editor: true,
+        field: false,
+      });
+    } else {
+      expect(pressed.proseMirror.empty, "ProseMirror's selection is the view's opening caret").toBe(
+        true
+      );
+      expect(pressed.target, "the key's target").toEqual({
+        editable: false,
+        editor: false,
+        field: false,
+      });
+    }
+    await expect(popover(page)).toHaveAttribute("aria-label", named(WORDS_AT_KEY));
+    expect(await selectedWords(page), "the page's selection after the key").toBe(WORDS_AFTER_KEY);
+    const openedAt = await page.evaluate(() => window.__definePressOpenedAt ?? null);
+    expect(openedAt, "when the page drew the popover").not.toBeNull();
+    expect((openedAt ?? Number.POSITIVE_INFINITY) - pressed.keyAt).toBeLessThan(OPENS_WITHIN_MS);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expectOffers(page, place, editor, ACCESS_WORDS);
+  });
+
+  // SLOW(>=2s): a seeded issue opened in its place, and three or four definitions.
+  test(`Define in ${place.name} names the words a double-click, Shift with arrow keys and a drag select, its key pressed at once`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await findWordsOnEveryPage(page);
+    const editor = await place.open(page, seeded);
+
+    const clicked = await wordsBox(editor, DOUBLE_CLICKED);
+    await page.mouse.dblclick(clicked.middle.x, clicked.middle.y);
+    await page.keyboard.press(place.key.press);
+    await expectDefinedSelection(page, DOUBLE_CLICKED);
+
+    // Chromium extends a selection by the keyboard from a caret only in editable text, and from
+    // a range anywhere: in a view only read the arrows extend a double-clicked word.
+    const arrowed = await wordsBox(editor, ARROWED);
+    let arrows = ARROWED.length;
+    if (place.access === "edit") {
+      await page.mouse.click(arrowed.start.x, arrowed.start.y);
+    } else {
+      await page.mouse.dblclick(arrowed.start.x, arrowed.start.y);
+      arrows -= ARROWED_FIRST_WORD.length;
+    }
+    for (let arrow = 0; arrow < arrows; arrow++) await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press(place.key.press);
+    await expectDefinedSelection(page, ARROWED);
+
+    // The drag comes last of the mouse's gestures: in a view only read, a double-click made just
+    // after a drag, its Define and Escape at times leaves the dragged words selected, which is no
+    // part of what Define reads at its key.
+    const dragged = await wordsBox(editor, DRAGGED);
+    await page.mouse.move(dragged.start.x, dragged.start.y);
+    await page.mouse.down();
+    await page.mouse.move(dragged.end.x, dragged.end.y, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.press(place.key.press);
+    await expectDefinedSelection(page, DRAGGED);
+
+    if (place.access === "edit") {
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.press(place.key.press);
+      await expectDefinedSelection(page, [FIRST, SECOND, THIRD].join(" "));
+    }
+    await expectOffers(page, place, editor, ACCESS_WORDS);
+  });
+
+  // SLOW(>=2s): a seeded issue opened in its place, and a stretch watched for no popover.
+  test(`Define in ${place.name} opens nothing with no words selected`, async ({ page }) => {
+    const seeded = await seed();
+    await findWordsOnEveryPage(page);
+    const editor = await place.open(page, seeded);
+    const word = await wordsBox(editor, "breakwater");
+    await page.mouse.click(word.middle.x, word.middle.y);
+    const selection = await editor.evaluate((root) => {
+      const selection = window.getSelection();
+      const anchor = selection?.anchorNode ?? null;
+      return {
+        collapsed: selection?.isCollapsed === true,
+        inEditor: anchor !== null && root.contains(anchor),
+      };
+    });
+    expect(selection, "the click's caret").toEqual({ collapsed: true, inEditor: true });
+    if (place.access === "edit") {
+      await page.keyboard.press(EDITOR_KEY.press);
+      await editor.blur();
+    }
+    await page.keyboard.press(D_KEY.press);
+    await expectNoPopover(page);
+    await expectOffers(page, place, editor, ACCESS_WORDS);
+  });
+}
+
+// SLOW(>=2s): a seeded issue, its spec and margin thread opened, and a stretch watched for no
+// popover.
+test("with the focus in the spec page's comment box, d types d there and neither Define key opens a popover", async ({
+  page,
+}) => {
+  const seeded = await seed();
+  await findWordsOnEveryPage(page);
+  const editor = await EDITABLE.open(page, seeded);
+  const card = await openMarginThread(page, test.info().project.name, seeded.threadId);
+  // Words the editor read as its selection, which it keeps once the focus leaves it.
+  await selectTextIn(page, editor, WORDS_AT_KEY);
+  const box = card.getByRole("textbox", { name: "Reply" });
+  await box.focus();
+  await expect(box).toBeFocused();
+  await page.keyboard.press(D_KEY.press);
+  await expect(box).toHaveValue("d");
+  await page.keyboard.press(EDITOR_KEY.press);
+  await expectNoPopover(page);
+  await expect(box).toHaveValue("d");
+  await expect(box).toBeFocused();
+});
+
+/** The editable rows' two blocks: the words each defines, the words a click lands right after,
+ *  and the stored text that typing `xyz` there makes. */
+const EDITED_BLOCKS = [
+  { defined: "harbour crane", landsAfter: "the tide", stored: "the tidexyz turns." },
+  { defined: "night pilot", landsAfter: "the barge", stored: "the bargexyz past" },
+] as const;
+
+test("after Escape closes Define in the editable live spec, one click puts the caret where it lands and typing goes there, in two blocks", async ({
+  page,
+}) => {
+  const seeded = await seed();
+  await findWordsOnEveryPage(page);
+  const editor = await EDITABLE.open(page, seeded);
+  await keepDocumentView(page, editor);
+  for (const [index, block] of EDITED_BLOCKS.entries()) {
+    await selectTextIn(page, editor, block.defined);
+    await page.keyboard.press(EDITOR_KEY.press);
+    await expect(popover(page)).toHaveAttribute("aria-label", named(block.defined));
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    const { end } = await wordsBox(editor, block.landsAfter);
+    await page.mouse.click(end.x, end.y);
+    const caret = () =>
+      editor.evaluate(
+        (root, { end, words }) => {
+          const view = window.__unreadCaretView as unknown as DefineView | undefined;
+          const find = window.__definePressWords;
+          if (view === undefined || find === undefined) {
+            throw new Error("the page keeps no view or no word finder");
+          }
+          const range = find(root, words);
+          const { empty, head } = view.state.selection;
+          return {
+            clicked: view.posAtCoords({ left: end.x, top: end.y })?.pos ?? null,
+            empty,
+            head,
+            wordsEnd: view.posAtDOM(range.endContainer, range.endOffset),
+          };
+        },
+        { end, words: block.landsAfter }
+      );
+    const { wordsEnd } = await caret();
+    await expect
+      .poll(caret, { message: "ProseMirror's caret after the one click" })
+      .toEqual({ clicked: wordsEnd, empty: true, head: wordsEnd, wordsEnd });
+    await page.keyboard.type("xyz");
+    const stored = async () => (await getArtifactText(seeded.artifactId)).markdown;
+    await expect
+      .poll(async () => (await stored()).split("xyz").length - 1, { message: "xyz stored" })
+      .toBe(index + 1);
+    expect(await stored()).toContain(block.stored);
+  }
+});
+
+/** Defines `words` of `place` with its key, then closes Define with Escape, which leaves them
+ *  selected. */
+async function defineThenEscape(page: Page, place: Place, editor: Locator, words: string) {
+  await expectOffers(page, place, editor, words);
+  await page.keyboard.press(place.key.press);
+  await expect(popover(page)).toHaveAttribute("aria-label", named(words));
+  await page.keyboard.press("Escape");
+  await expect(popover(page)).toHaveCount(0);
+  expect(await selectedWords(page), "the words Escape leaves selected").toBe(words);
+}
+
+/** Where the gesture after Escape presses: at the start of `CROSSED`, inside `DEFINED`, and at
+ *  its end, past them. */
+async function crossedWords(editor: Locator): Promise<{ end: Point; start: Point }> {
+  const crossed = await wordsBox(editor, CROSSED);
+  expect(await landsIn(editor, crossed.start, DEFINED), "the press inside the defined words").toBe(
+    true
+  );
+  expect(await landsIn(editor, crossed.end, DEFINED), "the gesture's end past them").toBe(false);
+  return crossed;
+}
+
+/** Waits until the page's selection holds `CROSSED`, the words the gesture selects, then holds
+ *  `d` to naming them. */
+async function expectCrossedDefined(page: Page): Promise<void> {
+  await expect
+    .poll(() => selectedWords(page), { message: "the words the one gesture selected" })
+    .toBe(CROSSED);
+  await page.keyboard.press(D_KEY.press);
+  await expect(popover(page)).toHaveAttribute("aria-label", named(CROSSED));
+}
+
+for (const place of READ_PLACES) {
+  test(`after Escape closes Define in ${place.name}, one drag pressed inside the defined words selects the words it crosses`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await findWordsOnEveryPage(page);
+    const editor = await place.open(page, seeded);
+    const before = await getArtifactText(seeded.artifactId);
+    const crossed = await crossedWords(editor);
+    await defineThenEscape(page, place, editor, DEFINED);
+    await page.mouse.move(crossed.start.x, crossed.start.y);
+    await page.mouse.down();
+    await page.mouse.move(crossed.end.x, crossed.end.y, { steps: 8 });
+    await page.mouse.up();
+    await expectCrossedDefined(page);
+    const after = await getArtifactText(seeded.artifactId);
+    expect({ markdown: after.markdown, version: after.version }).toEqual({
+      markdown: before.markdown,
+      version: before.version,
+    });
+  });
+
+  test(`after Escape closes Define in ${place.name}, a click inside the defined words and a Shift-click past them select the words between`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await findWordsOnEveryPage(page);
+    const editor = await place.open(page, seeded);
+    const before = await getArtifactText(seeded.artifactId);
+    const crossed = await crossedWords(editor);
+    await defineThenEscape(page, place, editor, DEFINED);
+    await page.mouse.click(crossed.start.x, crossed.start.y);
+    await page.keyboard.down("Shift");
+    await page.mouse.click(crossed.end.x, crossed.end.y);
+    await page.keyboard.up("Shift");
+    await expectCrossedDefined(page);
+    const after = await getArtifactText(seeded.artifactId);
+    expect({ markdown: after.markdown, version: after.version }).toEqual({
+      markdown: before.markdown,
+      version: before.version,
+    });
+  });
+}
