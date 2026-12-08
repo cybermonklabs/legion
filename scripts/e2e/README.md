@@ -541,7 +541,6 @@ Each item below names a script, then what it proves.
   Repeated real admission passes keep the parent's phase, phase entry, slot and confirmed worker task unchanged before and after the close echo, with no retirement or children-wait effect in the durable outbox history.
   A newer reopen already in the mirror holds the parent before and after the issue event reaches the child record, and a filed child that was never released holds it too.
   A third run commits the child's checks close after the daemon wrote `testing` but before the child's record applied that `testing` echo, while the mirror already shows `testing`, and three real admission passes keep the parent's work and queue no parent effect.
-  Its negative controls change `record.ChildOpen`: answering false for every child fails step 2, removing the branch whose condition tests `recorded.Status == DoneStatus && child.Seq > 0` fails step 5, replacing that branch's return expression with `false` fails step 6, and dropping that expression's `recorded.DispatchStatus == DoneStatus` term fails the third run.
   No GitHub, no cluster, no agent
 
 - `approved-version-news.sh`
@@ -7037,7 +7036,6 @@ Each item below names a function, then what it does.
 The run a whole-daemon live proof makes around its driver.
 Every entry script that sources this file differs from the others only in what its driver proves, so each sets its own values and makes this run.
 [`approved-version-news.sh`](#approved-version-newssh) makes it twice, once for each of its parts, each in a subshell rather than as its last command, since it reads each run's outcome and the driver's output to count the checks and the runs and to judge its negative control.
-[`parent-waits.sh`](#parent-waitssh) also makes three subshell runs, one per test with a fresh broker and JetStream store, handing each the one binary its `driver` check built.
 `busy-relaunch-delivery.sh --base-commit <rev>` makes it once over a `git archive` of that commit instead, in a subshell whose `root` is that tree, so the run's exit trap is the subshell's and the script goes on to read the run's `proof.log`.
 `left-session-claims.sh --base-commit <rev>` and `production-check-look-id.sh --base-commit <rev>` make it the same way.
 [`merger-queued-conflict.sh`](#merger-queued-conflictsh) makes it once, under the label `merger queued conflict runs`, in a subshell rather than as its last command, and hands it the driver its `plan` check built, since it reads the run's outcome and the driver's output to count the runs and judge each scenario's control.

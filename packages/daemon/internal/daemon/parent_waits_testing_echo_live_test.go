@@ -5,8 +5,6 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -45,27 +43,14 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 	}
 }
 
-// closeBeforeTestingEcho brings a child through its merge to verifying and commits its checks
-// close before its record applies the echo of the daemon's testing write, which a controller
-// listing has already put in the mirror. The close's done write waits at its outbox barrier. It
-// answers the parent's persisted work and the durable outbox mark at the close.
+// closeBeforeTestingEcho brings a child through its merge to verifying (mergeChildToVerifying)
+// and commits its checks close before its record applies the echo of the daemon's testing write,
+// which a controller listing has already put in the mirror. The close's done write waits at its
+// outbox barrier. It answers the parent's persisted work and the durable outbox mark at the close.
 func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
-	r.arch = r.register(claim.RoleArchitect, "ses_architect")
-	r.arch.ready()
-	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.takeTask("")
-	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "retro", Seq: 1})
-	r.heldOn(r.child, "the merging child holds its parent")
-	r.imp.endTurn()
-	r.publishChildPullRequest("closed")
-	r.waitForState("the merged child verifying and the parent working again", func(state api.State) bool {
-		parent := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Verifying && parent.Phase == phase.Implementing && parent.Slot != nil &&
-			parent.PhaseEntry > 0 && parent.PhaseEntry == parent.GivenEntry
-	})
-	testwait.Eventually(t, "Dispatch to accept the child's testing write", func() bool { return r.board.wrote(r.child, "testing") })
+	r.mergeChildToVerifying()
 	// A controller listing can observe testing before its issue event reaches the child's record.
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: r.seq + 1})
 	child, mirror := r.childAndMirror(r.child)

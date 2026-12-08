@@ -249,8 +249,7 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //
 // A descendant that has become a tree of its own — handed over, or recorded under its own key as
 // its tree's root — is read by its own record whatever Dispatch shows: its run belongs to that
-// tree now, and it is open exactly while it is in the workflow there. A move of it that is in the
-// mirror alone therefore reads as it will once its event reaches the record.
+// tree now, and it is open exactly while it is in the workflow there.
 //
 // For every other recorded child, a committed done counts before Dispatch echoes the daemon's
 // close. The record's Status is what the daemon committed. DispatchStatus and LastDispatchSeq
@@ -292,10 +291,6 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return InWorkflow(*recorded)
 	}
-	// The record's Status is done, so a close is committed. Until the record applies the close
-	// echo, a newer mirrored status can be the echo of an earlier daemon write, so it proves no
-	// reopen. After the close echo, a newer status in the workflow reopens the child. A newer
-	// backlog or triage parks it, as these statuses park a recorded child that left the workflow.
 	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
 		return recorded.DispatchStatus == DoneStatus && recorded.Behind(child.Seq) && !OutOfWorkflow(child.Status)
 	}
