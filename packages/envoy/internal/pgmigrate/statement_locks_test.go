@@ -531,6 +531,156 @@ func TestRelationsReadResolvesViewsAndCalledFunctions(t *testing.T) {
 	}
 }
 
+func TestRelationsReadResolvesMultiArrayUnnest(t *testing.T) {
+	t.Parallel()
+	conn := lockReaderCatalog(t)
+	ctx := context.Background()
+	_, err := conn.Exec(ctx, `
+		create table a(id int);
+		create table b(id int);
+		create table c(id int);
+		create table custom_read(id int);
+		create table untouched(id int);
+		create table text_trees(sum bytea, mode smallint, version int, tree bytea);
+		create function read_b() returns int language sql as $$ select id from b limit 1 $$;
+		create function read_c_inner() returns int[] language sql as $$ select array(select id from c) $$;
+		create function read_c() returns int[] language sql as $$ select read_c_inner() $$;
+		create function public.unnest(int[]) returns setof int language sql as $$ select id from custom_read $$;
+		create schema custom_functions;
+		create function custom_functions.unnest(int[], int[]) returns setof int language sql as $$ select id from custom_read $$;
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allTables := []string{"a", "b", "c", "custom_read", "text_trees", "untouched"}
+	check := func(t *testing.T, sql string, want []string, reason string) {
+		t.Helper()
+		var wantReasons []string
+		if reason != "" {
+			want = allTables
+			wantReasons = []string{reason}
+		}
+		got, err := RelationsRead(ctx, conn, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Relations, want) {
+			t.Errorf("RelationsRead relations = %v, want %v", got.Relations, want)
+		}
+		if !slices.Equal(got.Reasons, wantReasons) {
+			t.Errorf("RelationsRead fallback reasons = %v, want %v", got.Reasons, wantReasons)
+		}
+	}
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+		reason    string
+	}{
+		{
+			name: "two_literal_arrays",
+			sql:  `select * from unnest(array[1], array['a'])`,
+		},
+		{
+			name: "quoted_lowercase_name",
+			sql:  `select * from "unnest"(array[1], array[2])`,
+		},
+		{
+			name: "three_arrays_in_insert",
+			sql: `insert into text_trees (sum, mode, version, tree)
+				select stored.sum, stored.mode, $1, stored.tree
+				from unnest($2::bytea[], $3::smallint[], $4::bytea[]) as stored (sum, mode, tree)
+				order by stored.sum, stored.mode on conflict do nothing`,
+			want: []string{"text_trees"},
+		},
+		{
+			name: "relations_and_nested_functions_in_every_argument",
+			sql:  `select * from unnest(array(select id from a), array[read_b()], read_c())`,
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "rows_from_keeps_other_items",
+			sql:  `select * from rows from (unnest(array(select id from a), array[read_b()]), read_c())`,
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "rows_from_rewrites_each_eligible_item",
+			sql:  `select * from rows from (unnest(array(select id from a), array[read_b()]), unnest(read_c(), array[1]))`,
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "nested_from_in_argument",
+			sql:  `select * from unnest(array(select x from unnest(array(select id from a), array[read_b()]) as u(x, y)), read_c())`,
+			want: []string{"a", "b", "c"},
+		},
+		{
+			name: "ordinality_and_column_aliases",
+			sql:  `select * from unnest(array(select id from a), array[read_b()]) with ordinality as u(x, y, n)`,
+			want: []string{"a", "b"},
+		},
+		{
+			name: "lateral",
+			sql:  `select * from a cross join lateral unnest(array[a.id], array[read_b()]) as u(x, y)`,
+			want: []string{"a", "b"},
+		},
+		{
+			name: "all_does_not_set_distinct",
+			sql:  `select * from unnest(all array(select id from a), array[read_b()])`,
+			want: []string{"a", "b"},
+		},
+		{
+			name: "single_array_resolves_visible_user_overload",
+			sql:  `select * from unnest(array(select id from a))`,
+			want: []string{"a", "custom_read"},
+		},
+		{
+			name: "qualified_builtin_single_array",
+			sql:  `select * from pg_catalog.unnest(array(select id from a))`,
+			want: []string{"a"},
+		},
+		{
+			name: "qualified_custom_from_call",
+			sql:  `select * from custom_functions.unnest(array(select id from a), array[read_b()])`,
+			want: []string{"a", "b", "custom_read"},
+		},
+		{
+			name: "qualified_custom_expression",
+			sql:  `select custom_functions.unnest(array(select id from a), array[read_b()])`,
+			want: []string{"a", "b", "custom_read"},
+		},
+		{"ordinary_expression", `select unnest(array[1], array[2])`, nil, "unresolved function unnest"},
+		{"expression_beside_eligible_from", `select unnest(array[1], array[2]) from unnest(array[1], array[2])`, nil, "unresolved function unnest"},
+		{"nested_expression_in_from", `select * from abs(unnest(array[1], array[2]))`, nil, "unresolved function unnest"},
+		{"qualified_builtin_multi_array", `select * from pg_catalog.unnest(array[1], array[2])`, nil, "unresolved function pg_catalog.unnest"},
+		{"quoted_uppercase_name", `select * from "UNNEST"(array[1], array[2])`, nil, `unresolved function "UNNEST"`},
+		{"ordered_call", `select * from unnest(array[1], array[2] order by read_b())`, nil, "unresolved function unnest"},
+		{"distinct_call", `select * from unnest(distinct array[1], array[2])`, nil, "unresolved function unnest"},
+		{"variadic_call", `select * from unnest(array[1], variadic array[2])`, nil, "unresolved function unnest"},
+		{"star_call", `select * from unnest(*)`, nil, "unresolved function unnest"},
+		{"no_arguments", `select * from unnest()`, nil, "unresolved function unnest"},
+		{"filtered_expression", `select unnest(array[1], array[2]) filter (where true)`, nil, "unresolved function unnest"},
+		{"window_expression", `select unnest(array[1], array[2]) over ()`, nil, "unresolved function unnest"},
+		{"item_column_definition", `select * from rows from (unnest(array[1], array[2]) as (x int, y int))`, nil, "unresolved function unnest"},
+		{"decorated_item_beside_eligible_item", `select * from rows from (unnest(array[1], array[2]), unnest(array[1], array[2]) as (x int, y int))`, nil, "unresolved function unnest"},
+		{"unknown_function", `select * from missing_function(array[1], array[2])`, nil, "unresolved function missing_function"},
+		{"unknown_first_argument", `select * from unnest(missing_argument(), array[1], array[2])`, nil, "unresolved function missing_argument"},
+		{"unknown_second_argument", `select * from unnest(array[1], missing_argument(), array[2])`, nil, "unresolved function missing_argument"},
+		{"unknown_third_argument", `select * from unnest(array[1], array[2], missing_argument())`, nil, "unresolved function missing_argument"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check(t, tc.sql, tc.want, tc.reason)
+		})
+	}
+	t.Run("visible_multi_argument_user_overload", func(t *testing.T) {
+		if _, err := conn.Exec(ctx, `create function public.unnest(int[], int[]) returns setof int language sql as $$ select id from custom_read $$`); err != nil {
+			t.Fatal(err)
+		}
+		check(t, `select * from unnest(array(select id from a), array[read_b()])`, []string{"a", "b"}, "")
+		check(t, `select unnest(array(select id from a), array[read_b()])`, []string{"a", "b", "custom_read"}, "")
+		check(t, `select * from unnest(array(select id from a), array[read_b()] order by 1)`, []string{"a", "b", "custom_read"}, "")
+		check(t, `select * from public.unnest(array(select id from a), array[read_b()])`, []string{"a", "b", "custom_read"}, "")
+	})
+}
+
 func TestLockBodyFixtures(t *testing.T) {
 	t.Parallel()
 	tested := map[string]bool{}

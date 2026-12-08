@@ -223,6 +223,7 @@ func rawStatementLocks(s statement) rawLockEffects {
 		return out
 	}
 	targets := map[*pg_query.RangeVar]bool{}
+	var multiArrayUnnests map[*pg_query.FuncCall]bool
 	ctes := cteRangeVars(root)
 	add := func(v *pg_query.RangeVar, mode string, write rowWrite, read, rowLock, index bool, children childReach) {
 		if v == nil {
@@ -402,16 +403,42 @@ func rawStatementLocks(s statement) rawLockEffects {
 					}
 				}
 			}
-		case *pg_query.FuncCall:
-			out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs())})
+		case *pg_query.RangeFunction:
+			// PostgreSQL rewrites only direct, undecorated multi-array UNNEST items in
+			// FROM. Keep their identities without changing the reusable typed tree.
+			for _, item := range n.GetFunctions() {
+				pair := item.GetList().GetItems()
+				if len(pair) != 2 || len(pair[1].GetList().GetItems()) != 0 {
+					continue
+				}
+				call := pair[0].GetFuncCall()
+				if call == nil || len(call.GetFuncname()) != 1 || call.GetFuncname()[0].GetString_().GetSval() != "unnest" ||
+					len(call.GetArgs()) <= 1 || len(call.GetAggOrder()) != 0 || call.GetAggFilter() != nil || call.GetOver() != nil ||
+					call.GetAggStar() || call.GetAggDistinct() || call.GetFuncVariadic() {
+					continue
+				}
+				if multiArrayUnnests == nil {
+					multiArrayUnnests = make(map[*pg_query.FuncCall]bool)
+				}
+				multiArrayUnnests[call] = true
+			}
 		}
 	})
 	walk(root, func(m protoreflect.Message) {
-		v, ok := m.Interface().(*pg_query.RangeVar)
-		if !ok || targets[v] || ctes[v] {
-			return
+		switch n := m.Interface().(type) {
+		case *pg_query.RangeVar:
+			if !targets[n] && !ctes[n] {
+				add(n, "AccessShareLock", 0, true, false, false, allChildren)
+			}
+		case *pg_query.FuncCall:
+			if multiArrayUnnests[n] {
+				// Each argument becomes pg_catalog.unnest(arg). Their name and arity
+				// are identical, so resolve them once; walk still visits every argument.
+				out.calls = append(out.calls, functionCall{name: pgx.Identifier{"pg_catalog", "unnest"}, argc: 1})
+			} else {
+				out.calls = append(out.calls, functionCall{name: names(n.GetFuncname()), argc: len(n.GetArgs())})
+			}
 		}
-		add(v, "AccessShareLock", 0, true, false, false, allChildren)
 	})
 	return out
 }
