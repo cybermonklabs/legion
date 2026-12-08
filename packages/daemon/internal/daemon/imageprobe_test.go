@@ -219,13 +219,10 @@ func hangsUnder(gate *pluginGate, plan []string, attempts int) {
 	}
 }
 
-// hangingSteps are the fakes' steps that hang (held), each writing hanging(n), for its attempt n,
-// as it begins to: hang, before it answers anything, and missing-then-hang, once it has answered.
-var hangingSteps = []string{"hang", "missing-then-hang"}
-
-// hangsUnderFacts bounds gate to attempts, where plan holds a step that hangs (hangingSteps), and
-// has each attempt's budget pass, as the gate's own budget does (testwait.StandInDeadline), once
-// that attempt's stand-in hangs: the fake's step writes hanging(n), for its attempt n, before it
+// hangsUnderFacts bounds gate to attempts, where plan holds a step of the fakes that hangs (held):
+// hang, before it answers anything, or missing-then-hang, once it has answered. It has each
+// attempt's budget pass, as the gate's own budget does (testwait.StandInDeadline), once that
+// attempt's stand-in hangs: the fake's step writes hanging(n), for its attempt n, before it
 // hangs, and the k-th attempt the gate runs passes once hanging(k) exists. That is a fact of the
 // run, never a time, so no load can pass a budget before its stand-in has started, where the run
 // would answer the context's error in place of a cut, or before a stand-in that answers has
@@ -235,7 +232,7 @@ var hangingSteps = []string{"hang", "missing-then-hang"}
 // naming it at its cleanup. A plan with no step that hangs leaves gate as it is.
 func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int, hanging func(n int) string) {
 	t.Helper()
-	if !slices.ContainsFunc(plan, func(step string) bool { return slices.Contains(hangingSteps, step) }) {
+	if !slices.Contains(plan, "hang") && !slices.Contains(plan, "missing-then-hang") {
 		return
 	}
 	gate.retry.Attempts = attempts
