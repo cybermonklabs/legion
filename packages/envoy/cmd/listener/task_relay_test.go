@@ -1222,14 +1222,10 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 	// The relays' configuration clock, which the task relay's interval runs on: it moves only when
 	// the row moves it.
 	fake := clocktest.New(time.Now())
-	rig := newTaskRigAs(t, testnats.URL(t), "test-machine", taskRelayReadInterval, nil, fake)
-	rig.relays.setOwned(true)
-	const sessionID = "ses_task_absent"
-	claim := "legion-infra-infra-2811-1-architect"
-	// The copies of the looks come on a channel subscription, which the connection's reader fills
-	// in the order the server sent them, so once a flush returns (looks), the subscription holds
-	// every look the server took before it.
-	lookups := testnats.Connect(t, rig.url)
+	url := testnats.URL(t)
+	// The copies of the looks come on a channel subscription of this connection, which the row
+	// makes before the relay starts, so the relay's first look is one of them.
+	lookups := testnats.Connect(t, url)
 	t.Cleanup(lookups.Close)
 	subscription, err := lookups.ChanSubscribe("$JS.API.STREAM.INFO."+legiontasks.Stream, make(chan *natsgo.Msg, 64))
 	if err != nil {
@@ -1247,21 +1243,40 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 		}
 		return delivered
 	}
-	looks()
+	opened := looks()
+	rig := newTaskRigAs(t, url, "test-machine", taskRelayReadInterval, nil, fake)
+	rig.relays.setOwned(true)
+	const sessionID = "ses_task_absent"
+	claim := "legion-infra-infra-2811-1-architect"
 	session := startTaskStandIn(t, rig.url, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)
 
 	// The relay arms each tick only once the look before it has been answered (taskRelay.run):
-	// ten more looks, one at each interval the row moves the clock through.
+	// ten more looks, one at each interval the row moves the clock through. The copy of a look
+	// comes to the subscription by the server's own delivery to this connection, which the relay's
+	// answer does not order (the answer can come back while the server is still queueing the copy),
+	// so a flush that returns does not say the copy is in. Each count is read as a fact the row
+	// waits for: the count reaches its value (looksReach), and is then read to be that value and
+	// no more; a look the relay made when it should not have shows at the tick after it as a count
+	// above its value.
+	looksReach := func(what string, want int64) int64 {
+		t.Helper()
+		var got int64
+		testwait.Until(t, what, func() (int64, bool) {
+			got = looks()
+			return got, got >= want
+		})
+		return got
+	}
 	due := fake.Now().Add(taskTestInterval)
 	fake.AwaitArmedAt(t, "the task relay's first tick, armed once its first look was answered", due)
-	before := looks()
+	before := looksReach("the copy of the task relay's first look", opened+1)
 	for tick := int64(1); tick <= 10; tick++ {
 		fake.Advance(taskTestInterval)
 		due = due.Add(taskTestInterval)
 		fake.AwaitArmedAt(t, fmt.Sprintf("the task relay's tick %d, armed once the look of tick %d was answered", tick+1, tick), due)
-		if got := looks() - before; got != tick {
+		if got := looksReach(fmt.Sprintf("the copy of the look of tick %d", tick), before+tick) - before; got != tick {
 			t.Fatalf("after %d intervals the task relay looked the bucket up %d more times, want once at each interval", tick, got)
 		}
 	}
