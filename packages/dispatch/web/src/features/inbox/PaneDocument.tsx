@@ -16,6 +16,7 @@ import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -168,6 +169,7 @@ export function PaneFrame({
       <section
         aria-label="Question body"
         className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        data-inbox-pane-scroller=""
         data-testid="inbox-pane-scroller"
         ref={scroller}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
@@ -381,6 +383,7 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -431,7 +434,7 @@ function PaneDocument({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
   return (
@@ -511,7 +514,7 @@ export function DocumentPane({
   label?: string;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  onAskAnswered: (askId: string) => void;
+  onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";

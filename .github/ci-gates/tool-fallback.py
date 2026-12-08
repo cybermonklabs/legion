@@ -2,8 +2,8 @@
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
 # command, so the gate is its reads alone: the base script that finds a merge group's base, the
 # manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
-# drives, the ten actions it installs through, and the two files a row's version is pinned in
-# that a step of it reads.
+# drives, the ten actions it installs through, setup-bazel, whose row call sites one step reads,
+# and the two files a row's version is pinned in that a step of it reads.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
@@ -50,6 +50,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (".github/actions/install-docker-plugin/**",
      at("tool-fallback", "./.github/actions/install-docker-plugin")),
     (".github/actions/install-helm/**", at("tool-fallback", "./.github/actions/install-helm")),
+    (".github/actions/setup-bazel/**", f"{at('tool-fallback', TOOL_ROWS_STEP)} finds there the call sites of "
+                                       "the bazelisk and bazel rows, which the action installs in lint"),
     (f"{DAEMON}/docker/worker.Dockerfile", f"{at('tool-fallback', TOOL_JJ_SEED_STEP)}: the rig reads ARG JJ_TOOL "
                                            "to name mise's own install directory for that tool, and "
                                            ".github/actions/install-jj reads that same ARG, while the mise row "

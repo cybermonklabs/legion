@@ -222,7 +222,7 @@ function followDocumentReads(client: QueryClient): void {
 
 const outlineMessages = (key: string) =>
   readAs<readonly MessageRead[]>(issueMessagesOutlineQuery(key), () =>
-    api.listIssueMessages(key, { outline: "true" })
+    api.listIssueMessages(key, undefined, { outline: "true" })
   );
 
 /** Which of the tree's nodes the names read is asked for: the ones the

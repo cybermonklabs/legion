@@ -346,7 +346,7 @@ export const issueMessagesQuery = (key: string) =>
 export const issueMessagesOutlineQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key, { outline: true }],
-    queryFn: () => api.listIssueMessages(key, { outline: "true" }),
+    queryFn: () => api.listIssueMessages(key, undefined, { outline: "true" }),
   });
 
 /** Whether a view sends `read` (`view-reads.ts`): every read but one that stands in for a read it

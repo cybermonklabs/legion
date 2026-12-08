@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "horizontest",
+    srcs = ["horizontest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/horizontest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "horizontest_test",
+    srcs = [
+        "horizontest_test.go",
+        "parallel_rule_test.go",
+    ],
+    embed = [":horizontest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

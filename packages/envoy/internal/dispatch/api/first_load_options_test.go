@@ -23,13 +23,15 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The first-load options (the plan's K1 to K10): query options that narrow what the new issue
 // page's views read on their first load. The default-answer goldens are recorded at the pinned
-// main commit 760ef63cb3275ccd5313bbaeec84ff217fe790e9, on the same fixture seed:
+// main commit 605c67fb7612b3a945ad2430da92443a65069e6e, on the same fixture seed:
 //
 //   - TestFirstLoadOptionsLeaveTheDefaultAnswer holds every default answer an option branches
 //     from to the bytes the base answered (R3). It passes at the base and must keep passing.
@@ -577,17 +579,14 @@ func firstLoadGoldenText(t *testing.T, target string, caller firstLoadCaller, an
 // feed and the comment list (listAnswers) included.
 //
 // The goldens testdata/first_load/<route>.json were recorded at the pinned main commit
-// 760ef63cb3275ccd5313bbaeec84ff217fe790e9, in an isolated git archive of that commit. A Go overlay
+// 605c67fb7612b3a945ad2430da92443a65069e6e, in an isolated git archive of that commit. A Go overlay
 // added only this unchanged fixture seed/test file and a recorder that required two default reads
-// to agree before writing firstLoadGoldenText's bytes: TestRecordFirstLoadDefaults for the first
-// twelve, which recorded the same bytes main 213d0c339d6b936cf04434e3537654369fa8be38 had, and
-// TestRecordFirstLoadDecisionsDefault for decisions.json, recorded twice to the same bytes:
+// to agree before writing firstLoadGoldenText's bytes, for all thirteen defaults:
 //
 //	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDefaults$' ./internal/dispatch/api/
-//	go test -overlay=<seed-and-recorder.json> -count=1 -v -run '^TestRecordFirstLoadDecisionsDefault$' ./internal/dispatch/api/
 //
-// No route implementation was overlaid. The recorders and their output are merge evidence, not
-// recorders in this package: recording defaults from the modified handlers would compare the
+// No route implementation was overlaid. The recorder and its output are merge evidence, not
+// a recorder in this package: recording defaults from the modified handlers would compare the
 // code with itself. A later main pin needs its own isolated recording on the same seed.
 func TestFirstLoadOptionsLeaveTheDefaultAnswer(t *testing.T) {
 	t.Parallel()
@@ -888,7 +887,7 @@ func firstLoadNamedSessions(ids, roles int) url.Values {
 // (K1): what checkStanding, standsAtBasis and namedCommit read.
 var firstLoadStandingFields = []string{
 	"id", "issue_key", "check_issue_key", "check_artifact_id", "check_block_id", "check_version", "check_sha256",
-	"commit_stands", "commit_sha", "check_words_moved", "verdict", "created_at", "retracted", "event_seq",
+	"commit_stands", "commit_sha", "check_words_moved", "verdict", "created_at", "retracted", "event_seq", "not_counted",
 }
 
 // firstLoadStandingOnly is result with its standing fields alone, those it carries, and
@@ -904,11 +903,12 @@ func firstLoadStandingOnly(result map[string]any) map[string]any {
 }
 
 // firstLoadDrawnOf is the index of a check's drawn result among its results, newest first as the
-// default answers them: the newest nobody withdrew, else the newest (statement-state.ts's
-// checkReading); -1 where it has none.
+// default answers them: the newest nobody withdrew and that counts for something, else the newest
+// (statement-state.ts's checkReading); -1 where it has none.
 func firstLoadDrawnOf(results []any) int {
 	for index, result := range results {
-		if _, retracted := result.(map[string]any)["retracted"]; !retracted {
+		row := result.(map[string]any)
+		if _, retracted := row["retracted"]; !retracted && (row["not_counted"] == nil || row["not_counted"] == "") {
 			return index
 		}
 	}
@@ -916,6 +916,114 @@ func firstLoadDrawnOf(results []any) int {
 		return -1
 	}
 	return 0
+}
+
+// The live-deploy comparison can leave the newest result uncounted. The narrowed
+// read keeps that reason, draws the same older evidence whole, and keeps the newest
+// result whole only when no evidence stands.
+func TestFirstLoadResultsKeepUncountedStanding(t *testing.T) {
+	t.Parallel()
+	reason := "it was recorded before the current deploy of the program this check reads"
+	newest := model.CheckResult{ID: "newest", NotCounted: reason}
+	older := model.CheckResult{ID: "older"}
+	encoded, err := json.Marshal(standingOf(newest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := firstLoadObject(t, "standing-only result", firstLoadDecode(t, "standing-only result", encoded))
+	if got := body["not_counted"]; got != reason {
+		t.Fatalf("standing-only JSON not_counted = %v, want %q", got, reason)
+	}
+	for _, row := range []struct {
+		name    string
+		results []model.CheckResult
+		drawn   int
+	}{
+		{"older evidence", []model.CheckResult{newest, older}, 1},
+		{"none counts", []model.CheckResult{newest}, 0},
+		{"none recorded", nil, -1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := drawnResult(row.results); got != row.drawn {
+				t.Fatalf("drawn result = %d, want %d", got, row.drawn)
+			}
+		})
+	}
+}
+
+// The wordless routes retain the states the real node routes write, in their JSON
+// answers rather than only in the projection's Go fields.
+func TestFirstLoadWordlessReadsKeepNodeStates(t *testing.T) {
+	t.Parallel()
+	handler, _, documents := blockAskHandlerWithDocuments(t)
+	issue := createInteractionIssue(t, handler, "WST", "Wordless node states",
+		":::requirement{#r1}\nEvery read keeps the node state.\n:::\n\n"+
+			":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nShip this week?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
+	settleIssue(t, documents, issue.Key)
+	askID := blockAskID(t, handler, issue.Key, "q1")
+	addresses := []string{
+		refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1"),
+		"dispatch://" + issue.Key + "/ask/" + askID,
+	}
+	readRow := func(t *testing.T, path, member string) map[string]any {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s, want 200", path, response.Code, response.Body.String())
+		}
+		body := firstLoadObject(t, path, firstLoadDecode(t, path, response.Body.Bytes()))
+		rows := firstLoadArray(t, path+" "+member, body[member])
+		if len(rows) != 1 {
+			t.Fatalf("GET %s answers %d %s, want one: %s", path, len(rows), member, response.Body.String())
+		}
+		return firstLoadObject(t, path+" row", rows[0])
+	}
+	for _, state := range []string{
+		graphstore.StateLive, graphstore.StateProposed, graphstore.StateSettled, graphstore.StateOvertaken,
+	} {
+		t.Run(state, func(t *testing.T) {
+			for _, address := range addresses {
+				var response *httptest.ResponseRecorder
+				if state == graphstore.StateSettled {
+					response = dispatchRequest(t, handler, http.MethodPost, statePath(issue.Key, address, "settle"), nil, "alice")
+				} else {
+					response = writeStateAs(t, handler, issue.Key, address, state, "alice")
+				}
+				if response.Code != http.StatusOK {
+					t.Fatalf("write %s on %s: status=%d body=%s, want 200", state, address, response.Code, response.Body.String())
+				}
+			}
+			for _, route := range []struct{ suffix, option, member string }{
+				{"/coverage", "?words=none", "requirements"},
+				{"/decisions", "?outline=true", "entries"},
+			} {
+				path := "/api/v1/issues/" + issue.Key + route.suffix
+				whole := readRow(t, path, route.member)
+				narrowed := readRow(t, path+route.option, route.member)
+				for _, row := range []map[string]any{whole, narrowed} {
+					if route.member == "requirements" {
+						if row["block_id"] != "r1" {
+							t.Fatalf("%s answers requirement %v, want r1", path, row["block_id"])
+						}
+					} else {
+						node := firstLoadObject(t, path+" node", row["node"])
+						if node["kind"] != graphstore.KindAsk || node["id"] != askID {
+							t.Fatalf("%s answers node %v, want ask %s", path, node, askID)
+						}
+					}
+				}
+				if whole["state"] != state {
+					t.Fatalf("GET %s state = %v, want %s", path, whole["state"], state)
+				}
+				if narrowed["state"] != whole["state"] {
+					t.Errorf("GET %s%s state = %v, want default's %v", path, route.option, narrowed["state"], whole["state"])
+				}
+				if narrowed["words_omitted"] != true {
+					t.Errorf("GET %s%s words_omitted = %v, want true", path, route.option, narrowed["words_omitted"])
+				}
+			}
+		})
+	}
 }
 
 // firstLoadResultsCheck is a K1 row's check: the option's answer is the default's

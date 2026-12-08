@@ -137,6 +137,7 @@ function Bar({ name, tile }: { name: string; tile: TileView }): ReactNode {
         : tile.bar.map((part, index) => (
             <span
               className={`block h-full ${part.className}`}
+              // biome-ignore lint/suspicious/noArrayIndexKey: a bar's parts are its order and nothing else
               key={index}
               style={{ width: `${(part.count / tile.whole) * 100}%` }}
             />

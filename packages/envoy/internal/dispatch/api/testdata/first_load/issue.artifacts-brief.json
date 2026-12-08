@@ -63,6 +63,16 @@
       "state": "open",
       "url": "https://github.com/acme/widgets/pull/7"
     },
+    "approval_gate": [
+      {
+        "artifact_id": "00000000-0000-4000-8000-000000000001",
+        "approval": {
+          "state": "draft",
+          "latest_version": 1,
+          "carries_version": null
+        }
+      }
+    ],
     "comment_count": 10,
     "open_asks": [
       {
@@ -193,7 +203,8 @@
         "version_count": 1,
         "approval": {
           "state": "draft",
-          "latest_version": 1
+          "latest_version": 1,
+          "carries_version": null
         }
       },
       {
@@ -220,7 +231,8 @@
         "version_count": 2,
         "approval": {
           "state": "draft",
-          "latest_version": 2
+          "latest_version": 2,
+          "carries_version": null
         }
       },
       {
@@ -247,7 +259,8 @@
         "version_count": 1,
         "approval": {
           "state": "draft",
-          "latest_version": 1
+          "latest_version": 1,
+          "carries_version": null
         }
       },
       {
@@ -284,7 +297,8 @@
           "seq": 236,
           "content_sha256": "9b4e6978acf3513c3a792197be789e7262401d1232c6f34a95cfebf210667418",
           "content_sha256_source": "insert",
-          "kind": "person"
+          "kind": "person",
+          "carries_version": null
         }
       }
     ]

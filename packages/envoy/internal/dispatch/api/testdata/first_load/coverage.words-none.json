@@ -12,6 +12,7 @@
       {
         "block_id": "r-one",
         "ref": "dispatch://FLD-1/spec#b-r-one",
+        "state": "live",
         "checks": 2,
         "plan_tasks": 1,
         "gaps": [],
@@ -20,6 +21,7 @@
       {
         "block_id": "r-two",
         "ref": "dispatch://FLD-1/spec#b-r-two",
+        "state": "live",
         "checks": 3,
         "plan_tasks": 0,
         "gaps": [
@@ -30,6 +32,7 @@
       {
         "block_id": "r-three",
         "ref": "dispatch://FLD-1/spec#b-r-three",
+        "state": "live",
         "checks": 0,
         "plan_tasks": 0,
         "gaps": [

@@ -1882,6 +1882,7 @@
         "version": 12,
         "artifact_id": "00000000-0000-4000-8000-000000000027",
         "content_sha256": "9b4e6978acf3513c3a792197be789e7262401d1232c6f34a95cfebf210667418",
+        "carries_version": null,
         "content_sha256_source": "insert"
       }
     },

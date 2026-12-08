@@ -149,7 +149,7 @@ export function sentTreeReads(spies: TreeReadSpies): string[] {
       if (words !== undefined) query.set("check_words", words);
       return addressPath("results", query);
     }),
-    ...calls(spies.messages).map(([, query]) =>
+    ...calls(spies.messages).map(([, , query]) =>
       query === undefined ? "messages" : "messages?outline=true"
     ),
   ].sort();

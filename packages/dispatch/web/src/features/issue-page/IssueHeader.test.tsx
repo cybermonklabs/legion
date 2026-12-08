@@ -38,11 +38,11 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
+  ApprovalGateLine,
   ArtifactReview,
   Ask,
   IssueCoverage,
   IssueDetails,
-  Project,
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
@@ -188,11 +188,8 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
  *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's reads through `api`: the issue, whole and as the page's brief read
- *  (dispatch://INFRA-6679 K2), whose artifacts the count of what waits reads, the reader's state
- *  of it, its comments (which the count reads a Change from) and the projects, whose gates only a
- *  root issue reads. A list without this issue's project gates nothing, which is the one chip
- *  these tests assert. */
+/** Answers the header's issue, whole and brief, user state and comments
+ *  (which the count reads a Change from). */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
@@ -201,19 +198,16 @@ function stubHeader(
   const originalGetIssueBrief = api.getIssueBrief;
   const originalGetMyState = api.getMyState;
   const originalListComments = api.listComments;
-  const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
   api.getIssueBrief = async () => briefIssue(nextIssue);
   api.getMyState = async () => ({ "CORE-1": state });
   api.listComments = async () => [];
-  api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
     api.getIssueBrief = originalGetIssueBrief;
     api.getMyState = originalGetMyState;
     api.listComments = originalListComments;
-    api.listProjects = originalListProjects;
     stubbedIssue = issue;
   };
 }
@@ -362,16 +356,14 @@ test("the header hides whose turn when the server sent open asks without waiting
 
 // The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
 // coverage, the comments of each document a decision's block stands in, the open asks and the
-// reader's unread threads, and a root issue's header reads the projects for its gated steps, under
-// the key the shell's sidebar reads them by. The header mounts again each time the reader comes
-// back to the issue's page, and under the app's `staleTime` a read is stale 30 s after it answered
-// (`main.tsx`), each observer judging it by its own options: read with the app's defaults, the
-// header mounted again past that would send all six and the projects read again, although the
-// feed's events keep them fresh (decision 180).
+// reader's unread threads. The header draws its gated steps from the issue's own read, and reads
+// no projects. It mounts again each time the reader comes back to the issue's page, and under the
+// app's `staleTime` a read is stale 30 s after it answered (`main.tsx`), each observer judging it
+// by its own options: read with the app's defaults, the header mounted again past that would send
+// all six again, although the feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
   const restore = stubHeader(issue);
-  // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
-  // what says the mount came past the age the six and the projects read would go stale at.
+  // The issue's own read keeps the app's 30 s staleness, so the second mount sends it again.
   const getIssue = spyOn(api, "getIssue");
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
   // the login and the decisions answered here, and the coverage, the comments of the document the
@@ -389,7 +381,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     spyOn(api, "listIssueAsks"),
     spyOn(api, "listMyReplies"),
   ];
-  // The issue has no parent, so its header reads the projects, answered by `stubHeader`'s list.
+  // Approval steps come from the issue read; the header does not read the projects.
   const listProjects = spyOn(api, "listProjects");
   const sent = () => reads.map((read) => read.mock.calls.length);
   // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
@@ -401,7 +393,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   try {
     // The login is the one the shell already holds, and each other read is sent once.
     await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1, 1]));
-    await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
+    expect(listProjects).not.toHaveBeenCalled();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const issueReads = getIssue.mock.calls.length;
     view.unmount();
@@ -415,9 +407,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     expect(sent(), "the header mounted again sent a read of its count's again").toEqual([
       0, 1, 1, 1, 1, 1,
     ]);
-    expect(listProjects.mock.calls.length, "the header mounted again read the projects again").toBe(
-      1
-    );
+    expect(listProjects, "the header read the projects").not.toHaveBeenCalled();
   } finally {
     view.unmount();
     setSystemTime();
@@ -460,6 +450,7 @@ function stubThreadAndStaleApproval(): () => void {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" as const },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,
@@ -614,7 +605,7 @@ test("the header keeps state actions available while approval awaits", async () 
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
@@ -644,26 +635,25 @@ test("the header keeps state actions available while approval awaits", async () 
   }
 });
 
+const unwrittenSteps: ApprovalGateLine[] = [
+  { approval: null, artifact_id: null, step: "criteria" },
+];
+
 test("the header draws a gated root issue's steps where the header's one chip sat", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
   const restore = stubHeader({
     ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
-      },
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
     ],
+    artifacts: [spec],
     open_asks: [approvalAsk()],
   });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -687,6 +677,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
     expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -695,18 +686,16 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 });
 
 test("the header draws the steps of a root whose parent is in another project", async () => {
-  // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
-  // issue stands in CORE's gate and the header reads the projects to draw it.
-  const restore = stubHeader({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  // The issue read identifies CORE-1 as a root of CORE even under a parent in another project.
+  const restore = stubHeader({
+    ...issue,
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: null, artifact_id: issue.primary_artifact_id, step: "spec" },
+    ],
+    parent: "OTHR-6",
+  });
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -718,6 +707,7 @@ test("the header draws the steps of a root whose parent is in another project", 
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria", "spec"]);
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -728,25 +718,17 @@ test("the header draws the steps of a root whose parent is in another project", 
 test("the header keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubHeader({
     ...issue,
+    // A deployment can gate Verification without gating the spec.
+    approval_gate: unwrittenSteps,
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
     open_asks: [approvalAsk()],
   });
-  // A deployment may gate the Verification document and not the spec; the spec still has an
-  // approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
@@ -765,6 +747,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(listProjects).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -1005,7 +988,7 @@ test("the header keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -1136,7 +1119,10 @@ test("the approval chip's keys press its own actions, and only while those take 
   const restore = stubHeader({
     ...issue,
     artifacts: [
-      { ...issue.artifacts[0], approval: { latest_version: 2, state: "stale", version: 1 } },
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 2, state: "stale", version: 1 },
+      },
     ],
     open_asks: [approvalAsk()],
   });
@@ -1320,7 +1306,12 @@ const CHANGE_REASON = "Name the rollback path.";
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state: "awaiting" } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+      },
+    ],
     open_asks: [approvalAsk()],
   };
 }
@@ -1330,7 +1321,12 @@ function awaitingApprovalIssue(): IssueDetails {
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
-    artifacts: [{ ...issue.artifacts[0], approval: { latest_version: 1, state, version: 1 } }],
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: { carries_version: null, latest_version: 1, state, version: 1 },
+      },
+    ],
     open_asks: [],
   };
 }
@@ -1340,6 +1336,7 @@ const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-approval",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",

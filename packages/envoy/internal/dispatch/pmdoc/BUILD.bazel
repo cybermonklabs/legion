@@ -1,0 +1,408 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The web app's display-tree fixture check, which envoy-go-build runs (pmdoc_web_fixture_test).
+# keep
+WEB_FIXTURE = [
+    "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
+    "TestWebDisplayFixture",
+]
+
+go_library(
+    name = "pmdoc",
+    srcs = [
+        "attribute_json.go",
+        "attrs.go",
+        "authored.go",
+        "autolink_transform.go",
+        "block_attributes.go",
+        "block_ids.go",
+        "block_path.go",
+        "block_views_generated.go",
+        "blocks.go",
+        "carry_block_ids.go",
+        "code_text.go",
+        "decision_card.go",
+        "delimiters.go",
+        "directive.go",
+        "display.go",
+        "display_body.go",
+        "display_encode.go",
+        "display_exact.go",
+        "display_json.go",
+        "display_places.go",
+        "display_tree_version.go",
+        "doc.go",
+        "elements.go",
+        "emphasis.go",
+        "empty_item_guard.go",
+        "escape.go",
+        "find.go",
+        "footnotes.go",
+        "fragment.go",
+        "headline_tags.go",
+        "html_flow.go",
+        "layout.go",
+        "line_cursor.go",
+        "line_suffix.go",
+        "lines.go",
+        "linkify.go",
+        "list_spacing.go",
+        "manifest.go",
+        "markers.go",
+        "marks.go",
+        "multiblock.go",
+        "nesting.go",
+        "node.go",
+        "panic.go",
+        "parse.go",
+        "pointers.go",
+        "position.go",
+        "prepare_list.go",
+        "question_blocks.go",
+        "raw_html.go",
+        "read.go",
+        "readback.go",
+        "references.go",
+        "refusals.go",
+        "removal.go",
+        "render.go",
+        "render_inline.go",
+        "render_list_spacing.go",
+        "render_scope.go",
+        "render_table.go",
+        "retype.go",
+        "run_spellings.go",
+        "schema.go",
+        "schema_generated.go",
+        "source_lines.go",
+        "splice.go",
+        "table.go",
+        "tasks.go",
+        "testhooks.go",
+        "token.go",
+        "update.go",
+        "valid_document.go",
+        "version_source.go",
+        "walk.go",
+        "whole_addresses.go",
+        "work.go",
+    ],
+    embedsrcs = [
+        "schema/block-node-types.json",
+        "schema/blocks.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/text",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
+        "@org_golang_x_text//cases",
+        "@org_golang_x_text//language",
+    ],
+)
+
+go_test(
+    name = "pmdoc_test",
+    timeout = "long",  # keep
+    srcs = [
+        "attribute_encodings_test.go",
+        "attrs_heap_test.go",
+        "block_ids_test.go",
+        "block_indexes_test.go",
+        "block_path_test.go",
+        "blocks_test.go",
+        "carried_attributes_test.go",
+        "carried_shadow_test.go",
+        "carry_block_ids_test.go",
+        "code_held_lines_test.go",
+        "core_attrs_inventory_test.go",
+        "core_attrs_test.go",
+        "core_number_bounds_test.go",
+        "counted_census_test.go",
+        "counted_verdict_test.go",
+        "counted_work_test.go",
+        "decision_card_test.go",
+        "decision_reading_test.go",
+        "differential_display_test.go",
+        "differential_gate_test.go",
+        "differential_test.go",
+        "directive_fence_test.go",
+        "display_body_test.go",
+        "display_bytes_test.go",
+        "display_cache_heap_test.go",
+        "display_encode_test.go",
+        "display_json_test.go",
+        "display_test.go",
+        "display_tree_version_test.go",
+        "edit_quote_finder_test.go",
+        "editor_node_names_test.go",
+        "elements_test.go",
+        "email_readback_test.go",
+        "engine_answers_test.go",
+        "escape_test.go",
+        "fenced_code_test.go",
+        "find_marks_bench_test.go",
+        "find_marks_test.go",
+        "find_plain_test.go",
+        "find_test.go",
+        "fixtures_test.go",
+        "flanking_test.go",
+        "flattened_text_test.go",
+        "footnotes_test.go",
+        "fragment_test.go",
+        "frozen_test.go",
+        "headline_tags_test.go",
+        "heavy_bodies_test.go",
+        "helper_contracts_test.go",
+        "indented_code_test.go",
+        "insert_test.go",
+        "layout_test.go",
+        "linear_test.go",
+        "linkify_test.go",
+        "list_spacing_test.go",
+        "malformed_block_id_test.go",
+        "manifest_test.go",
+        "mark_name_test.go",
+        "multiblock_test.go",
+        "nesting_test.go",
+        "node_test.go",
+        "node_token_test.go",
+        "nonfinite_json_test.go",
+        "nonfinite_mark_key_test.go",
+        "nonfinite_numbers_test.go",
+        "nonfinite_text_runs_test.go",
+        "ordered_list_marker_bound_test.go",
+        "parse_nul_test.go",
+        "parse_test.go",
+        "plain_tree_test.go",
+        "pointers_test.go",
+        "position_test.go",
+        "proof_writer_lists_test.go",
+        "question_blocks_test.go",
+        "quoted_blank_depth_test.go",
+        "quoted_blank_tab_fill_test.go",
+        "read_in_view_test.go",
+        "read_test.go",
+        "read_unshared_test.go",
+        "readback_test.go",
+        "reanchor_test.go",
+        "refusals_test.go",
+        "render_blocks_test.go",
+        "render_nul_test.go",
+        "render_readback_test.go",
+        "render_table_test.go",
+        "render_test.go",
+        "render_written_test.go",
+        "renderer_version_test.go",
+        "schema_order_test.go",
+        "schema_test.go",
+        "strikethrough_test.go",
+        "strip_anchor_marks_test.go",
+        "table_test.go",
+        "tasks_test.go",
+        "timed_row_test.go",
+        "token_test.go",
+        "typed_blocks_test.go",
+        "typed_nesting_test.go",
+        "typed_splice_test.go",
+        "uncovered_blocks_test.go",
+        "update_test.go",
+        "update_text_equality_test.go",
+        "valid_document_test.go",
+        "valid_layout_test.go",
+        "valid_methods_bench_test.go",
+        "valid_methods_equivalence_test.go",
+        "valid_methods_test.go",
+        "version_source_test.go",
+        "waiting_type_choices_test.go",
+        "waiting_type_install_test.go",
+        "waiting_type_newer_store_test.go",
+        "waiting_type_test.go",
+        "walk_test.go",
+        "web_fixtures_test.go",
+        "whole_addresses_test.go",
+        "work_test.go",
+        "writer_spelling_test.go",
+        "ytext_ranges_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(WEB_FIXTURE),
+    ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":pmdoc"],
+    embedsrcs = ["schema/editor-node-names.json"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/cputest",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+    ],
+)
+
+# envoy-go-build's check that the committed web display fixture is what this build makes: it reads
+# the web app's fixture and the corpus it renders (this package's own files).
+# keep
+go_test_part(
+    name = "pmdoc_web_fixture_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(WEB_FIXTURE),
+        "--check",
+    ],
+    data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+)
+
+# envoy-go-build's tables in a build without inlining: this target compiles pmdoc's own sources
+# and tests with -l (gc_goopts reach this target's packages, not its dependencies).
+# keep
+go_test_part(
+    name = "pmdoc_tables_noinline_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
+    ],
+    gc_goopts = ["-l"],
+)
+
+# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
+# engine answers and schema copies it writes, and the block schema gen/engine.ts reads
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check).
+# keep
+filegroup(
+    name = "gen_check_inputs",
+    srcs = glob(["testdata/corpus/**"]) + [
+        "schema/blocks.json",
+        "schema/editor-node-names.json",
+        "testdata/engine-answers.json",
+        "testdata/fixtures.json",
+        "testdata/splices.json",
+        "testdata/typed-fence-lines.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "schema/blocks.json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "block_views_generated.go",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/fixtures.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_corpus_any_md",
+    srcs = glob(["testdata/corpus/*.md"]),
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+    ],
+)
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its render, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "schema_generated.go",
+        "testdata/ask-block-scanner.json",
+        "testdata/block-pointer-values.json",
+        "testdata/typed-block-id-spellings.json",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
+# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
+# reading to.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
+    visibility = ["//packages/proof-editor:__pkg__"],
+)
+
+# The files the Bun tests of //packages/dispatch read by relative path or import, named in their
+# data: the block schema the web app imports, the fixture table, and the display corpus
+# e2e/stored-text-reading.e2e.ts reads when the harness lane's Playwright listing loads it.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = glob([
+        "schema/**",
+        "testdata/corpus-display/**",
+    ]) + ["testdata/fixtures.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The package's sources, which pi-legion's suite reads.
+# keep
+filegroup(
+    name = "reads_pi_legion",
+    srcs = glob(
+        ["**"],
+        exclude = ["**/*_test.go"],
+    ),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)

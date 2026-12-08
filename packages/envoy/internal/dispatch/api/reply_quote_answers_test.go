@@ -172,6 +172,22 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/comments commentThreadPage 200": {getPage(issueComments + "?order=activity"), always("comment", "callback")},
 		"GET /api/v1/issues/{key}/messages messageThreadPage 200": {getPage(issueMessages + "?order=activity"), always("message", "session")},
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
+
+		// The unanchored roots' quoted replies start records while their posts stand. Once
+		// deletion removes the hydrated quote, they join the root as heads with no reply_block.
+		"GET /api/v1/issues/{key}/comments commentThreadHeadsPage 200": {getPage(issueComments + "?order=activity&replies=heads"), func(pass int) []string {
+			if pass == 0 {
+				return []string{"comment", "callback"}
+			}
+			return nil
+		}},
+		"GET /api/v1/issues/{key}/messages messageThreadHeadsPage 200": {getPage(issueMessages + "?order=activity&replies=heads"), func(pass int) []string {
+			if pass == 0 {
+				return []string{"message", "session"}
+			}
+			return nil
+		}},
+		"GET /api/v1/issues/{key}/asks askThreadHeadsPage 200": {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1&replies=heads"), always("ask")},
 	}
 
 	found := map[string]bool{}

@@ -14,6 +14,7 @@
         "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000001",
         "document": null,
         "kind": "person",
+        "state": "live",
         "text": "Is one mark enough?",
         "text_tree": {
           "type": "doc",
@@ -71,6 +72,7 @@
         "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000002",
         "document": null,
         "kind": "person",
+        "state": "live",
         "text": "Which day do we ship?",
         "text_tree": {
           "type": "doc",
@@ -133,6 +135,7 @@
         "ref": "dispatch://FLD-1/ask/00000000-0000-4000-8000-000000000003",
         "document": null,
         "kind": "declined",
+        "state": "live",
         "text": "Should the summary read be cut too?",
         "text_tree": {
           "type": "doc",

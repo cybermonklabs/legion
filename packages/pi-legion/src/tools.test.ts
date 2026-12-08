@@ -4398,7 +4398,7 @@ test("read_state's summary names the live trees and each held issue with its rea
 
 // What the controller reads of the pause in `read_state` with no field (dispatch://INFRA-3759,
 // R6): one line while the project is paused, naming the pause, since when, by whom and why, the
-// roles whose stop it still waits on and how many rows it holds; one line while the project
+// claims whose stop it still waits on and how many rows it holds; one line while the project
 // runs after a pause, naming that pause and when and by whom it was ended; and neither before
 // the project's first pause. The three states are the daemon's goldens, read through the client.
 test("read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs", async () => {
@@ -4410,7 +4410,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   );
   const pausedLine =
     "paused: pause 1 since 2126-09-22T09:18:00Z by the controller (session ses_controller): " +
-    "the model provider is refusing every turn; waits on 8 roles — LEGION-207 implementer, " +
+    "the model provider is refusing every turn; waits on 8 claims — LEGION-207 implementer, " +
     "LEGION-208 architect, LEGION-208 implementer, LEGION-218 implementer, LEGION-218 reviewer, " +
     "LEGION-219 implementer, LEGION-219 reviewer, LEGION-220 implementer; holds 2 rows";
   expect(pauseLines(paused)).toEqual([pausedLine]);
@@ -4430,7 +4430,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two roles
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -4441,7 +4442,7 @@ test("read_state's summary prints the pause's line while the project is paused a
   const settled = legionState({ paused: { ...pause, waitsOn: [], held: [] } });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: settled }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on no role; holds no row",
+      "waits on no claim; holds no row",
   ]);
   const waiting = legionState({
     paused: {
@@ -4459,30 +4460,44 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 roles — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds until their turn and when the earliest of them is due. The
-// controller's skill has it read that count before it asks for a start again
-// (`skills/legion-controller/references/operations.md`, step 3 of "Actions on an agent"), so a
-// summary without the line leaves that step with nothing to read.
-test("read_state's summary counts the wakes the pacing holds and says when the earliest is due", async () => {
+// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
+// daemon served no count, a line that says so. The controller's skill has it read that count
+// before it asks for a start again (`skills/legion-controller/references/operations.md`, step 3
+// of "Actions on an agent"), so a summary without the line leaves that step with nothing to read.
+test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));
 
-  // A state without the key says nothing of what waits, so the summary has no such line: the
-  // daemon leaves the key off the state it serves a caller it reads as below the contract that
-  // added the key (`LegionStateResponse`).
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(wakesLines(unsaid)).toEqual([]);
+  // A state without the key says nothing of what waits, and the summary says that rather than
+  // leaving the line out: a summary with no such line reads as a moment no wave holds the
+  // starts.
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 53,
+  // the contract that added it (`LegionStateResponse`), so the line names the key and that
+  // contract, and carries no count a reader could take for the pacing's.
+  const unsaid = wakesLines(await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon));
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toMatch(/^wakes waiting \d/);
+  expect(unserved).toContain("wakesWaiting");
+  expect(unserved).toMatch(/\b53\b/);
 
   // Outside a wave the list is empty, and the line says so and names no moment.
   const none = legionState({ wakesWaiting: [] });
@@ -4603,8 +4618,9 @@ test("read_state's summary prints a slots line that counts its P0 holders, and s
 // What the controller reads of the intake's give-ups in `read_state` with no field: one line for
 // each consumer with open give-ups, with how many and the newest stream sequence among them, which
 // is the throughSeq of a replay or a discard of all of them, and one line saying none is open.
-// A state without the key, served to a caller below the contract that added it, says nothing.
-test("the read_state summary prints each consumer's open give-ups and their newest sequence", async () => {
+// A state without the key, served to a caller below the contract that added it, has a line that
+// says the daemon served no give-ups.
+test("the read_state summary prints each consumer's open give-ups and their newest sequence, or that the daemon served none", async () => {
   const giveUpLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("intake give-ups"));
 
@@ -4622,8 +4638,19 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   );
   expect(giveUpLines(none)).toEqual(["intake give-ups (none)"]);
 
-  const unsaid = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
-  expect(giveUpLines(unsaid)).toEqual([]);
+  // The daemon leaves the key off the state it serves a caller it reads as below contract 228,
+  // the contract that added it (`LegionStateResponse`). A summary with no give-ups line reads as
+  // one with none open, so the line names the key and that contract, and is neither
+  // `intake give-ups (none)` nor a consumer's count.
+  const unsaid = giveUpLines(
+    await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon)
+  );
+  expect(unsaid).toHaveLength(1);
+  const [unserved = ""] = unsaid;
+  expect(unserved).not.toBe("intake give-ups (none)");
+  expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
+  expect(unserved).toContain("intakeGiveUps");
+  expect(unserved).toMatch(/\b228\b/);
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {

@@ -22,7 +22,7 @@ generated.
 `GET /api/v1/issues/{key}/decisions?outline=true` answers the generated `IssueDecisionsOutline`: `entries` alone, without the legacy `document`, `open_questions` or `decisions` members.
 Each `DecisionEntryRow` is a whole `DecisionEntry` or a `DecisionEntryWordsOmitted`, marked `words_omitted: true`.
 Only an ask entry with no shaped link and no reading loses its words: `text`, `text_tree`, `question`, `options`, `answer`, `answer_tree`, `selected`, `resolution` and `declined_note`.
-Its identity, classification, standing, links and Keep fields remain.
+Its identity, classification, node state, standing, links and Keep fields remain.
 Every block entry and every ask entry with shaped links or readings stays whole, including the words the Spec column uses when the asks read holds no answer.
 The new page stores this answer under `["decisions", key, {outline: true}]`; the default read stays under `["decisions", key]`.
 An older server may ignore the option and answer its whole read; `outlineEntries` uses the existing `withEntries` conversion for that response.
@@ -64,6 +64,9 @@ Neither option changes the no-option or `/api/v2` response.
   `AskThreadHeadsPage` with each row's `thread` present, as `thread=1` answers it, the refinement
   `AskThreadPageWithThreads` is of `AskThreadPage`. None declares a field the generated types do
   not; each narrows a generated one.
+  Standing-only results keep `not_counted`, so the same state rules exclude a result that counts
+  for nothing. `results=drawn` keeps the newest result that is neither retracted nor uncounted
+  whole, or the newest result when none stands.
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"

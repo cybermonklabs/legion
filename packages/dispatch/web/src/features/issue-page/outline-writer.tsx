@@ -668,6 +668,7 @@ export function OutlineWriterProvider({
     setEditing(undefined);
     setStatement(undefined);
   }, [sendKey, setReply, store]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `setReply` is the setter `useHeldReplyTo` hands back from `useState`, one function for the provider's life, which the rule cannot see through the hook
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     const line = { setAnswer, setEditing, setReply, setStatement };

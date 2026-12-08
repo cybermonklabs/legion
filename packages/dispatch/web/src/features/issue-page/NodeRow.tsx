@@ -309,6 +309,7 @@ export function NodeRow({
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
+      data-issue-comment-result={node.type === "comment" ? node.source?.id : undefined}
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -333,6 +334,7 @@ export function NodeRow({
         <span
           aria-hidden="true"
           className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
         />

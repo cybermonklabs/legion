@@ -269,8 +269,9 @@ type resultRole struct {
 }
 
 // resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_holders), and "" for a session
-// that holds none and for a person, whose actor names no session. While the issue's project
+// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
+// session that holds none and for a person, whose actor names no session. It reads the by-session
+// table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
 // session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
 // architect's, so a credential that proves no session, such as the shared token, records with no
@@ -288,7 +289,7 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 		select p.key, p.proven_sessions, coalesce(h.role, '')
 		from issues i
 		join projects p on p.key = i.project_key
-		left join issue_role_holders h on h.issue_key = i.key and h.session = $2
+		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
 	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -801,11 +802,11 @@ func (options resultsOptions) narrowCheck(check model.CheckBlock) narrowedCheckB
 }
 
 // drawnResult is the index of the result of a check's results, newest first, that a reader draws
-// whole: the newest that no retraction stands against, else the newest, and -1 for a check with
-// none (the rule of the dashboard's statement-state.ts, checkReading).
+// whole: the newest that stands as evidence (not retracted and not_counted empty), else the newest,
+// and -1 for a check with none (the rule of the dashboard's statement-state.ts, checkReading).
 func drawnResult(results []model.CheckResult) int {
 	for index, result := range results {
-		if result.Retracted == nil {
+		if result.Retracted == nil && result.NotCounted == "" {
 			return index
 		}
 	}
@@ -822,7 +823,7 @@ func standingOf(result model.CheckResult) standingResult {
 		CheckBlockID: result.CheckBlockID, CheckVersion: result.CheckVersion, CheckSHA256: result.CheckSHA256,
 		CommitSHA: result.CommitSHA, Verdict: result.Verdict, CreatedAt: result.CreatedAt, EventSeq: result.EventSeq,
 		CommitStands: result.CommitStands, CheckWordsMoved: result.CheckWordsMoved, Retracted: result.Retracted,
-		StandingOnly: true,
+		NotCounted: result.NotCounted, StandingOnly: true,
 	}
 }
 
@@ -871,7 +872,7 @@ type checkResultRow = partRow[model.CheckResult, standingResult]
 // standingResult is a result with what a check's standing reads of it alone (the dashboard's
 // checkStanding, standsAtBasis and namedCommit): which check and wording it was recorded against,
 // its commit and where that commit stands, its verdict, when it was recorded, whether a retraction
-// stands against it, and standing_only: true. It carries none of the result's words or counts.
+// stands against it, why it counts for nothing, and standing_only: true. It carries no run words or counts.
 type standingResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`
@@ -887,6 +888,7 @@ type standingResult struct {
 	CommitStands    *model.ResultCommitStands   `json:"commit_stands,omitempty"`
 	CheckWordsMoved *bool                       `json:"check_words_moved,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
+	NotCounted      string                      `json:"not_counted,omitempty"`
 	StandingOnly    bool                        `json:"standing_only" const:"true"`
 }
 
@@ -1048,6 +1050,13 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 		reader.headCI = headCI
 	}
+	if atCut {
+		checksAtTheCut(ctx, checks)
+	} else {
+		for index := range checks {
+			reader.answer(ctx, &checks[index])
+		}
+	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row. A narrowed
 	// read registers only the results it answers whole, of the checks it answers.
@@ -1060,13 +1069,6 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 				continue
 			}
 			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
-		}
-	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
-		for index := range checks {
-			reader.answer(ctx, &checks[index])
 		}
 	}
 	body.Checks = checks
@@ -1549,8 +1551,7 @@ func blockContent(node *pmdoc.Node) string {
 	}
 	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: node.Children})
 	if err != nil {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", id, "error", err)
+		slog.Warn("dispatch: render a typed block's content for its tree", "type", node.Type, "block", node.ID(), "error", err)
 		return ""
 	}
 	return markdown

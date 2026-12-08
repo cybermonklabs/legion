@@ -11,6 +11,8 @@ body: |-
   omit their words, marked `words_omitted: true`; every block entry and linked ask stays whole.
   Brief images and files carry only id, slug, name, kind, primary, version_count and the newest
   version's number. Brief documents keep their approval and newest version's dates.
+  Narrowed decisions and coverage retain each node's state. Standing-only results retain why a
+  result counts for nothing, and the drawn result is the newest evidence that still counts.
   Each answer under an option marks what it left out (`standing_only`, `words_omitted`,
   `version_count`) and the server skips the work for it. Each option is absent by default.
   Requests without an option and all `/api/v2` answers are unchanged.
