@@ -25,8 +25,8 @@ body: |-
   publish nor change its claim. The holder timestamp still fences out a listener after takeover.
   A legacy claim, or one whose ID an older writer dropped, gets a new ID at takeover and asks again.
   Strict ID checks refuse unidentified ownership; while an older Dispatch keeps dropping IDs,
-  answered waits can refuse and ask again until Dispatch upgrades. Production verification follows
-  both deploys, with no schema prerequisite.
+  answered waits can refuse and ask again until Dispatch upgrades. Upgrade both the listener and
+  Dispatch before checking that settlements recover after a listener's stall or restart.
   Dispatch's verify loop answers the requests of current heads of open pull requests before those
   of heads whose pull request merged, closed or moved on, oldest first within each group; a head
   with no pull request row, or one whose row cannot be read, counts as open. Every request still

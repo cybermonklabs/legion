@@ -65,7 +65,7 @@ import (
 // A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request:
 // a takeover gives the unidentified claim a new ID and asks again. Strict ID equality also refuses
 // an old wait if an answer drops the claim's ID. While an older writer keeps dropping IDs, waits
-// may refuse answers and ask again until that writer upgrades. No schema prerequisite is needed.
+// may refuse answers and ask again until that writer upgrades.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -285,7 +285,7 @@ func (s *Store) episodeRequest(ctx context.Context, key string, generation uint6
 // listener took over (TakeOverClaim), whose ClaimedAt is that listener's own.
 func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string, claimedAt int64) (int64, bool, error) {
 	state, refreshed, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.ID != claimID || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
+		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
 		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
@@ -308,7 +308,7 @@ func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string
 // claim as the holder wrote it, as after another listener took it over (TakeOverClaim).
 func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, claimedAt, now int64) (State, bool, error) {
 	return s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.ID != claimID || state.Claim.Generation != generation || state.Claim.Hash != hash || state.Claim.ClaimedAt != claimedAt || state.Generation != generation {
+		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
 		state.Claim = nil
@@ -466,11 +466,8 @@ func (w verifyWait) dueAt() int64 {
 func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 	return !r.SettledEmitted &&
 		r.Generation == wait.generation &&
-		r.Claim != nil &&
-		r.Claim.ID == wait.claimID &&
-		r.Claim.Generation == wait.generation &&
+		r.Claim.sameHolder(wait.claimID, wait.generation, wait.claimedAt) &&
 		r.Claim.Hash == wait.hash &&
-		r.Claim.ClaimedAt == wait.claimedAt &&
 		r.Hash() == wait.hash
 }
 
@@ -673,6 +670,14 @@ func (z *summarizer) giveUp(logger *logging.Logger, key string, st cachedRecord,
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
 		slog.Int("given_up", stopped.VerifyStops),
 		slog.String("next_episode", next))
+}
+
+// waitOf is key's wait, and whether the loop holds one.
+func (z *summarizer) waitOf(key string) (verifyWait, bool) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	wait, ok := z.verifying[key]
+	return wait, ok
 }
 
 // keepWait stores wait as key's wait.

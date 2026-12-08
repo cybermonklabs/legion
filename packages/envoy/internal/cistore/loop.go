@@ -496,10 +496,7 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 
 	sort.Strings(waits)
 	for _, key := range waits {
-		z.mu.Lock()
-		wait, waiting := z.verifying[key]
-		z.mu.Unlock()
-		if waiting {
+		if wait, waiting := z.waitOf(key); waiting {
 			z.checkVerify(pub, logger, key, wait, now)
 		}
 	}
@@ -785,9 +782,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	store := z.store
 	var claimID string
 	if requested != 0 {
-		z.mu.Lock()
-		wait, waiting := z.verifying[key]
-		z.mu.Unlock()
+		wait, waiting := z.waitOf(key)
 		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
 			return publishRefused
 		}

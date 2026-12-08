@@ -76,13 +76,18 @@ func (h *lapsedClaim) requireTakenAgain(t *testing.T, z *summarizer, s *Store, w
 // again waits on that request and writes none, and Dispatch's answer to it publishes the head with
 // no new observation: taken again by the listener whose summary loop made no pass through the
 // lapse (stall), and by a listener that restarted, which holds no wait of its own and takes the
-// claim over (restart). A run that changes the record during the lapse ends the episode, though
-// the bucket still holds its request: a listener that restarted claims the changed record with a
-// new request, not the old one, which asks for an earlier episode, and the answer to the old one
-// publishes nothing (changed). Where a second listener takes the lapsed claim over, the first
-// listener's authorization read refuses the claim as that listener last wrote it, and only the
-// second publishes on the answer (two-listener). Each row's stores stamp on one fake, which the
-// row moves to the lapse before the passes that find the claim run out.
+// claim over (restart). A refresh at the first unanswered timeout keeps the claim's ID and request
+// under a new ClaimedAt, and a listener that restarted after it takes the refreshed claim over
+// once that runs out, waits on the same request and publishes on its answer (refresh-then-restart).
+// A claim whose ID an older writer dropped adopts no request: the restarted listener's takeover
+// gives it a fresh ID and a new request, the answer to the old request publishes nothing, and the
+// answer to the new one publishes (dropped-ID). A run that changes the record during the lapse
+// ends the episode, though the bucket still holds its request: a listener that restarted claims
+// the changed record with a new request, not the old one, which asks for an earlier episode, and
+// the answer to the old one publishes nothing (changed). Where a second listener takes the lapsed
+// claim over, the first listener's authorization read refuses the claim as that listener last
+// wrote it, and only the second publishes on the answer (two-listener). Each row's stores stamp on
+// one fake, which the row moves to the lapse before the passes that find the claim run out.
 func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 	t.Run("stall", func(t *testing.T) {
 		h := claimThatRunsOut(t)

@@ -197,6 +197,14 @@ type SettlementClaim struct {
 	Verify     bool   `json:"verify,omitempty"`
 }
 
+// sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
+// it at claimedAt. The ID names the claim's incarnation and ClaimedAt its holder within that ID,
+// which a refresh or a takeover rewrites. Callers add the snapshot and record checks their
+// transition requires.
+func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedAt int64) bool {
+	return c != nil && c.ID == claimID && c.Generation == generation && c.ClaimedAt == claimedAt
+}
+
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
 // number, head SHA).
 type State struct {
@@ -1697,11 +1705,8 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	}
 	held := !state.SettledEmitted &&
 		state.Generation == generation &&
-		state.Claim != nil &&
-		state.Claim.ID == claimID &&
-		state.Claim.Generation == generation &&
+		state.Claim.sameHolder(claimID, generation, claimedAt) &&
 		state.Claim.Hash == hash &&
-		state.Claim.ClaimedAt == claimedAt &&
 		settlementReady(state) &&
 		state.Hash() == hash
 	if requested == 0 || !held {
@@ -1789,7 +1794,7 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 // new incarnation changes ID, so a delayed release leaves that claim unchanged.
 func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.ID != claimID || state.Claim.Generation != generation || state.Claim.ClaimedAt != claimedAt {
+		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
 		state.Claim = nil
@@ -1815,7 +1820,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Claim == nil || state.Claim.ID != published.Claim.ID || state.Claim.Generation != generation || state.Claim.ClaimedAt != published.Claim.ClaimedAt {
+		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
 		}
 		state.EmittedCount++

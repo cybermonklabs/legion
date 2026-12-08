@@ -1476,7 +1476,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A matching request is also adopted when its Put succeeded but the reply was lost.
   A legacy claim, or one whose ID an older writer dropped, gets a new ID at takeover and a new request, never an authorization fallback.
   All ownership checks use strict ID equality, including authorization after an answer: while an older Dispatch keeps dropping IDs on its writes, answered waits can refuse and ask again until Dispatch upgrades.
-  No schema prerequisite is required; production verification follows both the listener and Dispatch deploys.
+  Upgrade both the listener and Dispatch before checking that settlements recover after a listener's stall or restart.
   Dispatch keeps its own retries after failures and while check suites run.
 
 - While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.

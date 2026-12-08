@@ -111,10 +111,7 @@ func readyHead(t *testing.T, s *Store, caches ...*Store) {
 
 // waiting is the verify wait z holds for recordRunsHead, and whether it holds one.
 func waiting(z *summarizer) (verifyWait, bool) {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	wait, ok := z.verifying[verifyRecordKey]
-	return wait, ok
+	return z.waitOf(verifyRecordKey)
 }
 
 // asked is the revision of the verify request z's wait for recordRunsHead carries, which must
