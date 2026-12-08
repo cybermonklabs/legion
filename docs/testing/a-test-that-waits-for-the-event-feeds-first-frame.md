@@ -7,7 +7,7 @@ That frame does not come at once, and the replay follows it: `feedEvents` writes
 So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
 A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 A write that holds the frame back can hold it until the write ends, so the frame can be as late as the longest such write: a test's own fixture, or the server's own writes on a loaded machine.
-The frame can also come while such a write is still open: once every write older than an earlier observation that saw the same newest id has ended, that observation can be proven, and the frame's observation is proven with it, so one held write is no barrier for the first frame.
+The frame can also come while such a write is still open: once every write older than an earlier observation that saw the same newest id has ended, that observation can be proven, and the frame's observation is proven with it, so one held write is not a reliable barrier for the first frame.
 No fixed deadline bounds how late the frame can be, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 
 So no wait on the horizon has a clock of its own.
