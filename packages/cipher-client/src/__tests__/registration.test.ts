@@ -244,7 +244,7 @@ test("a call that joins a wait under way stops with its own signal and cuts no w
 
 test("calls past their deadline are not kept by the trade they stopped waiting for", async () => {
   // A trade waiting for registration can stay pending for the session's life. It must not keep
-  // calls that stopped waiting at their deadlines. Ten calls stop while the trade keeps waiting.
+  // calls that stopped waiting at their deadlines.
   const calls = 10;
   const { broker, client, waits } = await heldClient(() => false);
   const waiting = client.token().catch(() => undefined);
@@ -267,9 +267,8 @@ test("calls past their deadline are not kept by the trade they stopped waiting f
       registry.register(refusal, call);
     };
     for (let call = 0; call < calls; call++) await stopCall(call);
-    // Runtime finalization can arrive many collections after a call is free. Collect until all
-    // calls are finalized or the row's deadline expires. A call the trade keeps never finalizes,
-    // so the count assertion below fails if any call is still kept.
+    // Runtime finalization can arrive many collections after a call is free. A call the trade
+    // keeps never finalizes, so the count assertion below fails if any call is still kept.
     await waitUntil(`each of the ${calls} calls past their deadline to be finalized`, () => {
       Bun.gc(true);
       return collectedCalls.size === calls;
