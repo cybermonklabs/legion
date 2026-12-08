@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   Test-only: the daemon store gains `OpenConfiguredForTest` and `PoolConfigConfiguredForTest`, beside `Open` and `PoolConfig`, which apply a configure function after the store's own settings and before the pool opens; no deployment calls them.
   `testpg.Main` sets the package's copy policy (`testpg.CopyPolicy`) before it prepares its template, so in a set-and-unset comparison copy the template's admin pool and `testpg`'s `Clone`, `ClonePool` and `CloneStore` ping on every acquire in both copies, while outside the copies the store's own ping policy stays as it is.
+  Its policy-route test opens real `ClonePool` and `CloneStore` pools in fresh ordinary and comparison copies, checks bounded acquires, and retains enabled-copy spans with `testdbcost.Divert`.
   `testdb.ServerReading` connects to a test-started server only where Envoy's `testdbcost.Recording()` is true.
 time: 2026-12-08T18:00:00Z
 custom:
