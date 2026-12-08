@@ -20,9 +20,7 @@ import (
 // stepVariantWayBackExtract is the copy of the way back docs/kubernetes.md gives under "Rolling
 // back the release that names the variant on each step record", which internal/textcheck's
 // TestTheStepVariantWayBackExtractIsTheGuidesBlock holds to the guide's block, byte for byte. This
-// file reads the copy beside it rather than the guide, so the guide stays out of this package's
-// CI filter: a test that read the guide would start the whole daemon Go lane on an edit of the
-// guide alone.
+// file reads the copy beside it rather than the guide.
 const stepVariantWayBackExtract = "step_variant_way_back_extract.txt"
 
 // stepVariantWayBack is the block the extract carries: everything under its run of `#` lines, with

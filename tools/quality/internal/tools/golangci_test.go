@@ -1,7 +1,5 @@
 package tools
 
-//ci:reads .golangci.yml TestIntegrationGolangci lints its temporary module with the repository's golangci-lint configuration at ../../../../.golangci.yml
-
 import (
 	"context"
 	"errors"
