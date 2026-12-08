@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An apply that gives `gcp:Dispatch`'s app a new pod template whose pods never become Ready now
+  fails in the Kubernetes provider's readiness wait. Before, with pulumi-kubernetes v4.34.2,
+  such an apply could succeed while the new pod was not Ready. envoy-infra now uses
+  pulumi-kubernetes v4.35.0 for `gcp:Dispatch` and `gcp:ClusteredNatsHub`. The components add no
+  rollout wait of their own.
+  The Deployments that carry `pulumi.com/skipAwait: "true"` under `replaceUnderHold: true` still
+  skip the wait. Passing the wait does not prove that old `Terminating` pods or their processes have
+  exited.
+time: 2026-12-08T04:24:27Z
+custom:
+  Issue: kubernetes-provider-readiness

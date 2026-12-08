@@ -336,6 +336,14 @@ plugin, such as GKE's `gke-gcloud-auth-plugin`, needs that plugin on the machine
 The Kubernetes provider reads the chart from the local file the envoy-infra plugin supplies.
 Rendering needs no access to the chart repository.
 
+The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
+Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
+checks of each Deployment that it creates or updates. Passing them does not prove that old
+`Terminating` pods or their processes have exited. With `replaceUnderHold: true`, the Deployments
+that create consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them
+([The consumer-name mode and the writer hold's update
+rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+
 ### The tailnet hosts
 
 Each host pod of the Deployment `<n>-tailnet` runs every container as uid 999, the listener
@@ -1027,7 +1035,7 @@ the instance's private address on the component's network`. Pulumi names the Net
 random suffix when it creates it, so only a stack whose Network exists can name a cluster on it.
 
 **The Kubernetes provider.** With `existingCluster`, the component's Kubernetes provider carries
-`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.34.2 then replaces the
+`clusterIdentifier`, set to the cluster's issuer. pulumi-kubernetes v4.35.0 then replaces the
 provider, and so every Kubernetes object on it, only when the identifier changes. It does not
 replace the provider when the cluster's CA or endpoint rotates, or when the kubeconfig is unknown
 in a preview. pulumi-kubernetes does not use this rule when the identifier is added or removed. So
