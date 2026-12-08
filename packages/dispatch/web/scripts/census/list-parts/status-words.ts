@@ -1,0 +1,318 @@
+/** Status-word carrying, displayed-content boundaries and the canonical mark's own subtree. */
+import ts from "typescript";
+import { type ModuleIdentity, named } from "./module-identity";
+import type { FaultSink } from "./reporting";
+import { fieldOf, intrinsic, normal, opening, primitive, reference, returned } from "./syntax";
+import type { Part, Signal } from "./table";
+import type { ValueAnalysis } from "./value-analysis";
+
+export interface StatusWordContext {
+  parts: Part[];
+  memberParts: Map<string, string[]>;
+  owner: Map<string, string>;
+  origin: ModuleIdentity["origin"];
+  values: ValueAnalysis;
+  add: FaultSink;
+}
+export interface StatusWordRules {
+  forFile(file: string): (node: ts.Node) => void;
+}
+
+/** Where `node` is drawn: the climb from it passes through expressions, fragments and functions,
+ *  and on from a `return` to the function it returns from. It ends at the first element whose
+ *  children hold it, which draws it as text unless it is an <option>, whose words its native
+ *  control draws, or at a component's prop, which draws it unless the prop is `key`, `aria-*` or
+ *  `data-*` or the climb passed a function, which the component calls (a callback such as
+ *  `optionLabel`). An intrinsic element draws only the `__html` of its `dangerouslySetInnerHTML`,
+ *  set as an attribute or by a spread of an object written in place, even after a function:
+ *  through the property `__html`, or, where the climb passes no property on the way, as the
+ *  whole payload, of which only the field `__html` is judged (`field`). A tag, any other
+ *  intrinsic attribute or property, a comparison or other `verdict` whose result is drawn in
+ *  place of the words, and any other statement draw nothing. */
+function drawnIn(
+  node: ts.Node
+):
+  | { element: ts.JsxElement | ts.JsxOpeningLikeElement; place: string; field?: string }
+  | undefined {
+  let called = false;
+  // The object-literal properties the climb passes, innermost first.
+  const fields: (string | undefined)[] = [];
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (ts.isReturnStatement(parent)) {
+      const fn: ts.SignatureDeclaration | undefined = ts.findAncestor(
+        parent.parent,
+        ts.isFunctionLike
+      );
+      if (!fn) return undefined;
+      called = true;
+      parent = fn;
+    } else if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent)) {
+      const element = parent.parent.parent;
+      const tag = element.tagName.getText();
+      if (intrinsic(tag)) {
+        // A spread written in place sets the attribute its outermost property names.
+        const name = ts.isJsxAttribute(parent) ? parent.name.getText() : fields[fields.length - 1];
+        const inner = ts.isJsxAttribute(parent) ? fields : fields.slice(0, -1);
+        if (name !== "dangerouslySetInnerHTML") return undefined;
+        const place = `<${tag} dangerouslySetInnerHTML>`;
+        if (inner.length === 0) return { element, place, field: "__html" };
+        return inner[inner.length - 1] === "__html" ? { element, place } : undefined;
+      }
+      if (ts.isJsxSpreadAttribute(parent))
+        return called ? undefined : { element, place: `<${tag} {...}>` };
+      const name = parent.name.getText();
+      return called || name === "key" || /^(?:aria|data)-/.test(name)
+        ? undefined
+        : { element, place: `<${tag} ${name}>` };
+    } else if (ts.isJsxElement(parent)) {
+      const tag = parent.openingElement.tagName.getText();
+      return tag === "option" ? undefined : { element: parent, place: `<${tag}>` };
+    } else if (opening(parent) || verdict(parent)) return undefined;
+    else if (ts.isFunctionLike(parent)) called = true;
+    else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent))
+      fields.push(fieldOf(parent.name));
+    else if (
+      !(
+        ts.isExpression(parent) ||
+        ts.isJsxExpression(parent) ||
+        ts.isSpreadAssignment(parent) ||
+        ts.isTemplateSpan(parent)
+      )
+    )
+      return undefined;
+  }
+  return undefined;
+}
+/** What a value may carry of a part's words: true for the words, the call they may reach it
+ *  through that the census does not read (an unread transfer), or undefined for neither. */
+type Carried = true | ts.CallExpression | undefined;
+/** Two findings as one: the words win, then the first unread transfer. */
+function combined(one: Carried, other: Carried): Carried {
+  return one === true || other === true ? true : (one ?? other);
+}
+const verdictOperators = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.GreaterThanToken,
+  ts.SyntaxKind.LessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.InKeyword,
+  ts.SyntaxKind.InstanceOfKeyword,
+]);
+/** Whether an expression cannot return the words it evaluates: a comparison, `in`, `instanceof`,
+ *  `!`, `typeof`, `void` or `delete`. */
+function verdict(node: ts.Node): boolean {
+  return (
+    (ts.isBinaryExpression(node) && verdictOperators.has(node.operatorToken.kind)) ||
+    (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) ||
+    ts.isTypeOfExpression(node) ||
+    ts.isVoidExpression(node) ||
+    ts.isDeleteExpression(node)
+  );
+}
+
+export function statusWordRules({
+  parts,
+  memberParts,
+  owner,
+  origin,
+  values,
+  add,
+}: StatusWordContext): StatusWordRules {
+  const { bound, callees, functionsOf, handed, payload, reactName, resultCalls } = values;
+  /** What a drawn node carries of `words` (`Carried`). A value carries the words where it is a
+   *  call of one of them, a call of a function this rule follows (`callees`), which carries what
+   *  that function returns, or a local name bound to a value that carries them (`bound`), and
+   *  where they are written anywhere inside it outside blocks, JSX, functions and verdicts: JSX's
+   *  own words are judged where that JSX draws them, a function carries nothing until it is
+   *  called, as React's `useCallback` of one does not call it, and a comparison, `in`,
+   *  `instanceof`, `!`, `typeof`, `void` or `delete` cannot return its input words (`verdict`).
+   *  What a function returns is read once; a function met again while it is being read returns
+   *  nothing more there, and only the head of such a cycle keeps what it read. Where the words
+   *  may reach the value through a call this rule does not read, the value carries that call as
+   *  an unread transfer: a call it does not follow handed a function whose returns carry the
+   *  words; for a local name, a call of a function that comes from the same call result as its
+   *  value (`resultCalls`) whose arguments carry them; and, for the drawn local name itself where
+   *  its values are not all primitive literals, a call its value is handed to (`handed`) whose
+   *  other arguments carry them. A drawn name that is a whole `dangerouslySetInnerHTML` payload
+   *  is judged by its `field` alone (`payload`). */
+  const carrier = (words: Signal[]): ((node: ts.Node, field?: string) => Carried) => {
+    const returnsMemo = new Map<ts.Node, Carried>();
+    // The functions whose returns are being read, outermost first, and the shallowest of them
+    // met again since the innermost began.
+    const reading: ts.Node[] = [];
+    let cut = Number.POSITIVE_INFINITY;
+    const returns = (fn: ts.FunctionLikeDeclaration): Carried => {
+      if (returnsMemo.has(fn)) return returnsMemo.get(fn);
+      const again = reading.indexOf(fn);
+      if (again >= 0) {
+        cut = Math.min(cut, again);
+        return undefined;
+      }
+      const outer = cut;
+      const depth = reading.push(fn) - 1;
+      cut = Number.POSITIVE_INFINITY;
+      let found: Carried;
+      for (const value of returned(fn)) found = combined(found, carry(value, new Set()));
+      reading.pop();
+      // Only the head of a cycle has read every function of the cycle to its end.
+      if (cut >= depth) {
+        returnsMemo.set(fn, found);
+        cut = outer;
+      } else cut = Math.min(outer, cut);
+      return found;
+    };
+    const spokenMemo = new Map<ts.CallExpression, boolean>();
+    const spoken = (call: ts.CallExpression): boolean => {
+      const saved = spokenMemo.get(call);
+      if (saved !== undefined) return saved;
+      const binding = origin(call.expression);
+      const found = binding !== undefined && named(words, binding);
+      spokenMemo.set(call, found);
+      return found;
+    };
+    // What an argument carries where the call's use of it is not read: a function it evaluates
+    // to whose returns carry the words may be run by the call, an unread transfer through it.
+    const argumentCarries = (
+      argument: ts.Expression,
+      call: ts.CallExpression,
+      seen: Set<ts.Node>
+    ): Carried =>
+      functionsOf(argument).some((fn) => returns(fn) !== undefined)
+        ? call
+        : carry(argument, seen);
+    // Whether a call hands the words in any argument but `except`.
+    const handsWords = (
+      call: ts.CallExpression,
+      seen: Set<ts.Node>,
+      except?: ts.Expression
+    ): boolean =>
+      call.arguments.some(
+        (argument) => argument !== except && argumentCarries(argument, call, seen) !== undefined
+      );
+    const callCarries = (call: ts.CallExpression, seen: Set<ts.Node>): Carried => {
+      if (spoken(call)) return true;
+      if (reactName(call) === "useCallback") return undefined;
+      const fns = callees(call);
+      let found = carry(call.expression, seen);
+      for (const fn of fns) found = combined(found, returns(fn));
+      for (const argument of call.arguments)
+        found = combined(
+          found,
+          fns.length > 0 ? carry(argument, seen) : argumentCarries(argument, call, seen)
+        );
+      return found;
+    };
+    const nameCarries = (
+      name: ts.Identifier,
+      seen: Set<ts.Node>,
+      values?: ts.Expression[]
+    ): Carried => {
+      if (!reference(name) || seen.has(name)) return undefined;
+      seen.add(name);
+      let found: Carried;
+      for (const value of values ?? bound(name)) {
+        found = combined(found, carry(value, seen));
+        if (found === true) return found;
+      }
+      return found ?? resultCalls(name).find((call) => handsWords(call, seen));
+    };
+    const carry = (value: ts.Node, seen: Set<ts.Node>): Carried => {
+      if (
+        ts.isBlock(value) ||
+        ts.isJsxElement(value) ||
+        ts.isJsxSelfClosingElement(value) ||
+        ts.isJsxFragment(value) ||
+        ts.isArrowFunction(value) ||
+        ts.isFunctionExpression(value) ||
+        verdict(value)
+      )
+        return undefined;
+      if (ts.isCallExpression(value)) return callCarries(value, seen);
+      if (ts.isIdentifier(value)) return nameCarries(value, seen);
+      let found: Carried;
+      ts.forEachChild(value, (child) => {
+        found = combined(found, carry(child, seen));
+        return found === true || undefined;
+      });
+      return found;
+    };
+    return (node, field) => {
+      const seen = new Set<ts.Node>();
+      const found =
+        field !== undefined && ts.isIdentifier(node)
+          ? nameCarries(node, seen, payload(node, field))
+          : carry(node, seen);
+      if (found !== undefined || !ts.isIdentifier(node)) return found;
+      // A primitive is copied, so no call it is handed changes it.
+      const values = bound(node);
+      if (values.length > 0 && values.every(primitive)) return undefined;
+      return handed(node).find(({ call, argument }) => handsWords(call, seen, argument))?.call;
+    };
+  };
+  const wordCarriers = parts
+    .filter((part) => part.drawing?.includes("words"))
+    .map((part) => ({ part, carries: carrier(part.words ?? []) }));
+  const tagParts = new Map<ts.JsxTagNameExpression, string | undefined>();
+  /** Whether a drawing is inside `part`'s own subtree: the element that draws it, or an element
+   *  around it whose children hold it (through functions and statements, so a render callback
+   *  of a mark is the mark's), is a component that resolves to one of the part's files. */
+  const owned = (element: ts.JsxElement | ts.JsxOpeningLikeElement, part: string): boolean => {
+    const canonical = (tag: ts.JsxTagNameExpression): boolean => {
+      if (!tagParts.has(tag)) {
+        const binding = origin(tag);
+        tagParts.set(tag, binding && owner.get(binding.module));
+      }
+      return tagParts.get(tag) === part;
+    };
+    if (canonical(ts.isJsxElement(element) ? element.openingElement.tagName : element.tagName))
+      return true;
+    for (
+      let child: ts.Node = element, parent: ts.Node | undefined = element.parent;
+      parent;
+      child = parent, parent = parent.parent
+    )
+      if (
+        ts.isJsxElement(parent) &&
+        child !== parent.openingElement &&
+        canonical(parent.openingElement.tagName)
+      )
+        return true;
+    return false;
+  };
+  return {
+    forFile(file) {
+      // The parts whose words this member may draw only through their marks, however it takes them.
+      const wordParts = wordCarriers.filter(
+        ({ part }) => !part.files.includes(file) && memberParts.get(file)?.includes(part.part)
+      );
+      return (node) => {
+        if (
+          wordParts.length > 0 &&
+          (ts.isCallExpression(node) || (ts.isIdentifier(node) && reference(node)))
+        ) {
+          const drawn = drawnIn(node);
+          if (drawn)
+            for (const { part, carries } of wordParts) {
+              if (owned(drawn.element, part.part)) continue;
+              const carried = carries(node, drawn.field);
+              if (carried !== undefined)
+                add({
+                  file,
+                  node,
+                  rule: "outside-the-set",
+                  part: part.part,
+                  detail:
+                    carried === true
+                      ? `${part.part} words drawn in ${drawn.place}`
+                      : `${part.part} words may reach ${drawn.place} through an unread call of ${normal(carried.expression.getText())}`,
+                });
+            }
+        }
+      };
+    },
+  };
+}
