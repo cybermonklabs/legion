@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnkeys"
 )
 
 // DaemonSeed reads the daemon's own seed by Seed's precedence under its own names: the configuration

@@ -11,7 +11,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // A socket to a retired document's room is refused 409 DOCUMENT_RETIRED before anything reserves a

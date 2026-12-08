@@ -8,7 +8,7 @@ import (
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // TailnetIdentityArgs names the Tailscale federated identity and the Google service account

@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // plantedPrograms are the programs a head can have git run, each named by the marker file it
@@ -359,7 +359,7 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := NewRunnerIn(procgroup.NoReaper, setup.Env, testTimeout, map[string]string{"git": git, "jj": jj})
-	if err := ProvisionReviewClone(context.Background(), run, ReviewRequest{
+	if _, err := ProvisionReviewClone(context.Background(), run, ReviewRequest{
 		Clone: located.Clone, Dir: reviewDir, Repo: repo, Issue: issue, DefaultBranch: "main",
 	}); err != nil {
 		t.Fatalf("ProvisionReviewClone: %v", err)

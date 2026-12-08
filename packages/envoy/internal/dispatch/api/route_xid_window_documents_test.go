@@ -8,9 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // documentRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
@@ -184,7 +185,7 @@ func readyProjectDocumentUpload(t *testing.T, base routeFixture) lockedItemWrite
 func readyConvertingUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Converting upload")
-	picture := seedRoleDocumentAsFile(t, fixture.database, fixture.issueKey, "verification.md", "image", "image/png",
+	picture := apitest.SeedRoleDocumentAsFile(t, fixture.database.Pool, fixture.issueKey, "verification.md", "image", "image/png",
 		pngBytes("the Verification document, drawn"))
 	return fixture.routeWrite(t, "the Verification document the picture becomes",
 		func(handler http.Handler) *httptest.ResponseRecorder {

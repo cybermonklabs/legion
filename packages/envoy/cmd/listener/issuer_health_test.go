@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // /healthz's issuer fields name each configured issuer's discovery and leave the answer they are

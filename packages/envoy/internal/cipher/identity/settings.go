@@ -1,6 +1,6 @@
 package identity
 
-import "github.com/sjawhar/envoy/internal/oidc/idtoken"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the

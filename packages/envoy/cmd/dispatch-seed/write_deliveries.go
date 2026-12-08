@@ -11,15 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/answerswindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // deliveryTypes are the five event types the agents' answers read lists (sessionanswers.query,
@@ -169,7 +169,8 @@ func (r *seedRun) planDeliveries() []delivery {
 
 	var askPool []int
 	for index, ask := range plan.asks {
-		if ask.State == "open" && ask.BlockDoc < 0 && ask.CreatedAt.Before(before.from) {
+		if ask.State == "open" && ask.BlockDoc < 0 && ask.CreatedAt.Before(before.from) &&
+			!slices.Contains(plan.hotAskThreads, index) {
 			askPool = append(askPool, index)
 		}
 	}
@@ -273,7 +274,11 @@ func shuffle(random *rand.Rand, values []int) {
 // asks row, the ask's node and the index rows the transition wrote. A batch that answers and
 // declines no ask takes no lock.
 func (r *seedRun) writeDeliveries(ctx context.Context) error {
-	deliveries := r.planDeliveries()
+	deliveries := r.expertPressDeliveries
+	r.expertPressDeliveries = nil
+	if !r.sizes.expertPress {
+		deliveries = r.planDeliveries()
+	}
 	if len(deliveries) == 0 {
 		return nil
 	}

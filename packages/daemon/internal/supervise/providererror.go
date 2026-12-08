@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 // A turn that ends in a provider error does not retire its task (dispatch://INFRA-956 R2). The

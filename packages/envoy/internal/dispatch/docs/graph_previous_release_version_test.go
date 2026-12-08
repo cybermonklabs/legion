@@ -10,15 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes/processestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // previousReleaseCommit is the commit a process of the release before this one registers under,
@@ -736,13 +737,15 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 }
 
 // registerProcess records a live server process serving commit, as a process registers once it
-// has bound its port (processes.Register), and answers the call that deregisters it, which the
-// test's cleanup makes too where the test has not.
+// has bound its port (processes.Register), with the fixtures' shared key (signingKeyFingerprints),
+// and answers the call that deregisters it, which the test's cleanup makes too where the test has
+// not. It fails the test where Register wrote no row in
+// server_process_excerpts_owed_by_document, the row that marks a process of this build.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
 		Commit:          commit,
-		SigningKeys:     []string{"rolling-update-signing-key"},
+		SigningKeys:     signingKeyFingerprints(t),
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
 	})
@@ -755,6 +758,9 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		}
 	})
 	testcleanup.Add(t, deregister)
+	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
+		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
+	}
 	return deregister
 }
 

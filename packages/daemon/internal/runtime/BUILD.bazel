@@ -18,7 +18,7 @@ go_library(
         "spendattrs.go",
         "systemprompt.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

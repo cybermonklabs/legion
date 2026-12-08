@@ -16,7 +16,7 @@ go_library(
         "register.go",
         "seed.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/refillrig",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/refillrig",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",

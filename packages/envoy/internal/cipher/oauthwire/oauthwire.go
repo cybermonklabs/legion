@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // tokenTypeURN begins each token type RFC 8693 Section 3 names. SubjectTokenTypeAccessToken is

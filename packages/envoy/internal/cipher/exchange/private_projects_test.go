@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 // TestAPrivateProjectOnlyInItsPodsParsesTheSetting pins the reading of BROKER_PRIVATE_PROJECTS:

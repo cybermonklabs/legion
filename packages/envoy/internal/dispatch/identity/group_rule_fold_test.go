@@ -3,7 +3,7 @@ package identity
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oidc/idtoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/idtoken"
 )
 
 // The person a Cognito username carries is its email with the ASCII letters lowered and nothing
