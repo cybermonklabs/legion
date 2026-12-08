@@ -519,8 +519,8 @@ func TestQueueCapKeepsThePlaceOfAPullRequestOnItsWayIntoTheQueue(t *testing.T) {
 // the recorded queue is below its cap. The wait names that charged pull request, not the queued one.
 func TestQueueCapNamesThePlaceTakenAtAQueuedHead(t *testing.T) {
 	t.Parallel()
-	shared := pull(5, issueRank(2, "ACME", "M"), atHead(headOf(1)))
-	prs := append(queuedPulls(1, 2), shared, pull(10, issueRank(1, "ACME", "M")))
+	shared := pull(5, issueAt("ACME", 35), atHead(headOf(1)))
+	prs := append(queuedPulls(1, 2), shared, pull(10, issueAt("ACME", 25)))
 	e := evaluate(capped(3, inQueue(1, 2), prs...))
 	requireKind(t, e.Heads, 1, mergewindow.Queued, queuedTitle(1))
 	requireKind(t, e.Heads, 2, mergewindow.Queued, queuedTitle(2))
