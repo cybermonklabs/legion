@@ -17,10 +17,10 @@
 #   4. two scalar keys of one mapping whose raw key text is equal after upper-casing, and a mapping
 #      key written as an alias, repeating a key or not. The check walks composed nodes and uses
 #      KeyMarkLoader's per-position marks to report where each offending key is written.
-#      In recorded probes, @actions/workflow-parser 0.3.61 refused http_proxy/HTTP_PROXY in env.
-#      Scalar alias-key fixtures in env, at workflow/job level and in step with reported
-#      "Unexpected value 'undefined'" at the alias key:
-#      https://www.npmjs.com/package/@actions/workflow-parser/v/0.3.61
+#      Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair.
+#      Alias-key probes with that version, directly in env, at workflow level, at job level and
+#      in a step's `with:`, each reported "Unexpected value 'undefined'" at the alias key:
+#      https://registry.npmjs.org/@actions/workflow-parser/0.3.61
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another

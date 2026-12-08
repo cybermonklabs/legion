@@ -283,9 +283,9 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key, its line and the alias it is written as" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'HTTP_PROXY' is written as the alias \*key")"
-# The recorded env scalar-alias probes with @actions/workflow-parser 0.3.61 reported
-# "Unexpected value 'undefined'" at the alias key:
-# https://www.npmjs.com/package/@actions/workflow-parser/v/0.3.61
+# Probes with @actions/workflow-parser 0.3.61 reported "Unexpected value 'undefined'" at an
+# alias key written directly in env:
+# https://registry.npmjs.org/@actions/workflow-parser/0.3.61
 check "explains the alias-key refusal" \
   "$(contains "$out" "GitHub's workflow parser refuses a mapping key written as an alias\.")"
 check "reports it once" "$(is "$(errors "$out")" 1)"
@@ -311,9 +311,9 @@ check "names line 5's key and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=5::.github/workflows/ci.yaml${colon}5: the mapping key 'http_proxy' is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
 check "names line 6's key, alias and the key and line it repeats" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.github/workflows/ci.yaml${colon}6: the mapping key 'http_proxy', written as the alias \*proxy, is the key 'HTTP_PROXY' of line 4 again after upper-casing")"
-# Separate env probes with @actions/workflow-parser 0.3.61 refused http_proxy/HTTP_PROXY
-# and reported "Unexpected value 'undefined'" for scalar alias keys:
-# https://www.npmjs.com/package/@actions/workflow-parser/v/0.3.61
+# Probes with @actions/workflow-parser 0.3.61 refused the env http_proxy/HTTP_PROXY pair, and
+# separate probes reported "Unexpected value 'undefined'" at an alias key written directly in env:
+# https://registry.npmjs.org/@actions/workflow-parser/0.3.61
 check "explains both the alias-key refusal and case comparison" \
   "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=6::.*GitHub's workflow parser refuses a mapping key written as an alias and compares keys without regard to case")"
 check "reports both keys, once each" "$(is "$(errors "$out")" 2)"
