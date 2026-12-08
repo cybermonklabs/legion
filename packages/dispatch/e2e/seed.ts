@@ -205,6 +205,7 @@ const tables = [
   "merge_window_post_attempts",
   "merge_window_queues",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
   // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
   // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group

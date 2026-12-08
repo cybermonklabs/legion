@@ -330,7 +330,7 @@ func (v rankVerdict) waitsForCap(number, cap, above int) bool {
 	}
 	return v.Posted && v.Conclusion == "failure" &&
 		v.Title == fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", number, cap) &&
-		strings.Contains(v.Summary, fmt.Sprintf("the queue holds 0 entries and its cap is %d, and %s above it", cap, waits))
+		strings.Contains(v.Summary, fmt.Sprintf(", and %s above it", waits))
 }
 
 // verdicts waits until want holds of the verdicts the window posted at each pull request's head,

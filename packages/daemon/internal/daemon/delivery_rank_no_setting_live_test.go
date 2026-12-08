@@ -520,11 +520,12 @@ func (b *rankBoardRig) noRejoin(server *scratchDispatch, commit string) {
 // release, and Q's daemon is the reader release's. D2 of P (place 15) is blocked by B2 of Q (place
 // 90), and X2 of Q has place 50; Q has no free slot. A branch process serves beside the earlier
 // one, whose heartbeat then fails for good while its rank route still answers, and the proof
-// prunes its row (lapse). The fleet agrees on the branch, and the cutover is made. One slot of Q
-// frees, and Q's daemon's next rank read reaches the earlier process: it answers no decision, and
-// Q's daemon starts nothing. The earlier process stops without rejoining, Q's daemon reads again
-// from the branch, and B2 takes Q's slot ahead of X2. No answer of the earlier process after the
-// cutover is a decision, so no slot of Q goes by its comparison.
+// prunes its row (lapse). The fleet agrees on the branch, and the cutover is made. Q's daemon's
+// first rank read after the cutover reaches the earlier process, which answers no decision. One
+// slot of Q frees, and Q's daemon's next rank read reaches the earlier process: it answers no
+// decision, and Q's daemon starts nothing. The earlier process stops without rejoining, Q's
+// daemon reads again from the branch, and B2 takes Q's slot ahead of X2. No answer of the earlier
+// process after the cutover is a decision, so no slot of Q goes by its comparison.
 func (p *deliveryRankProof) noSettingLapse() {
 	board := p.earlierBoard()
 	pp, q := board.project("P", 1), board.project("Q", 1)
@@ -551,6 +552,9 @@ func (p *deliveryRankProof) noSettingLapse() {
 	board.cutover(q)
 	cut := time.Now()
 	refused := p.answered(proxy, board.server.base, cut)
+	if refused.status == http.StatusOK {
+		p.t.Fatalf("Q's first rank read after the cutover reached the earlier process, which answered a decision: %s", refused.body)
+	}
 	q.wait("Q's line unread with its one slot held", func(s api.State) bool {
 		return s.Admission.Rank != nil && s.Admission.Rank.Unread != nil && slices.Equal(holders(s), []string{holder.Key})
 	})
