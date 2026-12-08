@@ -43,6 +43,7 @@ go_test(
         "push_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
+        "write_recipients_test.go",
     ],
     args = [
         "-test.skip",

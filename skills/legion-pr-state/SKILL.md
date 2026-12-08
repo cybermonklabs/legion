@@ -71,7 +71,8 @@ An approval carries to the new head only where the merge adds nothing of its own
 
 ## 5. Read and record check results
 
-Read `skill://legion-pr-state/references/check-results.md` before you decide, qualify, record or carry a check result, make a neutral cleanup as a tester or a reviewer, or mark or record a live check.
+Read `skill://legion-pr-state/references/check-results.md` before you decide, qualify, record or carry a check result.
+Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
 
 Read a committed file with `git show <commit>:<path>`.
 Use a checkout when you need to run the code, not merely read that file.

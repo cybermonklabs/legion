@@ -161,11 +161,11 @@ jobs:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     # Each leg runs natively; no emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # The image target has a 5-minute test timeout, then the push reuses its builder's layers
-    # within 1 minute. The measured remainder was at most 53 s (run 47105859696), or 61 s
-    # with its 15% margin; the browser image's Bazel setup was measured at 2 s.
-    # 300 + 60 + 61 + 2 = 423 s, under 8 minutes. Without the target the push keeps its 5 minutes.
-    timeout-minutes: 8
+    # Keep both the image target's 5-minute test bound and the publication's existing 5 minutes.
+    # The browser's cached-push measurement does not bound the native Postgres publication.
+    # The measured remainder was at most 53 s (run 47105859696), or 61 s with its 15% margin;
+    # the browser's Bazel setup measured 2 s. 300 + 300 + 61 + 2 = 663 s, rounded to 12 minutes.
+    timeout-minutes: 12
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
       # Both existing callers declare literal units, which the common step below runs by name.
@@ -252,7 +252,7 @@ jobs:
       - name: Build and push
         id: build
         if: needs.prepare.outputs.publish == 'true'
-        timeout-minutes: ${{ (steps.image-target.outcome == 'success' || steps.image-amd64-target.outcome == 'success' || steps.image-arm64-target.outcome == 'success') && 1 || 5 }}
+        timeout-minutes: 5
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # The action logs its metadata even with provenance: false. Keep the event payload

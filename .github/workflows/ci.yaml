@@ -1,6 +1,7 @@
 name: CI
 
 # why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
+# why: .github/ci-notes/ci.md#workflow-input-descriptions
 
 # why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
 on:
@@ -12,11 +13,7 @@ on:
     inputs:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
-        description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+        description: Main's pre-push commit; required for a run on main.
         type: string
         required: false
       every-job:
@@ -25,19 +22,12 @@ on:
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        description: Run dispatch-two-builds alone against a commit or tag in this ref's history.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       as-pull-request-labels:
-        description: >-
-          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
-          branch with those labels would, to measure a pull request's selection on a scratch
-          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
-          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
-          Empty selects as any dispatch of a branch does.
+        description: JSON label names to select and judge this branch as a pull request; empty keeps dispatch selection.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
@@ -51,11 +41,7 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
-        description: >-
-          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
-          merge groups and the daily run. plain adds a control outside the alone job.
-          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
-          and enables the sampler in the alone job.
+        description: Envoy Postgres timing mode; see .github/ci-notes/ci.md.
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
@@ -132,8 +118,7 @@ jobs:
       pi_legion: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:pi_legion')) && steps.select.outputs.pi_legion || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       pi_legion_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pi_legion_build }}
-      # The dashboard's and the proof editor's fast checks: no label term, only the
-      # every-job one above, so they come back on every push.
+      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       dispatch_ui: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_ui }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_browser')) && steps.select.outputs.dispatch_browser || 'false' }}
@@ -147,8 +132,7 @@ jobs:
       envoy_infra_go: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_infra_go')) && steps.select.outputs.envoy_infra_go || 'false' }}
       # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       envoy_infra_build: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_infra_build }}
-      # The checks whose subject is text, in a job with no database: no label term, only
-      # the every-job one above, since it is one of the cheapest jobs of the file.
+      # why: .github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.text_checks }}
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race')) && steps.select.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:envoy_go_race_api')) && steps.select.outputs.envoy_go_race_api || 'false' }}
@@ -174,15 +158,14 @@ jobs:
       # why: .github/ci-notes/ci.md#why-the-tool-fallback-proof-carries-no-label-term
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
-      # bazel/bazel-select.sh's answer: each unit of each job that runs, with its legs, and
-      # whether the first job could not answer, which ci-ok fails.
+      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       pull_request: ${{ steps.event.outputs.pull_request }}
-      # The base step's commit, which a dispatch that selects as a pull request hands its steps.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -236,21 +219,16 @@ jobs:
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.formal_models_deep) }}
         timeout-minutes: 3
-        # A dispatch that names migration-base is measured against that commit, as its
-        # envoy-go-build and text-checks are: the script reads the input from this variable alone.
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # Its outputs pull_request and labels feed the label terms above and each pull-request gate.
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       - name: Keep the event fields this job reads, and whether this run selects as a pull request
         id: event
         timeout-minutes: 1
         run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
-      # The answer's mode (bazel/bazel-select.sh's plan lists them); a failure means no answer.
-      # BASE is the base step's commit.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Decide how this run answers
         id: plan
@@ -264,7 +242,6 @@ jobs:
           TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
           FORMAL_MODELS_ALONE: ${{ steps.scope.outputs.formal_models_deep }}
         run: bazel/bazel-select.sh plan
-      # These two Bazel steps run in the plan's query mode alone; the answer step reads a failure.
       # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       - id: setup
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && steps.plan.outputs.query == 'true' }}
@@ -274,8 +251,6 @@ jobs:
         with:
           job: changes
           bazel-diff: true
-          # changes runs only bazel query and bazel mod (bazel-diff, bazel/affected.sh), which
-          # execute no actions and never read the disk cache.
           restore-disk-cache: 'false'
       - name: Ask bazel-diff which tests the change reaches
         id: affected
@@ -329,7 +304,6 @@ jobs:
           ANSWER_FILE: ${{ runner.temp }}/bazel-select/answer.json
         run: .github/scripts/lane-verdicts.py
 
-  # Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
   lint:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -344,12 +318,11 @@ jobs:
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
 
-  # Runs on every non-draft run, also when `changes` failed, as lint does.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -361,12 +334,12 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
+      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base fetch, as the base step is bounded.
+      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -535,8 +508,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The shared test fixtures package has no build: nothing imports it at run time, and its
-  # consumers read its sources through the workspace.
+  # why: .github/ci-notes/ci.md#packages-with-no-build
   test-fixtures:
     needs: changes
     if: needs.changes.outputs.test_fixtures == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -571,8 +543,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The secrets broker's TypeScript client, which packages/envoy-client's broker credential
-  # imports. It has no build: its consumers read its sources through the workspace.
+  # why: .github/ci-notes/ci.md#packages-with-no-build
   broker-client:
     needs: changes
     if: needs.changes.outputs.broker_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
@@ -1047,7 +1018,7 @@ jobs:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1075,8 +1046,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the
-      # step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1106,7 +1075,6 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
-  # A draft runs it too; otherwise it starts where `changes` says the run selects as a pull request.
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
     needs: changes
@@ -1122,8 +1090,7 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
       - name: Warn about added changelog fragments
-        # A dispatch that names migration-base checks the fragments added since that commit, the
-        # base its changes job measured it against: the script reads the input from this variable.
+        # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
@@ -1133,7 +1100,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -1212,7 +1179,7 @@ jobs:
       - pgvector-textsearch-image
       - merge-window-image
     if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
     # hold does not), with four over for the checkout, the two refusals and the classes' read.
@@ -1258,8 +1225,6 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
           NEEDS: ${{ toJSON(needs) }}
-          # A run that selects as a pull request is judged as one: `changes` says so, and a real
-          # pull request whose `changes` wrote nothing is still read off its event.
           EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}

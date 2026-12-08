@@ -26,6 +26,8 @@ go_test(
     srcs = [
         "goextract_test.go",
         "rename_test.go",
+        "root_module_scope_test.go",
+        "scoped_symbols_test.go",
         "second_application_test.go",
         "split_test.go",
         "typescript_internal_test.go",

@@ -9,6 +9,19 @@ In the text moved here, "this file" and "this workflow" refer to the workflow,
 `.github/workflows/dispatch-browser.yaml`, and "this file's head" to its head comment, which is the
 first sections below.
 
+## Workflow input descriptions
+
+The longer descriptions of the workflow's inputs are kept here; the workflow keeps a short description, each input's type and whether it is required or has a default.
+
+- `lane`: Which projects run, and over which rows: `pull-request` for `chromium`, `iphone` and the two stubbed projects, held to the rows tagged `@pr`, and after them the reference rows, `chromium` alone over the spec files the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full` for every project, the `-alone` ones and the two-process job among them, over every row.
+  Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job `pull-request`, its dispatch-browser job and the nightly's `full`.
+  The shard job reads it for the browser step of its lane, and the jobs only one lane runs read it to skip themselves; no job reads it to install a browser, since the image the shard and alone jobs run in carries all three engines.
+  In a call that passes ci-ok-changes, the shard job's browser step runs the job's own unit whatever the value; in a call that passes none, the value names the leg's target, and a value that names no target fails that step before it starts a row.
+- `job`: The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of ci.yaml, or dispatch-browser of the nightly.
+  GitHub names each job of this file `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs under it; every artifact name starts with it, so callers that share a run upload and download none of each other's; and the merge job's ci-ok report, where its caller asks for one, names it.
+- `ci-ok-changes`: `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units), which decide the legs that run.
+  Empty for the nightly workflow, which reports no check and lists no unit, so every leg of its lane runs its target by name.
+
 ## The suite, its two lanes and the budget rule every job follows
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
@@ -41,10 +54,17 @@ same, so a reader can diff them.
 That reason is a composite action's, and not a script's: a step that calls a script keeps its
 own timeout-minutes. So a body the shard and alone jobs really share is a script, written
 once and called from both, and that script's head is where what it does and why is written
-down. There are two: .github/scripts/dispatch-browser-samples.sh for the memory and CPU
-sampler and its two readings, and .github/scripts/dispatch-browser-postgres.sh for the
-reading of the stacks' PostgreSQL, which stood as a copy in each job's own step list until a
-review read the two together. Two more stood beside them, the Playwright install and the key
+down. The memory and CPU sampler and its two readings use .github/scripts/dispatch-browser-samples.sh,
+and the stacks' PostgreSQL reading uses .github/scripts/dispatch-browser-postgres.sh.
+The latter stood as a copy in each job's own step list until a review read the two together.
+Artifact placement uses .github/scripts/dispatch-browser-place-binaries.sh and
+.github/scripts/dispatch-browser-place-dashboard.sh; the host jobs' connection output uses
+.github/scripts/dispatch-browser-connections.sh, and the two-process job's retention output uses
+.github/scripts/dispatch-browser-retention.sh.
+Each helper keeps the calling step's working directory and environment; the dashboard helper
+takes the attempt number from the same GitHub expression that selected it inline.
+The four extracted helpers use `set -e`, as the default step shells do, without adding nounset or pipefail.
+Two more scripts stood beside the sampler and PostgreSQL reading, the Playwright install and the key
 its apt archive cache was restored under: those two jobs run in the image this repository
 builds now, which carries the three browsers and every host package they need, so both of
 those scripts are gone with the steps that called them (dispatch://INFRA-1443).
@@ -82,6 +102,10 @@ those two calls turn on). dispatch-browser-nightly.yaml's dispatch-browser job d
 two: its call passes no `ci-ok-changes`, so the report step skips there and no check is posted.
 
 ## The Bazel steps, and what the ceilings leave each browser step
+
+The data build uses `//packages/dispatch:e2e_data` for every lane, including the reference rows' legs, before the browser step so that step's budget is the rows' alone.
+The alone, two-process, embedder and visual jobs' two Bazel steps have no budget of their own, as the shard job's two do.
+`LC_ALL` and `LANG` carry the image's locale in the alone job and the runner's locale in the two-process, embedder and visual jobs, as the shard job carries its image's locale.
 
 Each job that runs rows runs them as a Bazel target.
 Two steps come before its browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
@@ -190,6 +214,8 @@ check.
 
 ## Why the binaries job builds what the suite runs
 
+The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the stacks' connection limit from the binaries job's `connections` output (`DISPATCH_E2E_PG_CONNECTIONS`) instead.
+
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
 three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
 handed to the shard and alone jobs in one artifact.
@@ -274,6 +300,8 @@ must find the artifact this job uploaded on the attempt before.
 
 ## Why one job builds the dashboard every lane serves
 
+The build writes `dist/THIRD_PARTY_NOTICES.txt`, failing on a bundled package whose license cannot be determined; the listing shows the build shipped it.
+
 Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
 it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
 legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
@@ -318,6 +346,10 @@ The 110 s measured remainder plus that bound fits in 6 minutes.
 This measurement does not guarantee future run times.
 
 ## What a job that runs rows downloads in place of a dashboard build
+
+All six consuming jobs run .github/scripts/dispatch-browser-place-dashboard.sh from the checkout root.
+The workflow still evaluates `steps.dashboard.outcome == 'success' && '1' || '2'` and passes that attempt number as the helper's only argument.
+The helper refuses an existing `packages/dispatch/web/dist` with the same error before moving the completed download there.
 
 The shard, alone, two-process, embedder, ask-card and visual jobs download the primary dashboard
 instead of running `bun run build:web`. The action writes to
@@ -665,6 +697,9 @@ id was not the newest by `created_at`), so the script takes that same one and re
 size and digest from it.
 
 ## What the shard job places, and what its budget leaves for it
+
+The shard and alone jobs run .github/scripts/dispatch-browser-place-binaries.sh from the checkout root with `FIRST` still set to the first binary download's outcome.
+It selects attempt 1 only on success and otherwise attempt 2, creates `packages/envoy/out/dispatch-e2e-broker` and copies that attempt's contents there.
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
@@ -1431,6 +1466,8 @@ the job budget's section counts.
 
 ## Why the two-process job restores go-envoy-test
 
+The embedder and ask-card jobs restore go-envoy only: run-server.sh builds the Dispatch server, which the family's saving jobs do not.
+
 go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
 cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
 4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
@@ -1471,6 +1508,10 @@ which makes that build no second time; `bun run e2e:multiprocess`, the command a
 makes it (packages/dispatch's build:contracts).
 
 ## How the two-process job finds the retention pair
+
+The step runs .github/scripts/dispatch-browser-retention.sh in its original working directory, `packages/dispatch`.
+The helper keeps the tool's arguments, the `retention-pair.txt` report under `RUNNER_TEMP`, the `tee` pipeline's first command status and the final-line `build` output unchanged.
+The full-lane job's existing step target declares the helper and the retention tool it reads; the pull-request job does not run this helper.
 
 packages/dispatch/e2e/tools/retention-pair.ts reads the pair the two-builds step is given, this
 tree's web/dist as A and the previous release's `web/` as B, file by file (e2e/two-builds-pair.ts).
@@ -1556,6 +1597,11 @@ Each new step's name carries the lane, as the embedder job's build step's does, 
 
 ## Why the two-process job reads its stack's connection limit in a step of its own
 
+The two-process, embedder, ask-card and visual steps run .github/scripts/dispatch-browser-connections.sh with their original `working-directory: packages/envoy`.
+It runs the same `go run`, rejects the same non-positive or non-integer output and appends the same `connections` output to `GITHUB_OUTPUT`.
+The binaries job's body stays inline because its cache fill is held to that exact text by ci_workflow_rules.py.
+The helper's filegroup in .github/ci/jobs/BUILD.bazel declares its workspace/module inputs and the existing connections command's Go source closure, not Postgres service settings that it never reads.
+
 The stack's connection limit, read outside the browser steps' budgets, where
 e2e/harness-postgres.ts would otherwise compile it (DISPATCH_E2E_PG_CONNECTIONS), as the
 visual job reads it. Two processes fit in it: it is testlimits.FullSizeServerConnections,
@@ -1617,6 +1663,9 @@ step before built the dashboard; B serves A's build, which this spec does not te
 Its Postgres is a second one the harness starts from the same image.
 
 ## Why the two-process job's upload runs on failure alone
+
+The embedder and ask-card uploads also use `if: failure()`.
+Their chromium project retries a failed row, but a row that fails after its retries fails the job and runs the upload.
 
 `if: failure()`, which this job can afford where the shard job cannot: its project sets
 `retries: 0` (e2e/playwright.config.ts), so a row that fails fails this job and this
@@ -1708,6 +1757,8 @@ The `iphone` project is Chromium at an iPhone 13's screen, so the one Chromium i
 The stack's server calls the stand-in model (e2e/fake-model.ts), which the harness starts, so the step calls no real model and reads no secret.
 
 ## The visual review, its docker run and its budgets
+
+The suite runs Playwright in the pinned copy pulled by the job, through the runner's Docker, whose configuration is under the runner's `HOME`.
 
 The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
 set compared against a committed baseline, in light and in dark, at a desktop width and two
@@ -2077,6 +2128,9 @@ the reason the shard job's head gives.
 The step's body, those exports included, is .github/scripts/dispatch-browser-merge-reports.sh.
 
 ## Why each reading goes to the step summary and to the log
+
+Reading two reads only the merged JSON report with jq.
+A flake is a row that failed and passed on its retry, which only the report of the whole run holds.
 
 Reading one. Each reading is written to the step summary, for a person, and printed as a
 `::notice::` line, for a script reading the log: the two readers want the same figures in

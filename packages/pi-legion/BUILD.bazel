@@ -202,10 +202,13 @@ filegroup(
 # The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.
 filegroup(
     name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob([
-        "agents/**",
-        "profiles/*/agents/**",
-    ], allow_empty = True),
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 

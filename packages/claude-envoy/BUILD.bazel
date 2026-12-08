@@ -183,10 +183,13 @@ filegroup(
 # community-packages.test.ts reads this pin and each package's shipped agent definitions.
 filegroup(
     name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob([
-        "agents/**",
-        "profiles/*/agents/**",
-    ], allow_empty = True),
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 

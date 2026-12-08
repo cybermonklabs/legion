@@ -12,7 +12,31 @@ is shell and stays with its command.
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
 where every one of these comments first stood.
 
+## Workflow input descriptions
+
+The longer descriptions of the workflow's inputs are kept here; the workflow keeps a short description, each input's type and its default or options.
+
+- `migration-base`: The commit main pointed at before the push this run tests.
+  A run on main must name it.
+  With none, a run on another branch compares envoy-go-build's migrations and text-checks' move registry with the branch's merge base with main, and the clone gate of dispatch-ui compares the head's clone baseline with the head's own.
+- `two-builds-previous`: A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as the previous build.
+  release-envoy-listener.yaml names the release before each one it tags.
+- `as-pull-request-labels`: A JSON array of label names, such as `["lane:envoy_go"]`: select as a pull request of this branch with those labels would, to measure a pull request's selection on a scratch branch.
+  It holds slow suites back, takes the pull-request fuzz and property counts, runs the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
+  Empty selects as any dispatch of a branch does.
+- `round-trips`: Envoy Postgres timing.
+  `default` adds no control or delay and is used on pull requests, merge groups and the daily run.
+  `plain` adds a control outside the alone job.
+  `delay-0.5ms` and `delay-1ms` also add delay.
+  `sample-alone` adds the same control as `plain` and enables the sampler in the alone job.
+
 ## How the changes job selects jobs and targets with Bazel
+
+The selector's answer lists each unit of each job that runs, with its legs, and whether the first job could not answer, which ci-ok fails.
+The event step's `pull_request` and `labels` outputs feed the label terms and each pull-request gate.
+The plan lists the answer's modes; a failure means no answer.
+The two Bazel steps run in the plan's query mode alone, and the answer step reads a failure.
+The changes job runs only `bazel query` and `bazel mod` (bazel-diff, bazel/affected.sh), which execute no actions and never read the disk cache.
 
 No file of this repository holds a hand-written path filter or a generated filter table. Every
 modelled test, check, build and harness is a Bazel target in a `BUILD.bazel` beside its code, and
@@ -654,6 +678,9 @@ of the same ref and entry, but never a running one.
 
 ## The commit a change is measured against
 
+The base output is the base step's commit, which a dispatch that selects as a pull request hands its steps.
+A dispatch that names `migration-base` is measured against that commit, as its envoy-go-build and text-checks are: edited-migrations-base.sh reads the input from `MIGRATION_BASE` alone.
+
 The changes job hands `bazel/bazel-select.sh plan` (and thus `bazel/affected.sh <base> <head>`)
 the commit the run's change lands onto: on a merge group, main's commit under the group, the
 merge base of the group's head with main; on a pull request, and on the
@@ -845,6 +872,8 @@ failure ci-ok does not read, since the merge queue's full lane gates every row o
 a required check is the repository owner's to change
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
+It runs on a draft too; otherwise it starts where `changes` says the run selects as a pull request.
+A dispatch that names `migration-base` checks fragments added since that commit, the base its changes job measured it against; edited-migrations-base.sh reads that input from `MIGRATION_BASE` alone.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 It needs `changes`, and runs where `changes` says the run selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), and on a draft, where `changes` is skipped.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
@@ -884,6 +913,8 @@ about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priori
 runs there for the same reason: git, jq and gh are all it runs.
 
 ## Why a change that conflicts with a priority pull request fails
+
+The job runs on every non-draft run, also when `changes` failed, as lint does.
 
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
@@ -940,6 +971,9 @@ the script's header counts the git merge-tree runs it makes for each.
 
 ## What the priority-conflicts job's scopes are for
 
+The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds the base fetch, as the base step is bounded.
+
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
 through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: write` are the
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
@@ -979,7 +1013,15 @@ and each concludes the failure such an attempt must get in a step instead
 Selected like any other job now that no run of this workflow is a push to main.
 docs-pages.yaml still builds and deploys main's site, on a push trigger of its own.
 
+## Packages with no build
+
+The shared test fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
+The secrets broker's TypeScript client, which packages/envoy-client's broker credential imports, also has no build: its consumers read its sources through the workspace.
+
 ## The fast half of a split job comes back on every push
+
+The dashboard's and the proof editor's fast checks have no label term, only the every-job term, so they come back on every push.
+The checks whose subject is text run in a job with no database and also have no label term, only the every-job term, since it is one of the cheapest jobs of the file.
 
 tooling_checks, pi_legion_build and envoy_infra_build select the halves of three jobs that a
 pull request runs: the builds, lints, typechecks, vets and fast tests that shared a job with a
@@ -1010,7 +1052,7 @@ The chain drives both real harnesses behind the real shim and the real daemon, i
 own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two chain tests need
 Oh My Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs
 together. Beside them it runs the `e2e`-tagged unit tests of the live proofs' stand-ins
-(`packages/daemon/internal/daemon/test_groups.bzl`'s `STEP_MODELS_CHAIN`), which need none of these and which
+(`packages/daemon/internal/daemon/test_groups.bzl#STEP_MODELS_CHAIN`), which need none of these and which
 no other step runs.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
@@ -1170,12 +1212,10 @@ concludes `skipped`, no job of the file it calls starts, and the run the check n
 
 ## The changes job's timeout
 
-The changes job's `timeout-minutes` of 40 is above the sum of its steps' own timeouts, 39
-minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and
-kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends
-within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and
-install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and
-the statement of what decided each slow suite.
+The changes job's 40-minute timeout exceeds its steps' 32-minute total.
+The bazel-diff query has 10 minutes.
+The cache restore, checkout, base selection and answer each have 3 minutes.
+Bazel setup has 2 minutes, and each remaining step has 1 minute.
 
 ## The changes job says what decided each slow suite
 
@@ -1578,6 +1618,8 @@ does not change what this run selects. On a run that selects every job (`every-j
 schedule) or `two-builds-previous`, the Bazel query is skipped altogether.
 
 ## Why the lint job holds each of its scopes
+
+Lint reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
 
 The ci-ok-report step is the whole of this job's GitHub writing but one: it posts a failing ci-ok
 with `checks: write` and names the run's jobs in it with `actions: read`. The quality report is
@@ -3594,6 +3636,8 @@ is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
+On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the step fails when any fails.
+
 The step maps no secret: a merge group and a pull request's own events run that pull request's
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
@@ -3774,6 +3818,8 @@ It comes after the checkout because the reconciliation step, "Set every other ci
 and reads ci-ok-reconcile.sh out of the tree.
 
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
+
+A run that selects as a pull request is judged as one: `changes` says so, and a real pull request whose `changes` wrote nothing is still read off its event.
 
 NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result,
 which is the shape ci-ok.sh takes. A failure here fails the job, and the job's check run

@@ -106,8 +106,8 @@ bun_test(
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
-        ":e2e_docs",
         "semantic-line-breaks.ts",
+        ":e2e_docs",
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",

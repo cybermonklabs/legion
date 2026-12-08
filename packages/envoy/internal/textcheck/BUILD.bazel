@@ -12,7 +12,6 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "agent_secrets_invocations_test.go",
         "broker_route_callers_test.go",
         "claims_doc_test.go",
         "container_runtime_test.go",

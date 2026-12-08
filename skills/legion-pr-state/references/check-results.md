@@ -1,6 +1,7 @@
 # Check results
 
-Read it when you decide, qualify, record or carry a check result, make a neutral cleanup as a tester or a reviewer, or mark or record a live check.
+Read it before you decide, qualify, record or carry a check result.
+Also read it before a tester's or reviewer's neutral cleanup, and before you mark or record a live check.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.

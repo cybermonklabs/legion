@@ -2,53 +2,48 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "prompts",
-    srcs = ["prompts.go"],
+    srcs = [
+        "prompts.go",
+        "repository_role.go",
+        "sections.go",
+    ],
     embedsrcs = [
-        "go/architect-common.md",
-        "go/architect-root.md",
-        "go/architect.md",
-        "go/claude-mechanics.md",
-        "go/controller-headless.md",
-        "go/controller-interactive.md",
-        "go/implementer.md",
-        "go/merger.md",
-        "go/planner.md",
-        "go/reviewer.md",
-        "go/sub-owner.md",
-        "go/tester.md",
-        "go/worker-common.md",
         "roles/architect-root.md",
         "roles/architect.md",
-        "roles/controller-root.md",
         "roles/core/common.md",
         "roles/core/implementer.md",
-        "roles/core/oracle.md",
-        "roles/core/planner.md",
         "roles/core/reviewer.md",
         "roles/core/tester.md",
         "roles/implementer.md",
-        "roles/mechanics/headless.md",
-        "roles/mechanics/interactive.md",
         "roles/merger.md",
         "roles/planner.md",
         "roles/reviewer.md",
         "roles/tester.md",
+        "roles/architect-child.md",
+        "roles/claude-mechanics.md",
+        "roles/controller-headless.md",
+        "roles/controller-interactive.md",
+        "roles/controller.md",
+        "roles/pod.md",
+        "roles/sub-owner.md",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 go_test(
     name = "prompts_test",
     srcs = [
-        "common_part_test.go",
-        "controller_test.go",
+        "profile_test.go",
         "prompts_test.go",
+        "repository_role_test.go",
         "roles_test.go",
+        "size_test.go",
     ],
     data = [
         "//packages/pi-legion:tree",  # keep
@@ -57,6 +52,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
+        "//packages/daemon/internal/runtime",
     ],
 )
 

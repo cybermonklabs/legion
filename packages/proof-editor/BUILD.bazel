@@ -82,7 +82,10 @@ filegroup(
 
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
-    ["ARCHITECTURE.md", "package.json"],
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
     visibility = ["//:__pkg__"],
 )
 
