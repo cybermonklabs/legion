@@ -33,6 +33,9 @@ Change the source and regenerate; never edit these by hand.
   hold one generated file per path and component, plus fixed metadata.
   In `packages/envoy`, `go run ./cmd/dispatch openapi` updates those entries.
   `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
+  A conflict in an entry resolves by running `go run ./cmd/dispatch openapi` in
+  `packages/envoy` after the sources merge and build, never by hand, and CI's `envoy-go-build`
+  job checks both trees with `--check`.
   Every root `bun install` and `bun run gen:api` assembles the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
@@ -68,7 +71,7 @@ granularity they need using wildcard patterns.
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
-| Merge group checks requested or destroyed | `notifications.github.{owner}.{repo}.merge_group` |
+| Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |
 | Issue event | `notifications.github.{owner}.{repo}.issue.{number}` |
 | Issue comment | `notifications.github.{owner}.{repo}.issue.{number}.comment` |
 | Mention (repo-level) | `notifications.github.{owner}.{repo}.mention` |

@@ -144,6 +144,9 @@
     "revision": {
       "type": "integer"
     },
+    "rewrite": {
+      "$ref": "#/components/schemas/TextRewrite"
+    },
     "state": {
       "type": "string"
     },

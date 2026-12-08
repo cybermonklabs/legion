@@ -74,6 +74,16 @@
             }
           }
         }
+      },
+      "202": {
+        "description": "Accepted",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DefinitionAnswerRead"
+            }
+          }
+        }
       }
     },
     "x-auth": "bearer",

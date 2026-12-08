@@ -13,6 +13,12 @@
         "string"
       ]
     },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "content_sha256": {
       "type": [
         "null",
@@ -67,6 +73,7 @@
     "version",
     "state",
     "kind",
+    "carries_version",
     "actor",
     "reason",
     "ask_id",

@@ -10,6 +10,15 @@
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
+    "command_outcome": {
+      "enum": [
+        "ran",
+        "refused",
+        "not_sent",
+        "not_known"
+      ],
+      "type": "string"
+    },
     "deleted_at": {
       "format": "date-time",
       "type": "string"

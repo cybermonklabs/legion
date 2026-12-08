@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fixturelock",
+    srcs = ["lock.go"],
+    importpath = "github.com/sjawhar/envoy/modelreplay/fixturelock",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "fixturelock_test",
+    srcs = ["lock_test.go"],
+    data = [
+        "//tests/models:fixture/fixture.qnt",  # keep
+    ],
+    deps = [
+        ":fixturelock",
+        "//packages/envoy/modelreplay",
+    ],
+)

@@ -9,6 +9,12 @@
     "by": {
       "$ref": "#/components/schemas/Actor"
     },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "content_sha256": {
       "type": "string"
     },
@@ -48,7 +54,8 @@
   },
   "required": [
     "state",
-    "latest_version"
+    "latest_version",
+    "carries_version"
   ],
   "type": "object"
 }
