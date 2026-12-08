@@ -537,16 +537,21 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 
 // closeSkew is how long before a participant's closing boundary, the earlier of the interval's
 // end and its leave, its stream's close can come and still cover it. Each program closes its
-// stream only after its GitHub senders stop (ReceiptStream: "Close follows their stop"): Dispatch
-// closes it when main returns (cmd/dispatch/main.go, deferred), and the daemon closes it last in
-// its workflow's stop (packages/daemon/internal/daemon/workflow.go), after its NATS connection
-// and token manager close and after it takes the counter off the REST transport. So no request
-// follows the close, and what separates the close from a leave measured by another clock, such as
-// the process's exit, is the rest of that shutdown. The bound is one receipt interval, the cadence
-// at which a running stream proves its coverage with a checkpoint; a close further before the
-// boundary is a disagreement between census and stream, such as a missed restart, and stays
-// UNKNOWN.
-const closeSkew = ReceiptInterval
+// stream after its GitHub senders stop (ReceiptStream: "Close follows their stop"), but for one
+// daemon exception. Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), and
+// its counter stays on every GitHub client, so an attempt after the close is refused
+// (errReceiptStreamClosed). The daemon closes it last in its workflow's stop
+// (packages/daemon/internal/daemon/workflow.go), after it takes the counter off its REST
+// transport. The exception: a daemon API handler that outlives the API drain's deadline (8 s of
+// the 10 s stop budget, stopBudget in packages/daemon/internal/daemon/daemon.go) can reach GitHub
+// through the default client after the stop, until the process exits, with no receipt. After
+// the close the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a leave
+// the census measures at the exit follows the close by less than that, and one minute leaves
+// room for the census's own clock. A close further before the boundary disagrees with the
+// census, as a missed restart does, and stays UNKNOWN. The residual risk: a restart the census
+// missed in the last minute before the boundary, with the replacement's receipts absent, still
+// passes.
+const closeSkew = time.Minute
 
 func (r *costReader) checkMembership(m NativeMembership) {
 	interval := r.manifest
@@ -576,11 +581,6 @@ func (r *costReader) checkMembership(m NativeMembership) {
 		if !participant.Joined.After(interval.Start) && p.opened.After(interval.Start) {
 			r.problem("process %s has no opening coverage at interval start", id)
 		}
-		// Closing coverage is a checkpoint or close at or after the participant's leave or the
-		// interval's end, whichever comes first, or a close no more than closeSkew before it: no
-		// request follows the close, since each program closes its stream only after its GitHub
-		// senders stop, and only the rest of that shutdown separates the close from a leave the
-		// census measures by another clock, such as the process's exit.
 		end := interval.End
 		if participant.Left != nil && participant.Left.Before(end) {
 			end = *participant.Left

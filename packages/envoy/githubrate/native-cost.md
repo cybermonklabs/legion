@@ -114,9 +114,14 @@ A restart gets a new instance even if `program`, `process` and `revision` stay t
 The reader checks every listed participant against its stream, opening and closing coverage, sequence continuity and attempt pairing.
 An already-running participant needs an opening receipt at or before the interval starts.
 A participant that joins within the interval opens its stream before any sending client exists.
-Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one receipt interval, one minute, before it.
-Each program closes its stream only after its GitHub senders stop, so no request follows the `close`, and what separates it from a `left` measured by another clock, such as the process's exit, is the rest of that shutdown.
-One receipt interval is the cadence at which a running stream proves its coverage with a checkpoint; a `close` further before `min(end,left)` disagrees with the census, as a missed restart does, and is no closing coverage.
+Closing coverage is a checkpoint at or after `min(end,left)`, or the stream's `close` no more than one minute before it.
+Each program closes its stream after its GitHub senders stop, but for one daemon exception.
+Dispatch closes its stream when `main` returns, and its counter stays on every GitHub client, so an attempt after the `close` is refused.
+The daemon closes its stream last in its stop, after it takes the counter off its REST transport.
+The exception: a daemon API handler that outlives the API drain's deadline (8 s of the 10 s stop budget) can reach GitHub through the default client after the stop, until the process exits, with no receipt.
+After the `close` the process exits within the 30 s a pod gets between SIGTERM and SIGKILL, so a `left` measured at the exit follows the `close` by less than that, and one minute leaves room for the census's own clock.
+A `close` further before `min(end,left)` disagrees with the census, as a missed restart does, and is no closing coverage.
+The residual risk: a restart the census missed in the last minute before `min(end,left)`, with the replacement's receipts absent, still passes.
 A participant that emits after its claimed leave, changes identity or revision, lacks receipts, or lacks closing coverage makes the result `UNKNOWN`.
 An unlisted stream overlapping the interval also makes it `UNKNOWN`.
 Do not remove an absent process from membership to make the reader pass.
@@ -137,7 +142,7 @@ The conflict-merge account query requests `rateLimit{cost}` in its existing requ
 No extra GitHub read supplies a price.
 
 The stream keeps only its sequence and number of open attempts, not an in-memory history.
-It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after the process's GitHub senders stop.
+It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after the process's GitHub senders stop, but for the daemon exception under Independent membership.
 A failed receipt write still consumes its sequence, so a later record exposes the loss.
 An abrupt exit can leave no close; retain the first checkpoint after the interval end to establish closing coverage for a process that is still running.
 An unfinished attempt cannot become a zero merely because the process stopped.
@@ -165,7 +170,7 @@ A dirty unstamped build names no revision.
 | `price` | Matching answered GraphQL `attempt`; `outcome:priced` and `amount`, or `outcome:unpriced` without `amount`; `at` is the later price-record time and terminates the attempt |
 | `price` with `outcome:timeout` | Retains any received `amount`, but GitHub's additional timeout penalty is unbounded |
 | `unanswered` | Matching `attempt`, `outcome` of `timeout`, `canceled` or `transport`; `at` is when the client gave up; no amount or response-header time is invented |
-| `checkpoint`, `close` | `open` is the exact number of attempts not yet terminal; `at` is coverage time, and a `close` also covers a boundary (`min(end,left)`) up to one receipt interval after it, as Independent membership says; no record may follow `close` |
+| `checkpoint`, `close` | `open` is the exact number of attempts not yet terminal; `at` is coverage time, and a `close` also covers a boundary (`min(end,left)`) up to one minute after it, as Independent membership says; no record may follow `close` |
 
 `credential` is `installation`, `app`, `unknown` or `none`.
 The counter registers App JWTs explicitly rather than guessing their type from a token's text.

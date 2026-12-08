@@ -520,11 +520,7 @@ func TestNativeCostBoundaryAttribution(t *testing.T) {
 }
 
 // A census measures a leave by a clock of its own, such as the process's exit, so an orderly close
-// lands shortly before it. Each program closes its stream only after its GitHub senders stop, so no
-// request follows the close, and a close no more than closeSkew (one receipt interval) before the
-// participant's leave or the interval's end, whichever comes first, covers it. A close further
-// before that boundary, as a missed restart leaves, a receipt after the leave, or a stream with
-// neither such a close nor a checkpoint at or after that boundary still leaves the evidence UNKNOWN.
+// lands shortly before it.
 func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) {
 	const skew = 10 * time.Millisecond
 	want := ReadNativeCost("testdata/native/pass.json")
@@ -542,7 +538,6 @@ func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) 
 		{"leave_checkpoints_exactly_at_left", "PASS", 0, nil},
 		{"leave_closes_at_the_skew_bound", "PASS", 0, nil},
 		{"leave_closes_past_the_skew_bound", "UNKNOWN", 4, []string{"process daemon-b has no closing coverage"}},
-		{"leave_closes_long_before_left", "UNKNOWN", 4, []string{"process daemon-b has no closing coverage"}},
 		{"present_through_closes_long_before_end", "UNKNOWN", 4, []string{"process daemon-b has no closing coverage"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -582,10 +577,6 @@ func TestNativeCostMembershipIncludesJoinsLeavesAndQuietProcesses(t *testing.T) 
 			case "leave_closes_past_the_skew_bound":
 				membership.Participants[1].Left = &left
 				events[14].Kind, events[14].At = "close", left.Add(-time.Minute-time.Millisecond)
-			case "leave_closes_long_before_left":
-				left = m.Start.Add(50 * time.Minute)
-				membership.Participants[1].Left = &left
-				events[14].Kind, events[14].At = "close", m.Start.Add(10*time.Minute)
 			case "present_through_closes_long_before_end":
 				events[14].Kind, events[14].At = "close", m.Start.Add(10*time.Minute)
 			}
