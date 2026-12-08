@@ -67,6 +67,9 @@ type loneCRReading struct {
 	starts  []int
 	outline *Outline
 	kinds   []ast.NodeKind
+	card    DecisionCard
+	isCard  bool
+	found   bool
 	// noKinds is blockKinds reading no block: its parse refused the markdown, or the markdown holds
 	// none, which blockKinds answers alike.
 	noKinds bool
@@ -90,7 +93,8 @@ func (r loneCRReading) same(other loneCRReading) bool {
 		!slices.Equal(r.outline.TypedBlocks, other.outline.TypedBlocks)) {
 		return false
 	}
-	return r.noKinds == other.noKinds && slices.Equal(r.kinds, other.kinds)
+	return r.noKinds == other.noKinds && slices.Equal(r.kinds, other.kinds) &&
+		r.isCard == other.isCard && r.found == other.found && r.card == other.card
 }
 
 // String is the reading written out whole: a refusal by the errors it is and its text, a tree as
@@ -123,6 +127,9 @@ func (r loneCRReading) String() string {
 			names[index] = kind.String()
 		}
 		out.WriteString("block kinds " + strings.Join(names, " "))
+	}
+	if r.isCard {
+		fmt.Fprintf(&out, "decision card %+v found=%t", r.card, r.found)
 	}
 	return out.String()
 }
@@ -167,8 +174,8 @@ func (reader loneCRReader) of(markdown string) (reading loneCRReading) {
 
 // loneCRReaders is every reader of stored text that reads it as it stands: the document parse, the
 // read-back of a rendering with the package's ids and with the caller's, the parse that places
-// each top-level block, the outline of a rendering, and the writer's reading of a line's block
-// kinds (blockKinds).
+// each top-level block, the outline of a rendering, the writer's reading of a line's block kinds
+// (blockKinds), and the first decision card a body draws.
 func loneCRReaders() []loneCRReader {
 	return []loneCRReader{
 		{name: "Parse", read: func(markdown string) loneCRReading {
@@ -200,6 +207,10 @@ func loneCRReaders() []loneCRReader {
 		{name: "blockKinds", read: func(markdown string) loneCRReading {
 			kinds := blockKinds(markdown)
 			return loneCRReading{kinds: kinds, noKinds: kinds == nil}
+		}},
+		{name: "FindDecisionCard", read: func(markdown string) loneCRReading {
+			card, found := FindDecisionCard(markdown)
+			return loneCRReading{card: card, isCard: true, found: found}
 		}},
 	}
 }
@@ -388,6 +399,12 @@ func loneCRCases() []loneCRCase {
 		loneCRCase{name: "a quote marker after a lone CR", markdown: "> a\r> b\n"},
 		loneCRCase{name: "a lone CR before a CR LF", markdown: "a\r\r\nb\r\n"},
 		loneCRCase{name: "blocks lone CRs open after U+0000 and multibyte text", markdown: "\x00é日\r\r# h\r- i\r  j\r\r> q\r"},
+		loneCRCase{name: "a decision card", markdown: ":::ask\rShip it?\r:::\r"},
+		loneCRCase{name: "a decision card with braces", markdown: ":::ask{}\rShip it?\r:::\r"},
+		loneCRCase{name: "a decision card with options", markdown: ":::ask{#b1}\rWhich one?\r\r- A: first\r- B: second\r:::\r"},
+		loneCRCase{name: "a decision card in a quote", markdown: "Lead text.\r\r> :::ask\r> Ship it?\r> :::\r"},
+		loneCRCase{name: "a decision card in a list", markdown: "Lead text.\r\r- Context\r\r  :::ask\r  Ship it?\r  :::\r"},
+		loneCRCase{name: "a decision card with mixed line endings", markdown: ":::ask\r\nShip it?\r:::\r\n"},
 	)
 	for _, row := range loneCRFallbackRows() {
 		if row.spends == "" {
@@ -499,8 +516,8 @@ func TestLoneCRReadersMatchLineFeeds(t *testing.T) {
 
 // loneCRFallbackRow is a text whose lone CR, read as a line ending, makes a line the readers refuse,
 // such as a leaf directive's: each reader the row names takes the text as it did with its lone CRs
-// read as text. readers names them, nil for every reader that refuses (all but blockKinds, which
-// refuses only what its own parse does and reads such a line's kind). blocks is how many top-level
+// read as text. readers names them, nil for the tree and outline readers: blockKinds reads such a
+// line's kind, and FindDecisionCard refuses nothing. blocks is how many top-level
 // blocks the tree holds, last the last of them by type with each text it holds (loneCRTreeText),
 // the lone CRs in that text, and lastFrom the text that block starts at. spends names the budget a
 // row spends most of, so that a reading of the line-feed text that spends the budget the fallback
@@ -515,7 +532,7 @@ type loneCRFallbackRow struct {
 
 func (row loneCRFallbackRow) reads(reader string) bool {
 	if row.readers == nil {
-		return reader != "blockKinds"
+		return reader != "blockKinds" && reader != "FindDecisionCard"
 	}
 	return slices.Contains(row.readers, reader)
 }
