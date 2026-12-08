@@ -185,7 +185,7 @@ on:
       - 'packages/envoy/internal/cipher/identity/github/**'
       - 'packages/envoy/internal/cipher/identity/google/**'
       - 'packages/envoy/internal/cipher/identity/kubernetes/**'
-      - 'packages/envoy/internal/cipher/judge/judgeconfig/**'
+      - 'packages/envoy/internal/cipher/judge/judgeconfig/judgeconfig.go'
       - 'packages/envoy/internal/cipher/leasetime/**'
       - 'packages/envoy/internal/cipher/logmask/**'
       - 'packages/envoy/internal/cipher/machine/**'
