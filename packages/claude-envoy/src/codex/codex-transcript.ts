@@ -706,7 +706,13 @@ function contextEvents(
 }
 
 /** A reader of one session's rollout, handed each line in order from the first. */
-export type TranscriptReader = (raw: string, now?: number) => CodexTranscriptEvent[]
+export interface TranscriptReader {
+  (raw: string, now?: number): CodexTranscriptEvent[]
+  /** What the reader keeps of the last `session_meta` line it read, a new object at each such
+   *  line: a reader that reads a row's line again for a history page reads that line first
+   *  (`./codex-history`), so it names the row as this one did. */
+  readonly meta: object | undefined
+}
 
 /** What the reader of one rollout knows beyond the line it reads. */
 interface RolloutSession {
@@ -723,7 +729,9 @@ interface RolloutSession {
  */
 export function transcriptReader(deliveries: CodexDeliveries = NO_DELIVERIES): TranscriptReader {
   const session: RolloutSession = { deliveries }
-  return (raw, now = Date.now()) => lineEvents(raw, now, session)
+  const read = (raw: string, now: number = Date.now()): CodexTranscriptEvent[] =>
+    lineEvents(raw, now, session)
+  return Object.defineProperty(read, "meta", { get: () => session.meta }) as TranscriptReader
 }
 
 function lineEvents(raw: string, now: number, session: RolloutSession): CodexTranscriptEvent[] {
@@ -924,15 +932,28 @@ export interface TranscriptFollower {
 
 const TRANSCRIPT_POLL_MS = 500
 
+/** Where a completed line of a transcript was read (`followTranscript`). */
+export interface TranscriptLineAt {
+  /** The byte of the file the line starts at. */
+  readonly start: number
+  /** The line's bytes, without its newline. They belong to the follower and stay as they are only
+   *  for the call they are handed to. */
+  readonly body: Uint8Array
+  /** The file the line was read from, as its open handle named it. */
+  readonly file: { readonly dev: number; readonly ino: number }
+}
+
 /**
  * Hands every line of the transcript at `path` to `onLine`, from its first line, then each line
- * Codex appends, whole lines only: a line still being written waits for its newline. A file that
- * does not exist yet is waited for. Change notifications wake it early; a poll covers a
- * filesystem that sends none.
+ * Codex appends, whole lines only: a line still being written waits for its newline. A line is cut
+ * at the byte of its newline and decoded alone, so `at` gives its place in the file in bytes
+ * whatever characters the lines before it hold. A file that does not exist yet is waited for. A
+ * file shorter than what was read is read again from its first line. Change notifications wake it
+ * early; a poll covers a filesystem that sends none.
  */
 export function followTranscript(
   path: string,
-  onLine: (line: string) => void,
+  onLine: (line: string, at: TranscriptLineAt) => void,
   options: {
     readonly pollMs?: number
     readonly warn?: (text: string) => void
@@ -941,7 +962,9 @@ export function followTranscript(
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
   let offset = 0
-  let partial = ""
+  /** The bytes read of the line no newline has ended yet, and the byte it starts at. */
+  let partial: Uint8Array[] = []
+  let lineStart = 0
   let stopped = false
   let reading: Promise<void> | undefined
   let again = false
@@ -970,24 +993,32 @@ export function followTranscript(
           return
         }
         try {
-          const { size } = await handle.stat()
+          const file = await handle.stat()
+          const { size } = file
           if (size < offset) {
             offset = 0
-            partial = ""
+            partial = []
+            lineStart = 0
           }
           while (offset < size && !stopped) {
             const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
             const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
             if (bytesRead === 0) break
+            const chunk = buffer.subarray(0, bytesRead)
+            const chunkStart = offset
             offset += bytesRead
-            partial += decoder.decode(buffer.subarray(0, bytesRead), { stream: true })
-            let newline = partial.indexOf("\n")
-            while (newline >= 0) {
-              const line = partial.slice(0, newline)
-              partial = partial.slice(newline + 1)
-              if (line.trim() !== "" && !stopped) onLine(line)
-              newline = partial.indexOf("\n")
+            let from = 0
+            for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
+              const piece = chunk.subarray(from, end)
+              const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
+              const start = lineStart
+              partial = []
+              lineStart = chunkStart + end + 1
+              from = end + 1
+              const line = decoder.decode(body)
+              if (line.trim() !== "" && !stopped) onLine(line, { body, file, start })
             }
+            if (from < chunk.length) partial.push(chunk.subarray(from))
           }
           finishCatchUp()
         } finally {

@@ -3,7 +3,12 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
-import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
+import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
+import {
+  attachmentNote,
+  type CodexAttachmentNote,
+  type CodexTranscriptEvent,
+} from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
@@ -14,10 +19,18 @@ import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
  * session's inbox. Both a live read and a restart use the rollout's identities and order. The
  * shared publisher turns these rows into the version-1 frames the page already draws, only while
  * a viewer watches. The viewer's control subject is answered as the Claude Code and Oh My Pi
- * sessions answer it.
+ * sessions answer it, "Load earlier turns" included: the shared publisher builds each page from
+ * the rollout this stream draws (`attachRollout`, `./codex-history`), and each row of a page is
+ * drawn again by the one projection the live view draws it with (`codexRow`).
  */
 export interface CodexAgentStream {
-  event(event: CodexTranscriptEvent): void
+  /** Takes the session's next event, in rollout order, with where the rollout's reader read it
+   *  (`read`), which a history page reads the row's words from again. */
+  event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  /** Draws the conversation of `rollout`, which its follower hands this stream from its first
+   *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
+   *  it. What was drawn before goes. */
+  attachRollout(rollout: CodexRollout): void
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -48,6 +61,158 @@ export interface CodexAgentStreamOptions {
 /** Codex's models, as the page names a model: `provider/id`. */
 const CODEX_PROVIDER = "openai"
 
+/**
+ * What the live view knew of the session when it drew a row, which a history page draws the row
+ * with again: a new object at each change, so each row keeps the one it was drawn with and never
+ * one the session learned later.
+ */
+export interface CodexRowContext {
+  /** Every directory and workspace root the session had named, in the order first named, hidden
+   *  from an event's words: a path stays hidden after the session leaves it, as Claude Code's
+   *  live view keeps a changed directory's old value. */
+  readonly paths: readonly string[]
+  /** The model the session's turns ran on, which an assistant message names. */
+  readonly model: string | undefined
+}
+
+/** An event of the rollout that draws a row of its own. */
+export type CodexRowTranscriptEvent = Extract<
+  CodexTranscriptEvent,
+  { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
+>
+
+/** What a row shows: an event of the rollout, or Codex's note for a local file that the
+ *  UserMessage after it told apart (`attachmentNote`). */
+export type CodexRowEvent =
+  | CodexRowTranscriptEvent
+  | { readonly kind: "note"; readonly note: CodexAttachmentNote }
+
+/** A row's message, as the shared publisher reads a host's message. */
+export interface CodexRowMessage {
+  readonly role: "user" | "assistant" | "event" | "toolResult"
+  /** The row's place in the conversation (`at` below). */
+  readonly timestamp: number
+  readonly [field: string]: unknown
+}
+
+/** One conversation row, as the shared publisher records it (`AgentStreamPublisher.record`). */
+export interface CodexRow {
+  readonly message: CodexRowMessage
+  /** The Dispatch message a person's row is, which the publisher keeps beside its message. */
+  readonly dispatchMessageId: string | undefined
+}
+
+/**
+ * The row `event` draws at `timestamp`, its place, with what the session knew then (`context`),
+ * and for a tool result the tool its call named (`toolName`). This is the one projection of a
+ * rollout's rows: the live view records what it gives, and a history page draws a row again with
+ * it from the row's line and what the live view kept (`./codex-history`).
+ */
+export function codexRow(
+  event: CodexRowEvent,
+  timestamp: number,
+  context: CodexRowContext,
+  toolName?: string,
+): CodexRow {
+  switch (event.kind) {
+    case "event":
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          id: event.id,
+          origin: event.origin,
+          role: "event",
+          timestamp,
+          ...(event.content === undefined
+            ? {}
+            : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
+        },
+      }
+    case "note": {
+      const { note } = event
+      // The path's own place shows `[local path]` already; what Codex filled in may name it too.
+      const filled = redactFields(note.filled, [...context.paths, note.path])
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          content: `${note.opening}${filled}${note.closing}`,
+          id: note.id,
+          origin: "Codex context",
+          role: "event",
+          timestamp,
+        },
+      }
+    }
+    case "user":
+      return {
+        dispatchMessageId: event.dispatchMessageId,
+        message: {
+          content: [{ text: event.text, type: "text" }],
+          role: "user",
+          streamId: event.id,
+          timestamp,
+        },
+      }
+    case "assistant":
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          content: [{ text: event.text, type: "text" }],
+          ...(context.model === undefined
+            ? {}
+            : { model: context.model, provider: CODEX_PROVIDER }),
+          role: "assistant",
+          streamId: event.id,
+          timestamp,
+        },
+      }
+    case "reasoning":
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          content: [{ thinking: event.text, type: "thinking" }],
+          role: "assistant",
+          streamId: event.id,
+          timestamp,
+        },
+      }
+    case "tool-call": {
+      let args: unknown = event.arguments
+      try {
+        args = JSON.parse(event.arguments)
+      } catch {
+        // Arguments that are not JSON are shown as the text they are.
+      }
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
+          role: "assistant",
+          streamId: event.id,
+          timestamp,
+        },
+      }
+    }
+    case "tool-result":
+      return {
+        dispatchMessageId: undefined,
+        message: {
+          content: [{ text: event.output, type: "text" }],
+          role: "toolResult",
+          timestamp,
+          toolCallId: event.callId,
+          toolName: toolName ?? "tool",
+        },
+      }
+  }
+}
+
+/** An event of the rollout, with where the rollout's reader read it. */
+interface Taken<T extends CodexTranscriptEvent = CodexTranscriptEvent> {
+  readonly event: T
+  readonly read: RolloutRead | undefined
+}
+
 export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAgentStream {
   const now = options.now ?? Date.now
   const warn =
@@ -60,6 +225,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    history: async (request, forSession) => {
+      const page = await publisher.history(forSession, request.before)
+      return page === undefined ? undefined : JSON.stringify(page)
+    },
   })
   let order = 0
   const publisher = new AgentStreamPublisher({
@@ -67,17 +236,20 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     nextOrder: () => ++order,
     publish: (subject, payload) => control.publish(subject, payload),
   })
-  let model: string | undefined
+  /** The rollout this stream draws, whose index answers "Load earlier turns", once one is
+   *  attached. */
+  let rollout: CodexRollout | undefined
   /** Preserve rollout order even when two rows share a timestamp or a timestamp moves back. */
   let allocated = 0
-  /** Every directory and workspace root the session has named, in the order first named: a path
-   *  stays hidden after the session leaves it, as Claude Code's live view keeps a changed
-   *  directory's old value. */
-  const paths: string[] = []
+  let context: CodexRowContext = { model: undefined, paths: [] }
   const learn = (values: readonly unknown[]): void => {
+    let paths: string[] | undefined
     for (const value of values) {
-      if (typeof value === "string" && !paths.includes(value)) paths.push(value)
+      if (typeof value !== "string" || (paths ?? context.paths).includes(value)) continue
+      paths ??= [...context.paths]
+      paths.push(value)
     }
+    if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
   /** A person's message with an item shaped as Codex's note for a local file, and every event
@@ -85,8 +257,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
    *  place in the rollout. */
   let held:
     | {
-        readonly message: Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>
-        readonly later: CodexTranscriptEvent[]
+        readonly message: Taken<Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>>
+        readonly later: Taken[]
       }
     | undefined
   /** A turn's rows from its start until it writes anything else, held so that each is hidden with
@@ -94,38 +266,28 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
    *  (core/src/session/mod.rs:4340-4355), and a developer message, such as the permissions one
    *  that lists the writable roots, before the environment item that names them
    *  (core/src/context_manager/updates.rs:32-60, core/src/session/world_state.rs:161-241). */
-  let opening: CodexTranscriptEvent[] | undefined
+  let opening: Taken[] | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
     allocated = Math.max(wanted, allocated + 1)
     return allocated
   }
-  const record = (message: Record<string, unknown>, dispatchMessageId?: string): void => {
-    publisher.record(framesSubject(), message, false, dispatchMessageId)
-  }
-  const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
-    // A row outside a turn's opening, such as one of a world-state change Codex writes mid-turn
-    // (core/src/session/mod.rs:3416-3448), may be the first to name a path; so may an opening row
-    // of a turn that writes no `turn_context`.
-    if (event.paths !== undefined) learn(event.paths)
-    record({
-      id: event.id,
-      origin: event.origin,
-      role: "event",
-      timestamp: at(event.at),
-      ...(event.content === undefined
-        ? {}
-        : { content: event.card ? event.content : redactFields(event.content, paths) }),
-    })
+  /** Records `row`, and keeps where the rollout holds it (`source`) in the attached rollout's
+   *  index: a slot the publisher opens takes the next place on its journal (`nextOrder`), which
+   *  a page counts its rows by, and a slot its ring still holds takes the row's newer words. */
+  const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
+    const before = order
+    if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
+    rollout?.drawn(row, source, order !== before)
   }
 
   const publishSettings = (): void => {
-    if (model === undefined) {
+    if (context.model === undefined) {
       publisher.setSettings(framesSubject(), { reported: false })
       return
     }
-    const id = `${CODEX_PROVIDER}/${model}`
+    const id = `${CODEX_PROVIDER}/${context.model}`
     publisher.setSettings(framesSubject(), {
       model: id,
       models: [id],
@@ -151,73 +313,44 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   control.start()
   publishSettings()
 
-  const apply = (event: CodexTranscriptEvent): void => {
+  const apply = ({ event, read }: Taken): void => {
     switch (event.kind) {
       case "paths":
         learn(event.values)
         return
-      case "event":
-        recordEvent(event)
-        return
       case "settings":
-        if (event.model !== model) {
-          model = event.model
+        if (event.model !== context.model) {
+          context = { ...context, model: event.model }
           publishSettings()
         }
         return
+      case "event":
       case "user":
-        record(
-          {
-            content: [{ text: event.text, type: "text" }],
-            role: "user",
-            streamId: event.id,
-            timestamp: at(event.at),
-          },
-          event.dispatchMessageId,
+      case "assistant":
+      case "reasoning":
+      case "tool-call":
+      case "tool-result": {
+        // A row outside a turn's opening, such as one of a world-state change Codex writes
+        // mid-turn (core/src/session/mod.rs:3416-3448), may be the first to name a path; so may
+        // an opening row of a turn that writes no `turn_context`.
+        if (event.kind === "event" && event.paths !== undefined) learn(event.paths)
+        if (event.kind === "tool-call") toolNames.set(event.callId, event.name)
+        const toolName = event.kind === "tool-result" ? toolNames.get(event.callId) : undefined
+        const row = codexRow(event, at(event.at), context, toolName)
+        const id = event.kind === "tool-result" ? event.callId : event.id
+        draw(
+          row,
+          rollout === undefined || read === undefined
+            ? undefined
+            : {
+                context,
+                pick: { id, kind: event.kind },
+                read,
+                ...(toolName === undefined ? {} : { toolName }),
+              },
         )
         return
-      case "assistant":
-        record({
-          content: [{ text: event.text, type: "text" }],
-          ...(model === undefined ? {} : { model, provider: CODEX_PROVIDER }),
-          role: "assistant",
-          streamId: event.id,
-          timestamp: at(event.at),
-        })
-        return
-      case "reasoning":
-        record({
-          content: [{ thinking: event.text, type: "thinking" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp: at(event.at),
-        })
-        return
-      case "tool-call": {
-        toolNames.set(event.callId, event.name)
-        let args: unknown = event.arguments
-        try {
-          args = JSON.parse(event.arguments)
-        } catch {
-          // Arguments that are not JSON are shown as the text they are.
-        }
-        record({
-          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp: at(event.at),
-        })
-        return
       }
-      case "tool-result":
-        record({
-          content: [{ text: event.output, type: "text" }],
-          role: "toolResult",
-          timestamp: at(event.at),
-          toolCallId: event.callId,
-          toolName: toolNames.get(event.callId) ?? "tool",
-        })
-        return
       default:
         return
     }
@@ -225,38 +358,44 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   /** Shows the held message's rows in item order, each candidate as Codex's note where the
    *  UserMessage `user` shows it is one and dropped where not or where no UserMessage came, then
    *  applies the events held after it in the order they came. */
-  const release = (user: Extract<CodexTranscriptEvent, { kind: "user" }> | undefined): void => {
+  const release = (
+    user: Taken<Extract<CodexTranscriptEvent, { kind: "user" }>> | undefined,
+  ): void => {
     if (held === undefined) return
     const { message, later } = held
     held = undefined
-    for (const item of message.items) {
+    for (const item of message.event.items) {
       if (item.kind !== "note") {
-        apply(item)
+        apply({ event: item, read: message.read })
         continue
       }
-      const note = user === undefined ? undefined : attachmentNote(item, user)
+      if (user === undefined) continue
+      const note = attachmentNote(item, user.event)
       if (note === undefined) continue
-      // The path's own place shows `[local path]` already; what Codex filled in may name it too.
-      const filled = redactFields(note.filled, [...paths, note.path])
-      record({
-        content: `${note.opening}${filled}${note.closing}`,
-        id: note.id,
-        origin: "Codex context",
-        role: "event",
-        timestamp: at(message.at),
-      })
+      draw(
+        codexRow({ kind: "note", note }, at(message.event.at), context),
+        rollout === undefined || message.read === undefined || user.read === undefined
+          ? undefined
+          : {
+              context,
+              pick: { id: item.id, kind: "note" },
+              read: message.read,
+              user: { id: user.event.id, read: user.read },
+            },
+      )
     }
-    for (const event of later) apply(event)
+    for (const taken of later) apply(taken)
   }
 
-  /** Applies `event` in its place in the rollout, the rows of a turn's opening once they are let
-   *  go among them, holding a person's message that may hold Codex's note for a local file until
-   *  its UserMessage (`held`). */
-  const take = (event: CodexTranscriptEvent): void => {
+  /** Applies `taken`'s event in its place in the rollout, the rows of a turn's opening once they
+   *  are let go among them, holding a person's message that may hold Codex's note for a local
+   *  file until its UserMessage (`held`). */
+  const take = (taken: Taken): void => {
+    const { event } = taken
     if (held !== undefined) {
       switch (event.kind) {
         case "user":
-          release(event)
+          release({ event, read: taken.read })
           break
         // A message's UserMessage follows it within its turn, before any newer message.
         case "turn-started":
@@ -265,20 +404,36 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           release(undefined)
           break
         default:
-          held.later.push(event)
+          held.later.push(taken)
           return
       }
     }
-    if (event.kind === "attachment-notes") held = { later: [], message: event }
-    else apply(event)
+    if (event.kind === "attachment-notes") {
+      held = { later: [], message: { event, read: taken.read } }
+      return
+    }
+    apply(taken)
+  }
+
+  /** Forgets the conversation drawn so far: its places, the paths and tools it named, the rows it
+   *  holds and the rollout it was drawn from. */
+  const forget = (): void => {
+    toolNames.clear()
+    allocated = 0
+    context = { model: context.model, paths: [] }
+    held = undefined
+    opening = undefined
+    order = 0
+    rollout = undefined
   }
 
   return {
-    event(event) {
+    event(event, read) {
       if (control.stopped) return
+      const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
-          opening.push(event)
+          opening.push(taken)
           return
         }
         const rows = opening
@@ -286,23 +441,28 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         // Each opening row is hidden with every path the turn names: its `turn_context`'s, and
         // those its context items name, for a turn that writes none.
         if (event.kind === "paths") learn(event.values)
-        for (const row of rows)
-          if (row.kind === "event" && row.paths !== undefined) learn(row.paths)
+        for (const row of rows) {
+          if (row.event.kind === "event" && row.event.paths !== undefined) learn(row.event.paths)
+        }
         for (const row of rows) take(row)
       }
-      take(event)
+      take(taken)
       if (event.kind === "turn-started") opening = []
+    },
+    attachRollout(next) {
+      if (control.stopped) return
+      forget()
+      publisher.resetConversation()
+      rollout = next
+      // Every row of the rollout comes through the ring, from its first line on, so a row is
+      // outside the ring only once the ring evicted it, which the publisher keeps track of.
+      publisher.attachHistory(session, next)
     },
     rebind(next) {
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
-      toolNames.clear()
-      allocated = 0
-      paths.length = 0
-      held = undefined
-      opening = undefined
-      order = 0
+      forget()
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection
       // may take it (`CodexAgentStreamOptions.admitted`): a later `/new` before then takes its own.

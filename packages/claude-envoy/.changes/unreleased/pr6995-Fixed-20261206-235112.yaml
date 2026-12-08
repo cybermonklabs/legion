@@ -28,6 +28,10 @@ body: |-
     note Codex writes in its place shows as a Codex context row. Codex's own note for a local
     picture or sound it could not attach shows as a Codex context row too, while words a person
     typed stay theirs.
+    A view that opens after older rows left the replay gets them through "Load earlier turns",
+    read again from the session's rollout: each row shows once, in rollout order, with the sender,
+    words and Dispatch ID it had live, also after a plugin restart. A page is refused, with a
+    warning, when the rollout was replaced or cut short since the plugin read it.
 time: 2026-12-06T23:51:12.000000000Z
 custom:
     Issue: pr6995

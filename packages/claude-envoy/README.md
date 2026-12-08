@@ -843,6 +843,11 @@ where the session took it.
 The Agents page reads Claude Code history from the native transcript on the session's host.
 If the transcript read fails when the view opens, the view still shows recent live turns.
 **Load earlier turns** retries the read without reopening the view.
+For a Codex session, the plugin keeps an index of the rows it drew from the session's rollout,
+which holds where each row's line is in the file and no words (`src/codex/codex-history.ts`).
+**Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
+digest and the row it draws against what the live view drew. A rollout that was replaced or cut
+short gets no page, and the plugin says why on its standard error.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

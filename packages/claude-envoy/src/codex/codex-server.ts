@@ -61,7 +61,8 @@ import {
   queueMessage,
 } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
-import { codexInboxDirectory, discardWaiting, inboxDeliveries, recordQueued } from "./codex-inbox"
+import { followRollout } from "./codex-history"
+import { codexInboxDirectory, discardWaiting, recordQueued } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -97,13 +98,7 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
-import {
-  findTranscript,
-  followTranscript,
-  latestTurnCwd,
-  type TranscriptFollower,
-  transcriptReader,
-} from "./codex-transcript"
+import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
 /**
@@ -1080,25 +1075,24 @@ function startCodexThreadRuntime(
 
     /** Reads the transcript of the session `sessionId` into the delivery's turn state and the
      *  live view, from its first line, naming each row it delivered from that session's own
-     *  inbox; a `/new` starts this again on the new session's transcript and inbox. */
+     *  inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
+     *  the new session's transcript and inbox. */
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       if (path === null) return
-      const read = transcriptReader(inboxDeliveries(codexInboxDirectory(stateDirectory, sessionId)))
-      follower = followTranscript(
-        path,
-        (line) => {
-          for (const event of read(line)) {
-            if (event.kind === "turn-started") codexDelivery.turnStarted()
-            else if (event.kind === "turn-ended") {
-              void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
-            }
-            stream?.event(event)
+      follower = followRollout({
+        inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        onEvent: (event) => {
+          if (event.kind === "turn-started") codexDelivery.turnStarted()
+          else if (event.kind === "turn-ended") {
+            void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
           }
         },
-        { warn },
-      )
+        path,
+        stream,
+        warn,
+      })
     }
 
     moveTo = (next) => {

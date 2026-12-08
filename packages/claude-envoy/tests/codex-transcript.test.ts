@@ -5,6 +5,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import { spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -546,6 +547,31 @@ describe("followTranscript", () => {
       appendFileSync(path, '2}\n{"c":3}\n')
       await Bun.sleep(100)
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
+    } finally {
+      follower.stop()
+    }
+  })
+
+  test("gives each line's first byte and its bytes, whatever characters the lines before it hold", async () => {
+    const path = join(directory, "places.jsonl")
+    const written = ['{"a":"déjà vu"}', '{"b":"返信 — ✓"}', '{"c":3}']
+    writeFileSync(path, `${written[0]}\n${written[1]}\n{"c":`)
+    const read: { readonly line: string; readonly start: number; readonly body: string }[] = []
+    const follower = followTranscript(
+      path,
+      (line, at) => read.push({ body: new TextDecoder().decode(at.body), line, start: at.start }),
+      { pollMs: 20 },
+    )
+    try {
+      await until("the two whole lines", () => read.length === 2)
+      appendFileSync(path, "3}\n")
+      await until("the line written in two parts", () => read.length === 3)
+      expect(read.map(({ line }) => line)).toEqual(written)
+      const file = readFileSync(path)
+      for (const { body, line, start } of read) {
+        expect(body).toBe(line)
+        expect(file.subarray(start, start + Buffer.byteLength(line)).toString("utf8")).toBe(line)
+      }
     } finally {
       follower.stop()
     }
