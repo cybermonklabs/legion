@@ -521,8 +521,8 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		select public.priority_members_recompute(array_agg(key), false) from issues;
-		select public.issue_resolved_recompute(array_agg(key), false) from issues`); err != nil {
+		select public.priority_members_recompute(array_agg(key), p_include_descendants => false) from issues;
+		select public.issue_resolved_recompute(array_agg(key), p_include_descendants => false) from issues`); err != nil {
 		return fmt.Errorf("derive the corpus's projections: %w", err)
 	}
 
