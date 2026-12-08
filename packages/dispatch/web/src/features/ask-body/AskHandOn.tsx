@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
+import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useContext, useRef, useState } from "react";
 
-import { usersQuery } from "../../api/queries";
+import { askThreadQuery, inboxQuery, issueAsksQuery, usersQuery } from "../../api/queries";
 import { drawsFailure, drawsLoading } from "../../api/read-failure";
+import { promoteFetchOutOf } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -10,6 +11,7 @@ import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { askArtifactId } from "../inbox/ask-comment";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
 import {
@@ -29,25 +31,68 @@ import { authored, type TextMarks } from "./ask-text";
  *  nobody. */
 const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
 
+/** The exact ask sources, including the Inbox only when its cached rows contain this ask. */
+function askCardReadKeys(client: QueryClient, ask: Ask): QueryKey[] {
+  const keys: QueryKey[] = [];
+  const inbox = inboxQuery().queryKey;
+  if (client.getQueryData(inbox)?.some((row) => row.id === ask.id)) keys.push(inbox);
+  keys.push(["ask", ask.id], askThreadQuery(ask.id).queryKey);
+  if (ask.issue_key === null) {
+    keys.push(["artifact", askArtifactId(ask), "asks"]);
+  } else {
+    const all = issueAsksQuery(ask.issue_key).queryKey;
+    keys.push(all);
+    if (ask.state === "open") keys.push([...all, "open"]);
+    keys.push([...all, "thread"]);
+  }
+  return keys;
+}
+
+/** Promotes existing exact ask-source fetches and returns this opening's uncertainty check.
+ * Query identity and success counts also catch a later answer before its observer renders,
+ * including a replaced query whose count restarted. No clock comparison is needed. */
+export function observeAskCardReads(client: QueryClient, ask: Ask): () => boolean {
+  const cache = client.getQueryCache();
+  let uncertain = false;
+  const sources = askCardReadKeys(client, ask).map((queryKey) => {
+    const query = cache.find({ exact: true, queryKey });
+    if (query !== undefined && query.state.fetchStatus !== "idle") uncertain = true;
+    promoteFetchOutOf(client, queryKey);
+    return { dataUpdateCount: query?.state.dataUpdateCount, query, queryKey };
+  });
+  return () => {
+    for (const source of sources) {
+      const query = cache.find({ exact: true, queryKey: source.queryKey });
+      if (query !== source.query || query?.state.dataUpdateCount !== source.dataUpdateCount) {
+        uncertain = true;
+      }
+    }
+    for (const key of askCardReadKeys(client, ask)) {
+      const state = client.getQueryState(key);
+      if (state !== undefined && state.fetchStatus !== "idle") uncertain = true;
+      promoteFetchOutOf(client, key);
+    }
+    return uncertain;
+  };
+}
+
 /**
  * Who an open ask waits on, and a control that hands it to somebody else, where a host draws it
  * beside the card: a focused ask's facts on the new issue page (`FocusedNodeFacts`), and an Inbox
  * row whose hand-on is out or refused. The card itself hands its ask on from its menu
  * (`useAskCardMenu`'s Hand this question to…, which opens `PeoplePicker`).
  *
- * The badge is the server's own answer (`waiting_on_person`: whoever the ask was handed to,
- * else the assignee of its issue, else the default assignee of its project, which every project
- * names), and it is the trigger of the shared list's single pick (`MultiSelect`), whose text box
- * narrows the people as the reader types: a pick of somebody else is the hand-on, in one step,
- * and a pick of the person it already waits on writes nothing, as a `<select>` set to the value
- * it holds fires nothing. Its people are everyone who has signed in (`usersQuery`, read only
- * once the reader reaches for the control and then kept for the session), with the assignee of
- * the ask's own issue offered first where the card has it - `assignee` is the Inbox row's
- * `issue.assignee`, the one read that hydrates the issue, and null on every other surface -
- * since handing the ask back to them is what empties the stored field and lets the ask follow
- * its issue again. Where it is null that person is still in the people list, under their own
- * login: the named choice is a label, not the only way to pick them, and the control's own
- * value comes from the ask itself.
+ * The badge shows the server's `waiting_on_person`: the hand-on target, issue assignee, or project default.
+ * `MultiSelect` opens its people list, and typing narrows it.
+ * Picking somebody else hands the ask on in one step.
+ * Picking the marked person writes nothing when the sources are unchanged since opening and
+ * no ask read was out at opening or is out at the pick.
+ * An unanswered read or a source answer or replacement during the opening permits an explicit
+ * same-person hand-on, even before the card renders the answer. Closing ends that uncertainty.
+ * `usersQuery` reads everyone who has signed in when the reader first reaches for the control and keeps them for the session.
+ * The Inbox row's `issue.assignee` is offered first, since handing the ask back empties its stored target and lets it follow the issue.
+ * Other surfaces pass null for `assignee`, so that person appears under their own login instead.
+ * The named choice is a label, not the only way to pick them, and the value comes from the ask itself.
  * Nobody heads the list, as it headed the native select the list replaced: a row no pick takes
  * (`disabledOption`), since the route takes a person's email and refuses anything else, and the
  * one marked picked where the server names nobody.
@@ -120,9 +165,11 @@ function HandOnControl({
   marks: TextMarks | undefined;
   write: AskHandOnWrite;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const [wanted, setWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
+  const readCheck = useRef<(() => boolean) | null>(null);
   const page = usePageWords();
   // The trigger is held (`aria-disabled`, which keeps the focus on it) from the pick until the
   // commit after the write's answer (`useHeldThroughAnswer`). Inside an Inbox the write's
@@ -194,9 +241,15 @@ function HandOnControl({
           error={drawsFailure(people) ? "Could not load the people list." : null}
           label={ASK_HAND_ON_WORDS.hand_to}
           mode="single"
-          onOpenChange={(next) => setOpen(next && !held)}
+          onOpenChange={(next) => {
+            const opening = next && !held;
+            if (opening && !open) readCheck.current = observeAskCardReads(queryClient, ask);
+            setOpen(opening);
+          }}
           onPick={(login) => {
-            if (login !== waitingOn) write.submit(login);
+            if (login !== waitingOn || (!write.pending && readCheck.current?.() === true)) {
+              write.submit(login);
+            }
           }}
           open={open}
           optionLabel={(login) =>

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
@@ -14,6 +15,7 @@ import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../in
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
+import { observeAskCardReads } from "./AskHandOn";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
 
@@ -93,12 +95,23 @@ export function useAskCardMenu({
     refusing,
     setQuestionChoice,
   } = form;
+  const queryClient = useQueryClient();
   const actionsRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   // Define reads the words selected when the menu opened: the menu's own focus may draw the
   // selection as inactive, and a press on an item must still find it.
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
+  // Keep the menu's source observation through its picker, including answers before rendering.
+  const menuReadCheck = useRef<(() => boolean) | null>(null);
+  const handOnReadCheck = useRef<(() => boolean) | null>(null);
+  const openHandOn = (fromMenu = false) => {
+    const menuCheck = fromMenu ? menuReadCheck.current : null;
+    handOnReadCheck.current = menuCheck ?? observeAskCardReads(queryClient, displayedAsk);
+    // Joining the menu's opening also promotes and remembers a read that started since then.
+    menuCheck?.();
+    setHandOnOpen(true);
+  };
   const [declineOpen, setDeclineOpen] = useState(false);
   const [askingBack, setAskingBack] = useState(false);
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
@@ -169,7 +182,10 @@ export function useAskCardMenu({
   };
   const define = () => openDefine(selectionInCard());
   const changeMenuOpen = (open: boolean) => {
-    if (open) setMenuSelection(selectionInCard());
+    if (open && !menuOpen) {
+      menuReadCheck.current = observeAskCardReads(queryClient, displayedAsk);
+      setMenuSelection(selectionInCard());
+    }
     setMenuOpen(open);
   };
   // While the reader changes a recorded answer the body takes Define, `w` and the save alone.
@@ -181,7 +197,7 @@ export function useAskCardMenu({
           canDefine,
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
-          handOn: isOpen ? () => setHandOnOpen(true) : undefined,
+          handOn: isOpen ? () => openHandOn() : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite: isApproval || !isOpen ? undefined : rewriting.start,
           // An answer sent before a pasted picture lands would go without it, so the card's key
@@ -222,7 +238,7 @@ export function useAskCardMenu({
             hotkey: "a",
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
-            run: () => setHandOnOpen(true),
+            run: () => openHandOn(true),
           },
         ],
         declinable
@@ -308,6 +324,7 @@ export function useAskCardMenu({
         <PeoplePicker
           anchorRef={actionsRef}
           assignee={assignee}
+          canPickCurrent={() => !handOn.pending && handOnReadCheck.current?.() === true}
           label={ASK_HAND_ON_WORDS.hand_to}
           onClose={() => setHandOnOpen(false)}
           onPick={handOn.submit}

@@ -61,6 +61,7 @@ const ON_PAGE = {
 export function PeoplePicker({
   anchorRef,
   assignee,
+  canPickCurrent,
   label,
   onClose,
   onPick,
@@ -70,6 +71,9 @@ export function PeoplePicker({
   /** The person offered first, where the host has one (the ask card has it only for an Inbox
    *  row, the one read that carries the issue's assignee). */
   assignee: string | null;
+  /** Checked at the pick: permits the marked person if the host's source changed or is uncertain.
+   * Without it, picking that person closes the picker without writing. */
+  canPickCurrent?: () => boolean;
   /** The picker's name, and its box's: what a pick does ("Hand this question to"). */
   label: string;
   onClose: () => void;
@@ -94,7 +98,7 @@ export function PeoplePicker({
   const pick = (login: string) => {
     opener.current?.focus();
     onClose();
-    if (login !== waitingOn) onPick(login);
+    if (login !== waitingOn || canPickCurrent?.() === true) onPick(login);
   };
   return (
     <AnchoredPanel
