@@ -51,17 +51,19 @@ func TestDescribeBoundsSharedSlicesAndKeysCyclesByType(t *testing.T) {
 	}
 }
 
-// Collateral diagnostics name the longest completed wait recorded before them, and a wait that has
-// not begun by its end calls no unrelated testwait wait its cause.
+// Collateral diagnostics name the longest completed wait recorded before them, whatever its place
+// among them: here a short wait, the long one, then a shorter one after it. A wait that has not
+// begun by its end calls no unrelated testwait wait its cause.
 func TestDiagnosticsNamesTheLongestCompletedWait(t *testing.T) {
 	ResetForTest()
 	t.Cleanup(ResetForTest)
 	now := time.Now()
 	Diagnostics(t, Wait{What: "a short wait", Began: now.Add(-time.Second), End: now.Add(-time.Millisecond), EndDescription: "the caller's end"})
 	Diagnostics(t, Wait{What: "the long wait", Began: now.Add(-5 * time.Second), End: now.Add(-time.Millisecond), EndDescription: "the caller's end"})
+	Diagnostics(t, Wait{What: "a later short wait", Began: now.Add(-2 * time.Second), End: now.Add(-time.Millisecond), EndDescription: "the caller's end"})
 	got := Diagnostics(t, Wait{What: "a late wait", Began: now, End: now.Add(-time.Second), Spent: true, EndDescription: "the caller's end"})
 	if !strings.Contains(got, "longest completed testwait give-up recorded so far waited") || !strings.Contains(got, "waiting for the long wait") {
-		t.Errorf("the collateral diagnostic names no longest completed wait:\n%s", got)
+		t.Errorf("the collateral diagnostic does not name the long wait, the longest of the three recorded, the second of them:\n%s", got)
 	}
 	ResetForTest()
 	got = Diagnostics(t, Wait{What: "a late wait", Began: now, End: now.Add(-time.Second), Spent: true, EndDescription: "the caller's end"})
