@@ -47,11 +47,11 @@ generated.
   `JsonBodyOf`, `RequestBody`, `FormBody`, `Query`, `Body`, `Result`. These are how a route
   method reads its own shapes **out of** the generated document; each is a projection of
   `paths`, and none declares a field.
-- **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
-  `EventsHandlers`, `MeasuredSocketRoundTrip`, `AgentHandlers`, `BacklinkCountHandlers`,
-  `LiveSocket`, `PendingLoad`, the four `*Subscription`s, `Subscription`, `LiveSocketPill`. The
-  socket's own state machine and handler interfaces, not a wire shape. The frames it carries are
-  hand-written too, in `@legion/contracts`, for the reason below.
+- **`live-socket.ts` and `live-socket-types.ts`** — `LiveSocketConnection`, `LiveSocketState`,
+  `DeliveryLiveVerdict`, `EventsHandlers`, `MeasuredSocketRoundTrip`, `AgentHandlers`,
+  `BacklinkCountHandlers`, `LiveSocket`, `PendingLoad`, the four `*Subscription`s, `Subscription`,
+  `LiveSocketPill`. The socket's own state machine and handler interfaces, not a wire shape. The
+  frames it carries are hand-written too, in `@legion/contracts`, for the reason below.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
   `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
   `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its
