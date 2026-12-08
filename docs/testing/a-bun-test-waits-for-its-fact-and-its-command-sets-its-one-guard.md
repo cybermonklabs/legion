@@ -19,6 +19,13 @@
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's), and the `"//"` note of its package's `package.json`, where the command's guards are written, gives that number with the readings and their runs.
+  `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
+  A new callback counts earlier work only from a live enclosing callback clock or the file clock that `fileLimit` starts.
+  Bun can move on from a row it timed out without waiting for its callback, but that callback's clock cannot reach an independent row.
+  Work after a callback completes falls back to a live enclosing callback's clock, or to the file clock when no live scope remains.
+  An `onHookClock` scope ends when its synchronous callback returns or throws.
+  `spawnWithinAsync` captures that hook's clock before it awaits.
+  In a file without `fileLimit`, the hook scope explicitly runs on no clock, even inside a bounded callback.
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait.

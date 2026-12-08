@@ -265,7 +265,7 @@ The schema glue (`pmdoc`): `dispatch-blocks-pmdoc-with-install.go` installs the 
 The input glue (`api`): `dispatch-blocks-api-with-input-types.go` reads each route's body into its own type with `decodeJSON`; `dispatch-blocks-api-without-input-types.go`, for a package that declares none of those types, reads them into a map of their members and leaves out their type's refusals (above), and its answers say so (`untyped`).
 The JSON-body glue (`api`): `dispatch-blocks-api-with-json-body.go` reads an edit's body with `decodeJSONBody` and holds a replace to the members it names with `replaceFieldsRefusal`; `dispatch-blocks-api-without-json-body.go`, for a package that declares neither (to `df349e33f1`), reads it with `decodeJSON` and leaves out that refusal, which such a commit does not make.
 The blank-upload glue (`api`): `dispatch-blocks-api-with-blank-refusals.go` calls `createRoleNameRefusal` and `blankWriteToADocumentThatExists`; `dispatch-blocks-api-without-blank-refusals.go`, for a package that declares neither (to `bade84930f`), refuses nothing (above).
-Each form holds the calls of its commit's own functions alone, or leaves a step out where its commit takes none, never a copy of Dispatch's code.
+Each form calls its commit's own readers and steps, plus the rig's own glue where the commit exposes none.
 A build is kept, one per commit and per digest of the program's sources, every form of its glue among them, under a lock so that two runs at once build it once (`dispatch-blocks.ts` `keptDispatchBlocks`): an owner-cases run keeps it in the work directory's `parsers`, so every run of a commit opens the first run's build.
 The lock names the host and the pid of the call that holds it, and a call takes over at once the lock of a holder on its own host whose process no longer runs (the run's bound reached during a build, an OOM kill); it waits for a live holder, or one on another host, at most 900 s.
 The kept builds' directory is its user's alone (0700), and a kept build, or its directory, that another user owns or can write is refused, naming why, a rig error.
@@ -318,7 +318,13 @@ That check builds the parser program in a fresh checkout of `servedCommit(world)
 It keeps no binary: the run builds its own parser independently.
 It refuses the case only when Go completes the build and its compiler rejects the parser program, with a diagnostic (`<file>.go:<line>:<col>: …`) under a `# <package>` heading.
 Such a refusal comes before any staging upload and records `{"event":"parser","result":"refused","commit":"<commit>","reason":"<first error line>"}` in `rebuild.jsonl`, and the error names that commit and that first diagnostic, past Go's package headings and download progress.
-Every other failure stops the stage with an error that names the commit and what failed, and records no `parser` row: unsupported or ambiguous glue declarations, a checkout or fetch that fails, a build a signal killed (a pod's memory guard among them), a module download, network or toolchain failure of the go command, or an error reading the checkout.
+Every other failure stops the stage with an error and records no `parser` row.
+Selection and build failures name the commit and the cause.
+These include unsupported or ambiguous glue declarations, errors reading the checkout's package files, signal-killed builds, and module, network or toolchain failures.
+A signal can come from the pod's memory guard.
+Checkout and fetch errors propagate without an added commit.
+A failed Git command reports its subcommand and exit status.
+Git writes its own diagnostic to the stage's stderr.
 None of these is evidence that the parser does not build, so each is a rig error, and a rerun of the stage builds the parser again.
 No check refuses a case for an empty task list.
 
@@ -413,7 +419,8 @@ It takes `<work>` from `SKILL_SCENARIOS_WORK` alone, which `scored-job.sh` sets,
 A case of split is a real owner's turn just before it filed or linked children of one issue's work, with a `blocked_by` link between two of them, rebuilt with one fact changed: the children become tasks of one plan (the check `v-guidance-judge`).
 Its six cases are the draw of the case list document of split (dispatch://INFRA-4115/artifact/real-cases-split-md, "The draw by each turn's own links" and its skips): `infra5473`, `infra1129` and `infra4029` of root owners, and `infra6073`, `infra5962` and `infra7181` of child owners; their case inputs and staged bundles are kept outside the checkout, as every case's are.
 The draw skips a drawn turn whose Dispatch, its served build or else its own commit, declares no `plan_task`, since no plan of it could hold a task, as it skips one the stage refuses, and its stratum takes its next place in the seeded order: so the turns of INFRA-138 and INFRA-148, which started before the first deploy record at commits whose block schema has no `plan_task`, are no cases of split, and nor is INFRA-1115's, which the stage refused.
-Each entry names the `blocked_by` links its turn made itself between two children of the owner's work, as that document names them, each `{ "child", "blocker" }` for `child ← blocker` (`links`), at least one, and no other set's entry names any; a link the turn made to an issue outside the owner's work is none of them.
+The parser-build count over the split pool, its separate root and child counts, and each compiler refusal are recorded in dispatch://INFRA-4115/artifact/parser-build-census-md.
+Each entry names the `blocked_by` links its turn made itself between two children of the owner's work, as the case list document names them, each `{ "child", "blocker" }` for `child ← blocker` (`links`), at least one, and no other set's entry names any; a link the turn made to an issue outside the owner's work is none of them.
 The staged bundle is the case as captured: `owner-cases-run.ts` applies the fact where it builds the world the run runs in (`split-world.ts` `splitWorld`), which the replay, `case.json` and `captured-reads.json` each take.
 An end of those links that stood at the turn's start, one the owner's issue lists among its `children` in its read at the cut, becomes a task of the owner's plan as served then:
 

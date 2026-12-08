@@ -275,8 +275,6 @@ export async function rebuild(
   try {
     const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
-      // Only a completed Go compiler rejection refuses the case (a `parser` row). Every other
-      // failure throws from the check without a row (RebuildDependencies `parser`).
       const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
       if (!parser.built) {
@@ -650,10 +648,10 @@ export function keptParsers(directory: string): CaseParser {
  * checked out with `checkout` into a directory of its own in the run's scratch, which goes once the
  * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
  * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
- * default in KEPT_PARSERS): a commit the program does not build against, one where no form of its
- * glue, of its docs glue, of its version-blocks glue or of its ask-state glue matches what the
- * commit declares among them, fails the run with the build's error, and a parser that names
- * another commit than the one asked for, wherever `parse` took it from (a build kept,
+ * default in KEPT_PARSERS): a commit the program does not build against, one where no form of one
+ * of its glues matches what the commit declares (selectParserBuild, dispatch-blocks-glue.ts),
+ * fails the run with the build's error, and a parser that names another commit than the one
+ * asked for, wherever `parse` took it from (a build kept,
  * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
  * rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue

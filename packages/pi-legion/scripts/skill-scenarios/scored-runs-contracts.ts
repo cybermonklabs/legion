@@ -345,9 +345,12 @@ export type RefusedPlan = z.infer<typeof RefusedPlan>;
  * `uncheckedCheckBlockWrites`, how many writes the stand-in stored that add a `:::check` block or
  * change one, without the rule of a check block's own attributes, which the docs glue's form for a
  * docs package that declares none of SeedRendering, ReplacementRendering, refuseCICheckText and
- * introducedCIChecks leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
- * that name `uncheckedCheckBlocks` (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites),
- * none for a parser built with the other form; `capturedBlockReads`, how many reads of a captured
+ * introducedCIChecks leaves out at a commit that declares `refuseCICheckBlocks` (parserDocsGlue):
+ * the answered rows of `case/dispatch-writes.jsonl` that name `uncheckedCheckBlocks`
+ * (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites), none for a parser built with the
+ * other form or at a commit that declares no such rule; `untypedBodyWrites`, how many answered
+ * writes the parser read without the route's own input type (the `untypedBody` rows of
+ * `case/dispatch-writes.jsonl`); `capturedBlockReads`, how many reads of a captured
  * document no write stored the case's parser answered from the captured text, a read of its blocks
  * (`GET /api/v1/artifacts/{id}/blocks`) or of its text where the captured text holds asks, whose
  * blocks carry a token the stand-in makes up, an embedding state only where the capture gives one

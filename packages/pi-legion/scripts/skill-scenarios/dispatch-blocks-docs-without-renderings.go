@@ -35,10 +35,10 @@
 // error.
 //
 // A commit whose docs package declares none of those four names has no rule of a check block's own
-// attributes apart from the database: refuseCICheckBlocks (docs/ci_check.go) reads the three rules
-// of a check block's attributes and its recorded result in one walk, inside the write's
-// transaction, so this form leaves that rule out with the rest of that step, a known difference the
-// run's record counts.
+// attributes apart from the database: at a commit that declares refuseCICheckBlocks
+// (docs/ci_check.go), it reads the three rules of a check block's attributes and its recorded
+// result in one walk, inside the write's transaction, so this form leaves that rule out with the
+// rest of that step, a known difference the run's record counts.
 
 package docs
 

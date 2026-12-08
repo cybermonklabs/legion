@@ -802,6 +802,9 @@ export function ownerCasesArmLines(
     const named = [...new Set(meeting.flatMap(records))];
     return `${meeting.length} of ${counted.length} counted runs${named.length === 0 ? "" : `: ${named.join(", ")}`}`;
   };
+  /** The sum of `value` over `counted`, beside how many runs were counted. */
+  const total = (counted: ReplayScoredRow[], value: (row: ReplayScoredRow) => number) =>
+    `${counted.reduce((sum, row) => sum + value(row), 0)} over ${counted.length} counted runs`;
   /** A request as the line names it: its method and path. */
   const routeOf = (request: Pick<RefusedWrite, "method" | "path">) =>
     `${request.method} ${request.path}`;
@@ -888,22 +891,22 @@ export function ownerCasesArmLines(
           ? [`${row.run} (${row.brokenPointers.map((entry) => entry.pointer).join(", ")})`]
           : []
       )}`,
-      `filings stored without Dispatch's near-copy check: ${counted.reduce(
-        (sum, row) => sum + row.uncheckedFilings,
-        0
-      )} over ${counted.length} counted runs`,
-      `writes adding or changing a check block stored without Dispatch's rule of its attributes: ${counted.reduce(
-        (sum, row) => sum + row.uncheckedCheckBlockWrites,
-        0
-      )} over ${counted.length} counted runs`,
-      `writes whose body the case's parser read without the route's own input type: ${counted.reduce(
-        (sum, row) => sum + row.untypedBodyWrites,
-        0
-      )} over ${counted.length} counted runs`,
-      `reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): ${counted.reduce(
-        (sum, row) => sum + row.capturedBlockReads,
-        0
-      )} over ${counted.length} counted runs`,
+      `filings stored without Dispatch's near-copy check: ${total(
+        counted,
+        (row) => row.uncheckedFilings
+      )}`,
+      `writes adding or changing a check block stored without Dispatch's rule of its attributes: ${total(
+        counted,
+        (row) => row.uncheckedCheckBlockWrites
+      )}`,
+      `writes whose body the case's parser read without the route's own input type: ${total(
+        counted,
+        (row) => row.untypedBodyWrites
+      )}`,
+      `reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): ${total(
+        counted,
+        (row) => row.capturedBlockReads
+      )}`,
     ];
     // Each result of split names the pool its cases were drawn from (SPLIT_POOL).
     if (runCases.some(({ runCase }) => runCase.case.set === "split"))

@@ -51,6 +51,11 @@ import { SCRIPT_RUN } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
+/** The import path of Dispatch's packages in a planted module. */
+const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
+/** The module declaration shared by the planted Dispatch modules. */
+const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
+
 /** The tests' parser, built from this repository's envoy module, or opened where a build is kept
  *  or where SKILL_SCENARIOS_DISPATCH_BLOCKS names one (repositoryParser). */
 const built = repositoryParser();
@@ -58,7 +63,7 @@ const built = repositoryParser();
 /** A module of Dispatch's name whose api package holds `declarations`, one Go file of them. */
 function apiModule(...declarations: string[]): string {
   const module = fresh();
-  writeFileSync(path.join(module, "go.mod"), "module github.com/sjawhar/envoy\n\ngo 1.27.3\n");
+  writeFileSync(path.join(module, "go.mod"), `${GO_MOD.join("\n")}\n`);
   const api = path.join(module, "internal", "dispatch", "api");
   mkdirSync(api, { recursive: true });
   writeFileSync(
@@ -536,7 +541,7 @@ function roleNameModule(
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
     writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
   };
-  write("go.mod", ["module github.com/sjawhar/envoy", "", "go 1.27.3"]);
+  write("go.mod", GO_MOD);
   write("internal/dispatch/model/model.go", [
     "package model",
     "",
@@ -546,7 +551,6 @@ function roleNameModule(
     '\tRole     string  `json:"role"`',
     "}",
   ]);
-  const dispatch = "github.com/sjawhar/envoy/internal/dispatch";
   write("internal/dispatch/api/artifacts.go", [
     "package api",
     "",
@@ -560,7 +564,7 @@ function roleNameModule(
     write("internal/dispatch/api/refusal.go", [
       "package api",
       "",
-      `import (\n\t"encoding/json"\n\t"errors"\n\n\t"${dispatch}/model"\n)`,
+      `import (\n\t"encoding/json"\n\t"errors"\n\n\t"${DISPATCH}/model"\n)`,
       "",
       "func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {",
       '\ttext, _ := json.Marshal(map[string]any{"issue": target.IssueKey, "project": target.Project, "session": target.Session, "kind": kind, "name": name, "found": found, "minted": minted})',
@@ -574,7 +578,7 @@ function roleNameModule(
   write("cmd/probe/main.go", [
     "package main",
     "",
-    `import (\n\t"encoding/json"\n\t"os"\n\n\t"${dispatch}/api"\n\t"${dispatch}/model"\n)`,
+    `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/api"\n\t"${DISPATCH}/model"\n)`,
     "",
     "func main() {",
     '\tkey := "DEMO-21"',
@@ -656,8 +660,7 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
     writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
   };
-  const dispatch = "github.com/sjawhar/envoy/internal/dispatch";
-  write("go.mod", ["module github.com/sjawhar/envoy", "", "go 1.27.3"]);
+  write("go.mod", GO_MOD);
   write("internal/dispatch/model/model.go", [
     "package model",
     "",
@@ -670,7 +673,7 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
     ...(declares
       ? [
           "",
-          `import "${dispatch}/model"`,
+          `import "${DISPATCH}/model"`,
           "",
           `${VERSION_BLOCKS_DECLARED} {`,
           '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
@@ -685,7 +688,7 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
   write("cmd/probe/main.go", [
     "package main",
     "",
-    `import (\n\t"encoding/json"\n\t"os"\n\n\t"${dispatch}/docs"\n)`,
+    `import (\n\t"encoding/json"\n\t"os"\n\n\t"${DISPATCH}/docs"\n)`,
     "",
     "func main() {",
     '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
@@ -717,9 +720,6 @@ test("the version-blocks glue's form a module's declaration chooses builds there
   expect(mismatched.stderr).toContain("undefined: VersionBlocks");
 });
 
-/** The import path of Dispatch's packages in a planted module. */
-const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
-
 /** The pmdoc and model packages a planted module holds for the declared glues' probes: the types
  *  their forms name, and an AskContentError that names the node it is given. */
 const STUB_PACKAGES = {
@@ -745,6 +745,16 @@ const STUB_PACKAGES = {
   ],
 } as const;
 
+/** The error-text helper shared by planted probes: "" for no error. */
+const ERROR_TEXT_HELPER = [
+  "func text(err error) string {",
+  "\tif err == nil {",
+  '\t\treturn ""',
+  "\t}",
+  "\treturn err.Error()",
+  "}",
+];
+
 /** The helpers of an api package's probe: a JSON request whose body is `body`, and an error's
  *  words, "" for none. */
 const API_PROBE_HELPERS = [
@@ -754,12 +764,7 @@ const API_PROBE_HELPERS = [
   "\treturn r",
   "}",
   "",
-  "func text(err error) string {",
-  "\tif err == nil {",
-  '\t\treturn ""',
-  "\t}",
-  "\treturn err.Error()",
-  "}",
+  ...ERROR_TEXT_HELPER,
 ];
 
 /** A module of Dispatch's name, planted here and no served commit's, holding `files`, each a path
@@ -767,7 +772,7 @@ const API_PROBE_HELPERS = [
 function plantedModule(files: Readonly<Record<string, readonly string[]>>): string {
   const module = fresh();
   const planted = {
-    "go.mod": ["module github.com/sjawhar/envoy", "", "go 1.27.3"],
+    "go.mod": GO_MOD,
     ...STUB_PACKAGES,
     ...files,
   };
@@ -1061,6 +1066,19 @@ test("the read-back glue's form is the one the docs package's read-back and writ
     declared.source,
     undeclared.source,
   ]);
+  const unrelated = readBackModule();
+  for (const declaration of [
+    "func (other) readBack() {}",
+    "func (o other) readBack() {}",
+    "func (o *other) readBack() {}",
+    "func readBack() {}",
+  ]) {
+    writeFileSync(
+      path.join(unrelated, "internal", "dispatch", "docs", "other.go"),
+      ["package docs", "", "type other struct{}", "", declaration].join("\n")
+    );
+    expect(readBackGlue(unrelated, commit)).toBe(undeclared.source);
+  }
   const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   const methodOnly = readBackModule("editBatch.readBack");
   expect(() => readBackGlue(methodOnly, commit)).toThrow(
@@ -1385,12 +1403,7 @@ function blankUploadModule(...names: (keyof typeof BLANK_UPLOAD_DECLARATIONS)[])
       "",
       `import "${DISPATCH}/model"`,
       "",
-      "func text(err error) string {",
-      "\tif err == nil {",
-      '\t\treturn ""',
-      "\t}",
-      "\treturn err.Error()",
-      "}",
+      ...ERROR_TEXT_HELPER,
       "",
       "func Probe() []string {",
       "\treturn []string{",

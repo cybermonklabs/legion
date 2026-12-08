@@ -54,12 +54,16 @@ function compilerRefusal(error: unknown): string | undefined {
  * buildDispatchBlocks, handed the forms it chose), so the forms the check records are the forms its
  * build used. No binary is kept or handed to a run.
  *
- * Only a completed build that Go's compiler rejects answers `built: false`, with every selected
- * form and its first diagnostic (compilerRefusal). Every other failure throws, naming the commit
- * and what failed, and records nothing: unsupported or ambiguous glue declarations, a checkout or
- * fetch that fails, a build a signal killed, a module, network or toolchain failure of the go
- * command, or an error reading the checkout. None proves that the parser program does not build at
- * `commit`, so each is a rig error, and a rerun builds the parser again.
+ * Only a completed build that Go's compiler rejects answers `built: false`,
+ * with every selected form and its first diagnostic (compilerRefusal).
+ * Every other failure throws and records nothing.
+ * Selection and build failures name the commit and the cause: unsupported or ambiguous glue
+ * declarations, errors reading the checkout's package files, signal-killed builds, and module,
+ * network or toolchain failures.
+ * Checkout and fetch errors propagate without an added commit.
+ * A failed Git command reports its subcommand and exit status (case-patch.ts caseGit).
+ * None proves that the parser program does not build at `commit`.
+ * Each is a rig error, and a rerun builds the parser again.
  */
 export async function checkParserBuild(
   commit: string,

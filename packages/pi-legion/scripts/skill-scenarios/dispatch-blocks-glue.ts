@@ -15,7 +15,7 @@ import {
 
 /** The program and the files it adds to Dispatch's packages whatever the commit, each with the
  *  path the overlay gives it in an envoy module. */
-export const SOURCES = [
+const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
   ["internal/dispatch/docs/skill_scenarios_blocks.go", "dispatch-blocks-docs.go"],
   ["internal/dispatch/docs/skill_scenarios_anchor.go", "dispatch-blocks-docs-anchor.go"],
@@ -26,7 +26,7 @@ export const SOURCES = [
 /** A module whose declarations no one form of a glue fits: a rig error by name, as a build Go
  *  refuses is, never a form chosen otherwise. Its message names the glue and each line the
  *  package declares what the glue reads in. */
-export class NoGlueForm extends Error {}
+class NoGlueForm extends Error {}
 
 /** The lines of a package's code (goSources) that declare one name a glue reads. */
 type Declared = (code: readonly string[]) => string[];
@@ -72,7 +72,15 @@ function linesOf(pattern: RegExp): Declared {
 /** The declaration of the function, or the method, `name` (its receiver's type before a dot),
  *  each found by its `func` line. */
 function declaredFunction(name: string): Declared {
-  return linesOf(new RegExp(`^func (?:\\([^)]*\\) )?${name.split(".").at(-1)}\\(.*$`, "gm"));
+  const [owner, method] = name.split(".");
+  return linesOf(
+    new RegExp(
+      method === undefined
+        ? `^func ${name}\\(.*$`
+        : `^func \\(\\w+ \\*?${owner}\\) ${method}\\(.*$`,
+      "gm"
+    )
+  );
 }
 
 /** The declaration of the member `field` of the struct type `owner`, found by its line inside
@@ -151,7 +159,7 @@ function namedRefusal(what: string): Glue["refusal"] {
  *  A commit that declares the method in another way takes a form of its own here, the call as
  *  that commit declares it, and never a copy of Dispatch's code. A check records the form by its
  *  name (glueForm). */
-export const HANDLER_ERROR_GLUE = {
+const HANDLER_ERROR_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_glue.go",
   declarations: {
@@ -193,7 +201,7 @@ export function glueForm(
 }
 
 /** Where the docs glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
-export const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
+const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
 
 /** The functions of Dispatch's docs package that one form of the docs glue calls, the form for a
  *  commit whose docs package declares them: the steps of a new document's seed and of the most
@@ -230,7 +238,7 @@ export const DOCS_GLUE_SOURCES: Readonly<
 };
 
 /** Where the role-name glue's form goes in an envoy module, beside dispatch-blocks-api.go. */
-export const ROLE_NAME_GLUE_PLACED = "internal/dispatch/api/skill_scenarios_role_name.go";
+const ROLE_NAME_GLUE_PLACED = "internal/dispatch/api/skill_scenarios_role_name.go";
 
 /** Each form of the role-name glue, the program's call of Dispatch's own refusal of a file or an
  *  image an upload stores under the name of an issue's document that plays a role, by whether a
@@ -245,7 +253,7 @@ export const ROLE_NAME_GLUE_SOURCES = {
 } as const;
 
 /** The source of a form of the role-name glue (ROLE_NAME_GLUE_SOURCES). */
-export type RoleNameGlue = (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES];
+type RoleNameGlue = (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES];
 
 /** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api and
  *  model packages declare (parserDeclarations), chooses: the one that calls Dispatch's refusal
@@ -331,7 +339,7 @@ export const ASK_GLUE = {
 } as const satisfies Glue;
 
 /** The source of a form of the ask-state glue (ASK_GLUE). */
-export type AskGlue = SourceOf<typeof ASK_GLUE>;
+type AskGlue = SourceOf<typeof ASK_GLUE>;
 
 /** The form of the ask-state glue (ASK_GLUE) `module` at `commit` takes, whose docs package's code
  *  is `docs`. */
@@ -547,13 +555,13 @@ export const BLANK_UPLOAD_GLUE = {
 } as const satisfies Glue;
 
 /** The source of a form of each declared glue. */
-export type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
-export type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
-export type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
-export type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
-export type InputGlue = SourceOf<typeof INPUT_GLUE>;
-export type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
-export type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
+type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
+type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
+type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
+type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
+type InputGlue = SourceOf<typeof INPUT_GLUE>;
+type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
+type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -764,7 +772,7 @@ function entriesOf(directory: string): string[] {
 
 /** The code of each non-test Go file of `directory`, with comments blanked but string and rune
  *  literals kept: SQL statements inside strings are code the declaration choices read. */
-export function goSources(directory: string): string[] {
+function goSources(directory: string): string[] {
   return entriesOf(directory)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
     .map((file) =>
@@ -830,7 +838,7 @@ export function parserDeclarations(module: string): ParserDeclarations {
 }
 
 /** parserDeclarations of `module`, whose api package's code (goSources) is `api`. */
-export function declarationsOf(module: string, api: readonly string[]): ParserDeclarations {
+function declarationsOf(module: string, api: readonly string[]): ParserDeclarations {
   const version =
     goSources(path.join(module, "internal", "dispatch", "model"))
       .join("\n")

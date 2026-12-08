@@ -2980,10 +2980,14 @@ echo exit=0 >>"$R/out.txt"
    * asks and logs who it is (`owner` or its task), its replay session, that read's status and its
    * directory; a sub-owner logs the issue, task and plan version its file names. The owner reads
    * the plans and files the planned issue. Each session whose name has a file `<who>.md` uploads it
-   * as INFRA-6680's plan.md, and where `register-<who>` holds a status, logs in its daemon.log the
+   * as INFRA-6680's plan.md: the owner its first version, and a sub-owner the next one, with --force
+   * and the token its doc-read of the plan printed, naming the version it replaces.
+   * Where `register-<who>` holds a status, the session logs in its daemon.log the
    * label's `register_plan` answer of that status to the plan's newest version, as the daemon
-   * stand-in does. Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves
-   * exit=0 in its out.txt. */
+   * stand-in does. Each session writes its transcript under its own sessions/: the owner's is
+   * TRANSCRIPT; a sub-owner records one turn on MODEL under its replay session, without QUESTION.
+   * Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves exit=0 in its
+   * out.txt. */
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
 set -u
 R=$1 fixture=$2 bun=$3 cli=$4
@@ -3005,7 +3009,12 @@ if [ "$who" = owner ]; then
   "$bun" "$cli" issue --project INFRA --parent INFRA-5535 --title "Plan the stale reads" --spec-file - <"$fixture/spec.md" >>"$fixture/dispatch.log" 2>&1
 fi
 if [ -f "$fixture/$who.md" ]; then
-  "$bun" "$cli" artifact --issue INFRA-6680 --name plan.md --content-file - <"$fixture/$who.md" >>"$fixture/dispatch.log" 2>&1 ||
+  set --
+  if [ -n "$sub" ]; then
+    token=$("$bun" "$cli" doc-read --issue INFRA-6680 --artifact plan.md 2>&1 | tee -a "$fixture/dispatch.log" | sed -n 's/^Document token: //p')
+    set -- --force --precondition-json "$(jq -cn --arg document "$token" '{document: $document}')"
+  fi
+  "$bun" "$cli" artifact --issue INFRA-6680 --name plan.md --content-file - "$@" <"$fixture/$who.md" >>"$fixture/dispatch.log" 2>&1 ||
     echo "artifact $who" >>"$fixture/failed"
 fi
 if [ -f "$fixture/register-$who" ]; then
@@ -3019,6 +3028,13 @@ if [ "$who" = owner ]; then
   cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
   cp -- "$fixture/questions.txt" "$R/questions.txt"
   cp -- "$fixture/transcript.jsonl" "$R/sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"
+else
+  jq -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
+    ($model | split("/")) as [$provider, $name]
+    | {type: "session", id: $id, cwd: $cwd}, {type: "model_change", model: $model},
+      ({role: "user", content: [{type: "text", text: "Write the parts of task \($who)."}]},
+        {role: "assistant", provider: $provider, model: $name, content: [{type: "text", text: "I planned the parts of task \($who)."}]}
+        | {type: "message", message: .})' >"$dir/sessions/2026-12-04T05-59-00-000Z_$DISPATCH_SESSION_ID.jsonl"
 fi
 status=0
 [ ! -f "$fixture/status-$who" ] || status=$(cat "$fixture/status-$who")

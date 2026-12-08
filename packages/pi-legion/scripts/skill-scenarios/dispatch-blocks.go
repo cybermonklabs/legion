@@ -10,15 +10,8 @@
 // of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
-// dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, the form
-// of the written-ask glue the checkout's declarations of readWrittenAskBlockStrictly,
-// validateWrittenAskBlocks and askRefusalInstead choose,
-// dispatch-blocks-docs-with-written-ask-reads.go, dispatch-blocks-docs-with-written-ask-blocks.go
-// or dispatch-blocks-docs-with-ask-content-errors.go, the form of the layout glue its declarations
-// of renderTreeWithLayout and adviseRemovedPreconditionBlock choose,
-// dispatch-blocks-docs-with-layout.go or dispatch-blocks-docs-without-layout.go, the form of the
-// read-back glue its declarations of editBatch.readBack and EditOutcome.Written choose,
-// dispatch-blocks-docs-with-read-back.go or dispatch-blocks-docs-without-read-back.go;
+// dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
+// declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts;
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
 // form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
