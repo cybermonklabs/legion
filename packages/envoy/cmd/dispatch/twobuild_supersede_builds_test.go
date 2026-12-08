@@ -159,7 +159,7 @@ func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 		if err != nil {
 			t.Fatalf("the %s build: %v", variant, err)
 		}
-		binaries[variant] = timed("the "+variant+" build of "+f.Source(variant).Commit, func() string {
+		binaries[variant] = timed("the "+variant+" build of "+plan.Commit, func() string {
 			return cmdtest.BuildCommand(t, cmdtest.Command{
 				Name: "supersede-" + variant + "-" + plan.Binary, Dir: plan.Dir, Target: plan.Target, Flags: plan.Flags, Env: plan.Env,
 			})

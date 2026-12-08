@@ -1877,6 +1877,10 @@ The output directory holds `supersede-fixture`, `manifest.json` and one director
 `landed` contains the L-only base application and matching web, CLI, manifest and corpus assets.
 The synthetic pair also has `plain`, whose application holds neither L nor N.
 Each variant ends with `SUPERSEDE_FIXTURE.json`, which binds its files to its source and fixture identity.
+The extracted source keeps the commit from `git archive`'s own header in a `COMMIT` beside `packages/`, outside the unchanged source.
+A build reads that identity, or the candidate checkout's own `HEAD`, for its binary stamp and build record.
+The fixture's expected base commit remains separate: substituting candidate code for an old build reports the candidate commit and fails the old-build check.
+Variant cache identities include this source-identity scheme, so a bundle made with an expected-value stamp is not reused.
 An ordinary directory with only a matching `COMMIT` is not a fixture bundle.
 
 Stage a synthetic head's files before compiling the Go test binary or browser server:

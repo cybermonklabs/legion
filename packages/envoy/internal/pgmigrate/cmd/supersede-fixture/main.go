@@ -31,11 +31,12 @@
 // build makes each variant the pair builds (pgmigratetest.SupersedeFixture.BuiltVariants), or the
 // one --variant names, each in <dir>/<variant>, which must be absent or empty or hold that
 // variant's complete build, which it leaves as it is: old-driver and head-driver, each holding
-// supersede-migrate; landed and plain, each the base's server envoy-dispatch, stamped with the base,
-// beside the web app, dispatch.js, pmdoc/ and text/ copied from --assets, the ordinary build of the
-// base (packages/envoy/scripts/build-dispatch-build.sh --commit <base> --out <dir>), whose COMMIT
-// must name the base, and its own COMMIT. A real pair's landed is that ordinary build itself,
-// copied whole. Each variant's directory ends with its record, SUPERSEDE_FIXTURE.json, written
+// supersede-migrate; landed and plain, each the base's server envoy-dispatch, stamped with its
+// source's own commit, beside the web app, dispatch.js, pmdoc/ and text/ copied from --assets, the
+// ordinary build of the base (packages/envoy/scripts/build-dispatch-build.sh --commit <base> --out
+// <dir>), whose COMMIT must name the base, and its own source-derived COMMIT. A real pair's landed
+// is that ordinary build itself, copied whole. Each variant's directory ends with its record,
+// SUPERSEDE_FIXTURE.json, written
 // last: a directory without one, as an ordinary build's, is no fixture build. The base's code is
 // taken with git archive into a directory of this run's own under TMPDIR and removed after.
 // verify holds one variant's directory to its record and to the manifest.
@@ -436,8 +437,10 @@ func build(args []string, stdout, stderr io.Writer) error {
 		}
 		started := time.Now()
 		server := variant == pgmigratetest.SupersedeLanded || variant == pgmigratetest.SupersedePlain
+		var commit string
 		if server {
-			if err := copyAssets(f, *assets, dir, f.Pair == pgmigratetest.SupersedeReal); err != nil {
+			commit, err = copyAssets(f, *assets, dir, f.Pair == pgmigratetest.SupersedeReal)
+			if err != nil {
 				return fmt.Errorf("the %s build: %w", variant, err)
 			}
 		}
@@ -464,6 +467,7 @@ func build(args []string, stdout, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
+			commit = plan.Commit
 			command := exec.Command("go", append(append([]string{"build", "-o", filepath.Join(dir, plan.Binary)}, plan.Flags...), plan.Target)...)
 			command.Dir, command.Env, command.Stdout, command.Stderr = plan.Dir, plan.Env, stderr, stderr
 			fmt.Fprintf(stderr, "supersede-fixture build: %s: go build %s in %s\n", variant, plan.Target, plan.Dir)
@@ -472,11 +476,11 @@ func build(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		if server {
-			if err := writeNew(filepath.Join(dir, "COMMIT"), []byte(f.Base.Commit+"\n")); err != nil {
+			if err := writeNew(filepath.Join(dir, "COMMIT"), []byte(commit+"\n")); err != nil {
 				return err
 			}
 		}
-		record, err := f.NewBuildRecord(variant, started)
+		record, err := f.NewBuildRecord(variant, commit, started)
 		if err != nil {
 			return err
 		}
@@ -498,17 +502,19 @@ func build(args []string, stdout, stderr io.Writer) error {
 var assetParts = []string{"web", "dispatch.js", "pmdoc", "text"}
 
 // copyAssets copies assetParts of assets, the base's ordinary build, into dir, and, where whole,
-// its envoy-dispatch too, a real pair's landed being that build itself.
-func copyAssets(f pgmigratetest.SupersedeFixture, assets, dir string, whole bool) error {
+// its envoy-dispatch too, a real pair's landed being that build itself. It answers that ordinary
+// build's own commit for the copied binary's record.
+func copyAssets(f pgmigratetest.SupersedeFixture, assets, dir string, whole bool) (string, error) {
 	if assets == "" {
-		return usageError{fmt.Errorf("--assets is required: the server variants take the web app, dispatch.js, pmdoc and text of the base's ordinary build")}
+		return "", usageError{fmt.Errorf("--assets is required: the server variants take the web app, dispatch.js, pmdoc and text of the base's ordinary build")}
 	}
 	commit, err := os.ReadFile(filepath.Join(assets, "COMMIT"))
 	if err != nil {
-		return fmt.Errorf("%s is no complete ordinary build: read its COMMIT: %w", assets, err)
+		return "", fmt.Errorf("%s is no complete ordinary build: read its COMMIT: %w", assets, err)
 	}
-	if got := strings.TrimSpace(string(commit)); got != f.Base.Commit {
-		return fmt.Errorf("%s is the ordinary build of %s, not of the base %s", assets, got, f.Base.Commit)
+	observed := strings.TrimSpace(string(commit))
+	if observed != f.Base.Commit {
+		return "", fmt.Errorf("%s is the ordinary build of %s, not of the base %s", assets, observed, f.Base.Commit)
 	}
 	parts := assetParts
 	if whole {
@@ -518,7 +524,7 @@ func copyAssets(f pgmigratetest.SupersedeFixture, assets, dir string, whole bool
 	// VerifyBuild holds the variant's own directory to them once it is built.
 	for _, required := range pgmigratetest.SupersedeServerParts {
 		if _, err := os.Stat(filepath.Join(assets, strings.TrimSuffix(required, "/"))); err != nil {
-			return fmt.Errorf("%s is no complete ordinary build: %w", assets, err)
+			return "", fmt.Errorf("%s is no complete ordinary build: %w", assets, err)
 		}
 	}
 	for _, part := range parts {
@@ -550,10 +556,10 @@ func copyAssets(f pgmigratetest.SupersedeFixture, assets, dir string, whole bool
 			return programfile.Write(to, os.O_EXCL, info.Mode().Perm(), file)
 		})
 		if err != nil {
-			return fmt.Errorf("copy %s of the ordinary build: %w", part, err)
+			return "", fmt.Errorf("copy %s of the ordinary build: %w", part, err)
 		}
 	}
-	return nil
+	return observed, nil
 }
 
 func verify(args []string, stdout, stderr io.Writer) error {

@@ -407,13 +407,15 @@ func (f SupersedeFixture) syntheticName(version int) string {
 	return ""
 }
 
-// variantIdentities are the identities Variants holds, made from what f holds.
+// variantIdentities are the identities Variants holds, made from what f holds. The source-identity
+// scheme is part of each key, so a cached build whose stamp came from the expected commit cannot
+// stand in for one whose stamp comes from its source.
 func (f SupersedeFixture) variantIdentities() map[string]string {
 	identities := map[string]string{}
 	for _, variant := range f.BuiltVariants() {
 		source := f.Source(variant)
 		var parts strings.Builder
-		fmt.Fprintf(&parts, "supersede-fixture variant %s\nsource %s\n", variant, source.Commit)
+		fmt.Fprintf(&parts, "supersede-fixture source-identity archive-or-checkout/v1\nvariant %s\nsource %s\n", variant, source.Commit)
 		if variant == SupersedeHeadDriver {
 			fmt.Fprintf(&parts, "migrations %s\n", source.Migrations)
 		}
@@ -434,14 +436,16 @@ func (f SupersedeFixture) variantIdentities() map[string]string {
 
 // SupersedeBuild is how one variant's go build runs: in Dir, of Target, with Flags before the
 // target and Env as the go command's whole environment, writing Binary into the variant's
-// directory. A Go test hands the four to cmdtest.BuildCommand; the supersede-fixture command runs
-// go build -o itself.
+// directory. Commit is the identity read from that source, not the fixture's expected commit.
+// A Go test hands the build to cmdtest.BuildCommand; the supersede-fixture command runs go build
+// -o itself and records Commit beside its output.
 type SupersedeBuild struct {
 	Dir    string
 	Target string
 	Flags  []string
 	Env    []string
 	Binary string
+	Commit string
 }
 
 // Build answers variant's build over tree, the packages/envoy of the variant's source (Source: an
@@ -452,8 +456,9 @@ type SupersedeBuild struct {
 // and one it holds that the tree holds with other text. A file the variant holds that the tree
 // already holds with the same text, as after an explicit staging, is read from the tree; every
 // other one, and the driver's source, the overlay adds (WriteSupersedeOverlay). A server is stamped
-// with the base's commit, as the ordinary build stamps it. A real pair's landed is the base's own
-// build, which no fixture build makes again: Build refuses it.
+// with the source tree's own commit, from the extracted archive's COMMIT or the checkout's HEAD,
+// not Source's expected commit. A real pair's landed is the base's own build, which no fixture
+// build makes again: Build refuses it.
 func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, error) {
 	holds, err := f.Holds(variant)
 	if err != nil {
@@ -499,8 +504,12 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 	if digest := SupersedeMigrationsDigest(files); digest != source.Migrations {
 		return SupersedeBuild{}, fmt.Errorf("the %s tree's real migrations digest to %s, and select read %s at %s: build from the tree select read", variant, digest, source.Migrations, source.Commit)
 	}
+	commit, err := supersedeSourceCommit(tree)
+	if err != nil {
+		return SupersedeBuild{}, fmt.Errorf("the %s build: %w", variant, err)
+	}
 	head := variant == SupersedeHeadDriver
-	build := SupersedeBuild{Dir: tree, Target: "./cmd/dispatch", Binary: "envoy-dispatch"}
+	build := SupersedeBuild{Dir: tree, Target: "./cmd/dispatch", Binary: "envoy-dispatch", Commit: commit}
 	switch variant {
 	case SupersedeOldDriver, SupersedeHeadDriver:
 		store, err := SupersedeStoreFiles(tree)
@@ -517,7 +526,7 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 		add[filepath.Join(tree, filepath.FromSlash(pkg), "main.go")] = SupersedeDriverSource(source.Module, head)
 		build.Target, build.Binary = "./"+pkg, "supersede-migrate"
 	default:
-		build.Flags = []string{"-ldflags", "-X main.buildCommit=" + source.Commit}
+		build.Flags = []string{"-ldflags", "-X main.buildCommit=" + build.Commit}
 	}
 	if len(add) > 0 {
 		overlay, err := WriteSupersedeOverlay(scratch, add)
@@ -558,7 +567,9 @@ type SupersedeBuildRecord struct {
 }
 
 // NewBuildRecord is the record of variant's build, begun at started, before its files are hashed.
-func (f SupersedeFixture) NewBuildRecord(variant string, started time.Time) (SupersedeBuildRecord, error) {
+// commit is the observed source identity (Build's Commit, or an ordinary build's own COMMIT),
+// which VerifyBuild compares with the fixture's expected identity.
+func (f SupersedeFixture) NewBuildRecord(variant, commit string, started time.Time) (SupersedeBuildRecord, error) {
 	holds, err := f.Holds(variant)
 	if err != nil {
 		return SupersedeBuildRecord{}, err
@@ -571,7 +582,7 @@ func (f SupersedeFixture) NewBuildRecord(variant string, started time.Time) (Sup
 		holds = []string{}
 	}
 	return SupersedeBuildRecord{
-		Schema: supersedeBuildSchema, Variant: variant, Identity: identity, Commit: f.Source(variant).Commit,
+		Schema: supersedeBuildSchema, Variant: variant, Identity: identity, Commit: commit,
 		Holds: holds, Fixture: f.ID, Started: started.UTC(), Seconds: time.Since(started).Seconds(),
 	}, nil
 }
@@ -615,7 +626,7 @@ func (f SupersedeFixture) VerifyBuild(dir, variant string) (SupersedeBuildRecord
 	if err := decoder.Decode(&record); err != nil {
 		return SupersedeBuildRecord{}, fmt.Errorf("%s's build record is no record: %w", dir, err)
 	}
-	want, err := f.NewBuildRecord(variant, record.Started)
+	want, err := f.NewBuildRecord(variant, f.Source(variant).Commit, record.Started)
 	if err != nil {
 		return SupersedeBuildRecord{}, err
 	}

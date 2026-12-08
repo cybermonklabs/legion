@@ -1,6 +1,7 @@
 package pgmigratetest
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -282,8 +284,9 @@ func SupersedeSharedDifferences(base, head map[string][]byte) (differ, added, re
 // ExtractSupersedeSource writes packages/envoy of commit, as git archive answers it in repository,
 // under dir, a directory of the caller's own, and answers that packages/envoy: the base's own code,
 // its own real migrations and its own go.work, unchanged, so it builds as a module of its own, as
-// the server image builds it. It names no working directory of the caller's: git runs in
-// repository and tar in dir.
+// the server image builds it. The archive's own commit, from its global PAX header, is written to
+// dir/COMMIT, outside that source tree, for Build's stamp and record. It names no working directory
+// of the caller's: git runs in repository and tar in dir.
 func ExtractSupersedeSource(repository, commit, dir string) (string, error) {
 	archive := exec.Command("git", "archive", commit, "packages/envoy")
 	archive.Dir = repository
@@ -297,26 +300,62 @@ func ExtractSupersedeSource(repository, commit, dir string) (string, error) {
 	// The archive's stdout is the pipe tar reads, so its own failure is read from its stderr alone.
 	var problems strings.Builder
 	archive.Stderr = &problems
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		return "", fmt.Errorf("extract the tree of %s: %w", commit, err)
-	}
 	if err := archive.Start(); err != nil {
-		_ = pipe.Close()
-		_ = extract.Process.Kill()
-		_ = extract.Wait()
 		return "", fmt.Errorf("read the tree of %s: %w", commit, err)
 	}
-	archiveErr := archive.Wait()
-	_ = pipe.Close()
+	// Keep the bytes consumed to read git's commit header: tar still receives the exact archive.
+	var prefix bytes.Buffer
+	header, err := tar.NewReader(io.TeeReader(pipe, &prefix)).Next()
+	if err != nil || header.Typeflag != tar.TypeXGlobalHeader || header.PAXRecords["comment"] == "" {
+		_ = pipe.Close()
+		_ = archive.Process.Kill()
+		_ = archive.Wait()
+		return "", fmt.Errorf("the archive of %s holds no commit header (%v): %s", commit, err, problems.String())
+	}
+	observed := header.PAXRecords["comment"]
+	extract.Stdin = io.MultiReader(&prefix, pipe)
+	if err := extract.Start(); err != nil {
+		_ = pipe.Close()
+		_ = archive.Process.Kill()
+		_ = archive.Wait()
+		return "", fmt.Errorf("extract the tree of %s: %w", commit, err)
+	}
 	extractErr := extract.Wait()
+	_ = pipe.Close()
+	archiveErr := archive.Wait()
 	if archiveErr != nil {
 		return "", fmt.Errorf("read the tree of %s: %w\n%s", commit, archiveErr, problems.String())
 	}
 	if extractErr != nil {
 		return "", fmt.Errorf("extract the tree of %s: %w", commit, extractErr)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "COMMIT"), []byte(observed+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("record the extracted source's commit: %w", err)
+	}
 	return filepath.Join(dir, "packages", "envoy"), nil
+}
+
+// supersedeSourceCommit reads the source's identity, never the fixture's expected identity: an
+// extracted archive's COMMIT beside packages/, or the HEAD of the checkout holding tree.
+func supersedeSourceCommit(tree string) (string, error) {
+	text, err := os.ReadFile(filepath.Join(tree, "..", "..", "COMMIT"))
+	if errors.Is(err, fs.ErrNotExist) {
+		command := exec.Command("git", "rev-parse", "--verify", "HEAD^{commit}")
+		command.Dir = tree
+		var stderr strings.Builder
+		command.Stderr = &stderr
+		text, err = command.Output()
+		if err != nil {
+			return "", fmt.Errorf("read the source commit of %s: %w: %s", tree, err, strings.TrimSpace(stderr.String()))
+		}
+	} else if err != nil {
+		return "", fmt.Errorf("read the extracted source's COMMIT: %w", err)
+	}
+	commit := strings.TrimSpace(string(text))
+	if commit == "" {
+		return "", fmt.Errorf("the source tree %s holds no commit identity", tree)
+	}
+	return commit, nil
 }
 
 // SupersedeTreeEnv is the environment a build of tree, a packages/envoy holding its own go.work,
