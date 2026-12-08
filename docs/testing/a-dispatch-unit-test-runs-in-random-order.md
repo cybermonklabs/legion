@@ -2,11 +2,12 @@
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
 Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
-It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
+It also reaches a `bun test <file>` started in `packages/dispatch`, such as the one CI's "Test the binaries provider's ends on this image's PostgreSQL" step runs in the shard job of `.github/workflows/dispatch-browser.yaml`, but not one started from the repository root or from a subdirectory.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary (` --seed=<n>`):
   `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
+  `test:harness` leaves out `e2e/__tests__/harness-postgres-ends.test.ts` (the `"//"` note of `package.json` says why), so a row of that file is reproduced with `bun test --timeout 60000 e2e/__tests__/harness-postgres-ends.test.ts --seed=<n>` and `DISPATCH_E2E_PG_BIN` set, as the head of that file says.
   Add `--rerun-each=<k>` for a row that first failed on run k, which the report of `bun run test:repeat` names.
   The order of the tests in a file depends only on the seed and on that file, so this repeats the order the row failed in.
   A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone:

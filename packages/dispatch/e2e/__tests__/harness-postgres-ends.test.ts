@@ -24,8 +24,9 @@
  *  connection limit each server allows, which the provider reads from
  *  `DISPATCH_E2E_PG_CONNECTIONS`, handed on to each child, or else runs go for
  *  (e2e/harness-postgres.ts). Where one is missing they skip outside CI, saying which, and each
- *  fails by name under GitHub Actions (`hostGate`). A start that never ends is ended by the
- *  child's `oneDatabase` bound, which names it.
+ *  fails by name under GitHub Actions (`hostGate`). Outside CI a start that never ends is ended by
+ *  the child's `oneDatabase` bound, which names it; in CI the shard step's 2 minutes end it first
+ *  and name the step (bounded-subprocess.ts says so).
  *
  *  `test:harness` leaves this file out (package.json), since no job that runs that lane carries
  *  such binaries. CI runs it in each leg of `.github/workflows/dispatch-browser.yaml`'s shard job,
@@ -56,21 +57,21 @@ import { fileURLToPath } from "node:url";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { postmasterGone } from "../harness-postgres";
+import { pgBinVariable, pgConnectionsVariable, postmasterGone } from "../harness-postgres";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const harnessPostgres = fileURLToPath(new URL("../harness-postgres.ts", import.meta.url));
 const stubs = temporaryDirectory("harness-postgres-ends-");
-const bin = (process.env.DISPATCH_E2E_PG_BIN ?? "").trim();
+const bin = (process.env[pgBinVariable] ?? "").trim();
 const realPsql = hostTool("psql") ?? "";
 /** The stacks' connection limit as the caller gives it, which each provider row's child is
  *  handed; where it is unset, the child's provider runs go for it. */
-const connections = process.env.DISPATCH_E2E_PG_CONNECTIONS;
+const connections = process.env[pgConnectionsVariable];
 const noBinaries =
-  bin === "" ? "DISPATCH_E2E_PG_BIN names no Postgres binaries to start the servers with." : "";
+  bin === "" ? `${pgBinVariable} names no Postgres binaries to start the servers with.` : "";
 const noConnections =
   connections === undefined && hostTool("go") === null
-    ? "No DISPATCH_E2E_PG_CONNECTIONS gives the servers' connection limit, and no go reads it."
+    ? `No ${pgConnectionsVariable} gives the servers' connection limit, and no go reads it.`
     : "";
 /** The provider rows' gate: the binaries, psql, and the connection limit or a go to read it. */
 const provider = hostGate({
@@ -197,8 +198,8 @@ exec "${realPsql}" "$@"
             argv: [process.execPath, child, harnessPostgres, row.target, dir, hold, calls],
             bound: "oneDatabase",
             env: {
-              DISPATCH_E2E_PG_BIN: bin,
-              DISPATCH_E2E_PG_CONNECTIONS: connections,
+              [pgBinVariable]: bin,
+              [pgConnectionsVariable]: connections,
               HOME: process.env.HOME ?? "",
               PATH: `${shims}:${process.env.PATH ?? ""}`,
               TMPDIR: stubs,
@@ -278,8 +279,8 @@ exec "${join(bin, "pg_ctl")}" "$@"
             ],
             bound: "oneDatabase",
             env: {
-              DISPATCH_E2E_PG_BIN: binaries,
-              DISPATCH_E2E_PG_CONNECTIONS: connections,
+              [pgBinVariable]: binaries,
+              [pgConnectionsVariable]: connections,
               HOME: process.env.HOME ?? "",
               PATH: process.env.PATH ?? "",
               TMPDIR: stubs,
