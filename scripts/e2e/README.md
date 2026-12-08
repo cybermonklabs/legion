@@ -4615,7 +4615,11 @@ scripts/e2e/pending-relay-predicate.sh --input <file> [--expected-rows <n> --exp
 ```
 
 The predicate over the request lines of Dispatch's two pending relays, which read a person's pending credential requests from the secrets broker: `GET /api/v1/credential-requests`, which answers the whole list, and `GET /api/v2/credential-requests`, which answers one page of it.
-Each relay notes on its request's line what it read of the broker (`NotePendingTraversal` in `packages/envoy/internal/dispatch/accesslog`): `pending_rows`, the rows of the list it holds after its last page, `pending_pages`, the broker pages it read, and `pending_continuation_left`, true where the last of those pages named a continuation it did not follow.
+Each relay notes on its request's line what it read of the broker (`NotePendingTraversal` in `packages/envoy/internal/dispatch/accesslog`): `pending_rows`, the rows of every broker page it successfully decoded, `pending_pages`, the broker pages it read, and `pending_continuation_left`, true where the last of those pages named a continuation it did not follow.
+`pending_rows` includes any explicit prefix discarded when an older replica returns a complete legacy answer.
+It counts decoded rows, not unique ids or the rows Dispatch returns.
+An explicit page of 100 rows followed by a complete legacy answer of 251 records `pending_rows=351`, `pending_pages=2` and `pending_continuation_left=false`.
+Dispatch returns only the legacy answer's 251 rows.
 The traversal proof applies to a configured broker.
 Brokerless v1's valid `200 null` records zero pages: it is deliberately not a qualifying production traversal and fails `no_pages`, rather than proving that any broker was read.
 The script runs `lib/pending-relay-predicate.ts` with `bun`, which reads the file `--input` names and nothing else.
