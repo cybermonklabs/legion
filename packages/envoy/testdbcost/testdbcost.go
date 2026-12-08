@@ -4,11 +4,14 @@
 // the row .github/scripts/go-cpu-exec.py writes for the binary.
 //
 // A helper times one operation with a span: Start before it takes its admin connection, End after
-// its last statement for that operation. A span sends no statement to any server.
+// its last statement for that operation. A span sends no statement to any server. A create or drop
+// span runs each CREATE DATABASE or DROP DATABASE it times, each attempt of a retry apart, through
+// its Statement, which records that statement's own start, seconds and outcome beside the
+// helper's.
 //
 //	span := testdbcost.Start(t, "create", "storetest.Open", testdbcost.String("database", "test"),
 //		testdbcost.String("from", "template"), testdbcost.DB(name))
-//	err := create(ctx, name)
+//	err := span.Statement(func() error { return create(ctx, name) })
 //	span.End(err)
 //
 // The lines go to the directory DATABASE_COST_DIR names, else to go-test-events/database-cost
@@ -24,7 +27,9 @@
 // A key or an attribute is a constant label of the helper, never a URL, a DSN, a host or a
 // statement's argument: a key, an attribute's name, or a text value holding "://" or "@" is
 // recorded as "refused", so no address or password reaches a line. A line says whether the
-// operation failed, never its error's text, which can hold a statement or an address.
+// operation failed, never its error's text, which can hold a statement or an address; a
+// statement's entry holds, of its error, only the SQLSTATE and the server's source location that a
+// *pgconn.PgError names.
 //
 // A binary that links this package and starts with its directory set records at its start, before
 // any test runs: one "open" line in its file, so a binary that made no database work still leaves
@@ -34,13 +39,16 @@
 // binary applies is a "migrate" span whoever applies it.
 //
 // It is a public package of the envoy module so that the daemon module's tests import it as they
-// import testpool, and it imports the standard library and migrationtime alone, so a test binary
-// that links it links nothing more. A test that reads a server's counters runs CountersQuery with
-// its own client and hands the typed values to ServerReading.
+// import testpool. It imports the standard library, migrationtime and pgx's pgconn alone, pgconn
+// for the typed PostgreSQL error whose SQLSTATE and source location a statement's entry holds, so
+// a test binary that links it links nothing more than pgconn and what pgconn imports. A test that
+// reads a server's counters runs CountersQuery with its own client and hands the typed values to
+// ServerReading.
 package testdbcost
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +60,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/migrationtime"
 )
@@ -87,9 +97,9 @@ func DB(name string) Attr { return String("db", name) }
 // Server names a server a test started itself; id is the whole label, "own:" and its InstanceID.
 func Server(id string) Attr { return String("server", id) }
 
-// Span is one timed operation. A nil Span, which Start returns when no directory is set, does
-// nothing. A span belongs to the goroutine that started it: Set and End are not to be called on
-// one span from two goroutines at once.
+// Span is one timed operation. A nil Span, which Start returns when no directory is set, records
+// nothing: its Statement only runs its statement. A span belongs to the goroutine that started it:
+// Set, Statement and End are not to be called on one span from two goroutines at once.
 type Span struct {
 	dir   string
 	test  string
@@ -98,6 +108,12 @@ type Span struct {
 	attrs []Attr
 	start time.Time
 	ended bool
+
+	// statements is each Statement call's entry, in order. Its first entry is in first, an array
+	// in the span itself, so a helper's one statement costs no allocation of its own; a second
+	// call moves the entries to an array of their own.
+	statements []statement
+	first      [1]statement
 }
 
 // Start starts a span of kind (create, drop, migrate, seed, prepare, rename) for the helper key
@@ -125,15 +141,64 @@ func (s *Span) Set(attrs ...Attr) {
 	s.attrs = append(s.attrs, attrs...)
 }
 
-// End stops the span's clock and appends its line, which says whether err is non-nil. A second
-// End does nothing.
+// Statement runs run, which sends one statement of a create or drop span, a CREATE DATABASE or a
+// DROP DATABASE or one attempt of a retried one, and returns run's error unchanged. Each call adds
+// an entry to the span's line, in order: when run started (stmt_start) and, once run returned,
+// its seconds (stmt_seconds), whether it returned no error (created in a create span, dropped in
+// a drop span) and, where its error is or wraps a *pgconn.PgError, the SQLSTATE and the server's
+// source location that error names (sqlstate, pg_file, pg_line, pg_routine), each where the
+// server sent it; never the error's text. The entry is in the span before run starts, so a run
+// that never returns, one that calls runtime.Goexit or panics, leaves its start and no outcome:
+// unknown, never "not run". A nil or ended span, or a span of another kind, only runs run, with
+// no clock and no entry. Statement keeps no reference to run.
+func (s *Span) Statement(run func() error) error {
+	if s == nil || s.ended || statementOutcome(s.kind) == "" {
+		return run()
+	}
+	if s.statements == nil {
+		s.statements = s.first[:0]
+	}
+	i := len(s.statements)
+	start := time.Now()
+	s.statements = append(s.statements, statement{start: start})
+	err := run()
+	seconds := time.Since(start).Seconds()
+	// By its index, since a Statement inside run can move the entries to a larger array.
+	st := &s.statements[i]
+	st.returned, st.seconds, st.failed = true, seconds, err != nil
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
+		st.sqlstate, st.file, st.line, st.routine = pg.Code, pg.File, pg.Line, pg.Routine
+	}
+	return err
+}
+
+// End stops the span's clock and appends its line, which says whether err, the helper's whole
+// result, is non-nil. A create or drop span's line holds its statements beside it: under
+// statements each Statement call's entry, in order, an empty array where there was none, and
+// statement, "ran" where there was one and "not run" where there was none; the two replace an
+// attribute of their names. A second End does nothing.
 func (s *Span) End(err error) {
 	if s == nil || s.ended {
 		return
 	}
 	s.ended = true
 	seconds := time.Since(s.start).Seconds()
-	record(s.dir, false, entry{Test: s.test, Kind: s.kind, Key: s.key, Attrs: attrMap(s.attrs),
+	attrs := attrMap(s.attrs)
+	if outcome := statementOutcome(s.kind); outcome != "" {
+		entries := make([]map[string]any, len(s.statements))
+		for i := range s.statements {
+			entries[i] = s.statements[i].attrs(outcome)
+		}
+		if attrs == nil {
+			attrs = make(map[string]any, 2)
+		}
+		attrs["statements"] = entries
+		attrs["statement"] = "not run"
+		if len(entries) > 0 {
+			attrs["statement"] = "ran"
+		}
+	}
+	record(s.dir, false, entry{Test: s.test, Kind: s.kind, Key: s.key, Attrs: attrs,
 		Start: unixSeconds(s.start), Seconds: seconds, Error: err != nil})
 }
 
@@ -222,6 +287,57 @@ type entry struct {
 	Start   float64        `json:"start"`
 	Seconds float64        `json:"seconds"`
 	Error   bool           `json:"error"`
+}
+
+// statement is the entry of one Statement call: when its run started and, once run returned, its
+// seconds, whether it returned an error, and the fields of a *pgconn.PgError it returned, copied,
+// so the span holds nothing of the error's text.
+type statement struct {
+	start    time.Time
+	seconds  float64
+	sqlstate string
+	file     string
+	routine  string
+	line     int32
+	returned bool
+	failed   bool
+}
+
+// statementOutcome is the name of a statement entry's result in a span of kind: "created" in a
+// create, "dropped" in a drop, and "" in a span of any other kind, which records no statement.
+func statementOutcome(kind string) string {
+	switch kind {
+	case "create":
+		return "created"
+	case "drop":
+		return "dropped"
+	}
+	return ""
+}
+
+// attrs is the entry as a line holds it, outcome naming its result. An entry whose run has not
+// returned holds its start alone. A field of the PostgreSQL error that the server did not send is
+// left out, and a text field that could be an address is refused, as an attribute's value is.
+func (st *statement) attrs(outcome string) map[string]any {
+	m := map[string]any{"stmt_start": unixSeconds(st.start)}
+	if !st.returned {
+		return m
+	}
+	m["stmt_seconds"] = st.seconds
+	m[outcome] = !st.failed
+	if st.sqlstate != "" {
+		m["sqlstate"] = refuseAddress(st.sqlstate)
+	}
+	if st.file != "" {
+		m["pg_file"] = refuseAddress(st.file)
+	}
+	if st.line != 0 {
+		m["pg_line"] = st.line
+	}
+	if st.routine != "" {
+		m["pg_routine"] = refuseAddress(st.routine)
+	}
+	return m
 }
 
 // writeMu holds one process's appends one at a time.
