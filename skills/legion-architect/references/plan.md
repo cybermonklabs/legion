@@ -29,8 +29,14 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
-  It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
+- Choose for each step a fresh agent or the agent of an earlier step, and record the choice in `steps`.
+  A step with no key gets a fresh agent.
+  Steps with the same key after their role are one agent, as in `steps="planner:a implementer:a tester reviewer"`.
+  Give a tester or reviewer step a key that no step of the type implementation in the task holds, since an agent passes no work that it wrote.
+  Legion does not check that rule.
+  Legion runs each step but `acceptance:owner` on a claim of the step's own role, and a second agent of a role on a numbered claim of its own (`<role>-2` and onward).
+  This release takes each role at one step of a task, so steps that share a key run on claims of different roles, and it cannot carry out the choice of an earlier step's agent yet.
+  Write the choice and its reason in the task's text too, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order
 
@@ -41,10 +47,18 @@ The table lists the steps in the order of the default steps:
 | Step | Type | Phase | What leaving it out means |
 | --- | --- | --- | --- |
 | `planner` | planning | `planning` | No implementation plan and no plan review: the steps work from your task's text and the spec. |
-| `implementer` | implementation | `implementing` | Required. It also works the retro, and a failed step returns to it unless the failed step names an earlier one. |
-| `tester` | testing | `testing` | Only the implementer records results against the checks. A parent whose pull request merged before its children follows "A parent's head" in `skill://legion-architect/references/acceptance.md`. |
+| `implementer` | implementation | `implementing` | Required. |
+| `tester` | testing | `testing` | Only the implementer records results against the checks. |
 | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
-| `acceptance:owner` | review | `accepting` | Your step. Without it the last step's pass starts the merger and the retro together, or holds a parent before its merge and its retro while a hold of `retro-held` stands (`skill://legion-architect/references/plan-changes.md`), and nothing waits for you to read the evidence. |
+| `acceptance:owner` | review | `accepting` | Your step. |
+
+The implementer also works the retro.
+A failed step returns to it unless the failed step names an earlier one.
+A parent whose pull request merged before its children follows "A parent's head" in `skill://legion-architect/references/acceptance.md`.
+
+Without `acceptance:owner`, the last step's pass starts the merger and the retro together.
+A hold of `retro-held` holds a parent before its merge and its retro (`skill://legion-architect/references/plan-changes.md`).
+Nothing waits for you to read the evidence.
 
 Without `acceptance:owner`, a reviewer step holds the checks where the task has one: it approves only once a pass stands for every `before_merge` check at the head.
 The retro holds nothing: it runs beside the merge and reports a check with no pass standing, and a requirement it finds unmet, as a defect (`skill://legion-retro`).

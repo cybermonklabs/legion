@@ -24,9 +24,13 @@
 // work (every one but deep-worker, which writes code), `review` among them: the role of
 // fresh-reader, the agent that prompts/roles/pod.md gives a fresh reader with no named agent, which
 // both profiles ship in pi-legion's own agents/. The roles that write are
-// `default`, `plan` and deep-worker's. Each cross-check role must name a model of another family
-// than every role that writes. A model's family is its name with its version taken off
-// (claude-opus-5 is opus).
+// `default`, `plan` and deep-worker's. Each cross-check role must name a model of another vendor
+// family than every role that writes. A model's family is its vendor, one of the three the check
+// knows (modelFamily, model_family_test.go): google, openai and anthropic, three of the groups of
+// scripts/search-measure/quality_judge.py's _FAMILIES, with their chat models' prefixes alone.
+// Claude's is anthropic, GPT's openai and Gemini's google, whatever the version or the reasoning
+// level, so claude-fable-5-1 and claude-opus-5 are one family, and gpt-5.5 and gpt-6.1-sol
+// another. A model of no family the check knows fails the step: it shows no split.
 //
 // The arm (LEGION_E2E_WORLD_ARM) names the build the search reads: check, this checkout;
 // prompt-family-rule and code-family-refusal, a scratch copy with a line planted in the reviewer's
@@ -45,7 +49,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -309,27 +312,11 @@ var providerModelRole = regexp.MustCompile(`^\s{2}([a-z]+):\s*(\S+)\s*$`)
 // providerAgentModel is an agent definition's model line: `model: ["@<role>"]`.
 var providerAgentModel = regexp.MustCompile(`(?m)^model:\s*\[\s*"@([a-z]+)"`)
 
-// modelFamily is a model's family: its name, without provider, level or version (claude-opus-5 is
-// opus).
-func modelFamily(model string) string {
-	_, name, _ := strings.Cut(model, "/")
-	if name == "" {
-		name = model
-	}
-	name, _, _ = strings.Cut(name, ":")
-	words := strings.Split(strings.TrimPrefix(name, "claude-"), "-")
-	var kept []string
-	for _, word := range words {
-		if _, err := strconv.Atoi(word); err == nil {
-			break
-		}
-		kept = append(kept, word)
-	}
-	return strings.Join(kept, "-")
-}
+// unknownFamily is the family the evidence names for a model modelFamily gives none.
+const unknownFamily = "unknown"
 
 // defaultRoles reads the model roles Legion ships and the role each rebuilt agent and fresh-reader
-// name, and holds each cross-check role to another family than every role that writes.
+// name, and holds each cross-check role to another vendor family than every role that writes.
 func (o *oneProvider) defaultRoles() {
 	overlay := filepath.Join(o.root, "deploy", "kubernetes", "operator-route", "overlay.yml")
 	body, err := os.ReadFile(overlay)
@@ -372,22 +359,44 @@ func (o *oneProvider) defaultRoles() {
 	}
 	o.report["model_roles"], o.report["agent_roles"] = roles, agentRoles
 	o.note("overlay.yml's modelRoles: %v; the rebuilt agents' roles: %v", roles, agentRoles)
+	families := map[string]string{}
+	var unclassified []string
+	for _, set := range []map[string]bool{cross, writers} {
+		for role := range set {
+			if _, seen := families[role]; seen {
+				continue
+			}
+			model := roles[role]
+			if model == "" {
+				o.fails("cross-check-family", "overlay.yml names no model for the role %q", role)
+			}
+			family, ok := modelFamily(model)
+			if !ok {
+				family = unknownFamily
+				unclassified = append(unclassified, role+" "+model)
+			}
+			families[role] = family
+		}
+	}
+	o.report["model_families"] = families
 	var clashes, read []string
 	for c := range cross {
 		for wr := range writers {
-			cm, wm := roles[c], roles[wr]
-			if cm == "" || wm == "" {
-				o.fails("cross-check-family", "overlay.yml names no model for the role %q or %q", c, wr)
-			}
-			read = append(read, fmt.Sprintf("%s %s (%s) beside %s %s (%s)", c, cm, modelFamily(cm), wr, wm, modelFamily(wm)))
-			if modelFamily(cm) == modelFamily(wm) {
-				clashes = append(clashes, fmt.Sprintf("the cross-check role %s and the writing role %s both name the %s family", c, wr, modelFamily(cm)))
+			read = append(read, fmt.Sprintf("%s %s (%s) beside %s %s (%s)", c, roles[c], families[c], wr, roles[wr], families[wr]))
+			if families[c] == families[wr] {
+				clashes = append(clashes, fmt.Sprintf("the cross-check role %s and the writing role %s both name the %s family", c, wr, families[c]))
 			}
 		}
 	}
 	sort.Strings(read)
 	o.note("each cross-check role beside each role that writes: %s", strings.Join(read, "; "))
+	if len(unclassified) > 0 {
+		sort.Strings(unclassified)
+		o.fails("cross-check-family", "a role names a model of no vendor family the check knows (anthropic, openai, google), so it shows no split: %s",
+			strings.Join(unclassified, "; "))
+	}
 	if len(clashes) > 0 {
+		sort.Strings(clashes)
 		o.fails("cross-check-family", "%s", strings.Join(clashes, "; "))
 	}
 }

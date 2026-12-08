@@ -1451,8 +1451,11 @@ Legion names no provider, and no model but the `model` a role of `roles` names: 
 
 To stand it up:
 
-1. Copy `models.yml` and `overlay.yml` into a directory of your own, and put your model endpoint's
-   base URL in place of `${MODEL_BASE_URL}` in `models.yml`.
+1. Copy `models.yml` and `overlay.yml` into a directory of your own, and put your model endpoints'
+   base URLs in place of `${MODEL_BASE_URL}` (Anthropic) and `${OPENAI_MODEL_BASE_URL}`
+   (OpenAI-compatible) in `models.yml`. The example runs the roles that write on Claude and the
+   cross-check roles, `review` and `oracle`, on GPT. For Anthropic alone, follow its README's
+   "One provider" instead.
 2. Write both into the ConfigMap `legion-operator-route` in the `legion` namespace:
 
    ```sh
@@ -1460,7 +1463,7 @@ To stand it up:
    ```
 
    `--context` is required, and the script names the cluster it wrote to. It refuses a
-   `models.yml` that still holds the placeholder. It writes with a server-side apply that forces
+   `models.yml` that still holds either placeholder. It writes with a server-side apply that forces
    conflicts, so it takes the two keys over from a tool that wrote the ConfigMap before, and names
    that tool's field manager on stderr. A tool that still declares the ConfigMap acts at its own
    next apply: a forced one writes its copy back, and one without force fails on any key whose value

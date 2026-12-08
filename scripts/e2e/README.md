@@ -4092,7 +4092,7 @@ The driver is `TestOneProviderSearchAndDefaultRolesLive` (`internal/daemon/one_p
 The skills and agent definitions it searches are the packed pi-legion's that the rig installs, the packages it bundles included: its `dist/skills`, its `agents/` and `profiles/*/agents/`, and the `skills/` and any `agents/` of each package its manifest's `bundledDependencies` names (`superpowers` and `compound-engineering`).
 A regex names each line that speaks of a family, a provider or a cross-check, kept in `audit-text-lines.json`.
 The daemon's Go source is searched too, with each flagged line and its context kept in `audit-code-lines.json`.
-The driver also reads the shipped default model roles and checks each cross-check role against each role that writes; `report.json` keeps the roles and the search counts.
+The driver also reads the shipped default model roles and holds each cross-check role to another vendor family (Claude's anthropic, GPT's openai, Gemini's google, whatever the version) than each role that writes; a model of no family it knows fails the step; `report.json` keeps the roles, their families and the search counts.
 No real model or model reader runs.
 
 `prompt-family-rule` plants a line in the reviewer's prompt that requires another family; `code-family-refusal` plants a reachable path in `RefusesRound` that refuses a review by the author's family.

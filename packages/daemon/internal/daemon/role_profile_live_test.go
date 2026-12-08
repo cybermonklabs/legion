@@ -516,6 +516,13 @@ func (r *roleProfileRun) startListener() {
 		"PORT=" + strconv.Itoa(port), "ENVOY_LISTEN_HOST=" + r.bind, "ENVOY_LISTEN_FD=3",
 		"ENVOY_MACHINE_ID=role-profile-proof", "NATS_URLS=" + r.natsURL, "ENVOY_API_TOKEN=" + r.envoyToken,
 	}
+	if !r.tmux {
+		// Under Kubernetes NATS_URLS names the nats-server this run started (startNATS) at r.host,
+		// the bridge address the pods dial, which the listener's connect reads as another machine's
+		// and refuses without the opt-in (packages/envoy/internal/bus/reach.go). Under tmux it is the
+		// script's loopback server, and the guard stays on.
+		cmd.Env = append(cmd.Env, "ENVOY_ALLOW_REMOTE_NATS=1")
+	}
 	if run := os.Getenv(rigRunEnv); run != "" {
 		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
 	}

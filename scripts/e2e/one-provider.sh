@@ -15,7 +15,7 @@
 # family, a provider or a cross-check, which the run keeps (audit-text-lines.json, and
 # audit-code-lines.json with each line's context) and no model reads. It also reads the default
 # model roles Legion ships (deploy/kubernetes/operator-route/overlay.yml, and the role each rebuilt
-# agent names) and holds each cross-check role to another family than the roles that write.
+# agent names) and holds each cross-check role to another vendor family than the roles that write.
 #
 # Each run exits 0 once its driver passed every step, and its last line says CAPTURED:
 #   the check            this checkout's lines;

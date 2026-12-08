@@ -7,16 +7,22 @@
 # file, "Changing a role's model"). A settings set without that key is refused nowhere — the session
 # starts, silently, on one of Oh My Pi's built-in models, which this route does not serve.
 #
-# Every model turn runs on the anthropic provider models.yml routes through the gateway, including a
-# retry on another model (retry below). Oh My Pi falls back from a failing provider without a word,
-# so enabledModels holds every configured role model and any model it falls back to. Each provider a
-# pod could reach without the gateway is disabled: Bedrock twice (a node's instance role is its key),
-# Google and the local servers Oh My Pi uses with no key, as scripts/e2e/lib/install-model-gateway.sh
-# does for the tmux proofs, and OpenAI. Records merge key by key across settings layers, so every
-# role Legion's prompts reach is named: the shipped review, oracle and deep-worker agents' @review,
-# @oracle and @deep (the planner's plan-reviewer, the architect's goal-red-team and the
-# cross-check's fresh-reader run on @review, the planner's plan-gap-analyst on @oracle), and the
-# bundled scout's @smol and reviewer's @slow.
+# Every model turn runs on the anthropic or openai provider models.yml routes through the gateway,
+# including a retry on another model (retry below). Oh My Pi falls back from a failing provider
+# without a word, so enabledModels holds every configured role model and any model it falls back
+# to. Each provider a pod could reach without the gateway is disabled: Bedrock twice (a node's
+# instance role is its key), Google and the local servers Oh My Pi uses with no key, as
+# scripts/e2e/lib/install-model-gateway.sh does for the tmux proofs. Records merge key by key across
+# settings layers, so every role Legion's prompts reach is named: the shipped review, oracle and
+# deep-worker agents' @review, @oracle and @deep (the planner's plan-reviewer, the architect's
+# goal-red-team and the cross-check's fresh-reader run on @review, the planner's plan-gap-analyst on
+# @oracle), and the bundled scout's @smol and reviewer's @slow.
+#
+# The roles that write (default, plan and deep) run on Claude, and the two cross-check roles
+# (review and oracle) on GPT, so an agent that reads another's work reads it on another vendor's
+# model. It is this example's default, not a rule: Legion refuses no review by the writer's vendor.
+# An operator whose one provider is Anthropic follows every step of README.md beside this file,
+# "One provider".
 enabledModels:
   - anthropic/claude-fable-5
   - anthropic/claude-fable-5-1
@@ -25,6 +31,7 @@ enabledModels:
   - anthropic/claude-opus-5-5
   - anthropic/claude-sonnet-5
   - anthropic/claude-sonnet-5-5
+  - openai/gpt-6.1-sol
 disabledProviders:
   - amazon-bedrock
   - bedrock-mantle
@@ -32,7 +39,6 @@ disabledProviders:
   - ollama
   - llama.cpp
   - lm-studio
-  - openai
 # claude-opus-5-5 and claude-sonnet-5-5 are in enabledModels and both models files, and no role runs
 # on them yet: they are served on Anthropic's own API and through a LiteLLM gateway keyed to it,
 # and not yet shown on the ServiceAccount-token gateway models.yml routes through, which answers an
@@ -48,8 +54,8 @@ modelRoles:
   commit: anthropic/claude-sonnet-5
   tiny: anthropic/claude-sonnet-5
   advisor: anthropic/claude-sonnet-5:medium
-  review: anthropic/claude-opus-5:high
-  oracle: anthropic/claude-opus-5:high
+  review: openai/gpt-6.1-sol:high
+  oracle: openai/gpt-6.1-sol:high
   deep: anthropic/claude-fable-5-1:xhigh
 retry:
   # A failed model call is retried on another model: the daemon's image probe reads this key and
