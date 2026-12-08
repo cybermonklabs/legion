@@ -740,11 +740,10 @@ export const LEGION_WAIT_ANSWERS = [
   "version",
 ] as const;
 
-/** The fields every `waitingOn` shape shares: `since`, Dispatch's time of the hand-back the wait
- * began at (absent when unknown), and `answeredAt` with `answeredBy` once the wait was answered
- * (`answeredBy` names how, not always by a person), when the answered root stands in admission's
- * waiting line, within its band of Dispatch's delivery rank, among the issues whose work came
- * back, oldest first, until the pass that resumes it. */
+/** The fields every `waitingOn` shape shares: `since` records Dispatch's time of the hand-back
+ * that began the wait, and is absent when unknown. `answeredAt` and `answeredBy` record its
+ * answer together. `answeredBy` names how it ended, not necessarily an act by a person.
+ * A permitted root resumes in the wait-ending pass without a new admission decision. */
 const legionWaitTimes = {
   since: timestamp.optional(),
   answeredAt: timestamp.optional(),

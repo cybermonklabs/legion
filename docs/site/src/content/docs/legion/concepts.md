@@ -418,31 +418,29 @@ root is admitted. An issue under a parent of another project is the top of a tre
 runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
 
-A root whose architect asked you a question and now waits only on your answer keeps its slot while
-it waits: once nothing else of its tree runs and the architect has taken the task it was last
-given, the root moves to `awaiting_person`, holding the row it took at its admission, so the
-project admits its next root only as a slot frees elsewhere. Its architect keeps its pod, reading
-your comments and replies as they arrive.
-Its tree stays live for its children, and `waitingOn` in `legion state` names the question and when the
-wait began. Your act on any ask of the root answers it, whichever ask the wait names: your answer,
-resolution, or reply that hands an open ask back to the agent; so does your approval or changes
-request of the root's spec, and so does the spec's design gate standing open. The wait also ends
-when nothing is asked of you any more: Dispatch retracts the question because its ask block
-left the spec, a session closes it, or a session hands it back to the agent's turn. The answered
-root goes into the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon promotes the root, it gives the same architect session a task that says what answered it and what is still with you.
-The root needs no further slot, even when the cap is full or the design gate is closed. Until the
-pass that reads your answer resumes it, the root stands in the admission line as well, where
-`waitingLine` on the issue gives its place and the line's length, `kind` `answered`, `holdsSlot` true, and a `reason` describing its wait.
-The daemon sends
-its architect nothing about that wait and resumes the root by itself on that pass,
-so neither the place nor the wait is anything for you to act on. An
-agent's answer or resolution of another ask answers nothing, and an act of yours from before the
-wait began is one the architect already read. Taking the label off, or a person or an outside session
-claiming the root on Dispatch, takes it out of the workflow instead: Legion never resumes work
-another owner took. A root whose architect requested approval of its spec and registered that version waits the same way, on the design gate, until the person reviews the spec or a newer version hands the request back to the architect. A root's
-wait on you is no reason for the controller to label or admit anything: a root you
-handed to Legion takes its place through the waiting line.
+A root whose architect waits on your answer keeps its run permission and gives back its admission row.
+It counts zero while it waits, so other runnable work can use that capacity.
+Its tree stays live for its children.
+`waitingOn` in `legion state` names the question and when the wait began.
+The architect can still receive your comments and replies.
+
+Your act on any ask of the root answers the wait, whichever ask it names.
+This includes your answer, resolution, or reply that returns an open ask to the agent.
+Your approval or changes request on the root's spec also answers it, as does an open design gate.
+The wait also ends when Dispatch retracts the question, a session closes it, or a session returns it to the agent.
+
+The daemon restores the permitted root's row and queues its resume in the pass that reads the answer.
+That return needs no free slot or rank decision, even when the count exceeds the ceiling or the design gate remains closed.
+The same architect session receives what answered the wait and what still needs your decision.
+Neither an admission place nor a capacity wait needs your action.
+
+An agent's answer or resolution of another ask answers nothing.
+Your act before the wait began is one the architect already read.
+Removing the label from a started tree does not end its run permission.
+A person or outside session that claims the root takes its work from Legion, which does not resume work another owner took.
+A root whose architect requests spec approval and registers that version waits the same way.
+A review or a newer version that returns the request to the architect ends that design wait.
+Waiting on you gives the controller no reason to label or admit another issue.
 
 A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
 whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another

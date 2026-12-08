@@ -720,6 +720,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
+	want.RunPermit = &RunPermit{Generation: issue.Generation, GrantedAt: slot.AdmittedAt, Source: RunPermitAdmission}
 
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)

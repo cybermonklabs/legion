@@ -4455,6 +4455,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if err != nil {
 				return err
 			}
+			// The accepting member may still need its new tree run's first admission. Keep
+			// this real stored-role resume taskless: the shared first-admission predicate
+			// gates it on its current permit without weakening NeedsSlot's task contract.
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
 				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
 				return err

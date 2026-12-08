@@ -1472,6 +1472,136 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	}
 }
 
+// A re-admission's real taskless accepting-role resume cannot carry needsSlot, whose shape
+// requires a task. Its permit wait must nevertheless agree across listing, claiming, held-row,
+// idle and backstop readers. Invalidated rows remain drainable by the existing executor fences.
+func TestATasklessAcceptingResumeWaitsOnlyForItsCurrentFirstAdmission(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(*record.SuperviseRequest)
+		sql  string
+		wait bool
+	}{
+		{name: "current unpermitted run", wait: true},
+		{name: "an old permit is not current permission", sql: `update issues set run_permit_generation = 1,
+			run_permit_granted_at = now(), run_permit_source = 'admission' where key = $1`, wait: true},
+		{name: "an old slot is not current permission", sql: `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, wait: true},
+		{name: "root architect start with no phase", edit: func(r *record.SuperviseRequest) { r.Role, r.Phase = claim.RoleArchitect, "" }},
+		{name: "no current re-admission", sql: `update issues set readmitted_generation = 0 where key = $1`},
+		{name: "stale member generation", edit: func(r *record.SuperviseRequest) { r.Generation = 1 }},
+		{name: "stale tree re-admission", edit: func(r *record.SuperviseRequest) { r.Readmission.Seq = 6 }},
+		{name: "unrelated taskless start", edit: func(r *record.SuperviseRequest) { r.Readmission = nil }},
+		{name: "moved phase", sql: `update issues set phase = 'implementing' where key = $1`},
+		{name: "closed issue", sql: `update issues set status = 'done' where key = $1`},
+		{name: "unreturned tree", sql: `update issues set members_owed = true where key = $1`},
+		// The issue rows still name the current run; only the tree's independent lifetime ended
+		// or was never the workflow's. Each such row stays drainable by the executor's fences.
+		{name: "cleanup-reserved lifecycle", sql: `update tree_lifecycles set cleanup_started = true where tree = $1`},
+		{name: "cleanup-confirmed lifecycle", sql: `update tree_lifecycles set cleanup_started = true,
+			cleanup_confirmed_at = now() where tree = $1`},
+		{name: "operator-owned lifecycle", sql: `update tree_lifecycles set authority = 'operator' where tree = $1`},
+		{name: "absent lifecycle", sql: `delete from tree_lifecycles where tree = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := t.Context()
+			openRunningTree(t, st)
+			if _, err := st.Pool().Exec(ctx, `update issues set phase = 'accepting', status = 'needs_review',
+				generation = 2, tree_generation = 2, readmitted_generation = 2, readmitted_seq = 7,
+				members_owed = false where key = $1`, rootIssue); err != nil {
+				t.Fatal(err)
+			}
+			request := record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleImplementer,
+				Generation: 2, Phase: phase.Accepting, Readmission: &record.Readmission{Issue: rootIssue, Seq: 7}}
+			if tc.edit != nil {
+				tc.edit(&request)
+			}
+			row, err := record.NewOutboxRow(rootIssue, request, time.Now())
+			if err != nil {
+				t.Fatalf("the existing taskless resume shape was refused: %v", err)
+			}
+			if tc.sql != "" {
+				if _, err := st.Pool().Exec(ctx, tc.sql, rootIssue); err != nil {
+					t.Fatal(err)
+				}
+			}
+			records := record.NewStore()
+			pods, err := st.PodRecordsOf("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = records.EnqueueID(ctx, tx, row)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(wait bool) {
+				t.Helper()
+				if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					due, err := records.DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					held, err := records.HeldRows(ctx, tx, "LEGION", rootIssue, time.Now().Add(time.Minute))
+					if err != nil {
+						return err
+					}
+					waits, err := pods.WaitsForItsSlot(ctx, tx, rootIssue)
+					if err != nil {
+						return err
+					}
+					owed, err := records.OwedStarts(ctx, tx, "LEGION")
+					if err != nil {
+						return err
+					}
+					isDue := slices.ContainsFunc(due, func(row record.OutboxRow) bool { return row.ID == id })
+					isHeld := slices.ContainsFunc(held, func(row record.HeldRow) bool { return row.ID == id })
+					isOwed := slices.ContainsFunc(owed, func(row record.OwedStart) bool { return row.ID == id && row.FirstAdmission })
+					if isDue == wait || isHeld || waits != wait || isOwed != wait {
+						t.Fatalf("due %t, held behind a running row %t, backstop wait %t, owed %t; want admission wait %t and no running-row hold", isDue, isHeld, waits, isOwed, wait)
+					}
+					if wait {
+						if _, taken, err := records.ClaimRow(ctx, tx, id, time.Now().Add(time.Minute), time.Minute); err != nil || taken {
+							t.Fatalf("claim before first admission = %t, %v, want no lease", taken, err)
+						}
+						var attempts int
+						var lease string
+						if err := tx.QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, id).Scan(&attempts, &lease); err != nil {
+							return err
+						}
+						if attempts != 0 || lease != "" {
+							t.Fatalf("unadmitted resume spent attempts %d or lease %q", attempts, lease)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if view := idleViewOf(t, st, rootIssue); view.Waiting == wait {
+					t.Fatalf("idle waiting = %t, want %t", view.Waiting, !wait)
+				}
+			}
+			check(tc.wait)
+			if !tc.wait {
+				return
+			}
+			// This is the same atomic grant admission makes. It must release the original
+			// resumes, not replace them or infer a grant from their phase or an old row.
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: rootIssue, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		})
+	}
+}
+
 // A step record is history: its row reaches no session of the pod, so a record Dispatch has not
 // taken yet, due now or backing off for an hour behind a Dispatch that is down, keeps no idle pod
 // standing and cancels no release at its boundary, whether it was queued before the release's rows

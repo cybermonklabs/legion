@@ -19,12 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -202,46 +206,70 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	}
 }
 
-// Issues A and B each run their owner's task a and hold a slot in implementing, A's with the text
-// "Text one", and the daemon boots again with admission_cap 1, which takes neither slot back. A
-// Dispatch child released under A stops A's implementer into awaiting_children, which frees A's
-// slot, and a person sets the child done with no pull request. A goes back to implementing, and the
-// start of its implementer, composed with "Text one", waits in the admission line, since B holds
-// the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
-// admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
-// gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes its task's last step, which moves B into merging with its retro beside it, where B,
-// whose task has no review step and so no live binding, keeps no slot, and A takes the slot: its
-// implementer's delivered start holds "Text two" in its owner's part, which ends the task, and no
-// "Text one".
+// A new, unpermitted run owes its first implementing start after the project's cutover, while
+// another run fills the ceiling. The fixture writes that owed start through the workflow's own
+// first-phase producer, not through a permitted parent's return. Version 2 changes only the
+// owner's text while the real outbox holds the start. Once the other issue merges, the daemon
+// admits the new run and delivers the same start with "Text two", never "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 	waiting, holding := r.issues[0].key, r.issues[1].key
 	const one, two = "Text one", "Text two"
-	plan := r.startsImplementing("implementer reviewer", one)
-	implementer := r.worker(claim.RoleImplementer)
-	holdsText(t, "implementer", takeText(implementer), one, two)
 	r.on(holding)
 	r.givePlan("implementer")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()
-
 	r.cfg.AdmissionCap = 1
 	r.restart()
 	r.waitBoots(2)
+
 	r.on(waiting)
-	child := r.childHoldsTheRoot()
-	implementer.endTurn()
-	r.personSetsChildDone(child)
-	r.waitsForTheSlot(holding, "the return of "+waiting)
+	plan := r.document("plan.md", textPlan("a", "implementer reviewer", one))
+	r.registeredRunning(plan, 1)
+	spec := r.specs[waiting]
+	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": waiting, "artifactId": spec, "version": 1}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the new run's gate: %d %s", status, body)
+	}
+	// The actual project boot already took its cutover. Create genuinely unpermitted owed
+	// work after it, using the same first-phase writer inside the same fact/settle boundary
+	// a carried first admission uses.
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		var cutOver bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from run_permit_cutovers where project = $1)`, r.cfg.Project).Scan(&cutOver); err != nil {
+			return err
+		}
+		issue, err := r.records.Issue(ctx, tx, waiting)
+		if err != nil {
+			return err
+		}
+		if !cutOver || issue == nil || issue.RunPermit != nil || issue.Phase != phase.Admitted {
+			return fmt.Errorf("first-admission premise: cutover %t, issue %+v", cutOver, issue)
+		}
+		engine := startedAgainEngine(r.cfg)
+		ctx = engine.OpenFact(ctx)
+		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitsForTheSlot(holding, "the new run's owed first start")
 	r.textVersion(plan, one, two, 2)
 	r.waitsForTheSlot(holding, "version 2 of "+waiting+"'s plan")
 
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
 	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Merging)
+	r.merge()
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
@@ -274,10 +302,14 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 	if owed != 1 {
 		t.Fatalf("after %s, the outbox holds %d starts of %s's implementer, want its one start waiting for a slot", after, owed, r.key)
 	}
-	select {
-	case prompt := <-r.worker(claim.RoleImplementer).prompts:
-		t.Fatalf("after %s, %s's implementer was sent %q while its start waits for a slot, want nothing", after, r.key, prompt.Message)
-	default:
+	if worker := r.claims[r.token(claim.RoleImplementer)]; worker != nil {
+		select {
+		case prompt := <-worker.prompts:
+			t.Fatalf("after %s, %s's implementer was sent %q while its start waits for a slot, want nothing", after, r.key, prompt.Message)
+		default:
+		}
+	} else if launches := launchesOf(r.rt, r.token(claim.RoleImplementer)); len(launches) != 0 {
+		t.Fatalf("after %s, the unadmitted implementer has launches %+v, want none", after, launches)
 	}
 }
 

@@ -2,12 +2,23 @@ package record
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
+
+// slotlessPastReview is the daemon's own rule with no slot kept in accepting, retro or merging:
+// a rule under which a run past its review works, or stops, holding no row. The words that speak
+// of an issue keeping no slot where it stands (task_stopped and at_work) read it under such a
+// rule, while the daemon's own keeps a row in each of those phases.
+func slotlessPastReview() SlotRule {
+	return ruleWith("main with no slot past the review", func(rule *SlotRule) {
+		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, PastReviewSlotPhase)
+	})
+}
 
 // planHoldFacts is the facts of one pass over trees whose design gates stand open and whose
 // lifecycles the workflow holds, so that nothing of a tree's own state answers before the hold
@@ -69,14 +80,16 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 // its retro for the issues beneath it (HoldForChildren) reads children_before_retro and names
 // each of them whose work has still to happen (WorkBeneath, over the chain the pass walks, so a
 // grandchild under a child already done is named and an issue beside the parent is not). A task
-// its owner stopped (HoldTaskStopped) reads task_stopped where it keeps no slot where it stands,
-// and names nobody.
+// its owner stopped (HoldTaskStopped) reads task_stopped where it keeps no slot where it stands
+// under the facts' rule, and names nobody: under a rule that keeps none past the review, a task
+// stopped in accepting, retro or merging.
 //
 // The controls read unclassified, as each reads it today: a hold of any other reason — a failed
 // claim, which is the only hold an issue with no plan rows has, and an escalation — and a
 // stopped task that keeps its slot but has no slot row, since such an issue should stand in the
-// active set and its absence from it is the gap unclassified reports. A word above the two new
-// ones that is true of the issue still answers first.
+// active set and its absence from it is the gap unclassified reports. Under the daemon's own rule
+// a task stopped in accepting, retro or merging is such a control: that rule keeps its row there.
+// A word above the two new ones that is true of the issue still answers first.
 func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 	parked := linePartIssue("LEGION-73", "LEGION-73", "backlog", phase.Admitted, "LEGION-73")
 	doneChild := planChild("LEGION-42", "LEGION-40", "LEGION-41", DoneStatus, phase.Done)
@@ -112,44 +125,56 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 		planHeld("LEGION-81", "LEGION-81", nil, phase.Retro, HoldForChildren),
 		planHeld("LEGION-82", "LEGION-82", nil, phase.Retro, HoldForChildren),
 	}
-	facts := planHoldFacts([]string{"LEGION-30", "LEGION-40", "LEGION-50", "LEGION-51", "LEGION-52",
-		"LEGION-60", "LEGION-61", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
-	facts.Held = map[string][]string{"LEGION-70": {"LEGION-900"}}
-	facts = withRetroHolds(facts, issues, map[string]ChildWait{
-		"LEGION-81": {Parent: "LEGION-81", Open: []OpenChild{{Key: "LEGION-91", Status: "backlog"}}},
-		"LEGION-82": {Parent: "LEGION-82", Open: []OpenChild{{Key: "LEGION-93", Status: "todo"}}},
-	}, map[string][]RestingRoot{
-		"LEGION-80": {{Key: "LEGION-90", Phase: phase.Implementing, Steps: []DesignStep{DesignStepSpec}}},
-		"LEGION-82": {{Key: "LEGION-92", Phase: phase.Admitted, Steps: []DesignStep{DesignStepSpec}}},
-	})
-	held := heldFactsOf(issues, facts)
-	byKey := held.ByKey
-
-	for _, tc := range []struct {
-		name   string
-		issue  string
-		word   HeldReason
-		heldBy []string
+	for _, rule := range []struct {
+		rule SlotRule
+		// pastReview is the word of a task stopped in accepting, retro or merging under rule.
+		pastReview HeldReason
 	}{
-		{"a root held before its retro names its child in the workflow", "LEGION-30", HeldChildrenBeforeRetro, []string{"LEGION-31"}},
-		{"a child held before its retro names the issue beneath its done child", "LEGION-41", HeldChildrenBeforeRetro, []string{"LEGION-43"}},
-		{"a task stopped in accepting", "LEGION-50", HeldTaskStopped, nil},
-		{"a task stopped in its retro", "LEGION-51", HeldTaskStopped, nil},
-		{"a task stopped in its merge", "LEGION-52", HeldTaskStopped, nil},
-		{"control: a stopped task that keeps its slot and holds none", "LEGION-60", HeldUnclassified, nil},
-		{"control: an escalated hold from retro", "LEGION-61", HeldUnclassified, nil},
-		{"control: a failed claim from retro, the hold of an issue with no plan rows", "LEGION-62", HeldUnclassified, nil},
-		{"control: a failed claim from implementing, the hold of an issue with no plan rows", "LEGION-63", HeldUnclassified, nil},
-		{"a Dispatch blocker answers before the hold for children", "LEGION-70", HeldDispatchBlocker, []string{"LEGION-900"}},
-		{"a parked tree answers before the stopped task", "LEGION-72", HeldTreeParked, []string{"LEGION-73"}},
-		{"a root held before its retro names the root resting on it", "LEGION-80", HeldChildrenBeforeRetro, []string{"LEGION-90"}},
-		{"a root held before its retro names its open Dispatch child", "LEGION-81", HeldChildrenBeforeRetro, []string{"LEGION-91"}},
-		{"a resting root comes before an open Dispatch child", "LEGION-82", HeldChildrenBeforeRetro, []string{"LEGION-92"}},
+		{MainRule, HeldUnclassified},
+		{slotlessPastReview(), HeldTaskStopped},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			word, heldBy := HeldReasonOf(byKey[tc.issue], held)
-			if word != tc.word || !reflect.DeepEqual(heldBy, tc.heldBy) {
-				t.Fatalf("HeldReasonOf(%s) = %s %v, want %s %v", tc.issue, word, heldBy, tc.word, tc.heldBy)
+		t.Run(rule.rule.Name, func(t *testing.T) {
+			facts := planHoldFacts([]string{"LEGION-30", "LEGION-40", "LEGION-50", "LEGION-51", "LEGION-52",
+				"LEGION-60", "LEGION-61", "LEGION-62", "LEGION-63", "LEGION-70", "LEGION-73", "LEGION-80", "LEGION-81", "LEGION-82"}, doneChild)
+			facts.Rule = rule.rule
+			facts.Held = map[string][]string{"LEGION-70": {"LEGION-900"}}
+			facts = withRetroHolds(facts, issues, map[string]ChildWait{
+				"LEGION-81": {Parent: "LEGION-81", Open: []OpenChild{{Key: "LEGION-91", Status: "backlog"}}},
+				"LEGION-82": {Parent: "LEGION-82", Open: []OpenChild{{Key: "LEGION-93", Status: "todo"}}},
+			}, map[string][]RestingRoot{
+				"LEGION-80": {{Key: "LEGION-90", Phase: phase.Implementing, Steps: []DesignStep{DesignStepSpec}}},
+				"LEGION-82": {{Key: "LEGION-92", Phase: phase.Admitted, Steps: []DesignStep{DesignStepSpec}}},
+			})
+			held := heldFactsOf(issues, facts)
+			byKey := held.ByKey
+
+			for _, tc := range []struct {
+				name   string
+				issue  string
+				word   HeldReason
+				heldBy []string
+			}{
+				{"a root held before its retro names its child in the workflow", "LEGION-30", HeldChildrenBeforeRetro, []string{"LEGION-31"}},
+				{"a child held before its retro names the issue beneath its done child", "LEGION-41", HeldChildrenBeforeRetro, []string{"LEGION-43"}},
+				{"a task stopped in accepting", "LEGION-50", rule.pastReview, nil},
+				{"a task stopped in its retro", "LEGION-51", rule.pastReview, nil},
+				{"a task stopped in its merge", "LEGION-52", rule.pastReview, nil},
+				{"control: a stopped task that keeps its slot and holds none", "LEGION-60", HeldUnclassified, nil},
+				{"control: an escalated hold from retro", "LEGION-61", HeldUnclassified, nil},
+				{"control: a failed claim from retro, the hold of an issue with no plan rows", "LEGION-62", HeldUnclassified, nil},
+				{"control: a failed claim from implementing, the hold of an issue with no plan rows", "LEGION-63", HeldUnclassified, nil},
+				{"a Dispatch blocker answers before the hold for children", "LEGION-70", HeldDispatchBlocker, []string{"LEGION-900"}},
+				{"a parked tree answers before the stopped task", "LEGION-72", HeldTreeParked, []string{"LEGION-73"}},
+				{"a root held before its retro names the root resting on it", "LEGION-80", HeldChildrenBeforeRetro, []string{"LEGION-90"}},
+				{"a root held before its retro names its open Dispatch child", "LEGION-81", HeldChildrenBeforeRetro, []string{"LEGION-91"}},
+				{"a resting root comes before an open Dispatch child", "LEGION-82", HeldChildrenBeforeRetro, []string{"LEGION-92"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					word, heldBy := HeldReasonOf(byKey[tc.issue], held)
+					if word != tc.word || !reflect.DeepEqual(heldBy, tc.heldBy) {
+						t.Fatalf("HeldReasonOf(%s) = %s %v, want %s %v", tc.issue, word, heldBy, tc.word, tc.heldBy)
+					}
+				})
 			}
 		})
 	}
@@ -157,15 +182,17 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 	// The chain is what names the grandchild: over the live records alone the walk up from
 	// LEGION-43 stops at its done parent and reads only the root above, so LEGION-41 would name
 	// nobody.
-	alone := withRetroHolds(planHoldFacts([]string{"LEGION-40"}), issues, nil, nil)
-	if word, heldBy := HeldReasonOf(byKey["LEGION-41"], heldFactsOf(issues, alone)); word != HeldChildrenBeforeRetro || heldBy != nil {
+	alone := heldFactsOf(issues, withRetroHolds(planHoldFacts([]string{"LEGION-40"}), issues, nil, nil))
+	if word, heldBy := HeldReasonOf(alone.ByKey["LEGION-41"], alone); word != HeldChildrenBeforeRetro || heldBy != nil {
 		t.Fatalf("HeldReasonOf(LEGION-41) with no record of LEGION-42 = %s %v, want children_before_retro naming nobody", word, heldBy)
 	}
 }
 
 // The held list of a pass gives each hold of a plan its word through the one assembly, with the
 // issue at work beneath the held parent in the active set and the done one in no list, beside a
-// failed claim's hold from retro, which reads unclassified as it does today.
+// failed claim's hold from retro, which reads unclassified as it does today. The task stopped in
+// its merge reads task_stopped under a rule that keeps no slot there, and unclassified under the
+// daemon's own, which keeps its row there and finds none.
 func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 	admitted := time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)
 	issues := []Issue{
@@ -175,36 +202,58 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 		planHeld("LEGION-52", "LEGION-52", nil, phase.Merging, HoldTaskStopped),
 		planHeld("LEGION-62", "LEGION-62", nil, phase.Retro, ""),
 	}
-	facts := withRetroHolds(planHoldFacts([]string{"LEGION-30", "LEGION-52", "LEGION-62"}), issues, nil, nil)
 	slots := []Slot{{Issue: "LEGION-31", Index: 0, AdmittedAt: admitted}}
+	for _, rule := range []struct {
+		rule    SlotRule
+		stopped HeldReason
+	}{
+		{MainRule, HeldUnclassified},
+		{slotlessPastReview(), HeldTaskStopped},
+	} {
+		facts := planHoldFacts([]string{"LEGION-30", "LEGION-52", "LEGION-62"})
+		facts.Rule = rule.rule
+		facts = withRetroHolds(facts, issues, nil, nil)
 
-	line, dropped := Waiting(issues, slots, facts)
-	got := HeldList(issues, slots, line, dropped, facts)
-	want := []HeldIssue{
-		{Issue: "LEGION-30", Reason: HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-31"}},
-		{Issue: "LEGION-52", Reason: HeldTaskStopped},
-		{Issue: "LEGION-62", Reason: HeldUnclassified},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the held list = %+v, want %+v", got, want)
+		line, dropped := Waiting(issues, slots, facts)
+		got := HeldList(issues, slots, line, dropped, facts)
+		want := []HeldIssue{
+			{Issue: "LEGION-30", Reason: HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-31"}},
+			{Issue: "LEGION-52", Reason: rule.stopped},
+			{Issue: "LEGION-62", Reason: HeldUnclassified},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("under %q the held list = %+v, want %+v", rule.rule.Name, got, want)
+		}
 	}
 }
 
-// A merged issue whose close waits stands in verifying, a phase no role works that keeps no slot,
-// so the ladder reads its own word for it (close_waits) and names nobody, not at_work, whose
-// sentence that the issue's workers run is false of it. The control is an issue in merging, which
-// keeps no slot and is not held either and so reads at_work. Both stand in trees whose gates are
-// open and whose lifecycles the workflow holds, so no word above answers first.
+// A merged issue whose close waits stands in verifying, a phase no role works that keeps no slot
+// under any rule, so the ladder reads its own word for it (close_waits) and names nobody, not
+// at_work, whose sentence that the issue's workers run is false of it. The control is an issue in
+// merging under a rule that keeps no slot there: it is not held either and so reads at_work. Under
+// the daemon's own rule the same merging issue keeps its slot, and with no row reads the gap
+// unclassified reports, never at_work. All stand in trees whose gates are open and whose
+// lifecycles the workflow holds, so no word above answers first.
 func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
 	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
 	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
 	issues := []Issue{verifying, merging}
-	held := heldFactsOf(issues, planHoldFacts([]string{"LEGION-85", "LEGION-86"}))
+	for _, rule := range []struct {
+		rule    SlotRule
+		merging HeldReason
+	}{
+		{MainRule, HeldUnclassified},
+		{slotlessPastReview(), HeldAtWork},
+	} {
+		facts := planHoldFacts([]string{"LEGION-85", "LEGION-86"})
+		facts.Rule = rule.rule
+		held := heldFactsOf(issues, facts)
 
-	if word, heldBy := HeldReasonOf(held.ByKey["LEGION-85"], held); word != HeldCloseWaits || heldBy != nil {
-		t.Fatalf("HeldReasonOf(a verifying issue) = %s %v, want close_waits naming nobody", word, heldBy)
-	}
-	if word, _ := HeldReasonOf(held.ByKey["LEGION-86"], held); word != HeldAtWork {
-		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
+		if word, heldBy := HeldReasonOf(held.ByKey["LEGION-85"], held); word != HeldCloseWaits || heldBy != nil {
+			t.Fatalf("under %q HeldReasonOf(a verifying issue) = %s %v, want close_waits naming nobody", rule.rule.Name, word, heldBy)
+		}
+		if word, _ := HeldReasonOf(held.ByKey["LEGION-86"], held); word != rule.merging {
+			t.Fatalf("under %q HeldReasonOf(a merging issue) = %s, want %s", rule.rule.Name, word, rule.merging)
+		}
 	}
 }

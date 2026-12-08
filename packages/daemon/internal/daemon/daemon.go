@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -391,6 +392,9 @@ type overrides struct {
 	// at an operator's spawn keeps its own: it draws only the tree-unit experiments, and an
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
+	// nil, in production, leaves signal admission unwired.
+	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
 	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
 	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
@@ -684,6 +688,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		if o.admissionSignals != nil {
+			workflow.admission.UseSignals(o.admissionSignals)
+		}
 		// The git identity reads each role's App over plan.deploymentApps, set before the plan
 		// lends it below: nothing asks it while openWorkflow runs.
 		workflow.deployed = plan.deploymentApps

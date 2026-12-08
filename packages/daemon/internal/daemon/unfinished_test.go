@@ -297,8 +297,12 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 	t.Helper()
 	var last error
 	var acked *shim
+	network, socket := "tcp", strings.TrimPrefix(address, "tcp://")
+	if path, isUnix := strings.CutPrefix(address, "unix://"); isUnix {
+		network, socket = "unix", path
+	}
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+		conn, err := net.Dial(network, socket)
 		if err != nil {
 			last = err
 			return false

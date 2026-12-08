@@ -576,6 +576,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			firstAdmissionProject(t, pool, testProject)
 			// Two roots whose work came back, ranked against their age: each owes its worker a start
 			// and holds no row, and the older start is written first.
 			for _, key := range []string{returnedOld, returnedNew} {
@@ -608,6 +609,7 @@ func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
+	firstAdmissionProject(t, pool, testProject)
 	admission := quiet(t, 1)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
 	p0Tree(t, pool, root, "B", record.P1, true)

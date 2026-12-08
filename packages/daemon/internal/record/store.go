@@ -85,10 +85,11 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), and the delivery rank state the line is ordered by (RankState).
+// Issue.Running), the open acceptance steps that supply claimless first admissions, and the
+// delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -5354,11 +5355,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
-// OwedStarts is every pending worker start of project's issues that waits for its issue's
-// admission slot and that no live lease holds, oldest first by the pair the waiting line orders
-// them on (OwedStart), with the write mark of the write that last set each row's payload, the
-// role, phase and generation each row serves and the lease token it still carries. A row a lane
-// holds now is left out: its slot came, so it is neither waiting in the line nor safe for
+// OwedStarts lists pending worker tasks marked for an admission row and real taskless
+// accepting-role resumes waiting for their current tree run's first admission. Both are ordered
+// by creation time and id and exclude live leases. Role, phase, generation, write mark and lease
+// token let the existing fence repair finish worker tasks that can no longer act. A row a lane
+// holds now is left out: it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the
 // outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
@@ -5369,11 +5370,13 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
-		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
-			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
+			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
+			payload->>'needsSlot' is distinct from 'true'
+		from outbox where kind = 'supervise' and payload->>'op' = 'start'
+			and split_part(issue, '-', 1) = $1
+			and (payload->>'needsSlot' = 'true' or (`+pods.FirstAdmissionWaitSQL+`))
 			and (lease_until is null or lease_until <= now())
-		order by created_at, id`, string(OutboxKindSupervise), project)
+		order by created_at, id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 	}
@@ -5382,7 +5385,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken); err != nil {
+			&start.Generation, &start.LeaseToken, &start.FirstAdmission); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)
@@ -5486,6 +5489,7 @@ var outboxInOrder = `not (outbox.kind = $2 and exists (select 1 from outbox olde
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue))
+		and not (` + pods.FirstAdmissionWaitSQL + `)
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`
 

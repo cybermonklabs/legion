@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -65,7 +64,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 
 				run.first(t, pool, admission)
 
-				if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true}}; !reflect.DeepEqual(got, want) {
+				if got, want := memberStarts(t, pool, rmMerging), []memberStart{{role: claim.RoleMerger, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 					t.Fatalf("the starts of the merging %s = %+v, want %+v: the other members come back as before", rmMerging, got, want)
 				}
 				if row.held == "" {
@@ -235,8 +234,11 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 		} {
 			t.Run(gate.name+"/"+row.name, func(t *testing.T) {
 				pool := migratedPool(t)
+				firstAdmissionProject(t, pool, testProject)
 				admission := pwAdmission(t, 2)
 				carriedRoot(t, pool, crRoot, phase.Implementing, "A")
+				// This case starts with a current-generation admission grant, not an old
+				// generation's permit copied into a new run.
 				takeSlot(t, pool, crRoot)
 				midPhaseChild(t, pool, crRoot, crMember, phase.Implementing, "in_progress")
 				if gate.open {
@@ -248,11 +250,8 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				}
 
 				spPassBeforeRank(t, pool, admission)
-				ask := rankAsk(t, admission)
-				answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-				applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-				// Inspect the promotion itself. A subsequent rank answer is another pass:
-				// it may stop the root on its open child before the outbox delivers this start.
+				// A permitted carried root promotes in this pass, without a rank answer.
+				// Inspect that commit before a subsequent pass can stop it on its child.
 
 				// 1. The root's carried implementing starts, open child or not.
 				root := issue(t, pool, crRoot)

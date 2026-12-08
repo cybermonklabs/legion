@@ -1393,9 +1393,10 @@ const (
 // the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
 // beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
 // ready worker level with the entry its phases row names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
+// readyWorkerTask) are enqueued directly without a needsSlot mark. Taskless accepting-role
+// resumes still await their new tree run's first admission (pods.FirstAdmissionWaitSQL);
+// permission releases them even under a slotless rule. The other direct starts put no new run
+// to work. The last is sent to a worker already at work on the phase it is in —
 // its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
 // cap counts already or gave it back to wait on another issue, a wait that stops none of its
 // work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has

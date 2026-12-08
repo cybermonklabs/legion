@@ -282,10 +282,8 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 	})
 }
 
-// With a Dispatch release that resolves no priority, the captured update of a child with no
-// priority of its own, under a running tree whose root's own priority is P0, does not start it at a
-// cap a holder below P0 fills: no Legion tree fallback makes it P0, and its record holds no
-// resolved priority. The same update carrying an own P0 starts it outside the cap.
+// An older Dispatch supplies no resolved priority. Its own priority is still stored exactly,
+// but neither an inherited nor an explicit P0 grants capacity outside the common ceiling.
 func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
 	t.Parallel()
 	update := string(shapeUpdate(t, "acme-1549-after-0.json"))
@@ -296,7 +294,7 @@ func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
 		starts bool
 	}{
 		{name: "no priority of its own", own: `"priority": null`, want: record.NoPriority},
-		{name: "its own P0", own: `"priority": 0`, want: record.P0, starts: true},
+		{name: "its own P0", own: `"priority": 0`, want: record.P0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := strings.Replace(update, `"priority": null`, tc.own, 1)
@@ -318,7 +316,7 @@ func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
 					got.LastDispatchSeq, priorityName(got.Priority), resolvedName(got.Resolved), priorityName(tc.want))
 			}
 			if holdsSlot(t, pool, "ACME-1549") != tc.starts {
-				t.Fatalf("ACME-1549 holds a slot %t at a cap ACME-1 fills, want %t: only an issue's own P0 starts it where Dispatch resolves no priority",
+				t.Fatalf("ACME-1549 holds a slot %t at a cap ACME-1 fills, want %t: no priority grants a ceiling exception",
 					holdsSlot(t, pool, "ACME-1549"), tc.starts)
 			}
 		})

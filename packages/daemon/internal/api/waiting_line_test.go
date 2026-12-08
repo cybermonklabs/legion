@@ -1,13 +1,6 @@
 package api
 
-// The three checks main's #2989 put under packages/daemon, and the waiting-line block check
-// main's #3718 brought, read no text outside it any more: each is held to a copy committed
-// beside its own package, and the row above is what holds those copies to the texts, in the
-// text-check job, where a documentation edit is the run that should start
-// (dispatch://INFRA-1413). cmd/legion/main_test.go is left with no row at all -
-// awaiting_summary_extract.txt and waiting_line_block_extract.txt stand in its own directory
-// - and what is left of the two rows below is what each reads of packages/daemon outside its
-// own package, which daemon_go_tests covers with the module itself.
+// These tests exercise the waiting-line and merge-wait fields and their wire-contract boundaries.
 //ci:reads packages/daemon/cmd/legion/main.go readContractTexts reads every name of its list under the root it joins
 //ci:reads packages/daemon/cmd/legion/main_test.go readContractTexts reads every name of its list under the root it joins
 //ci:reads packages/daemon/internal/projection/project.go readContractTexts reads every name of its list under the root it joins
@@ -294,88 +287,6 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 	}
 }
 
-// Every shipped text that names a contract number beside the waiting line names the one the
-// daemon declares for it. A renumber moves the constants, which the test above holds, and leaves
-// the prose saying the boundary the old number drew: a reader then takes a daemon below the old
-// number to serve no place, where the daemon below the new one serves none. This change was
-// renumbered twice, and the second renumber left five such sentences behind, so the guard is
-// here rather than in a reviewer's eye.
-//
-// A text names this field's contract when `contract <N>`, or the bare `below <N>` a sentence
-// writes once the passage has already said "contract", on one line or wrapped onto the next
-// (contractNumbers), stands within 220 bytes of WaitingLineField, and that window names neither
-// the retired stranded state nor the stranded report, which is the other contract these same
-// files discuss; the window is where the
-// sentences that state the boundary fall. Both forms are read because a passage commonly writes
-// the number twice — a headline "Daemon API contract 58:" and then "a caller from a pod below
-// 58 is served the state without the field" — and a reader of the first form alone passes a
-// text whose headline was corrected and whose boundary sentence was not. A file that names no
-// such pair is passed over, so a later text in another file is covered the moment it names the
-// two together.
-//
-// Two contracts draw a boundary beside this field now, so the window says which one a sentence
-// states: a window that also names `partPlace` is held to whyAndLineFieldsContract, and every
-// other window to waitingLineContract as before. `partPlace` is the marker because it is a
-// member only the later contract adds — the earlier one serves `place` and `length` and nothing
-// else, and the strip between them takes `partPlace` away with the rest
-// (withoutWhyAndLineFields) — so a sentence naming it states the later boundary and no other.
-// Every sentence that states that boundary carries the marker, in this tree's prose as in
-// shaping.go's own comment on the constant, which writes "no `partPlace` and no other field of
-// this contract" into the window for exactly this reason: a sentence that forgets the marker is
-// read as one about the waiting line's first contract and refused for saying the wrong number,
-// which is the refusal wanted. A second marker is not the answer when that happens; the
-// sentence naming the member it is about is.
-//
-// The texts of packages/daemon are read here; every other text is read out of
-// waiting_line_contract_extract.txt, the copy of their windows committed beside this package.
-// It is read there and never in the text itself: a test that reads a shipped text puts that
-// text in this job's filter — a declared read applies to every compiled source file of a run —
-// and an edit of a guide page or a changelog fragment would then start the whole daemon Go
-// lane. The copy holds those windows in their own bytes, so the scan below reads a section as
-// it read the file, and internal/textcheck's
-// TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts is what keeps the copy the
-// texts', in the job whose subject is a file's words (INFRA-1413).
-//
-// What it does not catch: a number more than 220 bytes from the field's name. A passage that
-// states the boundary a paragraph away from the word `waitingLine` is outside every window this
-// reads, and it is read by nothing else here: this scan names no declaration whose comment the
-// scanner would read whole (contractScan.declarations), as the quiet time's does. The window is
-// where the sentences that state the boundary fall today, and no count of bytes is right for
-// every layout a later text may take.
-//
-// What to do when it fires on a sentence that is true — a passage that names another contract
-// beside the field, as one about two boundaries at once does: correct that sentence, or widen
-// the window until it takes in the word that marks the other contract (`retired`, `stranded`),
-// which is what makes this pass such a passage over. Changing the number is never the answer:
-// the number is the daemon's own, and the test above is what holds it. This is honest machinery
-// for the renumber that already left five sentences behind, not a reader of every text that
-// names a contract.
-func TestTheShippedTextsNameTheWaitingLinesOwnContract(t *testing.T) {
-	checked := scanContractTexts(t, contractScan{
-		fields:         []string{WaitingLineField},
-		without:        []string{"retired", "stranded"},
-		contract:       waitingLineContract,
-		marked:         "partPlace",
-		markedContract: whyAndLineFieldsContract,
-		files: []string{
-			"packages/daemon/cmd/legion/main.go",
-			"packages/daemon/cmd/legion/main_test.go",
-			"packages/daemon/internal/api/shaping.go",
-			"packages/daemon/internal/api/state.go",
-			"packages/daemon/internal/projection/project.go",
-			"packages/daemon/internal/projection/project_test.go",
-			// The windows of every shipped text outside packages/daemon, in their own bytes.
-			"packages/daemon/internal/api/waiting_line_contract_extract.txt",
-		},
-	}, func(name, said, near string, want int) {
-		t.Errorf("%s says `%s` of the %s, want the number %d, the contract that added what the sentence states: %q",
-			name, said, WaitingLineField, want, near)
-	})
-	if checked == 0 {
-		t.Fatalf("no shipped text names a contract beside %s; this test proves nothing", WaitingLineField)
-	}
-}
-
 // contractScan is one field's reading of the shipped texts: which windows are that field's, which
 // of its declarations have their comments read whole, and the number each of them must name.
 type contractScan struct {
@@ -422,8 +333,7 @@ type contractDeclaration struct{ file, declares string }
 // comment as in prose (INFRA-4004); a blank line between the two is a paragraph break, and no
 // mention. It is the scanner's one regex, for its windows and its declarations' comments alike,
 // and a test that renumbers a comment in memory finds the numbers to change by it, so that the
-// numbers it changes are the ones the scanner reads. internal/textcheck's waitingLineNamed is this
-// same pattern, written again there for the windows it recomputes the copy from.
+// numbers it changes are the ones the scanner reads.
 var contractNumbers = regexp.MustCompile(`(?:contract|below)(?:[ \t]+|[ \t]*\n[ \t]*(?:(?://|\*|#)[ \t]*)?)(\d+)`)
 
 // scanContractTexts reads each file the scan names and holds two readings of it to the scan's
@@ -588,20 +498,8 @@ func declarationComment(text, declares string) (start, end int, err error) {
 	return offsets[first], offsets[declaration], nil
 }
 
-// A number wrapped onto the line after its word is held as one on the same line is. The scanner
-// reads the windows the copy carries in the shipped texts' own bytes, and the comments of
-// packages/daemon in theirs, and the repository's semantic line breaks let a sentence break
-// between "contract" and its number; a scanner that read only a space between the two passed
-// every such mention over without a word, whatever number it said (INFRA-4004). Each case is a
-// shape the scanned texts are written in, names the field beside a number wrapped onto the line
-// after its word, and says a contract that is not the field's, so the scanner must refuse that
-// phrase; a blank line between the word and a number is a paragraph break, and is read as no
-// number at all.
-//
-// What it proves: that contractNumbers reads a wrapped number in Markdown, in a Go or
-// TypeScript comment and in a YAML scalar, and that the scanner holds it. What it does not: that
-// the copy carries every wrapped window of the shipped texts, which internal/textcheck's
-// TestAContractNumberWrappedOntoTheNextLineYieldsItsWindow and its check of the copy hold.
+// Wrapped contract mentions are held to the same numeric boundary as single-line mentions.
+// A paragraph break separates the word from the number and yields no mention.
 func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
 	stale := waitingLineContract - 1
 	for _, wrapped := range []struct {

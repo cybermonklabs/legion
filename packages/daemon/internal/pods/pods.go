@@ -241,6 +241,38 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
+// FirstAdmissionWaitSQL is the shared predicate over an outbox row named outbox for a real
+// taskless accepting-role resume that still awaits first admission. startMidPhaseMembers writes
+// these resumes with the tree's current re-admission identity. Their shape cannot carry
+// needsSlot, which requires a worker task; they wait for the canonical run permit instead.
+// Admission grants that permit with the counted row, or without a row under a slotless rule.
+//
+// Only a current, in-workflow resume of the current tree run waits here, and only while the
+// tree's lifecycle is open under the workflow (treelifecycle.Lifecycle.OpenUnderWorkflow, keyed
+// by claim.ProjectToken of the root's Dispatch project). Old generations, phases, re-admissions,
+// closed issues and absent, operator-owned or cleanup-reserved lifecycles remain runnable so the
+// ordinary outbox fences can drain them. The owed-start read, outbox claimability and
+// idle/backstop readers all embed this predicate.
+const FirstAdmissionWaitSQL = `outbox.kind = 'supervise' and coalesce(outbox.payload->>'op', '') = 'start'
+	and coalesce(outbox.payload->>'phase', '') = 'accepting'
+	and coalesce(outbox.payload->>'task', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
+	and exists (select 1 from issues admission_issue join issues admission_root on admission_root.key = admission_issue.tree
+		where admission_issue.key = outbox.issue and admission_issue.phase = 'accepting'
+			and admission_issue.generation = coalesce((outbox.payload->>'generation')::bigint, 0)
+			and admission_issue.status not in ('done', 'triage', 'backlog', 'icebox')
+			and admission_issue.run_permit_generation is distinct from admission_issue.generation
+			and admission_root.tree = admission_root.key and admission_root.readmitted_generation > 0
+			and admission_root.phase <> 'done' and admission_root.status not in ('done', 'triage', 'backlog', 'icebox')
+			and admission_root.linger_until is null
+			and admission_root.readmitted_generation = admission_root.generation
+			and admission_root.tree_generation = admission_root.generation and not admission_root.members_owed
+			and outbox.payload->'readmission'->>'issue' = admission_root.key
+			and coalesce((outbox.payload->'readmission'->>'seq')::bigint, 0) = admission_root.readmitted_seq
+			and exists (select 1 from tree_lifecycles admission_lifecycle
+				where admission_lifecycle.project = regexp_replace(lower(admission_root.project), '[^a-z0-9]', '', 'g')
+					and admission_lifecycle.tree = admission_root.key
+					and admission_lifecycle.authority = 'workflow' and not admission_lifecycle.cleanup_started))`
+
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
 // the place of a task of the run whose place is a step (plan_tasks.running_kind 'step'), the first

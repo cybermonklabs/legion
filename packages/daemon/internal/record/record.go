@@ -4662,11 +4662,10 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
-	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
-	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
-	// them, oldest first by creation time and then id — the waiting line's own ordering key for
-	// the issues whose work came back (Waiting). An issue holding two of them appears twice,
-	// oldest first.
+	// OwedStarts lists the project's worker tasks waiting for a row and taskless accepting-role
+	// resumes waiting for their new run's first admission. Rows under live leases are excluded;
+	// lapsed leases remain owed. Creation time and id give the waiting line's durable order.
+	// An issue owing several starts appears once per row.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
 	// DueRows is every row of project a lane may run at now — due, under no live lease, in order
 	// behind none of its issue's older rows, and, for a lifecycle row, with no other lifecycle row

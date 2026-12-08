@@ -1939,20 +1939,18 @@ Closing the terminal leaves the project without one, and the daemon logs
   runs, the issue's **Steps** tab shows that line, and `dispatch plans --project <KEY>` ends the
   issue's line with `variant <experiment>/<variant>`.
 
-  The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
-  the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its band of Dispatch's delivery rank,
-  among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
-  with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
-  `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
-  cannot see the line, and a root of another Dispatch project, whose line this daemon does not
-  publish, is counted by nobody. An
-  unanswered one is in `admission.active` and in no line; an answered one is in both lists until
-  the pass that reads the answer resumes it, so this line is where the wait itself is named.
-  While an answered root stands in the line, nothing is sent to its architect about the wait:
-  the `waitingLine` of the root's own issue, with the daemon's sentence in it, is the whole of
-  what is recorded, and the daemon resumes
-  the architect itself on the pass that reads the answer, taking no further slot for it.
+  The `roots waiting on a person` line counts roots in phase `awaiting_person` and names what each waits on.
+  It also counts answered waits that the published line still names.
+  A current daemon releases each waiting root's admission row and keeps its run permission.
+  The wait reserves no capacity, so the root is not in `admission.active` merely because it waits on a person.
+  The pass that reads the answer restores the permitted root's row and queues its architect's resume.
+  No free slot, signal reading or rank decision is needed for that return.
+
+  The issue's `waitingOn` and any `waitingLine` reading describe the recorded wait.
+  The daemon sends no separate capacity-wait task to the architect.
+  A daemon older than contract 58 serves no `waitingLine`, so the count derived from that line reads 0.
+  Roots of another Dispatch project are not counted by this daemon.
+  The line prints `none` when no root waits.
 
   The `open production checks` line counts the production checks still open and names the
   oldest: its pull request, merge commit, the role working it, which look it

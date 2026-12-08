@@ -346,6 +346,10 @@ type OwedStart struct {
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
+	// FirstAdmission identifies a real taskless accepting-role resume waiting on its run
+	// permit rather than a needsSlot-marked worker task. A slotless rule still has to admit
+	// that run before the stored roles resume.
+	FirstAdmission bool
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
@@ -1619,23 +1623,18 @@ type SuperviseRequest struct {
 	// back of 20261203131223_step_suspension_and_delivery_agent takes the key off each queued
 	// supervise row.
 	ReleaseResume bool `json:"releaseResume,omitempty"`
-	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
-	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
-	// started whose change is still to write, so what it must bound is the start of a phase that
-	// holds a row; everything else the transition writes — the phase, the Dispatch status, the
-	// entry and its task on the role's phases row, the notices — is written in the transition's
-	// own transaction and waits for nothing. A start into accepting, retro or merging carries no
-	// mark, since an issue in those phases holds no row for such a start to wait for, and it is
-	// claimable the moment it commits. workflow.StartOrOwe is the
-	// one writer of the mark, which it reads from the start's own phase, so no caller decides
-	// it. The hold is on this row's claimability alone (store.go's outboxInOrder): a row that is
-	// merely unclaimable takes no lease, so none of its issue's later rows is held behind it.
-	// The row carries the worker's task whether or not it is marked, since a start is one row
-	// either way; what the mark decides is when the worker comes back with it. While the hold
-	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
-	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
-	// the issue's pod for the start (idleWaitingRow). What such a start means for a backstop is
-	// the store's PodRecords.WaitsForItsSlot's to say.
+	// NeedsSlot marks a phase worker's task as waiting for its issue's counted row under the
+	// engine's SlotRule (workflow.StartOrOwe). MainRule counts runnable accepting, retro and
+	// merging runs too. The mark affects only claimability: the transition still records its
+	// phase, status, entry, task and notices in its own transaction.
+	//
+	// This mark requires a real task and phase. A re-admitted member's taskless accepting-role
+	// resumes keep their existing shape and instead wait for first admission through the
+	// shared pods.FirstAdmissionWaitSQL predicate. Such a run needs permission even under a
+	// rule that keeps no counted row in acceptance.
+	//
+	// A waiting start takes no lease and holds no idle pod. The outbox, idle-release and
+	// backstop readers use the same waiting predicates; other rows of the issue remain runnable.
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task

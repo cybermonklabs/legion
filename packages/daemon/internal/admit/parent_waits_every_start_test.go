@@ -729,6 +729,7 @@ func pwPaths(t *testing.T) []pwPath {
 		// filed, waits for it and is not delivered.
 		pwPath{name: "the pass on a start of testing written and not delivered", at: phase.Testing,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
+				firstAdmissionProject(t, pool, testProject)
 				admission := pwAdmission(t, 1)
 				seedStarted(t, pool, spFiller, phase.Implementing, nil)
 				spSeedParent(t, pool, spParent, phase.Testing, false, nil)
@@ -1078,6 +1079,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// there, so the start is never delivered.
 	t.Run("a parent whose implementer's start was written and waits for a slot moves at the pass, the start not delivered", func(t *testing.T) {
 		pool := migratedPool(t)
+		firstAdmissionProject(t, pool, testProject)
 		admission := pwAdmission(t, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
 		spSeedParent(t, pool, spParent, phase.Implementing, false, nil)
@@ -1855,7 +1857,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		takeSlot(t, pool, spParent)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		spPass(t, pool, admission)
+		// Its current permit makes the promotion independent of rank. Inspect that commit,
+		// before another pass correctly stops the now-started parent on its open child.
+		spPassBeforeRank(t, pool, admission)
 
 		got := issue(t, pool, spParent)
 		if got.Phase != phase.Implementing || got.ChildrenWait != nil || got.HandedOverFrom != "" || !treeOpen(t, pool, spParent) {

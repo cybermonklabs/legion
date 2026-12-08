@@ -1942,19 +1942,35 @@ const clientSource = once(() => {
 /** The parse sites of the client's source, read once. */
 const clientParseSites = once(() => parseSites(clientSource()));
 
-/** What the table census finds wrong between the client and the table of the build whose daemon
- * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
- * parse site of the client parses. */
-function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+/** Compares current client calls with the current routes of the historical answer rows.
+ * A request route recorded at an earlier contract but absent at this build's contract is
+ * proven retired. GETs have no request-body record, and route-less refusal rows have no route
+ * to retire: absence alone must not drop either. */
+function tableMismatches(
+  fixtureDir: string,
+  sites: readonly ParseSite[] = clientParseSites().sites
+): string[] {
+  const { answers, requests, contract } = daemonApiRecords(fixtureDir);
+  const normalize = (route: string): string => route.replace(/\{[^}]*\}/g, "{}");
+  const known = new Set(requests.map((request) => normalize(request.route)));
+  const current = new Set(
+    requests
+      .filter((request) => request.contract === contract)
+      .map((request) => normalize(request.route))
+  );
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
+  for (const answer of answers) {
+    const routes = answer.routes.filter(
+      (route) => !known.has(normalize(route)) || current.has(normalize(route))
+    );
+    if (answer.routes.length > 0 && routes.length === 0) continue;
+    const row = { ...answer, routes };
     const key = answerKey(row.noBody, row.routes);
     unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
   }
 
   const wrong: string[] = [];
-  for (const answer of clientAnswers(clientParseSites().sites)) {
+  for (const answer of clientAnswers(sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
     if (rowsHere !== undefined && rowsHere.length > 0) {
@@ -1982,6 +1998,86 @@ test("every answer the client parses is a row of the daemon's table, and every r
   // A pass that read no call at all would leave every comparison below holding vacuously.
   expect(sites.length).toBeGreaterThan(0);
   expect(tableMismatches(DAEMON_API_FIXTURES)).toEqual([]);
+});
+
+test("the current answer census preserves partial, GET and unproven routes and rejects retired calls", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "daemon-client-retirement-"));
+  try {
+    const fixtureDir = path.join(root, "daemon-api");
+    cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+    const live = "POST /legion/v1/census/live";
+    const retired = "POST /legion/v1/census/retired";
+    const whollyRetired = "POST /legion/v1/census/wholly-retired";
+    const get = "GET /legion/v1/census/read";
+    const unproven = "POST /legion/v1/census/unproven";
+    writeFileSync(
+      path.join(fixtureDir, "contracts", "99991231235958_census-routes.json"),
+      JSON.stringify({
+        answers: [],
+        routes: [live, retired, whollyRetired].map((route) => ({ route, change: "add" })),
+        answerRows: [
+          { id: "census-partial", routes: [live, retired, get], noBody: false },
+          { id: "census-retired", routes: [whollyRetired], noBody: false },
+          { id: "census-unproven", routes: [unproven], noBody: false },
+        ],
+        enumeratedRows: [],
+      })
+    );
+    writeFileSync(
+      path.join(fixtureDir, "contracts", "99991231235959_census-retirement.json"),
+      JSON.stringify({
+        answers: [],
+        routes: [retired, whollyRetired].map((route) => ({ route, change: "remove" })),
+        answerRows: [],
+        enumeratedRows: [],
+      })
+    );
+    const sites = [
+      ...clientParseSites().sites,
+      ...[live, get].map((route) => ({ route, schema: "PartialAnswer", where: "partial reader" })),
+      { route: unproven, schema: "UnprovenAnswer", where: "unproven reader" },
+    ];
+    expect(tableMismatches(fixtureDir, sites)).toEqual([]);
+    // A current caller cannot use a historical parser to make a retired route live again.
+    expect(
+      tableMismatches(fixtureDir, [
+        ...sites,
+        { route: whollyRetired, schema: "RetiredAnswer", where: "stale current reader" },
+      ])
+    ).toEqual([
+      `stale current reader parses RetiredAnswer on ${whollyRetired} and answers.json has no row for it`,
+    ]);
+    expect(
+      tableMismatches(
+        fixtureDir,
+        sites.filter((site) => site.route !== unproven)
+      )
+    ).toEqual([
+      `answers.json names census-unproven on ${unproven} and no parse site of the client parses it`,
+    ]);
+    // A GET has no request-body record to prove it retired, so the partial row keeps it live:
+    // a client that stops reading it leaves both its narrowed answer and that row unmatched.
+    expect(
+      tableMismatches(
+        fixtureDir,
+        sites.filter((site) => site.route !== get)
+      )
+    ).toEqual([
+      `partial reader parses PartialAnswer on ${live} and answers.json has no row for it`,
+      `answers.json names census-partial on ${live}, ${get} and no parse site of the client parses it`,
+    ]);
+    // The refusal row names no route, so no retirement can drop it: its parser stays required.
+    const refusal = sites.find((site) => site.route === undefined);
+    expect(refusal).toBeDefined();
+    expect(
+      tableMismatches(
+        fixtureDir,
+        sites.filter((site) => site !== refusal)
+      )
+    ).toEqual(["answers.json names refusal on no route and no parse site of the client parses it"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /** The state schema's own `settings`, unwrapped as the read-set census walks a schema. */
