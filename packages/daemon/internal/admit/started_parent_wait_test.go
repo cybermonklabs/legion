@@ -502,6 +502,68 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	}
 }
 
+// A same-tree child's recorded close ends a started parent's wait even while the mirror still
+// shows testing. The active child is the control; a real reopen restores its workflow record in
+// the next generation and holds the parent again.
+func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedStarted(t, pool, spFiller, phase.Implementing, nil)
+	const heldTask = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Handoff commit: head. Pull request: #42."
+	const reason = "the start of implementing waited while LEGION-301 (testing) was open"
+	waited := spWaiting(t, pool, spParent, phase.Implementing, heldTask, reason, nil)
+	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
+		EntryTask: heldTask, EntryRaisedAt: waited.Add(-time.Hour)})
+	putIssue(t, pool, record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Testing,
+		Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: spChild, LastDispatchSeq: 1})
+	spMirror(t, pool, spChild, "testing", spParent, 1)
+
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != heldTask {
+		t.Fatalf("the parent while its same-tree child works = phase %s, held start %+v; want awaiting_children holding implementing's task", got.Phase, got.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 0 {
+		t.Fatalf("the parent's starts while its child works = %+v, want none", got)
+	}
+
+	closed := issue(t, pool, spChild)
+	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
+	closed.LastDispatchSeq = 2
+	putIssue(t, pool, closed)
+	// Leave the mirror at testing: only the daemon's record has taken the close.
+	spPass(t, pool, admission)
+
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil ||
+		got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(waited) {
+		t.Fatalf("the parent after its child's recorded close = phase %s, held start %+v, status %s, waited at %v; want implementing, no held start, in_progress and the wait's moment kept",
+			got.Phase, got.ChildrenWait, got.Status, got.ChildrenWaitedAt)
+	}
+	if got := startsOf(t, pool, spParent); len(got) != 1 || got[0].role != claim.RoleImplementer ||
+		got[0].task != heldTask || !got[0].needsSlot {
+		t.Fatalf("the parent's starts after its child's recorded close = %+v, want implementing's held task waiting for a slot", got)
+	}
+
+	spMirror(t, pool, spChild, "todo", spParent, 3)
+	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 3, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
+
+	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
+		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
+		t.Fatalf("the reopened child = tree %s, generation %d, phase %s, status %s; want generation %d admitted at todo in %s's workflow",
+			got.Tree, got.Generation, got.Phase, got.Status, closed.Generation+1, spParent)
+	}
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Fatalf("the parent after its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
+	}
+}
+
 // A parent whose pull request merged during the wait goes back to the very start it held, with
 // the task it held and no forward merge. A held testing goes back as testing, its tester started
 // on the held task, which as the testing task of a parent ends with the base-merge sentence once,

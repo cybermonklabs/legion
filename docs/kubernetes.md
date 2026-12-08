@@ -4784,7 +4784,9 @@ The migration leaves `phases.entry_given_task` empty on every row it finds, so f
 The return gives that work back with the daemon's sentences once: the base-merge sentence of a tester of a parent, and the reviewer's round for the entry the return raises.
 This read lists those parents, after the reading of dispatch://INFRA-2192/artifact/parent-waits-reading-sh (version 6): one line for each, with its phase, its tree and its open children.
 It reads the running daemon's state with `legion state --json`, and every issue of the daemon's project from Dispatch in one listing, `GET /api/v1/issues?project=<key>` with the key the state names in `.daemon.project`, with `DISPATCH_URL` set to the daemon's `dispatch_url` and `DISPATCH_TOKEN_FILE` to its `dispatch_token_file`, in bash, which gives curl the token as a header file and never as an argument.
-It groups the listing's open children by their `.parent`, and one rule, `live`, says whether an issue the state records is still in the workflow, for a parent, its tree's root and a child alike:
+It groups the listing's open children by their `.parent`, and one rule, `live`, says whether an issue the state records is still in the workflow, for a parent, its tree's root and a child alike.
+Any recorded child outside `live` or in `verifying` is closed despite an open Dispatch status, including one handed over to another tree.
+A reopened child whose record is back in the workflow follows Dispatch's status again:
 
 ```bash
 legion state --json > state.json
@@ -4792,9 +4794,10 @@ project=$(jq -r '.daemon.project' state.json)
 curl -sSf -H @<(printf 'Authorization: Bearer %s' "$(< "$DISPATCH_TOKEN_FILE")") "$DISPATCH_URL/api/v1/issues?project=$project" > issues.json
 jq -r --slurpfile listed issues.json '.issues as $I
   | def live($r): $r != null and $r.phase != "done" and (($r.status | IN("triage", "icebox", "backlog", "done")) | not);
-    def open($c): if ($c.status | IN("done", "icebox")) then false
-      elif $I[$c.key].tree == $c.key then live($I[$c.key])
-      elif ($c.status | IN("backlog", "triage")) then $I[$c.key] == null or live($I[$c.key])
+    def open($c): $I[$c.key] as $r
+      | if ($c.status | IN("done", "icebox")) then false
+      elif $r != null and (live($r) | not) then false
+      elif $r != null and $r.phase == "verifying" then false
       else true end;
   (reduce ($listed[0][] | select(.parent != null and open(.))) as $c ({}; .[$c.parent] += [$c.key])) as $open
   | .issues[] | $I[.tree // ""] as $root

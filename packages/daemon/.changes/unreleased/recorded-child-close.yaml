@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Parents no longer wait on a stale active mirror status for a child the daemon records outside the workflow. This includes children in the parent's own tree. Reopened children hold their parent again once their records return to the workflow.
+time: 2026-12-08T08:20:01Z
+custom:
+    Issue: recorded-child-close
