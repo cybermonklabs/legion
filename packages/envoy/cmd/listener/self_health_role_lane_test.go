@@ -20,18 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roleLaneHealthPeriod is the self-health period the rig's monitor runs at, main's own (30 s, the
-// interval main.go passes runSelfHealthMonitor). The monitor runs on a fake clock of the rig's
-// (roleLaneHealthRig.clock), which a row moves to each tick the monitor arms (probedUntil), so no
-// row waits on the period or on any other span of time: each waits for an event it counts (a
-// probe, a failure line, a SUB in the server's trace), and the probe reads the server's own answer
-// to each send (bus.Client.ResendRefusedCore), never the mark the client's error callback sets
-// after it.
+// roleLaneHealthPeriod is the self-health period the monitors of these tests run at, main's own
+// (30 s, the interval main.go passes runSelfHealthMonitor), the rig's (roleLaneHealthRig.clock) and
+// self_health_role_lane_order_test.go's alike. Each monitor runs on a fake clock a row moves to each
+// tick the monitor arms (probedUntil), so no row waits on the period or on any other span of time:
+// each waits for an event it counts (a probe, a failure line, a SUB in the server's trace), and the
+// probe reads the server's own answer to each send (bus.Client.ResendRefusedCore), never the mark
+// the client's error callback sets after it.
 const roleLaneHealthPeriod = 30 * time.Second
-
-// roleLaneProbePeriod is the period self_health_role_lane_order_test.go's own monitor runs at, on
-// the real clock, in place of main's 30 s, so many periods pass in a second.
-const roleLaneProbePeriod = 10 * time.Millisecond
 
 // roleLaneHealthMachine is the rig's machine id, which names the machine's queue group, the second
 // group the role lane may subscribe in (bus.ListenerQueue).
@@ -124,27 +120,29 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	rig.stop = func() {
 		once.Do(func() {
 			cancel()
-			<-done
+			testwait.Receive(t, "the self-health monitor to return after its cancel", done)
 		})
 	}
 	t.Cleanup(rig.stop)
 	return rig
 }
 
-// probedUntil waits until read holds and returns what it read then, moving r's monitor clock to
-// each tick the monitor arms meanwhile, as tickSelfHealthMonitor does: the monitor arms its next
-// tick only once the probe of the tick before, and the line it logs, are done (clock.Ticker), so
-// each move makes one probe. It reads what is armed before it asks read: a tick armed then means
-// the monitor is waiting, with every probe so far done, so it moves the clock only past a reading
-// of all of them, and makes no probe once read holds. It gives up where the shared wait does,
-// naming what and the last reading.
-func probedUntil[T any](t *testing.T, r *roleLaneHealthRig, what string, read func() (T, bool)) T {
+// probedUntil waits until read holds and returns what it read then, moving monitor, the fake clock
+// a self-health monitor ticks on and nothing else arms, to each tick the monitor arms meanwhile,
+// as tickSelfHealthMonitor does: the monitor arms its next tick only once the probe of the tick
+// before, the rebuild and probe it may have led to, and the lines it logs, are done
+// (clock.Ticker), so each move makes one tick's work. It reads what is armed before it asks read:
+// a tick armed then means the monitor is waiting, with every probe so far done, so it moves the
+// clock only past a reading of all of them, and makes no probe once read holds. A monitor that has
+// returned arms nothing, so a read that does not hold by then fails at the shared give-up, naming
+// what and the last reading.
+func probedUntil[T any](t *testing.T, monitor *clocktest.Fake, what string, read func() (T, bool)) T {
 	t.Helper()
 	return testwait.Until(t, what, func() (T, bool) {
-		armed := r.clock.Armed()
+		armed := monitor.Armed()
 		got, holds := read()
 		if !holds && len(armed) > 0 {
-			r.clock.Set(armed[0])
+			monitor.Set(armed[0])
 		}
 		return got, holds
 	})
@@ -237,7 +235,7 @@ func (r *roleLaneHealthRig) revoke(t *testing.T) {
 // answers 503 for it.
 func (r *roleLaneHealthRig) requireFailing(t *testing.T) {
 	t.Helper()
-	probedUntil(t, r, "the self-health probe to fail on the role lane twice", func() (int, bool) {
+	probedUntil(t, r.clock, "the self-health probe to fail on the role lane twice", func() (int, bool) {
 		failures := r.failures()
 		return failures, failures >= 2
 	})
@@ -252,12 +250,12 @@ func (r *roleLaneHealthRig) requireFailing(t *testing.T) {
 // the role lane or /healthz does not answer 200 healthy.
 func (r *roleLaneHealthRig) requireStopped(t *testing.T) {
 	t.Helper()
-	probedUntil(t, r, "the monitor to log self-health recovered", func() (bool, bool) {
+	probedUntil(t, r.clock, "the monitor to log self-health recovered", func() (bool, bool) {
 		recovered := r.recovered()
 		return recovered, recovered
 	})
 	failed, probed := r.failures(), r.probes.Load()
-	probedUntil(t, r, "five more probes", func() (int64, bool) {
+	probedUntil(t, r.clock, "five more probes", func() (int64, bool) {
 		probes := r.probes.Load()
 		return probes - probed, probes >= probed+5
 	})
@@ -282,7 +280,7 @@ func (r *roleLaneHealthRig) requireDelivers(t *testing.T) {
 	if err := conn.Publish(topic, []byte("{}")); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", topic, err)
 	}
 	if got := testwait.Receive(t, "the role lane to receive "+topic, r.received); got != topic {
@@ -331,7 +329,7 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 		rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
 		from := rig.traceFrom()
 		rig.revoke(t)
-		probedUntil(t, rig, "the self-health probe to fail on the role lane", func() (int, bool) {
+		probedUntil(t, rig.clock, "the self-health probe to fail on the role lane", func() (int, bool) {
 			failures := rig.failures()
 			return failures, failures >= 1
 		})
@@ -392,14 +390,14 @@ func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T)
 	from := rig.traceFrom()
 	rig.revoke(t)
 	rig.requireFailing(t)
-	probedUntil(t, rig, "the self-health probe to fail on the role lane four times", func() (int, bool) {
+	probedUntil(t, rig.clock, "the self-health probe to fail on the role lane four times", func() (int, bool) {
 		failures := rig.failures()
 		return failures, failures >= 4
 	})
 	rig.stop()
 	// The flush returns once the server has handled every protocol line the lane sent before it,
 	// so the trace holds every SUB the probes sent.
-	if err := rig.lane.Conn.Flush(); err != nil {
+	if err := rig.lane.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the role lane: %v", err)
 	}
 
@@ -427,12 +425,12 @@ func TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane(t *testing.T) {
 	t.Parallel()
 	rig := newRoleLaneHealthRig(t, "role-lane-health-control")
 	from := rig.traceFrom()
-	probedUntil(t, rig, "ten probes", func() (int64, bool) {
+	probedUntil(t, rig.clock, "ten probes", func() (int64, bool) {
 		probes := rig.probes.Load()
 		return probes, probes >= 10
 	})
 	rig.stop()
-	if err := rig.lane.Conn.Flush(); err != nil {
+	if err := rig.lane.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the role lane: %v", err)
 	}
 	if strings.Contains(rig.logs.String(), "self-health probe failed") {

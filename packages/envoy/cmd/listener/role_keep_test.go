@@ -120,12 +120,13 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 }
 
 // keptRoleDeps is the publish route and the role-claim route over one listener's stores, as main
-// wires them.
+// wires them, with the routes on a fake nothing moves (onStillClock): no route budget, delivery
+// window or read bound ends a request a row needs answered because the machine is slow.
 func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	return withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), client
+	return onStillClock(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), clocktest.New(time.Now())), client
 }
 
 // heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
@@ -146,12 +147,14 @@ func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarne
 // (heldSessionHarness), returned with that clock, for a row that stamps a record it writes into
 // the session bucket itself, or moves the clock its sessions are judged by. Its stores are a
 // held-session harness's, over a connection of their own as keptRoleDeps' are, since
-// setupSessionsTest runs its session registry on a still fake that it does not return.
+// setupSessionsTest runs its session registry on a still fake that it does not return. Its routes
+// run on a still fake of their own, as keptRoleDeps' do (onStillClock), not on the returned clock,
+// so a row that moves that clock to age a session moves no route's bound.
 func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clocktest.Fake) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
-	return withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), client, held
+	return onStillClock(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}), clocktest.New(time.Now())), client, held
 }
 
 // publishToRole sends message to role's topic through the publish route and returns its answer.
@@ -312,7 +315,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 
@@ -548,7 +551,7 @@ func startRawKeptStandIn(t *testing.T, uri, sessionID string) <-chan []byte {
 		t.Fatalf("stand-in %s subscribe: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("stand-in %s flush: %v", sessionID, err)
 	}
 	return frames
@@ -816,7 +819,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 				t.Fatalf("start the durable subscription: %v", err)
 			}
 			t.Cleanup(func() { _ = durable.Unsubscribe() })
-			if err := harness.client.Conn.Flush(); err != nil {
+			if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the probes: %v", err)
 			}
 
@@ -1261,7 +1264,7 @@ func TestTheRoleLaneKeepsARawRolePublishForTheRolesNextHolder(t *testing.T) {
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 
@@ -1302,7 +1305,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 		t.Fatalf("subscribe to the role topic's exception lane: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	if err := harness.client.Conn.Flush(); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the probe: %v", err)
 	}
 

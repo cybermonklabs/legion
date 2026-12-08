@@ -174,7 +174,10 @@ func startCopiesStandIn(t *testing.T, url, sessionID string, answer func(relayed
 	t.Cleanup(func() {
 		standIn.silent.Store(true)
 		if err := standIn.conn.Drain(); err == nil {
-			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", standIn.conn.IsClosed)
+			testwait.Until(t, "the connection of "+sessionID+"'s process to close once drained", func() (bool, bool) {
+				closed := standIn.conn.IsClosed()
+				return closed, closed
+			})
 		}
 	})
 	return standIn
@@ -381,19 +384,20 @@ func (rig *copiesRig) watch(t *testing.T, standIn *sessionStandIn, sessionID, ro
 }
 
 // throughHandover counts into received every frame standIn, sessionID's process, receives until no
-// handover of role runs on this listener (testwait.Eventually), and then until a message stored on
+// handover of role runs on this listener (testwait.Until), and then until a message stored on
 // sessionID's own subject after that has arrived (copiesReceived.take), which it does not count; it
-// fails the row when a handover still runs once Eventually's minute has passed, or when that
-// message never arrives. Every copy a handover forwards to sessionID is stored on that subject
+// fails the row when a handover still runs, or that message has not arrived, once the shared wait
+// gives up. Every copy a handover forwards to sessionID is stored on that subject
 // before the handover ends, and sessionID's relay sends the subject in stream order, so what a row
 // counts after it holds every frame any handover so far sent sessionID, with no fixed wait. The
 // message is stored only once no handover runs: one stored while a handover still runs could
 // arrive before a copy that handover forwards later, which the row would then not count.
 func (rig *copiesRig) throughHandover(t *testing.T, standIn *sessionStandIn, sessionID, role string, received copiesReceived) {
 	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("no handover of role %s to run on the listener, so a copy one forwards to %s later is counted", role, sessionID), func() bool {
+	testwait.Until(t, fmt.Sprintf("no handover of role %s to run on the listener, so a copy one forwards to %s later is counted", role, sessionID), func() (bool, bool) {
 		received.drain(standIn)
-		return rig.handoverIdle(role)
+		idle := rig.handoverIdle(role)
+		return idle, idle
 	})
 	after := rig.sendToSession(t, sessionID)
 	for received[after] == 0 {
@@ -403,7 +407,7 @@ func (rig *copiesRig) throughHandover(t *testing.T, standIn *sessionStandIn, ses
 }
 
 // awaitHandoverIdle waits for no handover of role to run on this listener (awaitKeptHandoversIdle),
-// failing the row when one still runs once Eventually's minute has passed.
+// failing the row when one still runs once the shared wait gives up.
 func (rig *relayRig) awaitHandoverIdle(t *testing.T, role string) {
 	t.Helper()
 	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
@@ -567,9 +571,9 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 		rig.awaitHandoverIdle(t, copiesRole)
 		lane.release()
 		agent := contracts.LegacyAgentSubject(copiesHolder)
-		testwait.Eventually(t, fmt.Sprintf("the stream to hold the forward of %s on %s once the role lane went on", late.EventID, agent), func() bool {
+		testwait.Until(t, fmt.Sprintf("the stream to hold the forward of %s on %s once the role lane went on", late.EventID, agent), func() (bool, bool) {
 			_, ok := copiesStoredEvent(rig.stored(t, agent), late.EventID)
-			return ok
+			return ok, ok
 		})
 		// The new holder has received everything the claim's handover sent it once a message to
 		// itself, stored after that handover ended, has arrived (throughHandover).

@@ -178,10 +178,6 @@ func TestAPublishWithNoSourceSessionKeepsForTheNextHolderWhenEnabled(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			d, client := keptRoleDeps(t)
-			// The routes run on a fake nothing moves (onStillClock), set before the publish: the
-			// publish route's budget and role delivery window, and POST /v1/roles/set's budget for the
-			// next holder's claim, end no request because the machine is slow.
-			onStillClock(d, clocktest.New(time.Now()))
 			d.keepRoleWithoutSourceSession = true
 			if tc.role == finishedLegionRole {
 				withFinishedHandoff(t, d)
