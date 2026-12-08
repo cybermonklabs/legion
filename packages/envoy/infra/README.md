@@ -3749,7 +3749,10 @@ A made execution role is allowed `secretsmanager:GetSecretValue` on those ARNs a
 That is enough for a secret under the AWS-managed `aws/secretsmanager` key, Secrets Manager's
 default. A secret under a customer-managed key also needs `kms:Decrypt` on that key, which nothing
 in these components' inputs grants, and without it ECS cannot inject the secret and the task does
-not start. Give it in the key's policy, or name an `executionRoleArn` that can decrypt.
+not start. Give it in the key's policy, or name an `executionRoleArn` that can decrypt. With
+`permissionsBoundaryArn` set, the boundary must allow `kms:Decrypt` too, since a boundary limits
+what a key policy grants the role; and a secret in another account needs a named `executionRoleArn`
+whose own policy allows the key, which a role the component makes does not carry.
 
 ### Names
 
