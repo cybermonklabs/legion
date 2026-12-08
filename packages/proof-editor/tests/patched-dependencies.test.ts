@@ -4,16 +4,18 @@
  * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
  * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
  * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it. The last four rows are those of the two table patches:
- * `@milkdown/preset-gfm`'s two hunks and `prosemirror-tables`' two.
+ * and nothing reports it.
  */
 
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseKeymap } from "@milkdown/kit/prose/commands";
+import { keymap } from "@milkdown/kit/prose/keymap";
 import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
-import { EditorState, type Transaction } from "@milkdown/kit/prose/state";
+import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
+import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
@@ -207,4 +209,46 @@ test("prosemirror-tables cellsInRect skips a slot no cell fills, so a cell selec
   });
   // Without the patch the 0 reads as the cell at offset 0, which is the header row: `h1h2`.
   expect(cells).toEqual(["table_header:h2", "table_cell:b"]);
+});
+
+test("prosemirror-view editHandlers.keydown reads a caret move the page has not reported before Backspace at a paragraph's start", async () => {
+  const { schema } = await createHeadlessProof();
+  const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
+  // Paragraph 1 spans 8 positions, its six characters and its two ends.
+  const secondStart = 9;
+  await withDomWindow((window) => {
+    const mount = window.document.body.appendChild(window.document.createElement("div"));
+    const view = new EditorView(mount as unknown as HTMLElement, {
+      state: EditorState.create({
+        doc: schema.node("doc", null, [abcdef(), abcdef()]),
+        plugins: [keymap(baseKeymap)],
+      }),
+    });
+    try {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, secondStart)));
+      // The browser moves the caret before paragraph 2's `f`, as five ArrowRight do, and reports
+      // the move later: a capturing listener holds its `selectionchange` back from ProseMirror's.
+      window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+      const { node, offset } = view.domAtPos(secondStart + 5);
+      view.dom.ownerDocument.getSelection()?.collapse(node, offset);
+      view.dom.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Backspace",
+          keyCode: 8,
+        }) as unknown as Event
+      );
+
+      // Without the patch ProseMirror's caret stays at paragraph 2's start, where the base
+      // keymap's Backspace joins the two paragraphs.
+      expect(view.state.doc.childCount, "Backspace joined the two paragraphs").toBe(2);
+      expect(view.state.selection.head, "ProseMirror's caret is not the page's").toBe(
+        secondStart + 5
+      );
+    } finally {
+      view.destroy();
+    }
+  });
 });
