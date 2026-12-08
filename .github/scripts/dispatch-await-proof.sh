@@ -89,6 +89,8 @@ create() {
   # Use kubectl from the pinned node image, not the hosted runner's version.
   docker cp "$cluster-control-plane:/usr/bin/kubectl" "$work/bin/kubectl"
   chmod +x "$work/bin/kubectl"
+  # The fixture owns the namespace before observers or Pulumi start.
+  kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" create namespace dispatch-await-proof
   kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" version -o json >"$evidence/kubernetes-version.json"
   kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" get nodes -o json >"$evidence/nodes.json"
   local -a nodes

@@ -8,6 +8,11 @@ The `4.35.1` iteration failed before Apply: at `9e861fb9`, Pulumi `pkg/v3` 3.265
 At `408fbc8f`, the matched 3.279.0 pair still failed in `pulumi-go-provider` 1.7.0's `internal/putil`, which cannot range over the iterator functions returned by `AsArray().All` and `AsMap().All`.
 No `4.35.1` Apply result or healthy-template control result is recorded here.
 
+Run `47999145634` at `773a12986e0a4299c8210577a5f0ab7b96d070a5` compiled the real-component binary with `4.34.2`.
+Apply 1 failed with `namespaces "dispatch-await-proof" not found` before workloads existed.
+This attempt establishes neither readiness behavior nor a result for the healthy-template control.
+No run with the corrected namespace setup is recorded here.
+
 ## Dispatch inputs
 
 The workflow is `.github/workflows/dispatch-await-proof.yaml`.
@@ -52,7 +57,14 @@ The committed dependency pin stays unchanged.
 On the chosen `4.35.0` arm, the workflow runs the named component checks and exports `production-render.golden` and `component-tests.log` for the operator to integrate the golden.
 
 The constructor creates its own Kubernetes provider from a secret kind kubeconfig, with server-side apply and mutable ConfigMaps enabled.
-It creates the actual namespace, accounts, Secrets, Services, NetworkPolicies, Deployments and pod specifications for this sandbox.
+
+The fixture driver creates `dispatch-await-proof` before the first history step and Apply 1, as `kind_sandbox_create` creates its namespace.
+The create command uses only the fixture kubeconfig and context.
+A failed namespace create fails setup and prevents the history and Apply steps.
+It is not an observation or readiness verdict.
+`dispatchAwaitProofProgram` sets `ExistingNamespace: true`, so the constructor uses the fixture-owned namespace.
+
+The constructor creates the actual accounts, Secrets, Services, NetworkPolicies, Deployments and pod specifications for this sandbox.
 No workload declaration is filtered out.
 With `NatsAudience` and without any other mounted cloud secret, the constructor declares no `SecretProviderClass` or other custom resource, so this fixture needs no CRD.
 It creates no ConfigMap in this no-front-door mode; the provider's mutable-ConfigMap setting is retained, but ConfigMap update behavior is not exercised.
@@ -205,6 +217,7 @@ After the Apply sequence, including a failed Apply 2 or control, separate `alway
 A final `always()` step stops any remaining observers and deletes the file backend, private Pulumi home, kubeconfig, generated stack config, image build context and test binary.
 The destroy, stack-remove and cluster-delete exit statuses remain visible; cleanup failure is not turned into a passing proof.
 If Pulumi destroy fails, deletion of the entire disposable cluster still runs in the next step.
+The namespace belongs to the disposable cluster and is removed by kind cleanup, not `pulumi destroy`.
 As with any hosted-runner workflow, a hard VM loss or the job's outer timeout can prevent cleanup steps from executing; no external cluster or persistent backend is used.
 
 The artifact name is `dispatch-await-proof-kubernetes-<version>-<run_id>-<run_attempt>`, retained for seven days.

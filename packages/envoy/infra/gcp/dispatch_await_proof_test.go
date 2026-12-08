@@ -36,6 +36,7 @@ func dispatchAwaitProofProgram(ctx *pulumi.Context) error {
 		Region:             "us-central1",
 		Hostname:           awaitProofName,
 		Namespace:          pulumi.StringRef(awaitProofNamespace),
+		ExistingNamespace:  pulumi.BoolRef(true),
 		EnvoyImage:         cfg.Require("envoyImage"),
 		CloudSqlProxyImage: cfg.Require("proxyImage"),
 		NatsAudience:       "dispatch-await-proof.example",
