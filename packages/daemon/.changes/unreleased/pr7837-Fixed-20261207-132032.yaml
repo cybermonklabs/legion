@@ -10,4 +10,4 @@ body: |-
     the role, where a role nobody held answered `404` before.
 time: 2026-12-07T13:20:32Z
 custom:
-    Issue: INFRA-8446
+    Issue: pr7837

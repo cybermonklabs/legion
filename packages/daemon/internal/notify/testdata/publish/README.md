@@ -131,11 +131,15 @@ bound. Nothing in the two answers tells them apart but the size each names, so t
 holds each to the 413 and those words, and `notify.HTTPPublisher.Publish` reads both as
 `ErrMessageRefused`.
 
-These fixtures were captured in a build Job by `capture.sh` at the commit each fixture's `base`
-names, from listeners built at the commits each fixture's `listener` names, with `CAPTURE_RUN`
-set to the placeholder `job/<capture-job>`. Every name in them is the script's own: the neutral
-key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
-documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
+Each fixture records the capture program's commit in `base`, the listener's commit in
+`listener`, and the capture command in `command`.
+The retained `run` value is the placeholder `job/<capture-job>`, not an identifiable execution
+record; it does not establish which build Job made these captures.
+The response bytes and size bands above are retained, not a claim of a new capture on the current
+source.
+Every name in them is the script's own: the neutral key `ACME` (`ACME-9001`,
+`legion-acme-acme-9001-architect`), loopback addresses, and the documentation address
+`192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
 ## Running capture.sh
 
@@ -167,8 +171,9 @@ bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 Its environment:
 
-- `CAPTURE_RUN` (required): what each fixture's `run` holds, a placeholder for the run that made
-  it, such as `job/<capture-job>`, which names no host and no private name.
+- `CAPTURE_RUN` (required): the public execution identifier each new fixture's `run` will hold.
+  Replace the example `job/<capture-job>` with the actual Job name; it must name no host or
+  private name.
 - `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
   `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
   fixtures into this directory after the run, as above.

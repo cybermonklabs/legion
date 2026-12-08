@@ -29,6 +29,7 @@ type hookPublisher struct {
 	hook      func() error
 	answer    error
 	hookErr   error
+	attempts  []outboxPublish
 	delivered []outboxPublish
 }
 
@@ -54,6 +55,7 @@ func (p *hookPublisher) publish(published outboxPublish) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.attempts = append(p.attempts, published)
 	if p.answer != nil {
 		return p.answer
 	}
@@ -65,6 +67,13 @@ func (p *hookPublisher) published() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]outboxPublish(nil), p.delivered...)
+}
+
+// attempted includes refusals, unlike published, which counts only successful deliveries.
+func (p *hookPublisher) attempted() []outboxPublish {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]outboxPublish(nil), p.attempts...)
 }
 
 func (p *hookPublisher) ranHook(t *testing.T) {

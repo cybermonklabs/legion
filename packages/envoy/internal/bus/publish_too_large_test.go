@@ -96,7 +96,6 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 // server's max payload, which the size tests below share.
 type sizeRig struct {
 	client     *Client
-	url        string
 	maxPayload int
 }
 
@@ -108,7 +107,7 @@ func newSizeRig(t *testing.T) sizeRig {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return sizeRig{client: client, url: url, maxPayload: int(client.Conn.MaxPayload())}
+	return sizeRig{client: client, maxPayload: int(client.Conn.MaxPayload())}
 }
 
 // smallMaxPayload is the max payload of the server startSmallMaxPayloadServer starts, which the

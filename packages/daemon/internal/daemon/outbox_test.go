@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -1547,26 +1548,150 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 // than leaving it on the outbox for a retry that meets the same refusal.
 func TestOutboxRoleMessageTheListenerRefusesForItsSizeIsFinishedByTheRun(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	const issue = "LEGION-208"
+	const dropped = "outbox role message refused by the listener and dropped"
+	const finishLost = "outbox row finish not recorded"
 	const refusal = "too large to publish whole: a message of 2097331 bytes, its headers included, against the server's max payload of 1048576 bytes"
-	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to the role: listener returned 413 Request Entity Too Large: {"error":%q}: %w`,
-		refusal, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: refusal})}
-	runner, sup, pool := hookRunner(t, publisher)
-	startedClaim(t, sup, claim.RoleImplementer)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
-		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the role message: %v", err)
+	refused := fmt.Errorf(`publish notice to the role: listener returned 413 Request Entity Too Large: {"error":%q}: %w`,
+		refusal, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: refusal})
+	requireDropped := func(t *testing.T, logs *syncBuffer, id int64, role string) {
+		t.Helper()
+		lines := loggedLines(t, logs.String(), dropped)
+		if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["row"] != float64(id) ||
+			lines[0]["issue"] != issue || lines[0]["role"] != role || !strings.Contains(fmt.Sprint(lines[0]["error"]), refusal) {
+			t.Fatalf("committed refusal log = %#v, want one ERROR naming row %d, issue %s, role %s and the refusal", lines, id, issue, role)
+		}
 	}
-
-	if published := publisher.publishes(); len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(token) {
-		t.Fatalf("UNKNOWN: publishes = %#v, want the one message to %s, so the refusal was met", published, notify.RoleTopicPrefix+string(token))
+	for _, name := range []string{"committed", "stale lease", "rollback before commit"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			publisher := &hookPublisher{answer: refused}
+			runner, sup, direct := hookRunner(t, publisher)
+			logs := &syncBuffer{}
+			runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+			startedClaim(t, sup, claim.RoleImplementer)
+			token := string(mustClaimToken(t, issue, claim.RoleImplementer))
+			enqueueOutbox(t, direct, runner.records, mustOutboxRow(t, issue,
+				record.RoleMessage{Role: token, Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
+			rows := roleMessageRows(t, direct, issue)
+			if len(rows) != 1 {
+				t.Fatalf("role messages = %+v, want the one row to run", rows)
+			}
+			id := rows[0].ID
+			var fired <-chan struct{}
+			switch name {
+			case "stale lease":
+				publisher.hook = func() error {
+					tag, err := direct.Exec(ctx, "update outbox set lease_token = 'another-lane', lease_until = now() + interval '5 minutes' where id = $1 and lease_token <> ''", id)
+					if err == nil && tag.RowsAffected() != 1 {
+						return fmt.Errorf("changed %d leases, want the running row's lease", tag.RowsAffected())
+					}
+					return err
+				}
+			case "rollback before commit":
+				faulted, fault := faultedPoolOf(t, direct)
+				runner.pool = faulted
+				fired = fault.Cut("delete from outbox where id = $1 and lease_token", testdb.CutBeforeCommit)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain the role message: %v", err)
+			}
+			if fired != nil {
+				testdb.Met(t, fired)
+			}
+			publisher.ranHook(t)
+			if published := publisher.attempted(); len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+token {
+				t.Fatalf("UNKNOWN: publishes = %#v, want the one message to %s, so the refusal was met", published, notify.RoleTopicPrefix+token)
+			}
+			if name == "committed" {
+				if left := outboxRows(t, direct); left != 0 {
+					t.Fatalf("outbox rows left = %d after the listener refused the message itself, want the message finished: a retry meets the same refusal", left)
+				}
+				requireDropped(t, logs, id, token)
+				if lines := loggedLines(t, logs.String(), `"level":"ERROR"`); len(lines) != 1 {
+					t.Fatalf("committed finish ERROR lines = %#v, want only the one terminal refusal", lines)
+				}
+				return
+			}
+			if left := outboxRows(t, direct); left != 1 {
+				t.Fatalf("outbox rows left = %d after the finish failed, want the refused row retained", left)
+			}
+			state := rowStateOf(t, direct, id)
+			if state.leaseToken == "" || state.leaseUntil == nil {
+				t.Fatalf("unfinished row state = %+v, want its lease retained", state)
+			}
+			if lines := loggedLines(t, logs.String(), dropped); len(lines) != 0 {
+				t.Fatalf("uncommitted refusal logged a terminal drop: %#v", lines)
+			}
+			lines := loggedLines(t, logs.String(), finishLost)
+			if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["row"] != float64(id) ||
+				!strings.Contains(fmt.Sprint(lines[0]["cause"]), refusal) {
+				t.Fatalf("failed finish log = %#v, want one ERROR naming row %d and its refusal", lines, id)
+			}
+			if name == "stale lease" {
+				if state.leaseToken != "another-lane" || !strings.Contains(fmt.Sprint(lines[0]["error"]), record.ErrOutboxLeaseLost.Error()) {
+					t.Fatalf("stale finish left %+v and logged %#v, want the new lease and a lost-finish report", state, lines)
+				}
+				return
+			}
+			// ClaimRow reads the runner's clock, so the retry can take the rolled-back row
+			// only after the first run's real, retained lease expires.
+			at := state.leaseUntil.Add(time.Second)
+			runner.now = func() time.Time { return at }
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain the refused row after its lease expires: %v", err)
+			}
+			if left := outboxRows(t, direct); left != 0 {
+				t.Fatalf("outbox rows left = %d after the later committed finish, want none", left)
+			}
+			if attempts := publisher.attempted(); len(attempts) != 2 || attempts[1].topic != notify.RoleTopicPrefix+token {
+				t.Fatalf("publishes = %#v, want one refused attempt per run", attempts)
+			}
+			requireDropped(t, logs, id, token)
+		})
 	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d after the listener refused the message itself, want the message finished: a retry meets the same refusal", left)
-	}
+	t.Run("conflict refusal does not requeue", func(t *testing.T) {
+		publisher := &outboxPublisher{err: refused}
+		runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
+		engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+		token := launchedClaim(t, sup, issue, issue, claim.RoleTester)
+		read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+			Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+			Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		applyFact(t, pool, "github", "conflict-first", read, engine)
+		confirmationIDs := outboxIDs(t, pool)
+		if len(confirmationIDs) != 1 || outboxRowsOfKind(t, pool, issue, record.OutboxKindConflictConfirm) != 1 {
+			t.Fatalf("first conflict read queued rows %v, want its one conflict-confirm row", confirmationIDs)
+		}
+		read.ReadAt = read.ReadAt.Add(time.Minute)
+		applyFact(t, pool, "github", "conflict-second", read, engine)
+		rows := roleMessageRows(t, pool, issue)
+		if len(rows) != 1 {
+			t.Fatalf("confirmed conflict rows = %+v, want one notice", rows)
+		}
+		drainAt(t, runner, 4*time.Minute, "the listener refuses the confirmed conflict notice")
+		if left := roleMessageRows(t, pool, issue); len(left) != 0 {
+			t.Fatalf("role messages after conflict refusal = %+v, want none: normal ConflictNoticeEnded would requeue the refused notice", left)
+		}
+		// The confirming fact does not consume the first fact's scheduled read. runnerIn
+		// has no GitHub reader, so that row retries independently of the refusal.
+		if left := outboxIDs(t, pool); !slices.Equal(left, confirmationIDs) {
+			t.Fatalf("outbox rows after conflict refusal = %v, want only the first read's confirmation row %v", left, confirmationIDs)
+		}
+		var lastError string
+		if err := pool.QueryRow(testwait.Context(t), "select last_error from outbox where id = $1", confirmationIDs[0]).Scan(&lastError); err != nil {
+			t.Fatalf("read the unrelated conflict-confirm row %d: %v", confirmationIDs[0], err)
+		}
+		t.Logf("unrelated conflict-confirm row %d remains with last_error %q", confirmationIDs[0], lastError)
+		drainAt(t, runner, 8*time.Minute, "the refused conflict notice must not publish again")
+		if left := roleMessageRows(t, pool, issue); len(left) != 0 {
+			t.Fatalf("role messages after the later drain = %+v, want no refused conflict notice requeued", left)
+		}
+		if published := publisher.publishes(); len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(token) {
+			t.Fatalf("conflict publishes = %#v, want exactly one to %s after both drains", published, notify.RoleTopicPrefix+string(token))
+		}
+		requireDropped(t, logs, rows[0].ID, string(token))
+	})
 }
 
 func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
