@@ -524,7 +524,9 @@ type crReproduction struct {
 	Listener []crLogLine      `json:"listener_events"`
 }
 
-// crReproductionOf gathers the evidence of ep from the run's.
+// crReproductionOf builds the crReproduction of ep from the run's evidence: the fake GitHub
+// history of the head's SHA, every KV bucket entry of the head's requests and record, and the
+// listener lines that name the head.
 func crReproductionOf(ep *crVerifyEpisode, history []crHeadEvent, kv []crKVEntry, listener []crLogLine) *crReproduction {
 	r := &crReproduction{Episode: ep}
 	sha := crHeadSHAFromKey(ep.Head)
@@ -1059,7 +1061,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			continue
 		}
 		j.VerifyPastBound.Total++
-		j.VerifyPastBound.LongestMs = math.Max(j.VerifyPastBound.LongestMs, float64(ep.waited())/float64(time.Millisecond))
+		j.VerifyPastBound.LongestMs = math.Max(j.VerifyPastBound.LongestMs, durationMs(ep.waited()))
 		if j.Reproduction == nil {
 			j.Reproduction = crReproductionOf(ep, history, kv, j.ListenerLogs)
 		}

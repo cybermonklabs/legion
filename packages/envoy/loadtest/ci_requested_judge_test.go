@@ -82,13 +82,13 @@ func TestCIRequestedJudgeProtocolBoundaries(t *testing.T) {
 	}
 	history := []crHeadEvent{{T: t0, Event: "registered", SHA: "head", UnfinishedRuns: []uint64{1}}, {T: t0.Add(time.Minute), Event: "completed", SHA: "head"}}
 	if crFakeSettledBy(history, "head", t0.Add(time.Minute-time.Nanosecond)) {
-		t.Error("completion after give-up cannot prove reproduction")
+		t.Error("a head the fake completed after the instant must not be settled at it")
 	}
 	if !crFakeSettledBy(history, "head", t0.Add(time.Minute)) {
-		t.Error("completion at give-up is already settled")
+		t.Error("a head the fake completed at the instant must be settled at it")
 	}
 	if crFakeSettledBy(history, "unknown", end) {
-		t.Error("an unknown head cannot prove reproduction")
+		t.Error("a head the fake had not registered by the instant must not be settled at it")
 	}
 }
 
@@ -760,7 +760,6 @@ func TestCIRequestedVerifyRequestWaitsUntilItsAnswerOrItsEpisodesEnd(t *testing.
 func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t *testing.T) {
 	t.Parallel()
 	const n = 1_000_007
-	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	giveUp := func(e *crEvidence, request uint64, at time.Time) {
 		e.listenerLog(at, "checks verify gave up; the head is not announced until Dispatch answers a later episode",
 			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
@@ -828,7 +827,6 @@ func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t
 func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBound(t *testing.T) {
 	t.Parallel()
 	const n = 1_000_008
-	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	late := func(after time.Duration) func(*crEvidence) {
 		return func(e *crEvidence) {
 			at := e.run.Kill.SignalAt.Add(20 * time.Minute)
