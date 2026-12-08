@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "rolelane",
     srcs = ["role_lane.go"],
-    importpath = "github.com/sjawhar/envoy/internal/bus/rolelane",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus/rolelane",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

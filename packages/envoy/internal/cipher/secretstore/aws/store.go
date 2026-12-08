@@ -18,7 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 // Name is BROKER_SECRETS_STORE's value for AWS Secrets Manager, with the agent-secrets key in AWS

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // restoredRootTask is the tree root architect's claim as a restart reads it: ready, its agent

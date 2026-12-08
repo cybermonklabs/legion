@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 )
 
 // Plain `legion state` names each issue whose branch row GitHub refused for good

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 // Fenced is how many chunk keys the copy's revision fence holds (kvwatch.Copy.FenceLen): one for

@@ -16,7 +16,7 @@ go_library(
         "tmux.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/tmux",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/runtime/tmux",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",

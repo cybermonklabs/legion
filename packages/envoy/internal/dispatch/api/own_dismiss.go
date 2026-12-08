@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // directPersonLogin returns the canonical login of a person acting for themselves.
 func directPersonLogin(actor model.Actor) string {

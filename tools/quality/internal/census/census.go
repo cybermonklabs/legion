@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
 )
 
 // Attribute is the Git attribute that holds a path's class.

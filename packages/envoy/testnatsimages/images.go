@@ -4,7 +4,7 @@
 // internal/testnats itself. internal/testnats stays the one place the images are pinned.
 package testnatsimages
 
-import internal "github.com/sjawhar/envoy/internal/testnats"
+import internal "github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 
 // Image is internal/testnats.Image.
 const Image = internal.Image

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 )
 
 // TestValidLoginHoldsWhatAGitHubLoginCanBe: up to 39 ASCII letters, digits, hyphens and

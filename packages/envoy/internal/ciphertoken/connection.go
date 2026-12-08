@@ -14,7 +14,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/token/jose"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // ConnectionProofMethod and ConnectionProofTarget are the 'htm' and 'htu' a NATS connection's

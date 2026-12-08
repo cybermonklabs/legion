@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
 )
 
 // teredoPublic is a public IPv4 address, the half of a Teredo address a row does not make the

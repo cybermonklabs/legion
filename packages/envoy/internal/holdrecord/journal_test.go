@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord/holdrecordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // rig is the broker's hold routes over a Postgres schema of the row's own (holdrecordtest).

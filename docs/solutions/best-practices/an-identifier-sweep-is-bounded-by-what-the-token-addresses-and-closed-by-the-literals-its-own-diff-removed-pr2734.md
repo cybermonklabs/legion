@@ -70,7 +70,7 @@ Two corollaries:
 cybermonklabs/legion#2734 moved this repository's own address from the `sjawhar` owner to
 `cybermonklabs` after the GitHub transfer of 2026-11-03.
 
-- The first pass used `sjawhar/legion(?![#\w-])`. It rewrote `github.com/sjawhar/legion/daemon` in
+- The first pass used `sjawhar/legion(?![#\w-])`. It rewrote `github.com/cybermonklabs/legion/packages/daemon` in
   218 files; `go build ./...` in `packages/daemon` refused, and the module path was put back.
 - Classes that stayed, at `6a0d666e17d9`: the module paths in `packages/daemon/go.mod:1`,
   `packages/envoy/go.mod:1` and `packages/envoy/infra/go.mod:1`; the `@sjawhar` npm scope; the
