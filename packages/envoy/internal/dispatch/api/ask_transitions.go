@@ -454,9 +454,22 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
+	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
+	person := s.callerHoldsScope(r, model.ScopePerson)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			// An approval request waits on its person's review, so closing it without an answer
+			// is the asking session's act or the person's, by editAsk's rule for a reword: another
+			// session, on a credential without the person scope, is refused. It is decided here,
+			// on the row read under the owner's lock and after that read's state checks, so a
+			// closed request answers its state's refusal first, and the rolled-back transaction
+			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
+			// it, a person's credential naming a session as that session.
+			if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
+				return model.Ask{}, errorf(apicode.NotAuthor,
+					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
@@ -624,7 +637,10 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if transition.EventType == "ask.answered" && ask.Answer != nil {
 		login := directPersonLogin(actor)
 		if login != "" && login == model.CanonicalLogin(ask.Answer.User) {
-			if err := queueExec(ledger, ownReplyDismissal, login, ask.ID, ask.Answer.At); err != nil {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(ctx, b, "", login, ask.ID, ask.Answer.At)
+				return nil
+			}); err != nil {
 				return model.Ask{}, nil, err
 			}
 		}
