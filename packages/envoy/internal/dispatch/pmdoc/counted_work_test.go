@@ -168,11 +168,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// countedCommand runs binary with args and env added to the test's own environment.
-// It returns standard output for callers to parse. Standard error, where go writes each
-// module it downloads, is not part of the returned output: it reaches the test's own
-// standard error once the command ends. The command waits on the test's deadline, and
-// a failure's message carries both streams.
+// Go writes module-download diagnostics to standard error, not to its package-data stream.
 func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) ([]byte, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
