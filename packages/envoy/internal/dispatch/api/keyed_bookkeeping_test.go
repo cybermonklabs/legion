@@ -63,9 +63,10 @@ type keyedBookkeepingOperation struct {
 // In the freed cases the holder releases the key, the operation makes its write, and its end
 // cancels its deadline, so nothing is left pending on the fake. In the expired cases the fake moves
 // to the deadline while the key is still held, and the operation ends without its write. pgx then
-// cancels the backend's statement with a CancelRequest that reaches the server after the call has
-// returned, so the holder keeps the key until that backend has left the queue, and the row is read
-// again after the holder's rollback: a statement that still waited then would have made its write.
+// cancels the backend's statement with a CancelRequest that can reach the server before or after
+// the call has returned, so the holder keeps the key until that backend has left the queue, and the
+// row is read again after the holder's rollback: a statement that still waited then would have made
+// its write.
 func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 	t.Parallel()
 	for _, operation := range keyedBookkeepingOperations() {
