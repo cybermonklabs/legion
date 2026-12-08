@@ -264,7 +264,11 @@ test("the Threads audit takes allowed cases and reports counterexamples @pr", as
       `<div data-case="frame" style="padding-left: 6px"><article data-ask-card="ask-1">${offScale("card")}</article></div>${offScale("own")}`
     );
     expect(findings).toEqual([
-      { detail: "paddingLeft 6px", element: 'div[data-case="frame"] "AskedAnswerSet"', rule: "gap" },
+      {
+        detail: "paddingLeft 6px",
+        element: 'div[data-case="frame"] "AskedAnswerSet"',
+        rule: "gap",
+      },
       { detail: "font-size 15px", element: 'span[data-case="own-words"] "Asked"', rule: "type" },
       {
         detail: "32 px tall, not 28 px",
