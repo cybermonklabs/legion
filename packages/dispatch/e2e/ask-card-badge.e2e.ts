@@ -508,8 +508,14 @@ async function pressRewrite(
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
-/** Takes the badge on `surface` through every state it draws and holds it to the top row. */
-async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promise<void> {
+/** Takes the badge on `surface` through every state it draws and holds it to the top row.
+ *  `bodyWidthRem` fixes the ask body's width for a container-boundary reading. */
+async function badgeOn(
+  page: Page,
+  surface: Surface,
+  testInfo: TestInfo,
+  bodyWidthRem?: number
+): Promise<void> {
   await page.route(PICTURE_URL, (route) =>
     route.fulfill({
       body: Buffer.from(ONE_PIXEL_PNG, "base64"),
@@ -525,6 +531,18 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
   await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
+  // Size the body as ask-header-reader does, without a host's max-width or flex sizing
+  // overriding it. The normal readings below assert its content width, not this assignment.
+  const expectedBodyWidth =
+    bodyWidthRem === undefined
+      ? undefined
+      : await hand.card.locator("[data-ask-body]").evaluate((body, rem) => {
+          body.style.width = `${rem}rem`;
+          body.style.maxWidth = "none";
+          body.style.minWidth = "0px";
+          body.style.flex = "none";
+          return rem * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+        }, bodyWidthRem);
   const at = (state: string) => `the ${surface} in ${testInfo.project.name}, ${state}`;
   const badge = badgeOf(hand.frame);
   const question = questionSelector(surface, false);
@@ -545,6 +563,11 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
   await hand.grab();
   await expect(badge, at("before Rewrite")).toHaveCount(0);
   const before = await settledReading(hand, question, null, at("before Rewrite"));
+  if (expectedBodyWidth !== undefined) {
+    expect(before.body.width, "the ask body's measured content width reaches the boundary").toBe(
+      expectedBodyWidth
+    );
+  }
   expect(
     before.absent,
     `${at("before Rewrite")}: the surface's expected absent header parts`
@@ -560,6 +583,11 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
       what,
       surface !== "decision block" || shown === question
     );
+    if (expectedBodyWidth !== undefined) {
+      expect(reading.body.width, `${what}: the ask body stays at the boundary`).toBe(
+        expectedBodyWidth
+      );
+    }
     expectAskerUnderFirstLine(what, reading);
     expect
       .soft(reading.absent, `${what}: the optional parts not drawn are those before Rewrite`)
@@ -681,3 +709,15 @@ for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
     }
   });
 }
+
+// SLOW(>=2s): the reading-pane sequence includes two rewrites held for 3 s each and every badge state.
+test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing in any of its states", async ({
+  browser,
+}, testInfo) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    await badgeOn(await alice.newPage(), "reading pane", testInfo, 32);
+  } finally {
+    await alice.close();
+  }
+});
