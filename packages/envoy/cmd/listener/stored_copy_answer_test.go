@@ -19,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -30,27 +29,24 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// resendUnderClose serves one request through serve while the server behind closing stops
-// answering: the request's publish goes out on the frozen connection, the connection is closed
-// under it, and the server answers again, so the bus sends the publish again on the connection it
-// dials in its place (bus.StoredAck.Resent). It answers what the route answered.
-func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Conn, serve func(*httptest.ResponseRecorder)) *httptest.ResponseRecorder {
+// resendUnderClose serves one request through serve while relay withholds its stored publish.
+// Once that publish has left closing, the connection closes under it and the bus sends it again
+// on the connection it dials in its place (bus.StoredAck.Resent). Earlier reads pass through the
+// relay, so none can stand in for the publish. It answers what the route answered.
+func resendUnderClose(t *testing.T, relay *listenerRelay, closing *natsgo.Conn, subject string, serve func(*httptest.ResponseRecorder)) *httptest.ResponseRecorder {
 	t.Helper()
-	thaw := server.Freeze(t)
-	t.Cleanup(thaw)
-	before := closing.Stats().OutMsgs
+	relay.arm("HPUB "+subject+" ", 1)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
 		serve(recorder)
 		answered <- recorder
 	}()
-	testwait.Until(t, "the publish to go out on the frozen connection", func() (uint64, bool) {
-		out := closing.Stats().OutMsgs
-		return out, out > before
-	})
+	testwait.Receive(t, "the relay to withhold the request's stored publish on "+subject, relay.swallowed)
+	// Disarm before the close can start a redial. The first link keeps its held bytes; only the
+	// replacement connection forwards the publish.
+	relay.arm("", 0)
 	closing.Close()
-	thaw()
 	return testwait.Receive(t, "the answer of the publish whose connection closed under it", answered)
 }
 
@@ -68,15 +64,13 @@ type ownCopyAnswer struct {
 // resend's own copy costs its sender one, as any copy the request stored does (senderCharge).
 //
 // The last two rows are the real resend, on the topic publish and on a send to an unresponsive
-// session: the listener's own server stops answering, the publish goes out on the frozen
-// connection, the connection is closed under it, and the bus sends it again on the connection it
-// dials in its place. The stream holds one copy, which carries this request's own event_id, and
-// the 200 names it with no duplicate; the publish costs one and the send is counted as stored for
-// an unresponsive session. Whether the first send or the resend stored that copy is the server's
-// order, so these rows show the routes end to end, and the first row is the one that fails, every
-// run, for a rule that marks every duplicate verdict or forgives a resend's. Each row compares the
-// whole answered envelope with the copy the stream holds, so an answer that names the copy's
-// event_id over another body fails too.
+// session: the relay withholds the request's stored publish, the connection closes under it, and
+// the bus sends it again on the connection it dials in its place. The resend stores one copy,
+// which carries this request's own event_id, and the 200 names it with no duplicate; the publish
+// costs one and the send is counted as stored for an unresponsive session. These rows show the
+// routes end to end, and the first row fails, every run, for a rule that marks every duplicate
+// verdict or forgives a resend's. Each row compares the whole answered envelope with the copy the
+// stream holds, so an answer that names the copy's event_id over another body fails too.
 func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -127,13 +121,15 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	})
 
 	t.Run("case: a publish sent again after its connection closed under it answers its own copy with no duplicate, and costs one", func(t *testing.T) {
-		rig, server := newSenderLimitRigOnServer(t)
+		_, uri := testnats.Start(t)
+		relay := startListenerRelay(t, uri)
+		rig := newSenderLimitRigOn(t, setupPublishTestClientOn(t, relay.relayed), uri)
 		rig.limit(60, 5)
 		const sender = "ses_resent_publish_sender"
 		subject := "notifications.team.resent-" + id.New()
 		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"sent once, maybe twice","idempotency_key":%q}`, subject, sender, uuid.NewString())
 		logged := len(rig.harness.logs.String())
-		recorder := resendUnderClose(t, server, rig.harness.client.Connection(), func(recorder *httptest.ResponseRecorder) {
+		recorder := resendUnderClose(t, relay, rig.harness.client.Connection(), subject, func(recorder *httptest.ResponseRecorder) {
 			rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", body))
 		})
 		var answer ownCopyAnswer
@@ -153,19 +149,18 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	})
 
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
-		server, uri := testnats.Start(t)
-		// The row freezes the server and closes the connection under the send, so the client's own
-		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
-		// acknowledgement wait (a stored publish's bound and a publish window's wait for the stream)
-		// and the bus's request wait run on the machine's clock.
-		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithStartHangGuard(0), bus.WithPublishAcknowledgementClock(clock.Real()), bus.WithRequestWait(0))
+		_, uri := testnats.Start(t)
+		relay := startListenerRelay(t, uri)
+		// The close ends the held publish; the replacement connection carries the resend. Neither
+		// verdict needs a bound to expire, so keep the client's bounds and pull stall held.
+		d, now := stalledSessionsRigOn(t, relay.relayed)
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		now.advance(90 * time.Second)
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
-		recorder := resendUnderClose(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
+		recorder := resendUnderClose(t, relay, d.client.Connection(), contracts.LegacyAgentSubject(target), func(recorder *httptest.ResponseRecorder) {
 			sendHandler(d, logging.New("test")).ServeHTTP(recorder, postJSON("/v1/messages/send", body))
 		})
 		var answer ownCopyAnswer

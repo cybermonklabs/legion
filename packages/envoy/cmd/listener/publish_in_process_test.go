@@ -84,12 +84,14 @@ type inProcessRig struct {
 }
 
 // newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
-// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
-// of its bus clients, the stream's owner and the leader's listener.
+// the stream's leader alone, and a watch on that leader. Both bus clients hold the pull clock:
+// freezing the routes must not end a pull at its wall-clock stall. options apply after the rig's
+// own on both clients, the stream's owner and the leader's listener.
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
+	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3),
+		bus.WithPullClock(clocktest.New(time.Now()))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}
@@ -101,7 +103,7 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
 	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
+		bus.WithPullClock(clocktest.New(time.Now())), bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
 	}
@@ -514,7 +516,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			if row.mode == lastUnanswered {
 				relay = startListenerRelay(t, rig.cluster.Servers[rig.leader].URL())
 				client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(3),
-					bus.WithPublishAcknowledgementClock(heldSendClock{}))
+					bus.WithPullClock(clocktest.New(time.Now())), bus.WithPublishAcknowledgementClock(heldSendClock{}))
 				if err != nil {
 					t.Fatalf("connect the resend's publisher through the relay: %v", err)
 				}

@@ -78,15 +78,12 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 
 // stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
 // answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
-// options first, so its calls are answered and its own bounds held while the server stays live,
-// and options after them: a row that freezes the server and needs the client's own bounds to end
-// passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
-// bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
-// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
-// default where a row's bus.WithRequestWait(0) leaves the client none.
-func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
+// options: requests wait to the shared give-up, and the client's own bounds, acknowledgement wait
+// and pull stall are held. A frozen server cannot end a pull at its wall-clock stall. Its two
+// registries take the same request wait as the client (client.RequestWait()).
+func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

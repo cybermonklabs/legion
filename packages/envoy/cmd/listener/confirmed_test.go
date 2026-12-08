@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -421,36 +422,45 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 }
 
 // A role-claim read that cannot finish, the server having stopped answering under a live
-// connection, ends the send's first resolution at sendRequestBudget with the answer GET
-// /v1/roles/<role> gives the same stalled read - the bus-unavailable 503 with Retry-After: 1,
-// naming the read - rather than holding the sender past its window.
+// connection, ends the send's first resolution at the arrival plus listenerSendRequestBudget on
+// the route's clock. It gets the answer GET /v1/roles/<role> gives the same stalled read: the
+// bus-unavailable 503 with Retry-After: 1, naming the read.
 func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
-	// Not parallel: it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound
-	// one second past what it waits for.
+	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	const role = "frozen-hub"
 	claimRoleFor(t, registry, sessions, "ses_holder", role, nil)
 	startStandIn(t, uri, "ses_holder")
-	deps := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
+	fake := clocktest.New(time.Now())
+	deps := onStillClock(withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions}), fake)
 
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
-	recorder, elapsed := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","message":"through a frozen hub"}`)
-	if recorder.Code != http.StatusServiceUnavailable || elapsed < sendRequestBudget || elapsed > 4500*time.Millisecond {
-		t.Fatalf("status %d after %s, want 503 at sendRequestBudget (%s) and inside 4.5s; body %s", recorder.Code, elapsed, sendRequestBudget, recorder.Body.String())
+	deadline := fake.Now().Add(listenerSendRequestBudget)
+	answered := routeAnswer(t, publishHandler(deps, logging.New("test")),
+		postJSON("/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+role+`","message":"through a frozen hub"}`))
+	fake.AwaitArmedAt(t, "the publish route's budget", deadline)
+	// The route's budget and its first resolution's budget share the arrival. Wait for both:
+	// moving after the first arm could end the second before its claim read even starts.
+	fake.AwaitArmedCountAt(t, "the route's and the first resolution's budgets", deadline, 2)
+	fake.Set(deadline)
+	recorder := testwait.Receive(t, "the frozen claim read's 503 at the route's budget", answered)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d at the arrival plus listenerSendRequestBudget (%s), want 503; body %s", recorder.Code, listenerSendRequestBudget, recorder.Body.String())
 	}
 	if got := recorder.Header().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After = %q, want 1", got)

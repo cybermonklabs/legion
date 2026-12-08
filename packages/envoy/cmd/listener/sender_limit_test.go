@@ -279,13 +279,15 @@ func newSenderLimitRig(t *testing.T, options ...bus.ConnectOption) *senderLimitR
 
 // newSenderLimitRigOnServer is a senderLimitRig on a server of its own, which the test can stop
 // answering under live connections (testnats.Server.Freeze), or whose answers it can hold while
-// the server goes on storing what it is sent (testnats.Server.FreezeReplies). options are added to
-// the listener connection's own (bus.WithReplicas(1), and a JetStream request wait of the time
-// left to the shared give-up, answeredRequests, which options may set again).
+// the server goes on storing what it is sent (testnats.Server.FreezeReplies). Its pull clock is
+// held, so silence cannot end a pull at its wall-clock stall. options apply after the listener
+// connection's own: bus.WithReplicas(1), the held pull clock, and the time left to the shared
+// give-up as its JetStream request wait (answeredRequests).
 func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*senderLimitRig, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t),
+		bus.WithPullClock(clocktest.New(time.Now()))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
