@@ -1,3 +1,4 @@
+load("//bazel/go:host.bzl", "host_go_commands")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test", "step_test")
 
@@ -1545,6 +1546,7 @@ step_test(
         "release-build-legion.sh",
         "release-push.sh",
         ":go_release_notices_go_srcs",
+        ":go_release_notices_host_go",
         "//:.github/agent-secrets-client-targets.json",
         "//:.github/changelog-packages",
         "//:.github/envoy-infra-targets.json",
@@ -1561,6 +1563,16 @@ step_test(
         "requires-network",
     ],
     tools = ["go", "go_licenses"],
+)
+
+# The execution script traverses these same release loops in its source-command mode.
+host_go_commands(
+    name = "go_release_notices_host_go",
+    holder = "go_release_notices",
+    command = {
+        "directory": ".",
+        "describe": ["bash", ".github/scripts/go-release-notices.sh", "-list"],
+    },
 )
 
 # "Check every tracked path has a quality class": git reads each tracked path's class off the root
@@ -1888,6 +1900,7 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
         "//tests/models:__pkg__",
+        "//tools/bazelci/cmd/bazel-tags:__pkg__",
         "//tools/moves/registry:__pkg__",
     ],
 )

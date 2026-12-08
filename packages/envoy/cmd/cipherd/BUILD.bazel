@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:host.bzl", "host_go_commands")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -156,6 +157,8 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        ":host_builds",  # keep
+        "//packages/envoy/cmd/cipherd/builds/describe",  # keep
         "//:go_work",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
@@ -178,6 +181,7 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/cmd/cipherd/builds",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -325,4 +329,15 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/cipher",
     ],
+)
+
+# Tagged host builds use the constructors called by the real outage and refusal tests.
+# keep
+host_go_commands(
+    name = "host_builds",
+    holder = "cipherd_test",
+    command = {
+        "directory": "packages/envoy/cmd/cipherd",
+        "describe": ["go", "run", "./builds/describe"],
+    },
 )

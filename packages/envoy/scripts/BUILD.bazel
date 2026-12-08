@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel/dispatch:defs.bzl", "dispatch_build")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:host.bzl", "host_go_harness")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
@@ -281,7 +282,7 @@ go_srcs(
 # requires-network. Its other cases run forced-order.sh on packages/envoy's hooktest packages,
 # which the go of the Go SDK the target holds builds in the checkout, as the sibling
 # forced_order_*_test targets run it. That go is first on its PATH (bazel/tools/defs.bzl).
-harness_test(
+host_go_harness(
     name = "forced_order_test",
     timeout = "long",
     src = "forced-order.test.sh",
@@ -543,7 +544,7 @@ exports_files(
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing).
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -571,7 +572,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_daemon_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -601,7 +602,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_linked_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -631,7 +632,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_15_3_test",
     timeout = "long",
     src = "forced-order.sh",
@@ -668,7 +669,7 @@ harness_test(
 # forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
 # and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
-harness_test(
+host_go_harness(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
     src = "forced-order.sh",

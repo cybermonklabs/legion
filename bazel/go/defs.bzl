@@ -53,7 +53,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/go:srcs.bzl", "go_directory")
 load("//bazel/tools:defs.bzl", "go_tools", "tool_attributes")
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/go:host.bzl", "go_vet")
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -255,18 +255,13 @@ def go_vet_darwin(name, data = [], tags = []):
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
-    step_test(
+    go_vet(
         name = name,
         timeout = "long",
-        command = [
-            "bash",
-            "-eo",
-            "pipefail",
-            "-c",
-            "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
-            "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-            "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
-        ],
+        packages = ["./..."],
+        goos = "darwin",
+        goarch = "arm64",
+        tag_lines = ["python3", root + ".github/scripts/go_build_tags.py", ".", "darwin", "arm64"],
         data = [
             ":tree",
             "//.github/scripts:go_build_tags.py",

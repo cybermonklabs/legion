@@ -86,15 +86,11 @@ func TestTagsManualTargetsNeedANamedPattern(t *testing.T) {
 				PatternSets: []configurations.PatternSet{{From: "host-go", Patterns: patterns}},
 			}}})
 			src := manualSources(t, vetDarwin)
-			src.hostGo = []hostGoEntry{{Target: vetDarwin, Module: "packages/envoy", Packages: []string{"./..."}, Tags: [][]string{{"cachedrillneverbuilt"}}, Tests: true}}
-			src.goList = func(e hostGoEntry, goos, goarch string, tags []string) ([]string, error) {
-				return listWithGoBuild(t, root, e, goos, goarch, tags), nil
-			}
 			out, code := runTags(t, src, "-root", root)
 			if named && (code != 0 || out != "") {
 				t.Fatalf("requested host-Go target: exit %d, uncovered files %q", code, out)
 			}
-			if !named && (code != 2 || out != "") {
+			if !named && (code != 1 || out != drill+"\tcachedrillneverbuilt\n") {
 				t.Fatalf("unrequested host-Go target: exit %d, output %q", code, out)
 			}
 		})
@@ -107,7 +103,6 @@ func manualSources(t *testing.T, manualTarget string) sources {
 	t.Helper()
 	return sources{
 		modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
-		hostGo:  []hostGoEntry{},
 		cquery: func(_, _ []string, expr string) (*cqueryOutput, error) {
 			name := "runnerlog-top.json"
 			if strings.HasPrefix(expr, `kind("rule",`) {
@@ -115,6 +110,9 @@ func manualSources(t *testing.T, manualTarget string) sources {
 			}
 			out := capturedQuery(t, name)
 			out.Results = append(out.Results, capturedQuery(t, "vet-top.json").Results...)
+			if manualTarget == vetDarwin {
+				addHostCommand(out, vetDarwin, darwinVet, strings.HasPrefix(expr, `kind("rule",`))
+			}
 			for i := range out.Results {
 				rule := &out.Results[i].Target.Rule
 				if rule.Name == manualTarget {
@@ -203,7 +201,6 @@ func TestTagsIncludesFullConfigurationsAcrossJobs(t *testing.T) {
 			})
 			src := sources{
 				modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
-				hostGo:  []hostGoEntry{},
 				cquery: func(startupFlags, flags []string, expr string) (*cqueryOutput, error) {
 					// A different compile configuration gets the plain capture and cannot compile
 					// the arm64/e2e/race file. Startup flags are read at the real CLI boundary too.

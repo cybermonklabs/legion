@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:host.bzl", "go_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -99,16 +100,11 @@ step_test(
 # envoy module it imports through go.work, the workspace files and the module cache, so its data
 # are both modules' trees and the workspace files.
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
     timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
+    flags = ["-tags", "e2e"],
+    packages = ["./..."],
     data = [
         ":tree",
         "//:go_work",

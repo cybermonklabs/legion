@@ -78,22 +78,28 @@ It uses each configuration's target sets, build or test command, flags and runne
 Configured `bazel cquery` edges supply build tags, platforms and transitions.
 A wildcard-only manual target proves no coverage unless a requested target depends on it.
 A configuration that names the manual target requests it, as `bazel-shards plan` does.
-The command also reads `tools/bazelci/cmd/bazel-tags/hostgo.json` for targets that compile Go with the host go.
-These include the `go vet` targets, forced-order runs and a test's cross builds.
-A new such target needs an entry there, and a required configuration must request its target.
-An entry is a copy of its target's command, kept equal to it by hand: a change to that command changes the entry too.
+The host-Go constructors attach configured command metadata to their executing tests.
+The `go_vet` and `host_go_harness` macros in `bazel/go/host.bzl` use the same arguments for execution and discovery.
+Forced-order listing completes the real patch, replacement and checksum preparation before returning its files.
+Cipher build metadata calls the constructors the owning tests use, including `backends.All()`, through a Go process inside the Envoy module.
+Only a required test invocation which selects the owning test earns nested execution credit.
+Building a test holder or holding a source-only provider earns none.
+An unknown test selection or differing native-CGO repository file sets is an unresolved result, not coverage.
 A file that only another build tag compiles gets a compile-only `go_test_part` target under a transition (`race = "on"`, `gotags`).
 Tag it `manual` and name it in a required build configuration, such as `x86-64-build`.
 `-list <file>` writes each Go file, its constraint, configuration name, compiling target and compile context, or `NONE`.
-`-without <target>` omits that target's host-Go entries to expose files that only those entries compile.
+`-without <target>` omits that target's configured host-Go commands to expose files that only those commands compile.
 
 The graph proofs in `bazel/coverage-list.py` and `.github/scripts/ci-bazel-jobs.test.sh` use the same configuration-wide manual-label rule.
 The required-target inventory includes explicitly named compile-only targets, but the comparison with previously executed tests credits only configurations whose command is `test`.
 
 A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
-A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`);
-`//tools/bazelci/fetch:fetch_test` holds the list's exceptions to the eight R13 names, and `.github/ci-notes/ci-caches.md#the-bazel-input-fills` says which cache serves what it fetches.
+A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`).
+That committed membership is needed during repository loading, before configured host-Go commands can be queried.
+Host-Go constructors refuse a missing marker at loading, and `bazel-tags` derives runtime-fetch candidates from their configured metadata and checks each executing holder's own marker.
+The non-host-Go runtime-fetch population stays in the same inventory.
+`//tools/bazelci/fetch:fetch_test` holds the exceptions to exactly the approved eight, and `.github/ci-notes/ci-caches.md#the-bazel-input-fills` says which cache serves what each target fetches.
 The native `//packages/envoy:smoke_image` and `//packages/envoy/infra/host/heldportwrapper:heldport_image` targets declare an untagged image archive and an identity JSON file containing its manifest and config digests.
 Their build actions run the original Dockerfiles; their required tests check that Docker's manifest and the OCI layout describe the same image.
 Each image-consuming test loads its declared archive on its own runner, once per test binary, and uses a local reference derived from the complete config digest.
@@ -101,7 +107,6 @@ The held-port build extracts the smoke archive and passes BuildKit `--build-cont
 No consumer builds the smoke image or relies on a previous job's Docker daemon.
 Only the `pulumilive` configuration adds the held-port archive to `host_test`; its ordinary ARM race tests retain their non-image path.
 Outside Bazel, the smoke and live tests still accept the caller's explicitly built `ENVOY_SMOKE_IMAGE` and `ENVOY_SMOKE_HELD_PORT_IMAGE`.
-
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

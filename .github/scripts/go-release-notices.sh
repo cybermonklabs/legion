@@ -29,16 +29,24 @@
 # the paths a build records, not which files it compiles or which -X the linker takes.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
+# With -list instead of an output directory, prints those same compilation commands as JSON.
+# bazel-tags projects them to go list with their exact environments; this mode builds no binary
+# and writes no notices. A failed target-list read publishes no command inventory.
 set -euo pipefail
 shopt -s inherit_errexit
 
-notices=${1:-}
-[ -n "$notices" ] ||
-  { echo "::error::go-release-notices.sh needs the directory to write the notices into" >&2; exit 1; }
-# Resolved before the cd, so a relative directory is the caller's, and the go commands below run
-# from the repository root whatever directory the caller started this in.
-mkdir -p "$notices"
-notices=$(cd "$notices" && pwd)
+list_commands=""
+if [ "${1:-}" = -list ] && [ "$#" -eq 1 ]; then
+  list_commands=$(mktemp)
+  trap 'rm -f -- "$list_commands"' EXIT
+else
+  notices=${1:-}
+  [ -n "$notices" ] ||
+    { echo "::error::go-release-notices.sh needs the directory to write the notices into" >&2; exit 1; }
+  # Resolve the output before the cd, so a relative directory is the caller's.
+  mkdir -p "$notices"
+  notices=$(cd "$notices" && pwd)
+fi
 cd "$(dirname "$0")/../.."
 
 # Every go command below takes -trimpath, through GOFLAGS: these lines', those of
@@ -55,27 +63,41 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 
 # One subshell per release target, rather than one around each command: the GOOS, GOARCH and
 # CGO_ENABLED it exports, and the cd below, end with it, so no target's build reaches the next.
-# Those three are exported rather than written in front of the command, and each go command names
-# its module with `go -C` rather than being run from inside it, so that every one of these lines
-# is a bare go command a reader can follow, with no name choosing the files go compiles and no
-# cd-ing subshell. The legion build
-# is release-build-legion.sh's link mode. The
-# notices script is the one command still run from inside its module: it reads the module of the
-# directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
-# no -C.
+# Those three are exported rather than written in front of the command. compile_command owns
+# the client/infra build argv for both execution and inventory; legion uses its release's own
+# constructor. The notices script still runs inside its module: it reads that module through
+# go list -m and go-licenses.
+compile_command() {
+  local directory=$1
+  shift
+  local -a argv=(build -buildvcs=false -o /dev/null "$@")
+  if [ -n "$list_commands" ]; then
+    jq -cn --arg directory "$directory" \
+      --argjson argv "$(printf '%s\0' "${argv[@]}" | jq -Rs 'split("\u0000")[:-1]')" \
+      --argjson env "$(printf '%s\0' "CGO_ENABLED=$CGO_ENABLED" "GOOS=$GOOS" "GOARCH=$GOARCH" "GOFLAGS=$GOFLAGS" | jq -Rs 'split("\u0000")[:-1]')" \
+      '[{directory: $directory, argv: $argv, env: $env}]' >>"$list_commands"
+  else
+    go -C "$directory" "${argv[@]}"
+  fi
+}
 legion=$(.github/scripts/release-push.sh legion-targets)
 mapfile -t legion <<<"$legion"
 for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    .github/scripts/release-build-legion.sh link "$target"
-    cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    if [ -n "$list_commands" ]; then
+      .github/scripts/release-build-legion.sh sources "$target" >>"$list_commands"
+    else
+      .github/scripts/release-build-legion.sh link "$target"
+      cd packages/daemon
+      ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    fi
   )
 done
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
   { echo "::error::go-release-notices.sh: could not read targets from .github/go-release-targets.json (.envoy)" >&2; exit 1; }
 for arch in $arches; do
+  [ -z "$list_commands" ] || continue  # These are package-loading notices, not compilations.
   (
     export GOOS=linux GOARCH="$arch"
     cd packages/envoy
@@ -98,9 +120,11 @@ client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-clien
 for target in $client_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
-    cd packages/envoy
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
+    compile_command packages/envoy ./cmd/cipher
+    if [ -z "$list_commands" ]; then
+      cd packages/envoy
+      ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
+    fi
   )
 done
 infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
@@ -108,10 +132,16 @@ infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
 for target in $infra_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
-    cd packages/envoy/infra
-    ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
-    ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
+    compile_command packages/envoy/infra ./cmd/...
+    if [ -z "$list_commands" ]; then
+      cd packages/envoy/infra
+      ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
+      ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
+    fi
   )
 done
-wc -l "$notices"/*
+if [ -n "$list_commands" ]; then
+  jq -s 'add // []' "$list_commands"
+else
+  wc -l "$notices"/*
+fi

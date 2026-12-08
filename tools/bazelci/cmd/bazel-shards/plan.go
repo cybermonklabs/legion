@@ -285,7 +285,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		labelsOf[c.Name] = kept
 		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
 		if c.Tag != "" {
-			filter, err := taggedFilter(opts.root, c.Tag, c.Patterns())
+			filter, err := configurations.TaggedFilter(opts.root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
 			}
@@ -707,7 +707,7 @@ func admissionOf(file *configurations.File, root string, query func(string) ([]t
 		}
 		flags := slices.Clone(nonNil(c.Flags))
 		if c.Tag != "" {
-			filter, err := taggedFilter(root, c.Tag, c.Patterns())
+			filter, err := configurations.TaggedFilter(root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, err
 			}

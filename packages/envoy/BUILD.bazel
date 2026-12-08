@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:host.bzl", "go_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/image:defs.bzl", "image_archive_test")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
@@ -74,7 +75,11 @@ filegroup(
         "//packages/envoy/cmd/cipher-devrelay:all_files",
         "//packages/envoy/cmd/cipher-helper:all_files",
         "//packages/envoy/cmd/cipher-refgen:all_files",
+        "//packages/envoy/cmd/cipher/builds:all_files",
+        "//packages/envoy/cmd/cipher/builds/describe:all_files",
         "//packages/envoy/cmd/cipherd:all_files",
+        "//packages/envoy/cmd/cipherd/builds:all_files",
+        "//packages/envoy/cmd/cipherd/builds/describe:all_files",
         "//packages/envoy/cmd/dev-oidc-issuer:all_files",
         "//packages/envoy/cmd/dev-proxy-stands:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
@@ -446,7 +451,11 @@ filegroup(
         "//packages/envoy/cmd/cipher-devrelay:context_files",
         "//packages/envoy/cmd/cipher-helper:context_files",
         "//packages/envoy/cmd/cipher-refgen:context_files",
+        "//packages/envoy/cmd/cipher/builds:context_files",
+        "//packages/envoy/cmd/cipher/builds/describe:context_files",
         "//packages/envoy/cmd/cipherd:context_files",
+        "//packages/envoy/cmd/cipherd/builds:context_files",
+        "//packages/envoy/cmd/cipherd/builds/describe:context_files",
         "//packages/envoy/cmd/dev-oidc-issuer:context_files",
         "//packages/envoy/cmd/dev-proxy-stands:context_files",
         "//packages/envoy/cmd/dispatch:context_files",
@@ -920,15 +929,10 @@ image_archive_test(
 # vet holds, first on its PATH (bazel/tools/defs.bzl), reads the module, the workspace files and
 # the module cache, as it does for each vet below.
 # keep
-step_test(
+go_vet(
     name = "go_vet_modellive_agentloop",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
+    flags = ["-tags", "modellive"],
+    packages = ["./agentloop/"],
     data = [
         ":tree",
         "//:go_work",
@@ -942,15 +946,10 @@ step_test(
 )
 
 # keep
-step_test(
+go_vet(
     name = "go_vet_moto_cipher",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
+    flags = ["-tags", "moto"],
+    packages = ["./cmd/cipher/"],
     data = [
         ":tree",
         "//:go_work",
@@ -967,13 +966,10 @@ step_test(
 # each kind a build can leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
 # keep
-step_test(
+go_vet(
     name = "go_vet_cipher_no_kubernetes",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
+    flags = ["-tags", "cipher_no_kubernetes"],
+    packages = [
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -993,13 +989,10 @@ step_test(
 )
 
 # keep
-step_test(
+go_vet(
     name = "go_vet_cipher_no_google",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
+    flags = ["-tags", "cipher_no_google"],
+    packages = [
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1019,13 +1012,10 @@ step_test(
 )
 
 # keep
-step_test(
+go_vet(
     name = "go_vet_cipher_no_github",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
+    flags = ["-tags", "cipher_no_github"],
+    packages = [
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -1045,21 +1035,18 @@ step_test(
 )
 
 # Job envoy-go (unit envoy-go/skips): the vets of the files no CI platform builds (the inventory of
-# those files is tools/bazelci/cmd/bazel-tags, whose hostgo.json lists both). The windows vet
+# those files is tools/bazelci/cmd/bazel-tags, which reads their configured commands). The windows vet
 # compiles the files of `!unix` and of `!linux && !darwin` in these packages, and internal/cmdtest's
 # through cmd/spec-check's tests (cmdtest's own tests read syscall.Stat_t, which windows lacks).
 # The freebsd vet compiles cmd/cipher's secret_prompt_other_test.go; a windows vet of cmd/cipher
 # would stop at login_test.go's syscall.Kill. Each is a cross vet with the go of the Go SDK it
 # holds, as go_vet_darwin is.
 # keep
-step_test(
+go_vet(
     name = "go_vet_windows",
-    command = [
-        "env",
-        "GOOS=windows",
-        "GOARCH=amd64",
-        "go",
-        "vet",
+    goos = "windows",
+    goarch = "amd64",
+    packages = [
         "./clitest/",
         "./cmd/spec-check/",
         "./internal/cipher/secretstore/memory/",
@@ -1079,16 +1066,11 @@ step_test(
 )
 
 # keep
-step_test(
+go_vet(
     name = "go_vet_freebsd_cipher",
-    command = [
-        "env",
-        "GOOS=freebsd",
-        "GOARCH=amd64",
-        "go",
-        "vet",
-        "./cmd/cipher/",
-    ],
+    goos = "freebsd",
+    goarch = "amd64",
+    packages = ["./cmd/cipher/"],
     data = [
         ":tree",
         "//:go_work",
@@ -1371,7 +1353,11 @@ go_srcs(
         "//packages/envoy/cmd/cipher-devrelay",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/cipher-refgen",
+        "//packages/envoy/cmd/cipher/builds",
+        "//packages/envoy/cmd/cipher/builds/describe",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/cipherd/builds",
+        "//packages/envoy/cmd/cipherd/builds/describe",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
@@ -1715,7 +1701,11 @@ filegroup(
         "//packages/envoy/cmd/cipher-devrelay:go_files",
         "//packages/envoy/cmd/cipher-helper:go_files",
         "//packages/envoy/cmd/cipher-refgen:go_files",
+        "//packages/envoy/cmd/cipher/builds:go_files",
+        "//packages/envoy/cmd/cipher/builds/describe:go_files",
         "//packages/envoy/cmd/cipherd:go_files",
+        "//packages/envoy/cmd/cipherd/builds:go_files",
+        "//packages/envoy/cmd/cipherd/builds/describe:go_files",
         "//packages/envoy/cmd/dev-oidc-issuer:go_files",
         "//packages/envoy/cmd/dev-proxy-stands:go_files",
         "//packages/envoy/cmd/dispatch:go_files",

@@ -13,7 +13,7 @@ import (
 
 // cqueryFlags request each configured target, its configured input edges, and its sources and
 // tags. The tags distinguish manual targets that the required configuration does not request.
-var cqueryFlags = []string{"--output=jsonproto", "--transitions=lite", "--proto:output_rule_attrs=srcs,tags", "--noproto:locations"}
+var cqueryFlags = []string{"--output=jsonproto", "--transitions=lite", "--proto:output_rule_attrs=srcs,tags,args,host_go,embed,env,env_inherit", "--noproto:locations"}
 
 // cqueryOutput is the part of `bazel cquery --output=jsonproto` this program reads.
 type cqueryOutput struct {
@@ -25,7 +25,12 @@ type cqueryOutput struct {
 				RuleClass string `json:"ruleClass"`
 				Attribute []struct {
 					Name            string   `json:"name"`
+					StringValue     string   `json:"stringValue"`
 					StringListValue []string `json:"stringListValue"`
+					StringDictValue []struct {
+						Key   string `json:"key"`
+						Value string `json:"value"`
+					} `json:"stringDictValue"`
 				} `json:"attribute"`
 				ConfiguredRuleInput []struct {
 					Label                 string `json:"label"`
@@ -214,26 +219,54 @@ func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match fun
 				return fmt.Errorf("%s: %s: %v", run.Name, k.label, err)
 			}
 			ctx := goContext{GOOS: goos, GOARCH: goarch, Cgo: cgo, Tags: config.Tags, Race: config.Race}
-			for _, attr := range rule.Attribute {
-				if attr.Name != "srcs" {
-					continue
-				}
-				for _, src := range attr.StringListValue {
-					file, ok := labelPath(src)
-					if !ok || !strings.HasSuffix(file, ".go") {
+			// An embedded go_source contributes sources only to this real compiler. A
+			// standalone source provider has no compile action and is stopped below.
+			sourceRules := []int{index[k]}
+			providers := map[int]bool{index[k]: true}
+			for position := 0; position < len(sourceRules); position++ {
+				sourceRule := closure.Results[sourceRules[position]].Target.Rule
+				for _, attr := range sourceRule.Attribute {
+					if attr.Name == "embed" {
+						for _, label := range attr.StringListValue {
+							for _, input := range sourceRule.ConfiguredRuleInput {
+								next := key{input.Label, input.ConfigurationChecksum}
+								i, ok := index[next]
+								if input.Label == label && ok && closure.Results[i].Target.Rule.RuleClass == "go_source" && !providers[i] {
+									providers[i] = true
+									sourceRules = append(sourceRules, i)
+								}
+							}
+						}
+					}
+					if attr.Name != "srcs" {
 						continue
 					}
-					ok, err := match(file, ctx)
-					if err != nil {
-						return fmt.Errorf("%s: %s: %v", run.Name, k.label, err)
+					for _, src := range attr.StringListValue {
+						file, ok := labelPath(src)
+						if !ok || !strings.HasSuffix(file, ".go") {
+							continue
+						}
+						ok, err := match(file, ctx)
+						if err != nil {
+							return fmt.Errorf("%s: %s: %v", run.Name, k.label, err)
+						}
+						if ok {
+							found(file, k.label, ctx)
+						}
 					}
-					if ok {
-						found(file, k.label, ctx)
+				}
+				if position > 0 {
+					for _, input := range sourceRule.ConfiguredRuleInput {
+						next := key{input.Label, input.ConfigurationChecksum}
+						if _, ok := index[next]; ok && !seen[next] {
+							seen[next] = true
+							queue = append(queue, next)
+						}
 					}
 				}
 			}
 		}
-		if rule.RuleClass == "go_srcs" {
+		if rule.RuleClass == "go_srcs" || rule.RuleClass == "go_source" {
 			continue
 		}
 		for _, input := range rule.ConfiguredRuleInput {
@@ -248,7 +281,7 @@ func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match fun
 }
 
 // compilesSrcs is the rules_go rules whose srcs a build of them compiles.
-var compilesSrcs = map[string]bool{"go_library": true, "go_test": true, "go_binary": true, "go_source": true}
+var compilesSrcs = map[string]bool{"go_library": true, "go_test": true, "go_binary": true}
 
 // labelPath is the path from the root of a source file of the main repository: //a/b:c/d.go is
 // a/b/c/d.go.
@@ -264,15 +297,4 @@ func labelPath(label string) (string, bool) {
 		return name, true
 	}
 	return pkg + "/" + name, true
-}
-
-// topLabels is the labels of the output's rules.
-func (o *cqueryOutput) topLabels() []string {
-	var labels []string
-	for _, r := range o.Results {
-		if r.Target.Type == "RULE" {
-			labels = append(labels, r.Target.Rule.Name)
-		}
-	}
-	return labels
 }

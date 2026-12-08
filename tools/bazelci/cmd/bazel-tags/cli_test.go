@@ -103,10 +103,9 @@ func TestTagsCLI(t *testing.T) {
 		cli = built
 	}
 	root := fixtureRepo(t, map[string]string{
-		"go.work":                                  "go 1.27.3\n\nuse ./packages/envoy\n",
-		".github/ci/configurations.json":           fixtureConfigurations,
-		".github/workflows/ci.yaml":                fixtureWorkflow,
-		"tools/bazelci/cmd/bazel-tags/hostgo.json": `{"entries":[]}`,
+		"go.work":                        "go 1.27.3\n\nuse ./packages/envoy\n",
+		".github/ci/configurations.json": fixtureConfigurations,
+		".github/workflows/ci.yaml":      fixtureWorkflow,
 	})
 	args := []string{"-root", root, "-bazel", bazel}
 	if out, _, code := runCLI(t, cli, root, args...); code != 0 || out != "" {
@@ -114,9 +113,6 @@ func TestTagsCLI(t *testing.T) {
 	}
 
 	// Host Go covers an otherwise uncompiled tag, and -without exposes exactly that file.
-	vet := darwinVet
-	vet.TagsFrom, vet.Tags, vet.Cgo = "", [][]string{{"cachedrillneverbuilt"}}, "0"
-	hostPath := filepath.Join(root, "tools/bazelci/cmd/bazel-tags/hostgo.json")
 	write := func(path, text string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
@@ -135,17 +131,6 @@ func TestTagsCLI(t *testing.T) {
 	}
 	write(filepath.Join(root, ".github/workflows/ci.yaml"), fixtureWorkflow)
 
-	writeHostGo := func(entries []hostGoEntry) {
-		t.Helper()
-		raw, err := json.Marshal(struct {
-			Entries []hostGoEntry `json:"entries"`
-		}{entries})
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(hostPath, string(raw))
-	}
-	writeHostGo([]hostGoEntry{vet})
 	write(filepath.Join(root, drill), plainTag)
 	if out, _, code := runCLI(t, cli, root, args...); code != 0 || out != "" {
 		t.Fatalf("host-Go coverage: exit %d, uncovered files %q", code, out)
@@ -161,12 +146,9 @@ func TestTagsCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vet.Target = "//packages/envoy:go_vet_nowhere"
-	writeHostGo([]hostGoEntry{vet})
-	if out, _, code := runCLI(t, cli, root, args...); code != 2 || out != "" {
+	if out, _, code := runCLI(t, cli, root, append(slices.Clone(args), "-without", "//packages/envoy:go_vet_nowhere")...); code != 2 || out != "" {
 		t.Fatalf("unrequested host-Go target: exit %d, output %q", code, out)
 	}
-	writeHostGo([]hostGoEntry{})
 
 	// The saved input changes both compile flags and runner architecture.
 	write(filepath.Join(root, runnerlogSource), "//go:build arm64 && e2e && race\n\npackage runnerlog\n")
@@ -207,7 +189,8 @@ func serveCapturedQuery(args []string) int {
 	if slices.Contains(args, "--config=race") && slices.Contains(args, "--config=e2e") {
 		queries = raceQueries
 	}
-	name, ok := queries[strings.TrimSpace(string(raw))]
+	expression := strings.TrimSpace(string(raw))
+	name, ok := queries[expression]
 	if !ok {
 		fmt.Fprintf(os.Stderr, "no captured query for %s", raw)
 		return 2
@@ -217,7 +200,13 @@ func serveCapturedQuery(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	if _, err := os.Stdout.Write(raw); err != nil {
+	out, err := decodeCquery(bytes.NewReader(raw))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	addHostCommand(out, vetDarwin, darwinVet, strings.HasPrefix(expression, `kind("rule",`))
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only|-list] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -40,6 +40,9 @@
 #                    checksums (below), building and running nothing: the go-modules fill of
 #                    .github/workflows/ci-caches.yaml runs it to put what each forced-order run
 #                    reads into the Go module cache it saves.
+#   -list            the same preparation and checksum check as -resolve-only, then JSON naming
+#                    the actual flags, prepared workspace/server identity and compilation files.
+#                    A failed preparation prints no inventory and earns no compilation credit.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -72,7 +75,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-resolve-only|-list] <package>..." >&2
   exit 2
 }
 
@@ -80,6 +83,7 @@ module="$envoy"
 server=""
 drops=()
 resolve_only=""
+list_files=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -100,6 +104,11 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -resolve-only)
+      resolve_only=1
+      shift
+      ;;
+    -list)
+      list_files=1
       resolve_only=1
       shift
       ;;
@@ -264,11 +273,24 @@ echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, b
 # Every module the build reads, resolved and fetched before it: a checksum that the copy's
 # checksums lacked and go recorded unasked (GOSUMDB=off asks no database) is one no committed file
 # holds, so the run stops, naming it.
-"${go_cmd[@]}" list "${flags[@]}" -deps -test "$@" >/dev/null ||
+list_flags=()
+list_output=/dev/null
+if [ -n "$list_files" ]; then
+  list_flags=("-json=Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,DepOnly,Error")
+  list_output="$work/packages.json"
+fi
+"${go_cmd[@]}" list "${flags[@]}" -deps -test ${list_flags[@]+"${list_flags[@]}"} "$@" >"$list_output" ||
   die "go list could not resolve the modules of $* in $build"
 added="$(LC_ALL=C comm -13 <(LC_ALL=C sort -u "$work/checksums.held") <(LC_ALL=C sort -u "$checksums"))"
 [ -z "$added" ] ||
   die "the build needs checksums that neither the files it copied nor $sums hold, and no go command here asks the checksum database; check each against sum.golang.org and add it to $sums:"$'\n'"$added"
+if [ -n "$list_files" ]; then
+  json_flags=$(printf '%s\0' "${flags[@]}" | jq -Rs 'split("\u0000")[:-1]') ||
+    die "could not encode the build flags"
+  jq -s --argjson flags "$json_flags" --arg directory "$module" --arg server "$server" --arg workspace "$build" \
+    '{flags: $flags, directory: $directory, identity: ($workspace + "; nats-server v" + $server), packages: .}' "$list_output" ||
+    die "could not encode the prepared compilation"
+fi
 if [ -n "$resolve_only" ]; then
   echo "forced-order.sh: resolved the modules of $* on nats-server v$server in $build" >&2
   exit 0
