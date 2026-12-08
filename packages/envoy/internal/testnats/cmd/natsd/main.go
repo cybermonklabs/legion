@@ -160,7 +160,7 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 	if claimFor != 0 {
 		owner = claimFor
 	}
-	host, err := testport.ClaimFrom(dir, owner, drawHost)
+	host, err := testport.Claim(dir, owner)
 	if err != nil {
 		return "", nil, err
 	}
@@ -173,10 +173,6 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 		}
 	}, nil
 }
-
-// drawHost draws each address listenHost's claim meets: testport.LoopbackIP. The tests' natsd
-// (listen_test.go's TestMain) replaces it to choose the address its claim meets first.
-var drawHost = testport.LoopbackIP
 
 // calloutSeeds are the files -callout-keys keeps the three keys in.
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}

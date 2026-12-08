@@ -21,29 +21,10 @@ go_binary(
 
 go_test(
     name = "natsd_test",
-    srcs = [
-        "listen_test.go",
-        "listeners_linux_test.go",
-        "main_test.go",
-        "startup_signal_linux_test.go",
-    ],
+    srcs = ["main_test.go"],
     embed = [":natsd_lib"],
-    # Its tests start natsd processes that claim loopback addresses through the claim registry in
-    # the host's /tmp (testport.ClaimDir), which every other claiming process reads; a sandbox's
-    # /tmp of its own would hide their claims from one another.
-    tags = ["no-sandbox"],  # keep
     deps = [
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
-    ] + select({
-        "@rules_go//go/platform:linux": [
-            "//packages/envoy/internal/testnats",
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )

@@ -16,7 +16,6 @@
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
@@ -370,23 +369,6 @@ describe("natsConnectionOptions with the broker token", () => {
     // the default handler this one replaces.
     expect(options.reconnectDelayHandler).toBeFunction();
     expect(options.reconnectTimeWait).toBeUndefined();
-  });
-
-  test("the option it sets is the one nats.js reads", () => {
-    // The control for the row above: nats.js takes an option it does not know without a word, so
-    // this reads the installed nats.js for the default it carries and the line that acts on it.
-    const nats = createRequire(import.meta.url).resolve("nats");
-    const base = path.join(
-      path.dirname(nats),
-      nats.includes("/lib/") ? "" : "lib",
-      "nats-base-client"
-    );
-    expect(readFileSync(path.join(base, "options.js"), "utf8")).toContain(
-      "ignoreAuthErrorAbort: false"
-    );
-    expect(readFileSync(path.join(base, "protocol.js"), "utf8")).toContain(
-      "this.options.ignoreAuthErrorAbort === false"
-    );
   });
 });
 

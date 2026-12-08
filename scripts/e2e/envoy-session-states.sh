@@ -759,9 +759,7 @@ note "NATS on $nats_url, its JetStream store in $work/nats-store"
 # as a check waits (wait_until), for natsd's log to hold a second `Server is ready`: the first is
 # the first start's. The address is the one natsd claimed for this script (-claim-for $$ above), so
 # no other stack's server takes it while natsd is down, and the run's clients dial it again
-# (nats_url). It is check 2's restart, a function of its own so that a Bun test drives this code
-# itself: scripts/e2e/lib/envoy-session-states-restart.test.ts holds 127.0.0.1 at natsd's port
-# through the restart, and requires natsd to come back ready on its own address and port.
+# (nats_url). It is check 2's restart.
 restart_natsd() {
   start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"
   wait_until 120 "natsd to be ready again" \
