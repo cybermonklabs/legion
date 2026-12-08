@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -59,10 +60,11 @@ type Settings struct {
 // told nothing about (zero)
 // and as its package reads the environment (load). parseAccount reads an account of this kind
 // wherever the broker's settings name one, and accountForm is how such an account is written;
-// parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
-// outside its package that name the account a service runs as or a pod's own. Every other
-// question the broker asks a provider is a method of its configuration (identity.ProviderConfig
-// and the optional interfaces beside it), so no question here names a provider's type.
+// parseServiceAccount, parsePodAccount and parsePodPrincipal are the pod provider's own readings,
+// for settings outside its package that name a service's account, a pod's account or its principal.
+// Every other question the broker asks a provider is a method of its configuration
+// (identity.ProviderConfig and the optional interfaces beside it), so no question here names a
+// provider's type.
 type entry struct {
 	kind identity.Kind
 	rank int
@@ -76,6 +78,7 @@ type entry struct {
 	load                func(getenv func(string) string) (identity.ProviderConfig, error)
 	parseAccount        func(setting, text, account string) (identity.Account, bool, error)
 	parsePodAccount     func(setting, text, account string) (string, error)
+	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
 }
@@ -256,6 +259,35 @@ func (s Settings) Services() []string {
 	return slices.Compact(services)
 }
 
+// Reservations is the fixed-name list the configured providers' exchange listings compose,
+// without opening an issuer or reading a key set. A provider may expose ExchangeListings on
+// its configuration; its own constructor remains the source of those listings, exactly as at
+// Open. The settings loader asks only for a declared handover, so an unset setting adds no work
+// and changes no refusal of an otherwise unchanged boot.
+func (s Settings) Reservations() ([]exchange.Reservation, error) {
+	byListing := append([]entry(nil), entries...)
+	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
+	var listings []exchange.Listing
+	for _, e := range byListing {
+		config, ok := s.configOf(e.kind).(interface {
+			ExchangeListings() ([]exchange.Listing, error)
+		})
+		if !ok {
+			continue
+		}
+		listed, err := config.ExchangeListings()
+		if err != nil {
+			return nil, err
+		}
+		listings = append(listings, listed...)
+	}
+	policy, err := exchange.NewSet(listings)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Reservations(), nil
+}
+
 // ErrAccountForm is the sentinel every refusal of an account written in no registered provider's
 // form wraps, which each setting matches to refuse in its own words (errors.Is).
 var ErrAccountForm = identity.ErrAccountForm
@@ -347,6 +379,17 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 	for _, e := range entries {
 		if e.parsePodAccount != nil {
 			return e.parsePodAccount(setting, text, account)
+		}
+	}
+	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
+}
+
+// ParsePodPrincipal reads a principal as a pod's account, for settings that name the principal
+// the token exchange claims a session name for. The spelling and refusal are the provider's own.
+func ParsePodPrincipal(setting, text, principal string) (string, error) {
+	for _, e := range entries {
+		if e.parsePodPrincipal != nil {
+			return e.parsePodPrincipal(setting, text, principal)
 		}
 	}
 	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
