@@ -615,3 +615,50 @@ func TestRunAuditRunnerSampleReadAndWriteFailures(t *testing.T) {
 		t.Fatal("a failed live-log write was hidden")
 	}
 }
+
+func TestRunCacheCollectionFailureKeepsResultsAndRunsLaterGroups(t *testing.T) {
+	f := newRunFixture(t, nil)
+	t.Setenv("GITHUB_EVENT_NAME", "merge_group")
+	if err := os.WriteFile(f.cache, []byte("occupied\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want, err := bep.ReadFile(filepath.Join(f.state, "native", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, stdout, stderr := f.run()
+	if status != 1 || !strings.Contains(stderr, "cache collection") || strings.Count(stderr, "(collection failed)") < 2 {
+		t.Fatalf("exit %d, want both cache collection failures:\n%s%s", status, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "args.1")); err != nil {
+		t.Fatal("cache failure skipped the later group")
+	}
+	for _, token := range []string{"x86-64-race-900-0000", "x86-64-build-0000"} {
+		a, err := bep.ReadArtifact(filepath.Join(f.results, token))
+		if err != nil {
+			t.Fatalf("cache failure lost %s's validated results: %v", token, err)
+		}
+		if a.Manifest.Origin.BazelUUID != want.Started.UUID || !reflect.DeepEqual(a.Stream.TestResults, want.TestResults) {
+			t.Errorf("%s retained native results:\n%+v\nwant source invocation %s:\n%+v", token, a.Stream.TestResults, want.Started.UUID, want.TestResults)
+		}
+		for _, r := range want.TestResults {
+			for output, ref := range r.Outputs {
+				if ref.Kind != bep.FileURI {
+					t.Fatalf("source %s report %d is not the fixture's file URI: %+v", r.ID.Label, output, ref)
+				}
+				source := strings.TrimPrefix(ref.URI, "file://")
+				expected, err := os.ReadFile(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := a.ReadReport(r, output)
+				if err != nil || !bytes.Equal(got, expected) {
+					t.Errorf("%s retained %s result %+v report %d differs from source %s: %v", token, r.ID.Label, r.ID, output, source, err)
+				}
+			}
+		}
+	}
+	if _, err := os.Stat(f.disk + ".collected.json"); !os.IsNotExist(err) {
+		t.Errorf("failed cache output advanced the record: %v", err)
+	}
+}

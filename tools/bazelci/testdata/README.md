@@ -141,3 +141,17 @@ go -C tools run ./bazelci/cmd/bazel-capture derive-repair-one --scratch="$CAPTUR
 
 Git keeps no empty directory, so the testlogs copies and the artifacts' `testlogs/` hold no `test.raw_splitlogs/`; nothing reads one.
 `.gitignore` here re-includes the `*.log` reports that the repository's root `.gitignore` drops.
+
+The full-scope delta tests use test-owned copies of these captures.
+They model three collections on one disk cache, with the staging tests marked as disk hits, an orphan real link-output blob, an unnamed planted blob, changed AC content and a missing compile-output blob.
+The upload control also marks one configured test verdict as failed.
+These are labelled mutations, not additional native runs, and never rewrite retained captures.
+The tests compare complete payload reconstruction and bucket object names and bytes, including per-digest failures, rows, refusals and scope exclusions.
+Their no-executed-closure control leaves the link's new entry in its payload but removes its unchanged output blob, which exists only in the first payload and is named by no uploaded entry there.
+The unchanged uploader then refuses that link.
+
+Each existing `artifact` and `uploads` case starts with its own fresh disk cache and collects it once.
+The delta collector therefore leaves those fixtures' payloads unchanged: their first collection is still whole, and the audit case still has no disk cache.
+No existing capture is regenerated for this change.
+The tests report compressed cache archive bytes, extracted cache file bytes and upload seconds separately for their bounded fixture populations.
+Those gVisor timings compare runs within one pod; they establish neither production capacity nor production savings.

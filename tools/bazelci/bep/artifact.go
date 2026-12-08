@@ -28,14 +28,25 @@ import (
 //     files unchanged; and testlogs/d000001/, testlogs/d000002/, ..., the reports the build events
 //     reference and the testlogs directories that hold them;
 //   - cache: invocation-id.txt, the manifest's Bazel UUID and a newline, and bazel-new/ac/ and
-//     bazel-new/cas/, the job's disk cache in its own layout, whole or, in the scope
-//     CacheTestEntries, the entries of the test actions the invocation executed and the blobs they
-//     name. It holds no result metadata and no report; the results hold no cache blob.
+//     bazel-new/cas/, in the disk cache's layout. CacheEverything takes both trees whole on the
+//     first collection, then new/hash-changed AC files, new/size-changed CAS files, and each
+//     executed spawn's own entry and complete available blob closure, including files already
+//     collected. Across the job, the payloads retain every file observed at collection and
+//     every distinct content of an AC path, including served, build and unnamed files.
+//     CacheTestEntries instead takes only entries of test actions the invocation executed and
+//     their complete blobs. The cache holds no result metadata or report; results hold no blob.
 //
 // Bundle writes one invocation and uploads nothing. Its caller places the two directories at
 // <invocation>/ under the job's two transport roots, which the job uploads as
 // bazel-results-<job>-<attempt> and bazel-cache-<job>-<attempt>. Every path a manifest names is
 // relative to the invocation's results directory.
+// The full-scope collection record is <disk cache>.collected.json, beside the disk cache and
+// outside both artifact roots. All same-job helper, CLI and group collections share it.
+// It advances only after a completed cache payload. A missing record gives a whole copy;
+// an unreadable record is a collection error and is left unchanged. A missing closure blob
+// raises no new error: the unchanged uploader checks that invocation's payload or the bucket.
+// Cache collection starts after results complete, so its failure leaves validated invocation
+// metadata and reports independently readable for failure-first upload.
 
 // SchemaVersion is the version of manifest.json this package writes and reads.
 const SchemaVersion = 1

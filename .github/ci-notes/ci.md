@@ -210,10 +210,20 @@ Each invocation is collected with `bep.Bundle` before the next group runs, after
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
 In a run whose upload takes the entries of test actions alone (a pull request's run, the merge bot's staging run of an `automation/merge-bot/*` branch, and any other run of a branch's own code), each invocation's cache directory holds only the entries of the test actions that invocation executed, its tests' own and their `test.xml` generations', and the blobs they name: no build action's entry or output, and nothing an earlier invocation of the job left in the disk cache.
-A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, and a dispatched run of a `refs/heads/scratch/` branch keep the disk cache whole; a run of a tag named `main` or of a branch `scratch-x` is none of these.
+A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, and a dispatched run of a `refs/heads/scratch/` branch retain the disk cache's full population across the job; a run of a tag named `main` or of a branch `scratch-x` is none of these.
+The first collection copies `ac/` and `cas/` whole.
+Later collections take each new or SHA-256-changed AC file, each new or size-changed CAS file, and every executed spawn's own entry and complete available blob closure, even where collected earlier.
+That closure includes non-inline output files, stdout, stderr, each Tree, its root Directory and the Tree's files, but not the empty blob.
+The payloads together retain every file observed at collection and every distinct content of an AC path, including served entries, build entries and blobs no spawn names.
+The shared job-local record is `$RUNNER_TEMP/bazel-new.collected.json`, beside the disk cache and outside both artifact roots, so helper, planner, driver, group and report collections use the same record automatically.
+It advances only after a completed cache payload.
+A missing record gives a whole copy; an unreadable record is a collection error and stays unchanged.
+A missing closure blob raises no new collection error: the uploader still checks that invocation's payload or the bucket.
 `tools/bazelci/bep/bundle.go#CacheScopeOf` reads which from the job's `GITHUB_EVENT_NAME` and `GITHUB_REF`, for `bazel-shards run` and for each `bazel-cache bundle` step alike, and the results directory is the same in either scope.
 The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
 A collection error fails the job but leaves later configuration groups to run.
+Results finish before cache output is opened, so a cache collection error leaves validated invocation metadata and reports independently readable.
+The uploader's failure-first writes, missing-payload completion states and all archive and extraction bounds are unchanged.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true), the driver synchronously runs plain `bazel clean` in the same output base before each required-work invocation.
 It keeps fetched repositories and toolchain caches and never uses expunge.
 After configuration flags it adds `--config=audit`, an empty `--disk_cache=`, `--noremote_accept_cached` and, for tests, `--nocache_test_results`, so an explicit configuration disk cache cannot override the audit.
