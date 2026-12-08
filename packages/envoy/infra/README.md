@@ -3432,10 +3432,10 @@ What each component does with an input you leave out:
 | `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
 
 Still required, since nothing safe exists: `natsImage`, `tailscaleImage` and the listener's `image`
-(by digest, as `gcp:Dispatch` requires its images), the tailnet credentials and name
-(`tailnetClientSecretArn`, `tailnetTags`, `tailnetHostname`), the listener's `machineId`, `natsUrls`
-and `webhooks`, which says what the listener serves rather than what it runs on (`[]` for none),
-and each listed webhook's inputs.
+(pin each by digest: the components take a tag too, and a tag can move), the tailnet credentials
+and name (`tailnetClientSecretArn`, `tailnetTags`, `tailnetHostname`), the listener's `machineId`,
+`natsUrls` and `webhooks`, which says what the listener serves rather than what it runs on (`[]`
+for none), and each listed webhook's inputs.
 
 Each component also outputs what it runs on, named or made: `vpcId`, `subnetIds`,
 `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
@@ -3526,7 +3526,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
-| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The private DNS namespace the service registers in, both or neither. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The DNS namespace the service registers in, both or neither. A private namespace answers only in its own VPC, so one you name needs your `vpcId` and `subnetIds` too: on a network the component makes, `internalUrl` does not resolve. A public namespace answers anywhere. |
 | `cloudMapServiceName` | `<N>` | The service's name in it. |
 | `cloudMapServiceLogicalName` | `<N>-cloudmap` | The Cloud Map service's logical name. |
 | `family`, `cpu`, `memory`, `platformVersion` | `<N>`, `512`, `1024`, `LATEST` | The task definition's family and size, and the service's Fargate platform version. |
@@ -3735,9 +3735,12 @@ from the ARN. The one value a component makes is the listener's API token, when 
 random token in Pulumi state, as a secret, and in the secret `<N>-api-token`, whose ARN the
 `apiTokenSecretArn` output names, so a client of the listener reads it from there.
 
-An execution role the component makes reads exactly the secrets its task injects. An execution role
-you name gets the listener's policies on the token and, with `seedSecretArn`, the seed; it must
-already be able to read the others: the tailnet OAuth client and the GitHub and Slack secrets.
+An execution role the component makes reads exactly the secrets its task injects: its policy names
+each ARN you give, as given. So give each secret's full ARN, with the six characters Secrets Manager
+adds after its name (`…:secret:example/envoy/tailnet-oauth-AbCdEf`). A partial ARN matches no secret,
+and the task does not start. An execution role you name gets the listener's policies on the token
+and, with `seedSecretArn`, the seed; it must already be able to read the others: the tailnet OAuth
+client and the GitHub and Slack secrets.
 
 ### Names
 
@@ -3856,7 +3859,9 @@ nats = envoy_infra.aws.NatsService(
     tailscale_image="example.registry/tailscale@sha256:<digest>",
     tailnet_hostname="example-bus",
     tailnet_tags=["tag:example-bus"],
-    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth",
+    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
+    # may read exactly the ARN it is given, and a partial ARN matches no secret.
+    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
     opts=components,
 )
 

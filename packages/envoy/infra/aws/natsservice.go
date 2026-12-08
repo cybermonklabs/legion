@@ -386,8 +386,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	comp.TaskDefinitionArn = task.Arn
 	comp.InternalUrl = pulumi.Sprintf("nats://%s.%s:%d", cloudMap.Name, ns.name, rendering.NatsClientPort)
 	comp.MetricNamespace = pulumi.String(s.metricNamespace).ToStringOutput()
-	comp.VpcId = network.vpcId
-	comp.SubnetIds = pulumi.StringArray(network.subnets).ToStringArrayOutput()
+	comp.VpcId, comp.SubnetIds = network.exported()
 	comp.SecurityGroupId = taskGroup
 	comp.ClusterArn = cluster
 	comp.CloudMapNamespaceId, comp.CloudMapNamespaceName = ns.id, ns.name
@@ -416,6 +415,9 @@ func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 		return natsSettings{}, err
 	}
 	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
+		return natsSettings{}, err
+	}
+	if err := checkCloudMapNames(name, or(args.CloudMapServiceName, name), args.CloudMapNamespaceId == nil); err != nil {
 		return natsSettings{}, err
 	}
 	return natsSettings{
