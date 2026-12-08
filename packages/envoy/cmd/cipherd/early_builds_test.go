@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// startCipherdEarlyBuilds starts the named build-cost, outage and multiprocess rows' builds.
+// startCipherdEarlyBuilds starts the named build-cost, outage, multiprocess and stress rows' builds.
 // Other isolated consumers still build on demand. The outage needs its tagged binaries at once;
 // ordinary CLI users keep their niced, untagged build. The outage alone starts neither that CLI
 // nor the ordinary broker. The returned wait runs before cmdtest.Run removes the binaries.
@@ -27,6 +27,13 @@ func startCipherdEarlyBuilds() func() {
 		"TestABrokerFleetDerivesItsRereadRate",
 		"TestAFixedSessionNameAcrossARollout",
 		"TestARestrictedMembersMachineLoginEnrollsNothing",
+		"TestARereadOfAGitHubAppSourceDropsItsProfilesTokensOnlyWhenItMovedItsValue",
+		"TestARereadOfASecretReachesTheAirlocksProxy",
+		"TestARereadOfASourceReachesTheProxysValuesOfEachProfileOfIt",
+		"TestSecondPrefixCarriesGrantsAcrossAStoreMove",
+		"TestTheBinaryAnswersSignInStatusFromPostgres",
+		"TestTheBinaryApprovesASecretOnItsOwnPage",
+		"TestTheCompiledBrokerHoldsAHeldPerson",
 	) {
 		waits = append(waits, cmdtest.StartBuildAtOnce(brokerCommand()))
 	}
