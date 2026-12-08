@@ -8,9 +8,9 @@
 // decides a machine login, a dismissal and a revoke by the login Dispatch names, and refuses
 // every decision of a secret request with the page where a person signed in to the broker
 // decides it. A test needing a secret request decided decides it on
-// that page, signed in to the broker (ciphertest.Decide), as a person does. Skips without
-// BROKER_TEST_DATABASE_URL (via brokerstoretest.Open) or DISPATCH_TEST_DATABASE_URL (via
-// storetest.Open, already required by every other test in this package).
+// that page, signed in to the broker (ciphertest.Decide), as a person does.
+// Broker setup requires BROKER_TEST_DATABASE_URL (brokerstoretest.Open).
+// Dispatch setup uses DISPATCH_TEST_DATABASE_URL (storetest.Open).
 package api
 
 import (
@@ -1086,7 +1086,7 @@ func (rig *contractRig) inboxFor(t *testing.T, login string, want ...string) []c
 func (rig *contractRig) overdue(t *testing.T, requestID string) time.Time {
 	t.Helper()
 	var deadline time.Time
-	if err := rig.brokerStore.Pool.QueryRow(context.Background(), `update requests set pending_expires_at = now() - interval '1 hour'
+	if err := brokerstoretest.AdminPool(t, rig.brokerStore.Pool).QueryRow(context.Background(), `update requests set pending_expires_at = now() - interval '1 hour'
 		where id=$1 returning pending_expires_at`, requestID).Scan(&deadline); err != nil {
 		t.Fatalf("move request %s past its deadline: %v", requestID, err)
 	}
@@ -1113,7 +1113,7 @@ func (rig *contractRig) expiredMachineLogin(t *testing.T, host, code string) (st
 		ExpiresAt:       rig.clock.Now().Add(-time.Hour).UTC().Truncate(time.Second),
 		Code:            code,
 	}
-	if _, err := rig.brokerStore.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
+	if _, err := brokerstoretest.AdminPool(t, rig.brokerStore.Pool).Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
 		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {
 		t.Fatalf("insert the expired machine login for %s: %v", host, err)
 	}

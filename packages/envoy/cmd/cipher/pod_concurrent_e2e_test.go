@@ -3,8 +3,7 @@
 // packages/envoy/cmd/cipher/pod_concurrent_e2e_test.go
 //
 // Two pods of one ServiceAccount enrolling themselves at the same time, against the real broker
-// (ciphertest.NewRig: real handlers, real Postgres). It skips without BROKER_TEST_DATABASE_URL,
-// as every rig test does.
+// (ciphertest.NewRig: real handlers, real Postgres). It requires BROKER_TEST_DATABASE_URL.
 //
 // `enroll --pod` makes a launcher key of its own on every run, and the enrol.lock it takes is one
 // directory's: two pods have two directories and never meet on it, which is right — no lock
@@ -179,7 +178,7 @@ func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select lease_expires_at from enrollments where id=$1`, id).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.Store.Pool.Exec(context.Background(),
+	if _, err := rig.Admin.Exec(context.Background(),
 		`update enrollments set lease_expires_at = now() + interval '1 minute' where id=$1`, id); err != nil {
 		t.Fatal(err)
 	}

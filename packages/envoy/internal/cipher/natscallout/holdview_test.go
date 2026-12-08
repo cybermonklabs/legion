@@ -345,7 +345,7 @@ func (h holdTable) replace(t *testing.T, row natshold.Reading) {
 // admin runs statement as a database admin writing around the routes.
 func (h holdTable) admin(t *testing.T, statement string, args ...any) {
 	t.Helper()
-	_, err := h.pool.Exec(context.Background(), statement, args...)
+	_, err := storetest.AdminPool(t, h.pool).Exec(context.Background(), statement, args...)
 	require.NoError(t, err, "%s", statement)
 }
 

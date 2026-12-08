@@ -495,6 +495,7 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.Open(t)
 	pool := st.Pool
+	admin := storetest.AdminPool(t, pool)
 	caller, _ := newEnrollment(t, st, "session", "plan-caller-"+t.Name(), new(fixtureOperator), nil)
 	const (
 		callerRevoked    = 1000
@@ -557,7 +558,7 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 		placeEveryNamedGrant(t, ctx, pool, enr, "")
 	}
 
-	if _, err := pool.Exec(ctx, `analyze grants, requests, request_secrets, enrollments, airlock_placeholders`); err != nil {
+	if _, err := admin.Exec(ctx, `analyze grants, requests, request_secrets, enrollments, airlock_placeholders`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
 
@@ -673,7 +674,7 @@ func TestGrantReadersReadOnlyTheGrantsTheyAnswerFor(t *testing.T) {
 			"create index grants_live_expiry on grants (coalesce(expires_at, 'infinity'::timestamptz)) where revoked_at is null",
 			"analyze grants",
 		} {
-			if _, err := pool.Exec(ctx, ddl); err != nil {
+			if _, err := admin.Exec(ctx, ddl); err != nil {
 				t.Fatalf("%s: %v", ddl, err)
 			}
 		}

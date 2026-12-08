@@ -111,7 +111,7 @@ func newRenewalRig(t *testing.T, lease time.Duration) *renewalRig {
 // setEnrollmentLease sets the expiry of a fixture enrollment from the database's clock.
 func (r *renewalRig) setEnrollmentLease(enrollmentID string, lease time.Duration) {
 	r.t.Helper()
-	if _, err := r.broker.Store.Pool.Exec(r.ctx,
+	if _, err := r.broker.Admin.Exec(r.ctx,
 		`update enrollments set lease_expires_at = now() + make_interval(secs => $2) where id = $1`,
 		enrollmentID, lease.Seconds()); err != nil {
 		r.t.Fatalf("set enrollment %s lease: %v", enrollmentID, err)
@@ -650,7 +650,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		rig := newRenewalRig(t, renewalLease)
 		rig.useAutoSecret("1m")
 		// As a person's revoke of the sign-in ends its enrollment.
-		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
+		if _, err := rig.broker.Admin.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
 		}
 		rig.requireRenewalEnds("permanently refused by the broker AGENT_SECRETS_URL names: HTTP 401 ENROLLMENT_NOT_LIVE")
@@ -677,7 +677,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	// The next enrollment of the same box key under the same sign-in, as registerSignInSession
 	// makes one once the broker ended the first.
 	ended, next := rig.enrollmentID, uuid.NewString()
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+	if _, err := rig.broker.Admin.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
 		ended, next, rig.lease.Seconds()); err != nil {
 		t.Fatal(err)
@@ -691,7 +691,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 		}
 		return rig.leaseExpiry().After(made)
 	})
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
+	if _, err := rig.broker.Admin.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
 		t.Fatal(err)
 	}
 

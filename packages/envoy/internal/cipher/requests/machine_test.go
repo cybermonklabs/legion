@@ -310,14 +310,14 @@ func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 		),
 		"a request object whose signature was altered": func(t testing.TB, st *store.Store, recordID string) {
 			forged := storetest.ForgeRequestSignature(t, st, recordID)
-			tag, err := st.Pool.Exec(context.Background(), `update requests set record_id=$2 where record_id=$1`, recordID, forged)
+			tag, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), `update requests set record_id=$2 where record_id=$1`, recordID, forged)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("point the request at the forged record: %d rows, %v", tag.RowsAffected(), err)
 			}
 		},
 		"a record of the other kind": func(t testing.TB, st *store.Store, recordID string) {
 			copyID := storetest.CopyAsOtherKind(t, st, recordID)
-			tag, err := st.Pool.Exec(context.Background(), `update requests set record_id=$2 where record_id=$1`, recordID, copyID)
+			tag, err := storetest.AdminPool(t, st.Pool).Exec(context.Background(), `update requests set record_id=$2 where record_id=$1`, recordID, copyID)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("point the request at the other kind's record: %d rows, %v", tag.RowsAffected(), err)
 			}

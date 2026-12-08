@@ -341,7 +341,7 @@ var errAnyFailure = errors.New("any failure")
 // made and everything the release did before that write stands.
 func renameTable(t *testing.T, f *giveBackFixture, table string) {
 	t.Helper()
-	if _, err := f.Store.Pool.Exec(context.Background(), `alter table `+table+` rename to `+table+`_gone`); err != nil {
+	if _, err := storetest.AdminPool(t, f.Store.Pool).Exec(context.Background(), `alter table `+table+` rename to `+table+`_gone`); err != nil {
 		t.Fatalf("rename the %s table: %v", table, err)
 	}
 }
