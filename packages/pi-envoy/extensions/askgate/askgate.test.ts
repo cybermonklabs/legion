@@ -44,7 +44,6 @@ import * as core from "./askgate-core";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
   ADVISOR_GATE_RECORD_ENTRY_TYPE,
-  type BackingPath,
   type CompleteRequest,
   checkMode,
   createAskGate,
@@ -60,8 +59,6 @@ import {
   renderTranscript,
   scopedDevice,
   sessionMode,
-  type UrlContext,
-  type UrlHandler,
 } from "./askgate-core";
 import * as fx from "./askgate-fixtures";
 import askgateRequest from "./askgate-request.md" with { type: "text" };
@@ -73,6 +70,13 @@ import ruleCheckSystem from "./rule-check-system.md" with { type: "text" };
 import askgateRules from "./rules.md" with { type: "text" };
 import type { RuleMatch } from "./rules-check";
 import { renderTemplate } from "./text";
+import {
+  type BackingPath,
+  locateBackingPath,
+  type UrlContext,
+  type UrlHandler,
+  urlArgument,
+} from "./url-inputs";
 
 // The rule this file's limits follow is docs/testing.md's "A Bun test waits for its fact, and its
 // command sets its one guard": the package's `test` command sets the one guard, its `--timeout`,
@@ -398,7 +402,7 @@ const fakeParseInternalUrl = (input: string): FakeUrl => ({
 });
 
 /**
- * The host's URL router as the gate reads it (`core.locateBackingPath`), with a handler for each
+ * The host's URL router as the gate reads it (`locateBackingPath`), with a handler for each
  * file-backed scheme. A context's artifacts directory is the session's, as its `local://` mapping
  * names it; `other` is the fake host's own, as the host's process-wide default root and its
  * registry of other sessions' artifacts hold one. Every `locate` call goes into `lookups`.
@@ -638,7 +642,7 @@ function bind(opts: BindOptions = {}): BoundGate {
     // The entry's binding (`locateBackingPath`) over a fake of the host's router.
     backingPath:
       opts.backingPath ??
-      core.locateBackingPath(fakeRouter(defaultArtifactsDir, lookups), fakeParseInternalUrl),
+      locateBackingPath(fakeRouter(defaultArtifactsDir, lookups), fakeParseInternalUrl),
     markerStore: store,
     recordCheckMode: (mode) => setRecordMode(sessionDir, self, mode),
   })(pi as never);
@@ -3842,7 +3846,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
       "dispatch comment --issue X-1 --body-file - <<'EOF' 2>&1\nhi\nEOF"
     );
     expect(after?.command).toBe("dispatch comment --issue X-1 --body-file - <<'EOF' 2>&1\nhi\nEOF");
-    expect(after?.dryRunScript).toBe(
+    expect(after?.dryRunScriptFor(new Map())).toBe(
       "dispatch comment --issue X-1 --body-file - --dry-run <<'EOF'\nhi\nEOF"
     );
   });
@@ -3908,18 +3912,18 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     expect(g.dryRuns[0].script).toBe(
       "cd 'sub' >/dev/null && dispatch comment --issue X-1 --body hi --dry-run"
     );
-    expect(
-      core.scopedCommand("cd 'dispatch comment --body x' && dispatch comment --body x")
-    ).toMatchObject({
-      command: "cd 'dispatch comment --body x' && dispatch comment --body x",
-      dryRunScript:
-        "cd 'dispatch comment --body x' >/dev/null && dispatch comment --body x --dry-run",
-    });
-    expect(core.scopedCommand('cd "my dir" && dispatch comment --body x')?.dryRunScript).toBe(
-      'cd "my dir" >/dev/null && dispatch comment --body x --dry-run'
+    const quotedCd = core.scopedCommand(
+      "cd 'dispatch comment --body x' && dispatch comment --body x"
     );
+    expect(quotedCd?.command).toBe("cd 'dispatch comment --body x' && dispatch comment --body x");
+    expect(quotedCd?.dryRunScriptFor(new Map())).toBe(
+      "cd 'dispatch comment --body x' >/dev/null && dispatch comment --body x --dry-run"
+    );
+    expect(
+      core.scopedCommand('cd "my dir" && dispatch comment --body x')?.dryRunScriptFor(new Map())
+    ).toBe('cd "my dir" >/dev/null && dispatch comment --body x --dry-run');
     // A `2>&1` inside the command's quotes is its text, not the wrapper.
-    expect(core.scopedCommand("dispatch comment --body 'a 2>&1'")?.dryRunScript).toBe(
+    expect(core.scopedCommand("dispatch comment --body 'a 2>&1'")?.dryRunScriptFor(new Map())).toBe(
       "dispatch comment --body 'a 2>&1' --dry-run"
     );
     expect(core.scopedCommand("dispatch comment --body 'a 2>&1")).toBeUndefined();
@@ -5740,7 +5744,7 @@ describe("the literal grammar, widened to forms with no expansion", () => {
       enterRow();
       const scoped = core.scopedCommand(command);
       expect(scoped).toBeDefined();
-      expect(scoped?.dryRunScript).toBe(dryRun);
+      expect(scoped?.dryRunScriptFor(new Map())).toBe(dryRun);
       expect(core.commandArgv(command)).toEqual(bashArgv(command) as string[]);
       // A rewritten command (a rebuttal removed) passes the same argv.
       expect(core.commandArgv(scoped?.command)).toEqual(core.commandArgv(command));
@@ -7189,15 +7193,15 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   const CHANGED = "a file this write posts changed after AskGate read it";
   const LATER = "send this call again in a later message";
 
-  /** Makes the CLI ask for a marker from `store`, as the record of a session that chose block. */
-  function holdRecord(store: string) {
+  /** Makes the CLI read the gate's marker store and the session's chosen mode. */
+  function holdRecord(store: string, mode: "warn" | "block" = "block") {
     // This test process stands in for Oh My Pi, whose record makes the CLI ask for a marker.
     openStore(store);
-    // The session chose block (gateEnv), so the CLI refuses a write that spends no marker.
+    // Match the session's mode, so a block-mode post that succeeds proves its marker matched.
     writeAskgateRecord(
       sessionDirectory(env, env.DISPATCH_SESSION_ID),
       { pid: process.pid, start: processStart(process.pid), ns: pidNamespace(), store },
-      "block"
+      mode
     );
   }
 
@@ -7209,9 +7213,10 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   async function post(
     command: string,
     store: string,
-    argv: readonly string[] = core.commandArgv(command) ?? []
+    argv: readonly string[] = core.commandArgv(command) ?? [],
+    mode: "warn" | "block" = "block"
   ) {
-    holdRecord(store);
+    holdRecord(store, mode);
     const sent: Array<{ path: string; body: unknown }> = [];
     // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
     const fetchImpl = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
@@ -7599,6 +7604,248 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
       // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
       // stages, and the model call the harness answers between them.
+    });
+
+    test("an extensionless upload over local://brief%2Emd reviews the mapped file and posts its bytes once", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "brief.md", BRIEF);
+      const command = "dispatch artifact --issue DSP-1 --name brief --path local://brief%2Emd";
+      expect(await g.bash("encoded-upload", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
+      );
+      const argv = ["artifact", "--issue", "DSP-1", "--name", "brief", "--path", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--path", operand: host, sha256: sha256(BRIEF) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.stdout).not.toContain("was not called");
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+    });
+
+    test("an extensionless upload over its own artifact://2 reviews the backing Markdown file and posts its bytes once", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "2.md", BRIEF, ".");
+      const command = "dispatch artifact --issue DSP-1 --name brief --path artifact://2";
+      expect(await g.bash("artifact-upload", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
+      );
+      const argv = ["artifact", "--issue", "DSP-1", "--name", "brief", "--path", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--path", operand: host, sha256: sha256(BRIEF) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+    });
+
+    test("an extensionless upload over a contained local:// alias reviews the Markdown target and posts its bytes once", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "brief.md", BRIEF);
+      fs.symlinkSync("brief.md", path.join(g.localRoot(), "brief.alias"));
+      fs.symlinkSync("brief.md", path.join(g.defaultArtifactsDir(), "local", "brief.alias"));
+      const command = "dispatch artifact --issue DSP-1 --name brief --path local://brief.alias";
+      expect(await g.bash("alias-upload", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
+      );
+      const argv = ["artifact", "--issue", "DSP-1", "--name", "brief", "--path", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--path", operand: host, sha256: sha256(BRIEF) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+    });
+
+    test("an explicit .txt upload name over local://brief%2Emd stays ungated without a lookup", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "brief.md", BRIEF);
+      const command = "dispatch artifact --issue DSP-1 --name brief.txt --path local://brief%2Emd";
+      expect(await g.bash("text-name", command)).toBeUndefined();
+      expect(g.lookups).toEqual([]);
+      expect(g.dryRuns).toEqual([]);
+      expect(g.calls).toEqual([]);
+      expect(g.entries).toEqual([]);
+      expect(markersIn(g.store)).toEqual([]);
+      const posted = await post(command, g.store, [
+        "artifact",
+        "--issue",
+        "DSP-1",
+        "--name",
+        "brief.txt",
+        "--path",
+        host,
+      ]);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+    });
+
+    test("an extensionless upload over a URL mapped to .txt stays ungated after its mapped dry run", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "brief.txt", NOTE);
+      const command = "dispatch artifact --issue DSP-1 --name brief --path local://brief.txt";
+      expect(await g.bash("text-path", command)).toBeUndefined();
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
+      );
+      expect(g.calls).toEqual([]);
+      expect(g.entries).toEqual([]);
+      expect(markersIn(g.store)).toEqual([]);
+      const posted = await post(command, g.store, [
+        "artifact",
+        "--issue",
+        "DSP-1",
+        "--name",
+        "brief",
+        "--path",
+        host,
+      ]);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: NOTE }]);
+    });
+
+    test("an extensionless upload mapped to .txt needs no model role and posts once without a review or marker", async () => {
+      enterRow();
+      const g = bind({
+        env: gateEnv,
+        cwd: work,
+        roles: {},
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      const host = stage(g, "notes.txt", NOTE);
+      const command = "dispatch artifact --issue DSP-1 --name brief --path local://notes.txt";
+      expect(await g.bash("text-path-no-role", command)).toBeUndefined();
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name brief --path '${host}' --dry-run`
+      );
+      expect(g.calls).toEqual([]);
+      expect(g.entries).toEqual([]);
+      expect(markersIn(g.store)).toEqual([]);
+      const posted = await post(command, g.store, [
+        "artifact",
+        "--issue",
+        "DSP-1",
+        "--name",
+        "brief",
+        "--path",
+        host,
+      ]);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: NOTE }]);
+    });
+
+    test("a URL upload with no model role refuses gated files, unreadable paths and failed or throwing dry runs in both modes", async () => {
+      enterRow();
+      const cases: Array<{ name: string; file?: string; dryRun?: DryRunner }> = [
+        { name: "markdown", file: "brief.md" },
+        { name: "unreadable" },
+        {
+          name: "failed-dry-run",
+          file: "brief.txt",
+          dryRun: async () => ({
+            exitCode: 1,
+            stdout: "",
+            stderr: "could not read upload arguments",
+            timedOut: false,
+          }),
+        },
+        {
+          name: "thrown-dry-run",
+          file: "brief.txt",
+          dryRun: async () => {
+            throw new Error("could not spawn dry run");
+          },
+        },
+      ];
+      for (const mode of ["warn", "block"] as const) {
+        for (const row of cases) {
+          const g = bind({
+            env: { ...env, OMP_ASKGATE: mode },
+            cwd: work,
+            roles: {},
+            dryRun: row.dryRun ?? dryRunToGuard,
+            now: clockHeldNow(),
+          });
+          if (row.file !== undefined) stage(g, row.file, BRIEF);
+          const command = `dispatch artifact --issue DSP-1 --name brief --path local://${row.file ?? "missing.txt"}`;
+          const result = await g.bash(row.name, command);
+          expect(result?.block).toBe(true);
+          expect(result?.reason).toContain("modelRoles.askgate");
+          expect(g.entries).toMatchObject([
+            { outcome: "no-model-role", decision: "revise", verdictMode: mode },
+          ]);
+          expect(g.calls).toEqual([]);
+          expect(markersIn(g.store)).toEqual([]);
+        }
+      }
+    });
+
+    test("warn mode records an unsupported file URL's correction while the real CLI posts the host file once", async () => {
+      enterRow();
+      const g = bind({
+        env: { ...env, OMP_ASKGATE: "warn" },
+        cwd: work,
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      const host = path.join(work, "skill-note.md");
+      fs.writeFileSync(host, NOTE);
+      const command = "dispatch comment --issue DSP-1 --body-file skill://s/note.md";
+      const result = await g.bash("warn-url", command);
+      expect(result?.block).toBeUndefined();
+      expect(result?.additionalContext).toContain("`realpath skill://s/note.md`");
+      expect(g.entries).toMatchObject([
+        {
+          tool: "dispatch_comment",
+          outcome: "unreadable",
+          decision: "allow",
+          verdictMode: "warn",
+        },
+      ]);
+      expect(g.lookups).toEqual([]);
+      expect(g.calls).toEqual([]);
+      const posted = await post(
+        command,
+        g.store,
+        ["comment", "--issue", "DSP-1", "--body-file", host],
+        "warn"
+      );
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toMatchObject([
+        { path: "/api/v1/issues/DSP-1/comments", body: { body: NOTE } },
+      ]);
+      expect(posted.sent).toHaveLength(1);
+      expect(posted.stdout).not.toContain("was not called");
     });
 
     // The post of a doc-edit first resolves the document on Dispatch, which `post`'s stand-in
@@ -8030,7 +8277,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         ["--x=a=local://y", undefined],
         ["--x=local://", undefined],
       ];
-      expect(rows.map(([word]) => [word, core.urlArgument(word)])).toEqual(rows);
+      expect(rows.map(([word]) => [word, urlArgument(word)])).toEqual(rows);
     });
   });
 });

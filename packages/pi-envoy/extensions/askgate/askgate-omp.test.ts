@@ -453,9 +453,6 @@ function uploadFake(): { readonly url: string; readonly uploads: readonly string
   return { url: `http://127.0.0.1:${fake.port}`, uploads };
 }
 
-// The review of the marker design at cf3f1e021, C1: the gate bound an upload's marker to its own
-// review input, so the CLI refused every reviewed markdown upload by `--path`. The fake Dispatch
-// here takes the upload's form and records the file's bytes (`uploadFake`).
 test.skipIf(omp === undefined && !onActions)(
   "the real CLI: a markdown upload by --path is reviewed, carries its marker and posts its bytes once",
   async () => {
@@ -513,7 +510,6 @@ function previousResult(request: Request): string {
   return result.text;
 }
 
-/** The sha256 of a file's bytes, as a marker binds it. */
 const fileSha256 = async (file: string) =>
   createHash("sha256")
     .update(await readFile(file))
@@ -587,6 +583,43 @@ test.skipIf(omp === undefined && !onActions)(
           located = previousResult(request).trim();
           return call("bash", {
             command: `${dispatch} artifact --issue DSP-1 --name brief.md --path local://brief.md`,
+          });
+        },
+      ],
+    });
+    expect(await gateEntries(sessions)).toMatchObject([
+      { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+    ]);
+    expect(await readFile(located, "utf8")).toBe(brief);
+    expect(fake.uploads).toEqual([brief]);
+    expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
+    expect(lastTurn(requests)).not.toContain("was not called");
+    expect(await capturedMarkerFiles(capture)).toEqual([
+      { flag: "--path", operand: located, sha256: await fileSha256(located) },
+    ]);
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "the real CLI: an extensionless upload by --path local://brief%2Emd is reviewed, posts its bytes once, and its marker names the path the bash tool gives the command",
+  async () => {
+    const brief = "# Brief\n\nShip the release today.\n";
+    const fake = uploadFake();
+    const capture = markerCaptures();
+    let located = "";
+    const { requests, sessions } = await runSession({
+      cli: "real",
+      mode: "block",
+      captureMarkers: capture,
+      gateAnswer: '{"decision":"allow"}',
+      dispatchUrl: fake.url,
+      firstTurn: () => call("write", { path: "local://brief.md", content: brief }),
+      laterTurns: [
+        () => call("bash", { command: "realpath local://brief%2Emd" }),
+        (dispatch, request) => {
+          located = previousResult(request).trim();
+          return call("bash", {
+            command: `${dispatch} artifact --issue DSP-1 --name brief --path local://brief%2Emd`,
           });
         },
       ],

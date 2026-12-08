@@ -39,7 +39,6 @@ import {
   type GateModel,
   type GateRole,
   loadFailureGate,
-  locateBackingPath,
   type Message,
   type Pi,
   spawnDryRun,
@@ -52,6 +51,7 @@ import {
   type RecordRequest,
 } from "./decision-record";
 import type { Usage } from "./rules-check";
+import { locateBackingPath } from "./url-inputs";
 
 /**
  * The one omp setting AskGate carries: the provider ids of one machine that reach one billing
@@ -405,8 +405,8 @@ async function loadAskGate(
     dryRun: spawnDryRun,
     // Each `local://` and `artifact://` URL's own handler in the host's process-wide router, the
     // handler the bash tool's shell filesystem asks for a URL argument of an external command;
-    // the core builds its context from the caller's `ctx` (`locateBackingPath` says why it asks
-    // the handler and not the shell filesystem).
+    // the URL resolver builds its context from the caller's `ctx` (`locateBackingPath` says why
+    // it asks the handler and not the shell filesystem).
     backingPath: locateBackingPath(InternalUrlRouter.instance(), parseInternalUrl),
     // The store envoy.ts names in the session's record: the CLI state root's, for this process.
     markerStore: self.store,
