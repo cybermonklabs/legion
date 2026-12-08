@@ -152,8 +152,8 @@ export type DeliveryReplyTarget = Pick<
 >;
 
 /** The reply target of attempt `attempt` of the Dispatch message `id`, whose reply carries no
- *  field beyond the actor and the attempt `postDeliveryReply` sends. Every message delivery is
- *  built from it (`messageDelivery`). */
+ *  field beyond the actor and the attempt `postDeliveryReply` sends. `messageDelivery` builds
+ *  its reply target with this function. */
 export function messageReplyTarget(
   message: Pick<DispatchDelivery, "id" | "attempt">
 ): DeliveryReplyTarget {

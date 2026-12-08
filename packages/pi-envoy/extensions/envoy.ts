@@ -3613,9 +3613,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             await taken();
           };
           // Read the same saved outcomes before the picture load and again at the handoff:
-          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold. The
-          // early read settles any of them, but not for an input a Stop cancelled, which the Stop
-          // settles or releases, as the handoff's read orders them.
+          // Dispatch's answer may predate a withdrawal, write, confirmation or host hold.
+          // The early read leaves cancelled inputs to the Stop, even when withdrawn.
+          // The handoff read below checks withdrawal before cancellation.
           const saved = await actOnAttempt(key, () =>
             input?.cancellation.signal.aborted ? undefined : savedOutcome()
           );
