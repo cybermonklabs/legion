@@ -68,6 +68,15 @@ body: |-
     turns. Replay keeps recorded person-piece lengths and offsets. Approvals share the sampled
     answer moment, including unanswered and signal-only asks, and wake admission at that close
     even without periodic ticks.
+    Modeled runs and forecasts drive provider tokens and seeded Poisson memory-guard kills from
+    fitted rates on causal simulated flight. Replay retains recorded signals. Coverage and
+    project limits remain recorded settings, and only pre-window outcomes seed initial state.
+    The straddling provider minute combines fitted tokens on recorded prefix flight and simulated
+    suffix flight. Exact-limit equality binds after integer token rounding, and signal deadlines
+    release held starts without periodic ticks. The numbered assumptions disclose the merge-forward
+    bias: same-phase conflict rework opens no backward round, although the record can show explicit
+    backward conflict returns. This disclosure changes neither runtime conflict behavior nor the
+    definition of a conflict round.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

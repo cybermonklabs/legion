@@ -263,7 +263,7 @@ func recordedLoad(w window.Window) (tokens int64, kills int) {
 // addLoad adds one window's record of the signals that move with the work in flight to the
 // totals the load models are fitted from: the uncached input tokens of the minutes inside the
 // span, the kills inside it, the issue-hours in flight the record shows, and the span's hours.
-func addLoad(load Load, w window.Window) Load {
+func addLoad(load sim.LoadModel, w window.Window) sim.LoadModel {
 	tokens, kills := recordedLoad(w)
 	load.RecordedTokens += tokens
 	load.RecordedKills += kills
@@ -275,7 +275,7 @@ func addLoad(load Load, w window.Window) Load {
 // rateLoad is the load models' rates: the uncached input tokens for each minute of an issue in
 // flight and the kills for each hour of one. A fit over no issue-hour in flight gives no rate,
 // which forecasts no load.
-func rateLoad(load Load) Load {
+func rateLoad(load sim.LoadModel) sim.LoadModel {
 	if load.IssueHours <= 0 {
 		return load
 	}

@@ -67,8 +67,8 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				conflicts, loops, lengths := fit.Drawn(models)
-				options.Conflicts, options.Loops, options.Lengths = &conflicts, loops, lengths
+				conflicts, loops, lengths, load := fit.Drawn(models)
+				options.Conflicts, options.Loops, options.Lengths, options.Load = &conflicts, loops, lengths, &load
 			}
 			report, err := sim.RunSeeds(w, options)
 			if err != nil {
@@ -96,7 +96,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().Uint64Var(&seed, "seed", 1, "the seed every draw of the run reads")
 	cmd.Flags().StringVar(&seeds, "seeds", "", seedsHelp)
 	cmd.Flags().StringVar(&modelsPath, "models", "",
-		"a models file of `legion-sim fit`: every length and outcome of the work is drawn from it")
+		"a models file of `legion-sim fit`: lengths, outcomes, provider tokens and kills come from it")
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,

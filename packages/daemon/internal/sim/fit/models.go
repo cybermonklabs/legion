@@ -140,24 +140,6 @@ type GroupRun struct {
 	Failed bool         `json:"failed,omitempty"`
 }
 
-// Load is the load models of the signals of R11 that move with the work in flight: the
-// uncached input tokens for each minute of an issue in flight, and the memory guard's kills
-// for each hour of an issue in flight, each fitted on the windows the fit read.
-type Load struct {
-	// Tokens is the uncached input tokens for each minute of an issue in flight, and
-	// RecordedTokens and IssueHours what it was fitted on.
-	Tokens         float64 `json:"tokens"`
-	RecordedTokens int64   `json:"recordedTokens"`
-	// Kills is the memory guard's kills for each hour of an issue in flight, and
-	// RecordedKills how many the fit read.
-	Kills         float64 `json:"kills"`
-	RecordedKills int     `json:"recordedKills"`
-	// IssueHours is the issue-hours in flight the rates were fitted over, and Hours the hours
-	// of the windows' spans.
-	IssueHours float64 `json:"issueHours"`
-	Hours      float64 `json:"hours"`
-}
-
 // Models is what a fit answers: the manifest of the windows it read and each model fitted on
 // them. It is a value that marshals to JSON and reads back as it was written.
 type Models struct {
@@ -170,5 +152,5 @@ type Models struct {
 	Answers   []sim.Duration     `json:"answers,omitempty"`
 	Conflicts sim.ConflictModel  `json:"conflicts"`
 	Loops     []sim.ConflictLoop `json:"loops,omitempty"`
-	Load      Load               `json:"load"`
+	Load      sim.LoadModel      `json:"load"`
 }

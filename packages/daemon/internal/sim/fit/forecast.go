@@ -167,10 +167,10 @@ func Forecast(opts Options) (Result, error) {
 	if len(seeds) == 0 {
 		seeds = []uint64{1}
 	}
-	conflicts, loops, drawn := Drawn(opts.Models)
+	conflicts, loops, drawn, load := Drawn(opts.Models)
 	forecast, err := sim.RunSeeds(w, sim.Options{
 		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: line,
-		Seeds: seeds, Conflicts: &conflicts, Loops: loops, Lengths: drawn,
+		Seeds: seeds, Conflicts: &conflicts, Loops: loops, Lengths: drawn, Load: &load,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("fit: forecast %s: %w", opts.Window.Name, err)
@@ -421,7 +421,7 @@ func conflictsByPhase(w window.Window, forecast sim.Report) []PhaseConflicts {
 // in flight, the merge queues' wait and the share of slot-hours with no worker in a turn from
 // the measures themselves, and the asks a person is waited on, which the held-out window
 // gives and no model moves.
-func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load Load) []SignalRate {
+func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load sim.LoadModel) []SignalRate {
 	hours := w.To.Sub(w.From).Hours()
 	means := summaries(forecast)
 	mean := func(name string) float64 { return means[name].Mean }

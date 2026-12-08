@@ -51,6 +51,10 @@ type Options struct {
 	// of the record: the models R5's forecast fits on the other windows. A run that is given
 	// none keeps the record's own (R2).
 	Lengths Lengths
+	// Load replaces recorded provider tokens and kills with fitted rates on
+	// simulated flight. Nil keeps recorded signal replay, unlike a zero-rate
+	// model, which generates no tokens or kills after the window starts.
+	Load *LoadModel
 	// fitted is what a run of every seed read of the window alone once for all of them
 	// (RunSeeds), nil for a run that reads its own (fitWindow). Its conflict model and loops
 	// are what a run given no model of another window's runs under, so the source of each
@@ -537,6 +541,7 @@ type run struct {
 	// each kind (Report.Distributions).
 	lengths Lengths
 	drew    map[Drawn]int
+	load    *LoadModel
 	// answers is each ask's one absolute sampled answer moment, keyed by its Dispatch ID,
 	// shared by the person piece and approvals signal, including signal-only asks.
 	answers map[string]time.Time
@@ -662,6 +667,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		r.loops = fitted.loops
 	}
 	r.lengths, r.drew = opts.Lengths, map[Drawn]int{}
+	r.load = opts.Load
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
 		r.issues[key] = newIssueRun(w.Issues[key], r.end, fitted.turns[key])
@@ -1053,6 +1059,10 @@ func (r *run) loop() {
 		}
 		if ev.at.After(r.now) {
 			r.recordWaits()
+			if r.signals.load != nil {
+				r.signals.load.advance(ev.at, r.flying)
+				r.signals.kills = r.signals.load.kills
+			}
 			r.now = ev.at
 			r.cross()
 		}
@@ -1804,7 +1814,7 @@ func (r *run) startIssue(key string, slot bool) {
 		iss.firstStart = r.now
 	}
 	if iss.flight.start(r.now) {
-		r.flying++
+		r.changeFlight(1)
 	}
 	if !iss.started {
 		iss.started, iss.base = true, r.now
@@ -2658,7 +2668,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	r.unbind(iss)
 	iss.stage++
 	if _, flew := iss.flight.finish(r.now); flew {
-		r.flying--
+		r.changeFlight(-1)
 	}
 	iss.started, iss.piece, iss.ran, iss.left, iss.stretch = false, 0, 0, 0, time.Time{}
 	iss.ready = false

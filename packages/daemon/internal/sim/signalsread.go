@@ -10,11 +10,11 @@ import (
 
 // This file is what a run reads of the five signals of the spec's R11 at each of its passes.
 // Every value is computed by the signals' own definitions (internal/signals), which the daemon
-// and the simulator share, over two sources: the run's own state, for the signals that are made
-// of the work the run is doing — the share of its slot holders standing idle and the wait of
-// its own merge queues — and the window's recorded series for the rest, the provider's minutes,
-// the memory guard's kills and the asks of the project. A signal the window records nowhere
-// gives no reading, and a reading no window holds holds no start (signals.Value.Recorded).
+// and the simulator share. Idle share and queue waits follow the run's work.
+// Provider tokens and kills replay the record unless Options.Load supplies
+// fitted rates on simulated flight. Asks keep their recorded openings and
+// share sampled answers with modeled person waits. Recorded coverage and
+// provider limits remain settings. Missing readings hold no start.
 
 // Signals is what a run read of the signals at one pass. A rule reads it while it decides the
 // pass, before anything the pass answers has been applied, so every reading of one pass is a
@@ -72,6 +72,9 @@ type signalsRun struct {
 	// kills is the moment of each kill of the memory guard, in order, which the kills signal
 	// reads.
 	kills []time.Time
+	// load is the causal fitted source, nil for recorded replay or a known
+	// signal-free rule that cannot read either modeled signal.
+	load *loadRun
 	// asks is each event of an ask in time order, read how many of them the fold has applied,
 	// and folded each ask as the events applied so far leave it (signals.NextAsk).
 	asks   []askFact
@@ -146,9 +149,33 @@ func newSignalsRun(r *run) *signalsRun {
 	}
 	s.series, s.through = providerSeries(w.Signals.Provider, s.coverage[signals.Provider])
 	for _, kill := range w.Signals.Kills {
-		s.kills = append(s.kills, kill.At)
+		// Only kills strictly before From are initial rolling-count state.
+		// Modeled kills replace outcomes at From and throughout the reach.
+		if r.load == nil || kill.At.Before(w.From) {
+			s.kills = append(s.kills, kill.At)
+		}
 	}
 	slices.SortFunc(s.kills, time.Time.Compare)
+	_, providerLimit := r.rule.limits[signals.Provider]
+	_, killLimit := r.rule.limits[signals.Kills]
+	if r.load != nil && (!r.shaped || r.rule.signals != signals.Off && (providerLimit || killLimit)) {
+		s.load = newLoadRun(*r.load, w.From, r.inFlight, r.draws.of(DrawKill))
+		s.load.kills = s.kills
+		// Include the boundary that first reads beyond the final available
+		// minute. Its missing reading can release a modeled provider hold.
+		// Leave recorded replay's existing deadline reach unchanged.
+		if !s.through.IsZero() {
+			s.through = s.through.Add(2 * time.Minute)
+		}
+		recorded := s.series
+		s.series = func(start time.Time) (signals.Minute, bool) {
+			minute, held := recorded(start)
+			if held && !start.Before(s.load.from) {
+				minute.Uncached = s.load.tokensAt(start, r.flying)
+			}
+			return minute, held
+		}
+	}
 	var seen map[string]bool
 	add := func(id, issue, askedOf string, opened, recordedAnswer time.Time) {
 		if seen[id] {
@@ -250,9 +277,10 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 // An ask opens and closes at the same recorded or sampled moments scheduleFacts uses for
 // PassWaitStart/End, so approvals needs no separate deadline.
 //
-// The queue's signal reads only the run's own stays, so its crossing stands until a stay
-// begins or ends (queued, left). The provider's reads only the window's minutes, which never
-// change, and the same minute boundaries from every moment of one minute on.
+// The queue's crossing stands until a stay begins or ends. The replay provider
+// reads fixed recorded minutes. A modeled provider projects unchanged current
+// flight through ProviderNext, and every flight change invalidates its cached
+// crossing. It never uses a future finish or other future run outcome.
 func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (time.Time, bool) {
 	coverage := s.coverage[name]
 	switch name {

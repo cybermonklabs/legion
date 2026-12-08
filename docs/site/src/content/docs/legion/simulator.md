@@ -703,8 +703,35 @@ It draws no separate segment, turns, send-back or response duration.
 Replay instead keeps the person's recorded piece length and offset when the work moves.
 The approvals signal keeps recorded openings and assignee folding, but closes each modeled ask at that same sampled answer moment.
 Each opening and close schedules its own wait-start or wait-end admission pass, even without periodic ticks.
+
+Both `forecast` and `run --models` take provider tokens and memory-guard kills from the fitted load rates, including a model with zero rates.
+A run without load models replays the recorded tokens and kills.
+Only a run given modeled load names assumption 16.
+Provider tokens equal the fitted rate times simulated issue-minutes in the previous complete minute.
+The integer token count is rounded before the shared provider definition compares it with the project's limit.
+Equality binds, and a missing minute, coverage span or project limit remains unrecorded rather than a fabricated zero.
+
+Kills form a seeded Poisson process over simulated issue-hours.
+Each next exposure threshold is a fresh exponential draw, and a change in flight preserves its remaining exposure.
+The kill stream moves no existing random stream.
+Generation uses all flight exposure, including uncovered spans, just as the fit's denominator does.
+An issue remains in flight through a slot release or stopped work until its workflow exit.
+A project pause or daemon down span holds admission, not this flight clock.
+
+Only kills strictly before the window's start seed the initial rolling count.
+A provider minute wholly before the start retains its recorded tokens.
+The minute straddling the start uses fitted tokens on recorded prefix flight and simulated suffix flight, never prorated held-out tokens.
+Outcomes at or after the start, including the reach after the window, come from the models.
+
+The shared signal definitions read these generated tokens and discrete kills before each relevant pass.
+Kills themselves schedule no extra pass, as in replay.
+A later advance discovers intervening kills and can postpone a tentative release deadline.
+Known kill expiries, coverage edges and projected provider crossings can wake admission without periodic ticks.
+A provider projection assumes unchanged current flight, uses no future run outcome, and is discarded when flight changes.
+
 Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
-It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
+`forecast` refuses models fitted on the held-out window itself, and runs that window again with recorded lengths and outcomes.
+This separates model errors from errors in the rule's representation.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
 
 `expect` is for the hand-written windows committed with the tool: it runs each under every rule and seed the file names and prints each value that differs from the one its author worked out by hand.
@@ -964,7 +991,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `urgent`: The wait of urgent work is read over the issues the record made urgent, and over no other.
   The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
 
-- **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+- **16.** Modeled tokens follow a deterministic fitted rate per issue-minute, and random kills follow a seeded Poisson process at the fitted rate per issue-hour.
   Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
   If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
   If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.
@@ -1095,3 +1122,13 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `priorityTaken`: Slot demand and priority-taken pairs can run high by including work whose rule requires no slot.
   If it is wrong, `waitingPods`: Waiting-pod hours can run high by including the pods of such work.
   The reading that would test it: Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.
+
+- **35.** A merge-forward conflict adds rework in the same phase and opens no backward send-back round.
+  Evidence: w3 records eight conflict returns, four on its first day.
+  Each is an explicit backward move from merging to implementing, with trigger `backward` and cause `conflict`.
+  These returns are not the forward-merge operation itself.
+  If it is wrong, every measure: If a failed forward merge causes an explicit backward return, modeling only same-phase rework favours a merge-forward rule.
+  If it is wrong, `loops`: Conflict rounds and loop-hours are understated by each explicit backward return the same-phase model omits, even when it charges rework.
+  If it is wrong, `done`: Completions can be overstated if an omitted return adds work beyond the same-phase rework.
+  The reading that would test it: Read every explicit backward conflict return separately from forward-merge attempts.
+  Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.

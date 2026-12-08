@@ -302,13 +302,11 @@ func drawOne(pool []time.Duration, draw *rand.Rand) time.Duration {
 	return pool[draw.IntN(len(pool))]
 }
 
-// Drawn is what a run takes from models fitted on other windows: the conflict model it decides
-// a conflict question git cannot answer by, the conflict loops a decision that finds a conflict
-// the record held none of draws from, and the pools it draws each length and each outcome of
-// the work from. A forecast's own run and `legion-sim run --models` each give them to
-// sim.Options. The loops are never nil, even for models of windows that hold no whole conflict
-// loop, whose file holds none: a run reads nil loops as none given and draws its own window's
-// (sim.Options.Loops), which R5 forbids a forecast.
-func Drawn(m Models) (sim.ConflictModel, []sim.ConflictLoop, sim.Lengths) {
-	return m.Conflicts, append([]sim.ConflictLoop{}, m.Loops...), newLengths(m)
+// Drawn is what a modeled run takes from fitted models: the conflict model,
+// conflict loops, length and outcome pools, and load rates. Both Forecast and
+// `legion-sim run --models` pass these explicitly to sim.Options, including
+// zero load rates. The loops are never nil, even when the fit holds no whole
+// loop: nil would make a run draw loops from its own held-out window.
+func Drawn(m Models) (sim.ConflictModel, []sim.ConflictLoop, sim.Lengths, sim.LoadModel) {
+	return m.Conflicts, append([]sim.ConflictLoop{}, m.Loops...), newLengths(m), m.Load
 }

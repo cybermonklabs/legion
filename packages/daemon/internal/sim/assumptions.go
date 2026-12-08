@@ -28,7 +28,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 34 the ones the simulator adds of its own.
+	// order, and 19 onward the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -40,15 +40,16 @@ type Assumption struct {
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
-	// models rests on it (Options.Lengths), and binds only a run under a rule that binds a slot
-	// past the review to the approval of the issue's head (slotRule.bindsPastReview).
+	// models rests on it (Options.Lengths), load only one given fitted load
+	// rates (Options.Load), and binds a rule that binds slots past review.
 	applies func(w window.Window) bool
 	drawn   bool
+	load    bool
 	binds   bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the sixteen the simulator adds of its own. A run names
+// the spec's Design in its order, then the ones the simulator adds of its own. A run names
 // the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -204,14 +205,14 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   16,
-		Text:     "The tokens and the kills move with the work in flight at the rates fitted on the other windows.",
+		Text:     "Modeled tokens follow a deterministic fitted rate per issue-minute, and random kills follow a seeded Poisson process at the fitted rate per issue-hour.",
 		Evidence: "On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "A signal modelled too low lets a rule that admits by signals start work the deployment could not have run."},
 			{Measure: "done", Moves: "The issues done are overstated under a signal rule whose signal is modelled too low."},
 		},
 		Reading: "Read each signal's rate in each range of 20 issues in flight, over two windows whose work in flight differs.",
-		applies: func(w window.Window) bool { return len(w.Signals.Provider) > 0 || len(w.Signals.Kills) > 0 },
+		load:    true,
 	},
 	{
 		Number:   17,
@@ -418,6 +419,18 @@ var Assumptions = []Assumption{
 		},
 		Reading: "Compare each slotless waiting stint with the caller's own slot requirement, including its phase, binding and ready state.",
 	},
+	{
+		Number:   35,
+		Text:     "A merge-forward conflict adds rework in the same phase and opens no backward send-back round.",
+		Evidence: "w3 records eight conflict returns, four on its first day. Each is an explicit backward move from merging to implementing, with trigger backward and cause conflict. These returns are not the forward-merge operation itself.",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "If a failed forward merge causes an explicit backward return, modeling only same-phase rework favours a merge-forward rule."},
+			{Measure: "loops", Moves: "Conflict rounds and loop-hours are understated by each explicit backward return the same-phase model omits, even when it charges rework."},
+			{Measure: "done", Moves: "Completions can be overstated if an omitted return adds work beyond the same-phase rework."},
+		},
+		Reading: "Read every explicit backward conflict return separately from forward-merge attempts. Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
 }
 
 // hasApproval says whether a work segment of w is a review that ends in the approval of its
@@ -485,9 +498,9 @@ func ClassifiedRemovals(w window.Window) int {
 
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
 // assumption but those whose window holds nothing for them to bear on, those of a run that draws
-// its outcomes for a run that keeps the record's own, drawn being false, and those of a rule
-// that binds a slot past the review for a run under one that does not, binds being false.
-func AssumptionsOf(w window.Window, drawn, binds bool) []int {
+// its outcomes for a run that keeps the record's own, drawn being false, those of
+// modeled load when load is false, and those of a binding rule when binds is false.
+func AssumptionsOf(w window.Window, drawn, load, binds bool) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	recordedBinds := false
 	for _, rule := range recordedRules(w, Rules) {
@@ -495,7 +508,7 @@ func AssumptionsOf(w window.Window, drawn, binds bool) []int {
 	}
 	for _, assumption := range Assumptions {
 		if (assumption.applies != nil && !assumption.applies(w) && !(assumption.binds && recordedBinds)) ||
-			(assumption.drawn && !drawn) || (assumption.binds && !binds && !recordedBinds) {
+			(assumption.drawn && !drawn) || (assumption.load && !load) || (assumption.binds && !binds && !recordedBinds) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

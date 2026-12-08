@@ -146,7 +146,7 @@ func (r *run) enterStage(iss *issueRun) {
 	started := stage.pieces[last]
 	iss.entered, iss.started, iss.base = true, true, started.recStart.Add(-started.due)
 	if iss.flight.start(r.now) {
-		r.flying++
+		r.changeFlight(1)
 	}
 	iss.stretch = stretchOf(stage.pieces, last)
 	iss.ready = started.phase == phase.Merging && slices.ContainsFunc(iss.in.Timeline.Ready, func(ready time.Time) bool {

@@ -317,11 +317,10 @@ func (r *run) defersRound(in phase.Phase) bool {
 
 // placeConflictLoop puts a drawn conflict loop into the issue's work at at: the rework the loop
 // took, each segment of the phase the rule's conflict path names, and the segment the issue
-// returned in, of the phase it stood in. A path that moves the issue back opens a round of the
-// send-back loop with its own cause, which the measures of R4 count; a path that keeps the
-// phase and merges the base forward opens none, as the record of such a release holds none.
-// The send-back of that round is a conflicting head's send-back, whatever cause the path reports
-// (conflictBack).
+// returned in, of the phase it stood in. A path that moves the issue back opens
+// a send-back round with its own cause (conflictBack). A path that keeps the
+// phase and merges the base forward opens none. Such a release can still
+// record explicit backward returns through another path (assumption 35).
 //
 // A loop added to the piece under way ends that piece now: the rest of it is work the loop
 // replaces, so the facts it placed ahead go stale, and what the record shows at its end — the

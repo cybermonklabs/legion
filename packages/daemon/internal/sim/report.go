@@ -161,7 +161,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		report.RecordedChoices = rule.recordedChoices()
 		binds = rule.bindsPastReview
 	}
-	report.Assumptions = AssumptionsOf(w, opts.Lengths != nil, binds)
+	report.Assumptions = AssumptionsOf(w, opts.Lengths != nil, opts.Load != nil, binds)
 
 	// The window's own conflict model and loops are fitted, and its flights read, once for
 	// every seed: each reads the window alone, so each seed would read the same (fitWindow).

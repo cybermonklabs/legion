@@ -213,12 +213,12 @@ func TestARootReadmittedInsideAProjectPauseGivesBackItsTreesSlotsOnlyUnderMain(t
 func TestARunNamesThePauseAssumptionOnlyForAPausedWindow(t *testing.T) {
 	t.Parallel()
 	const pauses = 32
-	if numbers := AssumptionsOf(pauseFixture(t, 3, "11:45"), false, false); !slices.Contains(numbers, pauses) {
+	if numbers := AssumptionsOf(pauseFixture(t, 3, "11:45"), false, false, false); !slices.Contains(numbers, pauses) {
 		t.Errorf("a run of a paused window names the assumptions %v; want %d among them", numbers, pauses)
 	}
 	w := pauseFixture(t, 3, "11:45")
 	w.Pauses = nil
-	if numbers := AssumptionsOf(w, false, false); slices.Contains(numbers, pauses) {
+	if numbers := AssumptionsOf(w, false, false, false); slices.Contains(numbers, pauses) {
 		t.Errorf("a run of a window with no pause names the assumptions %v; want no %d", numbers, pauses)
 	}
 }

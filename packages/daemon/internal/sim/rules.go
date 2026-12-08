@@ -408,6 +408,9 @@ const (
 	DrawStay DrawKind = "stay"
 	// DrawAnswer is the run's draw of the time a person takes to answer an ask.
 	DrawAnswer DrawKind = "answer"
+	// DrawKill is the fitted Poisson kill process, independent of every
+	// existing stream and of how often an admission signal is read.
+	DrawKill DrawKind = "kill"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -422,6 +425,7 @@ var streams = map[DrawKind]uint64{
 	DrawSendBack:  0x73656e6462, // "sendb"
 	DrawStay:      0x73746179,   // "stay"
 	DrawAnswer:    0x616e737772, // "answr"
+	DrawKill:      0x6b696c6c73, // "kills"
 }
 
 // draws is a run's sources, one for each kind of draw.
