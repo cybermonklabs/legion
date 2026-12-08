@@ -40,9 +40,9 @@ func TestAcceptanceStableProposalSurvivesLaterEmptyQueueRead(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), `insert into merge_bot_queue_reads(repo,read_at,groups) values($1,$2,'[{"group_sha":"group3","entries":[{"number":3,"head":"head3","position":1}]}]')`, repo, observedAt); err != nil {
 				t.Fatal(err)
 			}
-			entryAt, after, found, err := s.QueueEntryStart(t.Context(), repo, 3, "head3", observedAt)
-			if err != nil || !found {
-				t.Fatalf("entry unread: %v %t", err, found)
+			entryAt, after, found, ambiguous, err := s.QueueEntryStart(t.Context(), repo, 3, "head3", observedAt)
+			if err != nil || !found || ambiguous {
+				t.Fatalf("entry unread: %v %t ambiguous=%t", err, found, ambiguous)
 			}
 			got, found, err := s.GroupAtOrBefore(t.Context(), repo, entryAt, after, []int{3})
 			if err != nil || !found || got.ID != ready.ID {

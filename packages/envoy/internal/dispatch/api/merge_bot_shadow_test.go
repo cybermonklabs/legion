@@ -701,7 +701,7 @@ func TestTheShadowComparisonKeepsAgreementAndUnknownVerdictsDistinct(t *testing.
 				BotVerdict: row.verdict, Cause: row.cause,
 				Members: []mergeBotShadowMemberV2{{Number: 1, Head: row.head, Outcome: &mergeBotOutcomeV2{Kind: row.outcome}}},
 			}
-			if got := shadowDifferences(run, group, true, true); !slices.Equal(got, row.want) {
+			if got := shadowDifferences(run, group, true, ""); !slices.Equal(got, row.want) {
 				t.Fatalf("differences = %+v, want %+v", got, row.want)
 			}
 		})

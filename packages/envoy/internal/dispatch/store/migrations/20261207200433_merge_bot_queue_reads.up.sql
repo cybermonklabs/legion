@@ -25,3 +25,6 @@ create table merge_bot_queue_reads (
     primary key (repo, read_at)
 );
 create index merge_bot_queue_reads_groups on merge_bot_queue_reads using gin (groups jsonb_path_ops);
+-- Only rare incomplete reads belong here; entry-ambiguity lookups do not scan complete history.
+create index merge_bot_queue_reads_unnamed on merge_bot_queue_reads (repo, read_at)
+    where jsonb_path_exists(groups, '$[*].entries[*] ? (!exists(@.number) || @.number == null || @.number == 0 || !exists(@.head) || @.head == null || @.head == "")');

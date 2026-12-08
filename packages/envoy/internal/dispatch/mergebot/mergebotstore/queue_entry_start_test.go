@@ -44,9 +44,9 @@ func TestQueueEntryStartTracksTheCurrentContinuousEntry(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, after, found, err := s.QueueEntryStart(t.Context(), repo, 7, "h1", row.at)
-			if err != nil || found != row.found || !got.Equal(row.want) {
-				t.Fatalf("QueueEntryStart = %v, %t, %v; want %v, %t", got, found, err, row.want, row.found)
+			got, after, found, ambiguous, err := s.QueueEntryStart(t.Context(), repo, 7, "h1", row.at)
+			if err != nil || found != row.found || !got.Equal(row.want) || ambiguous {
+				t.Fatalf("QueueEntryStart = %v, %t, ambiguous=%t, %v; want %v, %t without ambiguity", got, found, ambiguous, err, row.want, row.found)
 			}
 			if (after == nil) != (row.after == nil) || (after != nil && !after.Equal(*row.after)) {
 				t.Errorf("previous entry ended at %v, want %v", after, row.after)
@@ -78,12 +78,15 @@ func TestQueueEntryStartDoesNotTreatUnnamedEntriesAsAbsence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, after, found, err := s.QueueEntryStart(t.Context(), "acme/widgets", 7, "h1", day.Add(5*time.Hour))
+			got, after, found, ambiguous, err := s.QueueEntryStart(t.Context(), "acme/widgets", 7, "h1", day.Add(5*time.Hour))
 			if err != nil || !found || !got.Equal(want) {
 				t.Fatalf("unnamed read broke the entry: start=%v found=%t error=%v, want %v", got, found, err, want)
 			}
 			if (after == nil) != (wantAfter == nil) || (after != nil && !after.Equal(*wantAfter)) {
 				t.Fatalf("unnamed read became a removal: got %v, want %v", after, wantAfter)
+			}
+			if ambiguous == removal {
+				t.Errorf("ambiguity=%t, want %t for unnamed evidence after the previous removal", ambiguous, !removal)
 			}
 		})
 	}
@@ -98,5 +101,17 @@ func TestQueueReadGroupsContainmentIndexSupportsEntryHistory(t *testing.T) {
 			and indexname = 'merge_bot_queue_reads_groups'`).Scan(&definition)
 	if err != nil || !strings.Contains(definition, "USING gin (groups jsonb_path_ops)") {
 		t.Fatalf("entry-history containment index = %q, %v; want gin(groups jsonb_path_ops)", definition, err)
+	}
+}
+
+func TestQueueReadUnnamedIndexBoundsAmbiguityLookup(t *testing.T) {
+	t.Parallel()
+	_, pool := openStore(t)
+	var definition string
+	err := pool.QueryRow(t.Context(), `select indexdef from pg_indexes
+		where schemaname = 'public' and tablename = 'merge_bot_queue_reads'
+			and indexname = 'merge_bot_queue_reads_unnamed'`).Scan(&definition)
+	if err != nil || !strings.Contains(definition, "USING btree (repo, read_at)") || !strings.Contains(definition, "WHERE jsonb_path_exists") {
+		t.Fatalf("entry ambiguity index = %q, %v; want a bounded partial unnamed-read index", definition, err)
 	}
 }
