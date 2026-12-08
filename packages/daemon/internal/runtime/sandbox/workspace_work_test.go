@@ -83,10 +83,10 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 // local commits of the issue workspace that every other role shares. A read of that workspace
 // through the reviewer — the idle release's and a left pod's close in reviewing, whose phase
 // worker is the reviewer, and a pod round's through a reviewer's process — is made by the launcher
-// of the pod the reviewer's process runs in, which reads the issue workspace
-// (launcherWorkspaceWork). Here the tester left a change in the issue's working copy and the
-// reviewer's own clone is clean: the read through the reviewer finds the change and names the
-// reviewer's pod, so a release that reads it declines, and the reviewer's shim is asked nothing.
+// of the pod the reviewer's process runs in, which reads the issue workspace. Here the tester left
+// a change in the issue's working copy and the reviewer's own clone is clean: the read through the
+// reviewer finds the change and names the reviewer's pod, so a release that reads it declines, and
+// the reviewer's shim is asked nothing.
 // The control is the read through the tester, which the tester's own shim makes.
 func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
@@ -436,10 +436,9 @@ func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 // A read through a role's claim sends the merged heads it is given, which the reader leaves out
 // with their ancestors: through the tester, in the frame its own shim is sent
 // (fake.WorkspaceWorkRead, the stream's frame), and through the reviewer, in the frame the launcher
-// of the reviewer's pod is sent (launcherWorkspaceWork). More heads than
-// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, through either
-// role, and neither the shim nor the launcher is sent a frame. Dropping the heads on either path
-// fails this test.
+// of the reviewer's pod is sent. More heads than shimwire.MaxWorkspaceWorkMergedHeads is the read's
+// error, the frame's own refusal, through either role, and neither the shim nor the launcher is
+// sent a frame. Dropping the heads on either path fails this test.
 func TestAReadThroughARoleSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	issueHead := strings.Repeat("a", 40)

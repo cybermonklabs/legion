@@ -979,20 +979,19 @@ func (w DeclinedWork) Holds() bool { return w.Commits > 0 || w.Changed }
 
 // DeclinedWorkOf is the work the decline on record of issue names for pod, the pod a read that
 // found no reader names (declinedWorkTx): the work that a later decline of pod that no path can
-// read keeps (recordDecline), so that read's notices can name it. It reads in a transaction of its
-// own: its callers read it before the decline's own transaction, so a decline written or deleted
-// between the two can make a notice name other work than the row then keeps. The store's refusal
-// of a confirmation reads the row itself (ConfirmPodRelease, confirmationHolds).
+// read keeps (recordDecline), so that read's notices can name it. It reads in a read-only
+// transaction of its own: its callers read it before the decline's own transaction, so a decline
+// written or deleted between the two can make a notice name other work than the row then keeps.
+// The store's refusal of a confirmation reads the row itself (ConfirmPodRelease, confirmationHolds).
 func (s *Store) DeclinedWorkOf(ctx context.Context, project, issue, pod string) (DeclinedWork, error) {
-	var work DeclinedWork
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		work, err = declinedWorkTx(ctx, tx, project, issue, pod)
-		return err
+	what := fmt.Sprintf("read the work the decline of %s's pod %s names", issue, pod)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (DeclinedWork, error) {
+		work, err := declinedWorkTx(ctx, tx, project, issue, pod)
+		if err != nil {
+			return DeclinedWork{}, fmt.Errorf("%s: %w", what, err)
+		}
+		return work, nil
 	})
-	if err != nil {
-		return DeclinedWork{}, fmt.Errorf("read the work the decline of %s's pod %s names: %w", issue, pod, err)
-	}
-	return work, nil
 }
 
 // declinedWorkTx is the work the decline on record of issue names for pod, as tx reads it
