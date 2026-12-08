@@ -412,6 +412,17 @@ image carries a helm of its own (Helm 3.22.1 on ubuntu-24.04 image 20261116.376.
 2026-11-23), so the version is also what tells the helm this install wrote from the image's.
 .github/actions/install-helm finds no helm already installed and fetches every time, so this
 step, unlike the elan steps, takes nothing away before it.
+The arm64 half proves the helm-aarch64 row the same way, in
+.github/workflows/ci-job-tool-fallback-arm.yaml, because that row is the helm the envoy-infra-go
+job installs for the infra/gcp live tests on its arm64 runner. Its healthy install-helm reads
+get.helm.sh before the fault, beside the other healthy arm64 installs, and the step that reads
+what those served holds the helm it put on PATH to the row's version. After the stand-in curl,
+a probe of get.helm.sh marks the fault proxy's log, a second install-helm must read the copy of
+the arm64 tarball in the package, and the step after it holds that helm to the row's version
+and reads the proxy's 504s for get.helm.sh since the probe. Both installs carry
+`timeout-minutes: 11`, as every install step of the two jobs does, and neither takes anything
+away before it, for the reason above. Each install of either row prints the action's
+`helm-install` record, which names the executable it wrote.
 
 ## The twenty corrupted payloads, and case 1 of them
 

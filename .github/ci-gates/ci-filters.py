@@ -34,6 +34,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                            "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
                            "reads every action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
+    (".github/scripts/shell_commands.py", "the shell reader check-ci-filters.sh's engine reads the commands each run: "
+                                          "step executes through"),
     (".github/scripts/ci_ok_classes.py", "`.github/scripts/ci_filter_coverage.py#import ci_ok_classes` reads ci-ok's "
                                          "classes through it for rule 7"),
     (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "

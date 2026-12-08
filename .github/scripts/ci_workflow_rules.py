@@ -29,7 +29,8 @@ and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflow
 the repository root, the checks
 main's ruleset requires, the reader of a job's `uses:` and the three
 helpers that read an `if:`, the comparison an Exact entry makes of a pinned step's text, the
-reader of the lines of a script that hold a go command, a step's label and the
+readers of executable Go commands and their source spans, with every shell refusal kind
+(unterminated, stdin, dynamic, unsupported), a step's label and the
 readers of what surrounds a step (its directory, its env, the steps before it), the path
 model's reader of a workflow's `on:` and its loader that refuses a repeated key, and the report
 rule's name of the results action, its list of go test lines and its reading of one job's lines.
@@ -58,18 +59,23 @@ from ci_filter_coverage import (
     clean_dir,
     conditions,
     error,
+    executed_commands,
+    executed_lines,
     go_lines,
     job_up_to,
     load_repository_yaml,
     pin_difference,
     read_repository_text,
     script_lines,
+    source_lines,
     squash,
     step_label,
     step_workdir,
+    unread_shell,
     where_if,
 )
 from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
+from shell_commands import Unclassified
 from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
 
 
@@ -539,11 +545,13 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
 
 
 # ------------------------------------------- the race builds that fill the race lanes' caches
-# What makes a line of ci-caches.yaml a race build this rule holds: a `go test` running with
+# What makes a command of ci-caches.yaml a race build this rule holds: a `go test` running with
 # -race, in a job ci_job_reads.py's RACE_FILLS names (the daemon's family's DAEMON_RACE_FILL_JOB
 # and the envoy race lane's ENVOY_RACE_FILL_JOB). Spelled as the engine's tag-run triggers are, so
-# `-racy` is not the flag and a go vet or go build line is no such command, and read through
-# script_lines, so a comment is no trigger. The packages are the words beginning `./`, which is
+# `-racy` is not the flag and a go vet or go build is no such command, and read as the engine reads
+# what a script executes (executed_commands), so a comment or a printed line is no trigger, and a
+# build in a substitution or after a separator is one. The packages are the command's words
+# beginning `./`, which is
 # how a go command names one and how go_legs.py prints that same list for the race legs; the
 # `-o /dev/null` of the build is no package. TABLE, the file the lists are in, is the workspaces
 # section's constant below: both rules name that one file, so there is one spelling of it here. A
@@ -553,14 +561,26 @@ RACE_TEST = re.compile(r"\bgo\s+(?:-C\s+\S+\s+)?test\b")
 RACE_FLAG = re.compile(r"(?<![\w-])-race\b")
 
 
-def race_builds(document: dict, only_job: str) -> list:
-    """Every race build of a workflow's job only_job: (the job, its line, the packages that line
-    names)."""
-    return [(job_id, line, [word for word in line.split() if word.startswith("./")])
-            for job_id, job in (document.get("jobs") or {}).items() if job_id == only_job
-            for step in ((job or {}).get("steps") or [])
-            for line in script_lines(str((step or {}).get("run", "")))
-            if RACE_TEST.search(line) and RACE_FLAG.search(line)]
+def race_builds(document: dict, only_job: str, problems: list) -> list:
+    """Every race build of ci-caches.yaml's job only_job, `document`: (the job, the lines its
+    command spans, the packages that command names). Every Unclassified kind becomes a problem
+    naming the step and kind, never a successful empty build list."""
+    builds = []
+    for job_id, job in (document.get("jobs") or {}).items():
+        if job_id != only_job:
+            continue
+        for step in (job or {}).get("steps") or []:
+            step = step or {}
+            run = str(step.get("run", ""))
+            try:
+                found = executed_commands(run, RACE_TEST, RACE_FLAG)
+            except Unclassified as why:
+                problems.append(error(CACHE_WORKFLOW, f"job {job_id}'s step \"{step_label(step)}\" {unread_shell(why)}"))
+                continue
+            lines = run.split("\n")
+            builds += [(job_id, source_lines(lines, first, last), [word for word in words if word.startswith("./")])
+                       for words, first, last in found]
+    return builds
 
 
 def check_race_fill_packages(fills: list, problems: list) -> None:
@@ -598,12 +618,14 @@ def check_race_fill_packages(fills: list, problems: list) -> None:
                                                   f"fills it and that step links {', '.join(wanted) or '(no package)'} from nothing "
                                                   f"on every run; name the fill job there, or drop this rule with the lane it holds"))
             continue
-        builds = race_builds(caches, job)
+        before = len(problems)
+        builds = race_builds(caches, job, problems)
         if not builds:
-            problems.append(error(CACHE_WORKFLOW, f"no step of job {job} runs a `go test` with -race, so "
-                                                  f"nothing fills the build cache {step} restores and that step links "
-                                                  f"{', '.join(wanted) or '(no package)'} from nothing on every run; put the race build "
-                                                  f"back, or drop this rule with the lane it holds"))
+            if len(problems) == before:
+                problems.append(error(CACHE_WORKFLOW, f"no step of job {job} runs a `go test` with -race, so "
+                                                      f"nothing fills the build cache {step} restores and that step links "
+                                                      f"{', '.join(wanted) or '(no package)'} from nothing on every run; put the race build "
+                                                      f"back, or drop this rule with the lane it holds"))
             continue
         for job_id, line, named in builds:
             where = f"job {job_id}'s race build"
@@ -637,7 +659,10 @@ def check_race_fill_scripts(fills: list, problems: list) -> None:
     name other packages or flags only while the fill reaches them through that script; a race
     build the fill wrote itself is the copy this rule exists to stop, and nothing fails when it
     drifts. A line that names the script with any other arguments fails too, naming the line, as
-    does a fill job that is gone or never calls the script.
+    does a fill job that is gone or never calls the script. The script is named on the step's lines
+    as script_lines reads them; a race build of the step's own is a command its run: executes
+    (executed_lines), so a printed one is none, and is named by the lines it spans unless they name
+    the script.
 
     The table is an argument, as check_race_fill_packages' list is: main() holds ci_job_reads.py,
     and nothing here imports it."""
@@ -653,9 +678,11 @@ def check_race_fill_scripts(fills: list, problems: list) -> None:
             continue
         calls = 0
         for step in (jobs[job_id] or {}).get("steps") or []:
-            if (step or {}).get("working-directory", "") != workdir:
+            step = step or {}
+            if step.get("working-directory", "") != workdir:
                 continue
-            for line in script_lines(str((step or {}).get("run", ""))):
+            run = str(step.get("run", ""))
+            for line in script_lines(run):
                 if name in line:
                     if line == call:
                         calls += 1
@@ -664,7 +691,13 @@ def check_race_fill_scripts(fills: list, problems: list) -> None:
                                                               f"`{call}` and nothing else of {script}: the step that "
                                                               f"restores this cache runs the script's other mode, so any "
                                                               f"other call compiles objects the step does not link"))
-                elif RACE_TEST.search(line) and RACE_FLAG.search(line):
+            try:
+                races = executed_lines(run, RACE_TEST, RACE_FLAG)
+            except Unclassified as why:
+                problems.append(error(CACHE_WORKFLOW, f"job {job_id}'s step \"{step_label(step)}\" {unread_shell(why)}"))
+                continue
+            for line in races:
+                if name not in line:
                     problems.append(error(CACHE_WORKFLOW, f"job {job_id} runs `{line}`, a race build of its own: "
                                                           f"its race objects come from `{call}`, which takes the "
                                                           f"packages and flags from {script}, so a copy of them here "
@@ -782,9 +815,11 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     installs, and that Go's default GOARCH changes the key of every object - and the readers'
     restore-keys carry no Go version and, of the architecture, only runner.arch, so an entry a
     fill on another Go saved is restored, and every object of it misses. And each step of
-    the reader's job whose run: holds a go command (go_lines) must be the reader's step of a pair:
-    the fill does not run any other, so the job restores the entry and that step's own packages
-    miss on every run, with nothing failing.
+    the reader's job that executes a go command (go_lines: a step that only prints one runs none)
+    must be the reader's step of a pair: the fill does not run any other, so the job restores the
+    entry and that step's own packages miss on every run, with nothing failing; an unpaired step
+    with an unclassified run: is refused with its step and kind (unterminated, stdin, dynamic
+    or unsupported), never read as running no go command.
 
     What this rule does not compare: a job's `if:` - the fill job's is
     `inputs.only != 'dispatch-builds'`, the selection every fill job of ci-caches.yaml but
@@ -890,8 +925,14 @@ def check_binaries_fill(fills: list, problems: list) -> None:
         paired = {str(reader_step) for reader_step, _, _ in pairs}
         for step in jobs[1].get("steps") or []:
             step = step or {}
-            commands = go_lines(str(step.get("run", "")))
-            if commands and str(step.get("name", "")) not in paired:
+            if str(step.get("name", "")) in paired:
+                continue
+            try:
+                commands = go_lines(str(step.get("run", "")))
+            except Unclassified as why:
+                problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" {unread_shell(why)}"))
+                continue
+            if commands:
                 problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" runs `{commands[0]}`, "
                                                    f"and no pair of {TABLE}'s BINARIES_FILLS names it: job {fill_job} of "
                                                    f"{CACHE_WORKFLOW} does not run that step, so this job restores the "

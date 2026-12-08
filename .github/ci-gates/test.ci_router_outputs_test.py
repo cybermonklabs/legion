@@ -22,6 +22,8 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (f"{SCRIPTS}/ci_filter_coverage.py", "check-ci-filters.sh's engine, which its generate mode runs, and whose "
                                          "GENERATED_HEAD lane-verdicts.py imports to check a computed header"),
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs, which that engine imports"),
+    (f"{SCRIPTS}/shell_commands.py", "the shell reader that engine imports, which the harness copies beside the "
+                                     "script"),
     (f"{SCRIPTS}/ci_job_reads.py", "the engine's data, which loads the gates"),
     (f"{SCRIPTS}/ci_filter_sources.py", "the loader of the gate files and //ci: lines ci_job_reads.py imports"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),

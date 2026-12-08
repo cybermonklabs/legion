@@ -8,4 +8,4 @@ body: |-
   another attempt.
 time: 2026-12-08T07:52:05Z
 custom:
-    Issue: gcp-pinned-helm
+    Issue: pr7992

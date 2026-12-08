@@ -76,14 +76,19 @@
 #      lane runs (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
 #      paths; the same rule refuses one whose <x> is no output of the changes job, since
 #      needs.changes.outputs.<x> is then empty on every run and the term always holds,
-#   4. a run: line of a job of ci.yaml, or of a job of a workflow ci.yaml calls - which is where
-#      such a job's steps are - that starts a go command (test, vet, build, run, list, install,
-#      generate) no Run of a gate on that job claims and no exact entry's step holds, or a
-#      claimed line in the simple form (below) whose packages, -tags, -race or mode (test, vet,
-#      or build) are not exactly its Run's. A job that calls a reusable workflow keeps its id, its
-#      needs: changes and the whole if: that tests its filter in ci.yaml and holds its steps in
-#      the called file, which runs them inside the caller's own run, so the steps of every one of
-#      those files are read here and each refusal names the file the step is in.
+#   4. a go command (test, vet, build, run, list, install, generate) that a run: of a job of
+#      ci.yaml, or of a job of a workflow ci.yaml calls - which is where such a job's steps are -
+#      executes, which no Run of a gate on that job claims and no exact entry's step holds, or a
+#      claimed command in the simple form (below) whose packages, -tags, -race or mode (test, vet,
+#      or build) are not exactly its Run's. The run: is read whole by
+#      .github/scripts/shell_commands.py: a go command that an echo, or a printf without -v, only
+#      prints is none, and one in a substitution, after a separator or after a quote that spans
+#      lines is one, named by the whole lines it spans. An Unclassified ValueError fails naming
+#      its step and kind: unterminated syntax, unseen stdin, dynamic code or unsupported grammar.
+#      No partial reading is accepted. A job that calls a reusable workflow keeps its
+#      id, its needs: changes and the whole if: that tests its filter in ci.yaml and holds its
+#      steps in the called file, which runs them inside the caller's own run, so the steps of every
+#      one of those files are read here and each refusal names the file the step is in.
 #
 #      Rule 4's script half (ci_filter_coverage.check_script_steps): a step that a filter gates
 #      and whose text names a script a Run's go command is in (its `source`) fails unless, for
@@ -291,7 +296,8 @@
 #      passes both `-tags` and `-run` must be named by an entry, matched by the file it is in and
 #      by its job and step name, and one no entry names fails naming that file, the job and the
 #      step, so a tag step added without an entry, or an entry deleted while its step stays, is
-#      held too. What a step runs is its go test lines: its run:'s own, or, where the run: is an
+#      held too. What a step runs is its go test lines: the go tests its run: executes, read as
+#      rule 4 reads them, or, where the run: is an
 #      audited_scripts.AUDITED_SCRIPTS script, the go test commands of that entry's reading, which
 #      a person made and the script's SHA-256 pins. audited_scripts.reading_of says which: a run:
 #      that is the script's path, alone or followed by an argument list the entry lists, from the
@@ -442,7 +448,8 @@
 #      other side's job does where that job's installs Go, else to set both jobs' Go up from
 #      one go-version-file, such as the go.mod of the pair's directory; that setup-go step
 #      with an `if:` of its own, which may install no Go at all, naming the file, the job, the
-#      step and the `if:`; a step of the reader job whose run: holds a go command and that no
+#      step and the `if:`; a step of the reader job whose run: executes a go command (read as rule
+#      4 reads it) and that no
 #      pair names, naming the file, the job and the step: the fill does not run it, so the job
 #      restores the entry and that step's own packages miss on every run; a job or step of
 #      either side that is gone, each in its own words; and an entry that names no pair, an

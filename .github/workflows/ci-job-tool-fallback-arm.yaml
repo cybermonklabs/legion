@@ -42,59 +42,43 @@ jobs:
     # (1), and the machine watch's start and its report (1). That is 15, and a job its own
     # limit cuts off reports `cancelled`, which ci-ok fails, so the limit is the next minute
     # up.
-    # Measured, this job sits far inside that budget, and the ladder those two minutes allow for
-    # is not driven in the runs measured. In five green runs on 2026-11-10 it took 41 s, 41 s,
-    # 43 s, 45 s and 50 s (jobs 129726973920, 129733754662, 129745140461, 129743510021 and
-    # 129721254112), where the tool-fallback job took 1,611 s to 2,007 s in those same five runs.
-    # The reason is the shape of this job's faulted install. It reads ci_tools_fetch_fallback
-    # (`.github/actions/setup-bun/action.yml#ci_tools_fetch_fallback "$row"`), which reads the second source alone and
-    # tries no primary (`.github/scripts/ci-tools.sh#ci_tools_fetch_fallback()`), and the primary it does
-    # not try is fetched by oven-sh/setup-bun, a Node action that calls no curl. The one fetch
-    # the helper makes here is of npm, which answers. In the step list of job 129743510021 one
-    # step alone is above 3 s: the faulted setup-bun at 32 s, which is the 107 MB npm download.
-    # The two minutes above stay as the headroom of the run where npm does not answer at once.
-    # This job is therefore the control of the change INFRA-2621 makes to the tool-fallback job:
-    # a stand-in curl shortens that job's arranged refusals, and this job, whose measured runs
-    # drive no such ladder, must not move.
-    # That paragraph is about the two Bun halves, which run first, behind no stand-in curl.
-    # The other cases are the arm64 installs of crane, changie, gotestsum, jj and elan, once
-    # from their release assets and once more under the fault, from their ghcr copies;
+    # The Bun halves run before the stand-in curl. Their fallback reads npm directly through
+    # ci_tools_fetch_fallback, while oven-sh/setup-bun fetches the primary without curl.
+    # Their budget therefore retains the full download allowance.
+    # The other cases are the arm64 installs of crane, changie, gotestsum, jj, elan and helm,
+    # once from their primaries (a release asset each, and get.helm.sh for helm) and once more
+    # under the fault, from their ghcr copies;
     # those faulted installs try their primary first, as every install action does, so they run
     # behind the stand-in curl the tool-fallback job uses, which ends each arranged refusal in
-    # about a second, and the Bun halves above it are left as they were measured.
+    # about a second, without changing the Bun halves.
     # Their budget, added to the 15 of the Bun halves, from the slowest run that still passes:
-    # one whole ladder per fetch the new cases make that can be slow and still be served, at the
+    # one whole ladder per fetch that can be slow and still be served, at the
     # 124 s a ladder takes against a host that hangs (.github/scripts/ci-tools.sh, above
-    # ci_tools_curl). Before the stand-in curl that is the release asset of each healthy install,
-    # which is the outage this job exists to survive; after it, the primary of each faulted
-    # install is refused at once by the fault and cut to about a second by the stand-in, and the
-    # slow source left is its ghcr copy. install-jj makes two fetches each time, mise's archive
-    # and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so
-    # the five healthy and five faulted installs make (5 + 1) × 2 = 12 fetches: 12 × 124 s,
-    # 24.8 minutes (25). The five probes that mark the log before these faulted installs each
-    # make two requests bounded at 15 s (3). The probe that reads the fault before any install
-    # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
-    # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
-    # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45.
+    # ci_tools_curl). Before the stand-in curl that is the primary of each healthy install,
+    # whose outage this job exists to survive; after it, the primary of each faulted install is
+    # refused at once by the fault and cut to about a second by the stand-in, and the slow source
+    # left is its ghcr copy. install-jj makes two fetches each time, mise's archive and jj itself
+    # (mise's own download on the healthy half, the jj copy on the faulted half), so the six
+    # healthy and six faulted installs make (6 + 1) × 2 = 14 fetches: 14 × 124 s, 28.9 minutes
+    # (29). The six probes that mark the log before these faulted installs each make two
+    # requests bounded at 15 s (3). The probe that reads the fault before any install meets it
+    # is already in the Bun halves' 15. Allow one minute for the remaining readings,
+    # the stand-in and removals (1). That is 29 + 3 + 1 = 33, and with the Bun halves'
+    # 15 it is 48, so the limit is the next minute up, 49.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
-    # Measured, this job sits far inside that budget: in run 44073112404 (2026-11-17) the whole
-    # job took 76 s, 11:31:39Z to 11:32:55Z, the new cases 25 s of it and the two Bun halves 2 s
-    # and 33 s, as before them. In run 46131305951 the whole job took 72 s.
     # Each install step declares `timeout-minutes: 11`, for the reason
     # .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
     # gives. None of them carries
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
-    # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. The last
-    # install of the job started 72 s into run 44073112404, so its bound ends near 12.7 minutes
-    # in, and the limit of 45 is reached first only when the steps before an install take more
-    # than about 33 minutes. Either way this job has a log. The twenty-nine
-    # timed installs of tool-fallback need their own clock to distinguish a timeout from a refusal.
-    timeout-minutes: 45
+    # about 11.5 minutes, the steps after it are skipped, and the job uploads its log.
+    # The limit remains 49 minutes so every permitted slow fetch can finish.
+    # The timed installs of tool-fallback need their own clock to distinguish a timeout
+    # from a refusal.
+    timeout-minutes: 49
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 49 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,10 +101,10 @@ jobs:
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64
 
       # The healthy path of the other arm64 rows, with nothing faulted: each action picks its
-      # -aarch64 row from `uname -m`, reads the release asset that row names, and holds the
-      # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
-      # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
-      # to the jj-aarch64 row.
+      # -aarch64 row from `uname -m`, reads the primary that row names (a release asset, or for
+      # helm-aarch64 the tarball get.helm.sh serves), and holds the bytes to the row's digest
+      # before it puts the tool on PATH. install-jj does that twice: the mise it installs jj with
+      # is the mise-aarch64 row, and the jj mise installs is held to the jj-aarch64 row.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -136,9 +120,12 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-elan
 
+      - timeout-minutes: 11
+        uses: ./.github/actions/install-helm
+
       # What each installed tool answers, against the row it was held to, and the jj binary held
       # to its row once more where the job's PATH finds it.
-      - name: Read what the release assets served of the other arm64 rows
+      - name: Read what the primaries served of the other arm64 rows
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
@@ -151,6 +138,7 @@ jobs:
           "$proof" version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           "$proof" version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           "$proof" version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
+          "$proof" version-answers helm-aarch64 "$(helm version --short)" || wrong="$wrong helm-aarch64"
           ci_tools_verify jj-aarch64 "$(command -v jj)" "the jj on this runner's PATH" || wrong="$wrong jj-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
@@ -283,6 +271,25 @@ jobs:
           "$proof" version-answers elan-aarch64 "$(elan --version)" ||
             { echo "::error::the elan the copy served does not answer the elan-aarch64 row's version" >&2; exit 1; }
           "$proof" refusals github.com
+
+      # helm's primary is get.helm.sh and not a GitHub release host, so the probe and the
+      # refusals read that host. FAULT_HOSTS of the rig holds it as it holds the release hosts,
+      # so the fault refuses the helm-aarch64 row's primary and the install must read its copy.
+      - name: Mark the fault's log before the faulted helm install
+        run: .github/scripts/ci-tools-proof.sh probe get.helm.sh
+
+      # The action fetches and extracts on every call, so nothing the healthy half left is taken
+      # away first: this install writes the helm on PATH again from the copy.
+      - timeout-minutes: 11
+        uses: ./.github/actions/install-helm
+
+      - name: Read the helm the copy served
+        run: |
+          set -euo pipefail
+          proof=.github/scripts/ci-tools-proof.sh
+          "$proof" version-answers helm-aarch64 "$(helm version --short)" ||
+            { echo "::error::the helm the copy served does not answer the helm-aarch64 row's version" >&2; exit 1; }
+          "$proof" refusals get.helm.sh
 
       # `always()`, because the reading a reader wants most is the one from a job that failed.
       - name: Report what this job ran on

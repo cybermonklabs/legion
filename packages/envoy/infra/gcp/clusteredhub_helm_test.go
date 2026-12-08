@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
+// helmTool is the Helm pulumi-kubernetes v4.34.2's provider renders charts with
+// (its provider/go.mod).
 const helmTool = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 
-// installedHelmVersion checks candidate's version under ctx. Only a successful command whose
-// trimmed stdout equals want selects it; version and stdout retain what the candidate answered.
 func installedHelmVersion(ctx context.Context, candidate, want string) (version, stdout string, selected bool) {
 	out, err := exec.CommandContext(ctx, candidate, "version", "--template", "{{.Version}}").Output()
 	stdout = string(out)

@@ -272,10 +272,10 @@ check "every other lane label still turns its own output on" \
 # generator wrote.
 statement='Say what decided each slow suite on this run'
 # The scripts a copied tree runs lane-verdicts.py with: it, every module of this directory it
-# imports, directly or through another (ci_filter_coverage.py imports the last three), and the jq
+# imports, directly or through another (ci_filter_coverage.py imports the last four), and the jq
 # program ci_ok_classes.py runs.
 verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
-  go_build_tags.py workflow_paths.py)
+  go_build_tags.py workflow_paths.py shell_commands.py)
 # statement_of <workflow> <event> [--filters-file <file>] <argument>...: lane-verdicts.py run once over
 # the env that workflow's statement step is handed on that run. The step's FILTERS_FILE must be the
 # file the workflow's paths-filter step reads (--filter-step's `filters`); a case whose step reads

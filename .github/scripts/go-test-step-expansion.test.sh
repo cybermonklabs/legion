@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `go-test-step-expansion.py`'s reading of one line of a step's script: which command a
 # line runs, and which shapes it refuses rather than guesses at; that its step reader reads every
-# `go test` step of this head's workflows; that each script AUDITED_SCRIPTS reads still has the
+# `go test` step of this head's workflows, and takes a go test a step executes, never one it only
+# prints; that each script AUDITED_SCRIPTS reads still has the
 # SHA-256 its entry pins; and that it and check-ci-filters.sh's TAG_RUNS rule read every step that
 # is an audited script alike.
 #
@@ -263,6 +264,39 @@ print(len(steps), " ".join(test + ":" + str(sum(test in tests for tests in skipp
                            for test in audited_scripts.BACKEND_COUNT_TESTS))')" \
     "5 TestEverySecretFormNamesTheSourceItUses:5 TestNoSecretFormAsksTheBrokerForACredential:5 TestUseCommandOutsideASessionReachesTheMachineSource:5 TestTheChainSkipsAbsenceAndStopsOnABrokenSource:5 TestSettingsNameTheGoogleExchangeAudienceOnEitherStore:5")"
 
+# steps_of asks the engine's step_go_lines which steps run a go test, read as TAG_RUNS reads them:
+# a go test a step only prints yields no step, while one after a separator or in a substitution is
+# yielded to the reader, which refuses its line there if it cannot read it, and a run: the engine
+# cannot read to its end is refused by step.
+echo "case: the step reader takes a go test a step runs, never one it prints"
+yielded=$(py 'for label, run in (("printed", "echo \"go test ./pkg\""), ("separated", "echo start; go test ./pkg"),
+                   ("substituted", "out=$(go test ./pkg)")):
+    step = {"name": label, "run": run, "working-directory": "packages/envoy"}
+    print(label, len(ex.steps_of({"fixture.yaml": {"jobs": {"job": {"steps": [step]}}}})))')
+check "a printed go test yields no step" "$(contains "$yielded" '^printed 0$')"
+check "one after a separator is yielded" "$(contains "$yielded" '^separated 1$')"
+check "one in a substitution is yielded" "$(contains "$yielded" '^substituted 1$')"
+refused=$(py 'step = {"name": "Open quote", "run": "echo \"never closed\ngo test ./pkg", "working-directory": "packages/envoy"}
+try:
+    print(len(ex.steps_of({"fixture.yaml": {"jobs": {"job": {"steps": [step]}}}})))
+except ex.Refused as refusal:
+    print(refusal)')
+check "a run: the engine cannot read to its end is refused by step" \
+  "$(contains "$refused" "^fixture.yaml's job / Open quote:.*\\[unterminated\\]")"
+
+echo "case: every refusal kind reaches the step reader with its source"
+refusals=$(py 'for kind, script in (("unterminated", "echo \"open"), ("stdin", "/usr/bin/env bash"),
+                                  ("dynamic", "bash -c \"$script\""), ("unsupported", "env -S command")):
+    step = {"name": kind, "run": script, "working-directory": "packages/envoy"}
+    try:
+        ex.steps_of({"fixture.yaml": {"jobs": {"job": {"steps": [step]}}}})
+    except ex.Refused as refusal:
+        print(type(refusal).__name__, str(refusal))')
+for kind in unterminated stdin dynamic unsupported; do
+  check "$kind keeps its type, workflow, job, step and kind" \
+    "$(contains "$refusals" "^Refused fixture.yaml's job / $kind:.*\\[$kind\\]")"
+done
+
 # The script stops at exit 2 on the first step it cannot read, and it runs by hand, so nothing
 # told the pull request that made a step unreadable: #4319 moved the skips step behind
 # database-skips.sh, #2856 edited that script past its pin, and each time the next by-hand run
@@ -407,10 +441,12 @@ check "every EXCEPTIONS entry names steps the reader yields, so none is left una
 # and every legs step's xargs form, as naming no script, so a tag step run that way passed it with
 # no entry and was told to drop the one it had. This case holds the two call sites to the same
 # reading of every run: step of this head, read from the same text: the same refusal, or the same
-# go test lines, whether the run: is an audited script or not. Both sides are cut to their go test
-# lines here, so what the case compares is which reading each takes, not how much of it each
-# returns. A script whose text has moved past its digest is the case above's to report, and is
-# passed over here. Three steps written here show it can fail where it must: the natslive script
+# go test lines, whether the run: is an audited script or not. Both sides are cut to the go tests
+# their text executes here (executed_lines, the reading step_go_lines itself cuts by), so what the
+# case compares is which reading each takes, not how much of it each returns, and a text the shell
+# reader cannot read to its end is refused on both. A script whose text has moved past its digest
+# is the case above's to report, and is passed over here. Three steps written here show it can
+# fail where it must: the natslive script
 # run from the repository root, which both read as the entry's go test; the same script with an
 # argument list no entry reads, which both refuse; and the unit legs' xargs form run from the root,
 # outside the module its lister must run in, refused by both. Before reading_of, TAG_RUNS read each
@@ -423,20 +459,21 @@ check "every EXCEPTIONS entry names steps the reader yields, so none is left una
 echo "case: this tool and TAG_RUNS read every step that is an audited script alike"
 agreement=$(py 'import ci_filter_coverage as cfc
 from audited_scripts import Unreadable
+from shell_commands import Unclassified
 def lines(text):
-    return [line for line in cfc.script_lines(text) if cfc.TAG_RUN_TEST.search(line)]
+    return cfc.executed_lines(text, cfc.TAG_RUN_TEST)
 def both(path, document, job, body, step):
     name = step.get("name") or "(a step)"
     try:
         read = ex.audited_step(path, job, name, cfc.step_workdir(document, body, step), step["run"])
         expansion = lines(step["run"] if read is None else read.script)
-    except ex.Refused as refusal:
+    except (ex.Refused, Unclassified) as refusal:
         if " has SHA-256 " in str(refusal):
             return None, None
         read, expansion = None, "refused"
     try:
-        tag_runs = [line for line in cfc.step_go_lines(document, body, step) if cfc.TAG_RUN_TEST.search(line)]
-    except Unreadable:
+        tag_runs = cfc.step_go_lines(document, body, step)
+    except (Unreadable, Unclassified):
         tag_runs = "refused"
     if expansion != tag_runs:
         print(f"disagree: {path} {job} / {name}: this tool {expansion!r}, TAG_RUNS {tag_runs!r}")
@@ -455,6 +492,7 @@ print("unyielded: " + (" ".join(sorted(f"{path}:{name}" for path, name in audite
 unit = next(step for step in ex.documents()[".github/workflows/ci-job-envoy-go.yaml"]["jobs"]["envoy-go-legs"]["steps"]
             if step.get("name") == "Unit test envoy Go package")
 for label, run in (("root", "packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp"),
+                   ("quoted executable", "\"go\" \"test\" ./pkg"),
                    ("other arguments", "scripts/natslive.sh ./core"),
                    ("xargs from the root", unit["run"].replace("scripts/database-skips.sh", "packages/envoy/scripts/database-skips.sh"))):
     workdir = {"other arguments": "packages/envoy/infra"}.get(label)
@@ -476,5 +514,7 @@ check "the same script with an argument list no entry reads is refused by both" 
   "$(contains "$agreement" '^other arguments: refused$')"
 check "the unit legs' xargs form run from the root is refused by both" \
   "$(contains "$agreement" '^xargs from the root: refused$')"
+check "a quoted go test keeps its original source in both readings" \
+  "$(contains "$agreement" '^quoted executable: "go" "test" ./pkg$')"
 
 summary "go-test-step-expansion.py reads a go command behind the variables and wrapper a step writes"

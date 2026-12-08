@@ -3,7 +3,9 @@
 # Go closures recomputed with go list (with -race for a -race command), the files of
 # .github/ci-gates and the //ci: lines of the tests - and written by the generate mode, which
 # falls open to selecting every job when it cannot compute them; the table of go commands
-# must say what ci.yaml and the workflows its jobs call say, a claimed go command the check does
+# must say what ci.yaml and the workflows its jobs call say (a go command a step only prints is
+# none, one a substitution, a separator or an unquoted here-document holds is one, and a run: the
+# check cannot read to its end is refused), a claimed go command the check does
 # not reduce (another form, a
 # step that is more than the go line, a shell, a container, a BASH_ENV) counts as reading every
 # Go file of the repository and every file under a Go module's directory, but for a module with
@@ -59,12 +61,17 @@
 # module, a ci.yaml whose `changes` job gates one job, the gate of that job and two excluded
 # filters in .github/ci-gates, a //ci:reads line in the one test that reads outside its package, a
 # root package.json with one workspace, and a ci_job_reads.py that loads them - and symlinks the
-# real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
+# real script, its engine (ci_filter_coverage.py), the shell reader the engine reads the commands
+# of each run: step through (shell_commands.py), the loader of the gates and the //ci: lines
 # (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
 # (ci_report_rule.py), the path model they
 # import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
 # fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
+# The shell inventory has separate raw/general-Go/Go-test/workflow oracles and reports every
+# reader's failure with its input. READS transport failure is sticky across substitutions.
+# No assertion receives PASS credit after transport death, and an early exit reports incomplete
+# Results through the same EXIT path that removes this harness's owned work directory.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
 # Run only the formal-models cases, without TypeScript filters:
@@ -75,10 +82,47 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+# READS transport state is a file because ask often runs in a command-substitution subshell.
+# Reuse test-lib's reporters, but grant no PASS after an unobserved request.
+eval "test_$(declare -f check)"
+eval "test_$(declare -f summary)"
+summary_reached=false
+
+reads_failed() {
+  printf '%s\n' "$*" >> "$work/reads.failed"
+  printf '%s\n' "$*" >&2
+  return 1
+}
+
+check() {
+  local result=$2
+  if [ -e "$work/reads.failed" ]; then result=false; fi
+  test_check "$1" "$result"
+}
+
+summary() {
+  if [ -e "$work/reads.failed" ]; then return 1; fi
+  summary_reached=true
+  test_summary "$@"
+}
+
+finish() {
+  local status=$?
+  trap - EXIT
+  if [ "$summary_reached" != true ]; then
+    test_check "harness did not complete every reading" false
+    printf '\n---\nResults: %s passed, %s failed (incomplete)\n' "$PASS" "$FAIL"
+    status=1
+  fi
+  if [ -e "$work/reads.failed" ]; then status=1; fi
+  rm -rf "$work"
+  exit "$status"
+}
+trap finish EXIT
 
 # colon is the colon of a path:line that the check under test prints. It is built at run
 # time so that this file's text holds no path followed by a colon and a line number, which
@@ -464,6 +508,7 @@ if [[ ${1:-} == --formal-models-only ]]; then
   (cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c "$formal_models_source"'
 print(formal_models(sys.argv[1]))
 ' "$filters")
+  summary_reached=true
   exit
 fi
 
@@ -475,8 +520,538 @@ fi
 # before those run, and answers each question in a child it forks: the child starts from the
 # module as the import left it, as a fresh python3 started from there would, and whatever the
 # question changes (the race lane, the working directory, REPO, a cache) ends with the child.
+scanner_semantics_source=$(cat <<'PY'
+from dataclasses import dataclass
+
+
+@dataclass
+class SemanticCase:
+    label: str
+    script: str
+    general: list[str]
+    tests: list[str]
+    kind: str | None = None
+    raw: list[list[str]] | None = None
+    workflow: bool = False
+    roles: list[tuple[str, str]] | None = None
+
+
+def semantic_cases():
+    """Separate raw-record, general-Go, test-only and miniature-workflow oracles."""
+    rows = [
+        ("ansi-quote", "printf $'x\\'y\\n'\ngo build ./...\necho it\\'s\n", True, None),
+        ("ansi-executable", "$'\\x67\\x6f' build ./...", True, None),
+        ("ansi-whitespace", "printf $'one\\ttwo\\n'; go build ./...", True, None),
+        ("regex-dollar", "go test -run '^TestOne$' ./pkg; echo 'it is literal'", True, None),
+        ("case-substitution", 'v="$(case $m in a) go build ./... ;; b|c) go test ./pkg ;; esac)"', True, None),
+        ("case-data", "case go in go|test) echo build ;; *) echo other ;; esac", False, None),
+        ("case-extended", "case x in @(x|y)) go build ./... ;; esac", False, "unsupported"),
+        ("parameter-close", 'echo "$(echo ${x%)*}; go build ./...)"', True, None),
+        ("parameter-execution", 'echo "${x:-$(go build ./...)}"', True, None),
+        ("ordinary-backtick", "echo `go build ./...`", True, None),
+        ("literal-backtick", r"echo \`go build ./...\`", False, None),
+        ("nested-backtick", r"echo `echo \`go build ./...\``", False, "unsupported"),
+        ("quoted-nested-backtick", r'echo `echo "\`go build ./...\`"`', False, "unsupported"),
+        ("arithmetic-expansion", "n=$((1 << 2)); go build ./...", True, None),
+        ("arithmetic-command", "(( n = 8 >> 1 )); go build ./...", True, None),
+        ("quoted-arithmetic", 'echo "$((1 << 2))" "${#parents[@]}"', False, None),
+        ("arithmetic-nested", "n=$((1 + $(go version; printf 2)))", False, None),
+        ("arithmetic-tools", 'echo "$(( $(nproc) + $(date +%s) ))"', False, None),
+        ("arithmetic-for", "for ((i=0; i<2; i++)); do go build ./...; done", True, None),
+        ("arithmetic-heredoc", "(( n = 1 << 2 )); cat <<'EOF'\nit's data\nEOF\ngo build ./...", True, None),
+        ("array-data", 'args=(go test ./...); echo "${args[@]}"', False, None),
+        ("array-append-data", 'assets=(one); assets+=(go test ./...); echo "${assets[@]}"', False, None),
+        ("array-substitution", 'args=("$(go version)"); echo "${args[@]}"', False, None),
+        ("array-argument", 'paths=(one two); release-push.sh handed "${paths[@]}"', False, None),
+        ("array-command", 'args=(go test ./...); "${args[@]}"', False, "dynamic"),
+        ("array-append-command", 'args=(go); args+=(test ./...); "${args[@]}"', False, "dynamic"),
+        ("scalar-command", "cmd='go test ./...'; $cmd", False, "dynamic"),
+        ("quoted-scalar-command", 'cmd="go test ./..."; "$cmd"', False, "dynamic"),
+        ("scalar-append-command", "cmd=go; cmd+=' test ./...'; $cmd", False, "dynamic"),
+        ("variable-eval", "script='go build ./...'; eval \"$script\"", False, "dynamic"),
+        ("variable-c", "script='go build ./...'; bash -c \"$script\"", False, "dynamic"),
+        ("substitution-eval", 'eval "$(echo go build ./...)"', False, "dynamic"),
+        ("actions-script", "bash -c '${{ inputs.script }}'", False, "dynamic"),
+        ("literal-dollar", "bash -c 'go build \"$1\"' ignored ./pkg", True, None),
+        ("literal-prefix", 'bash -c "go build $pkg"', True, None),
+        ("opaque-program", '"$proof" version; "$claude" --help', False, None),
+        ("opaque-wrapper", "harness-pool bash -c 'go build ./...'", True, None),
+        ("one-word-alias", 'tool=go; "$tool" build ./...', False, None),
+        ("source-process", "source <(echo 'go build ./...')", False, "dynamic"),
+        ("dot-process", ". <(echo 'go build ./...')", False, "dynamic"),
+        ("shell-process", "bash <(echo 'go build ./...')", False, "dynamic"),
+        ("generated-file", "printf '%s\\n' 'go build ./...' > \"$dir/script\"; bash \"$dir/script\"", False, "dynamic"),
+        ("command-log", "printf '%s\\n' 'go build ./...' > \"$dir/command\"", False, None),
+        ("unterminated", 'echo "never closed', False, "unterminated"),
+        ("env-split", "env -S 'bash -c true'", False, "unsupported"),
+        ("sudo-unknown", "sudo --unknown bash", False, "unsupported"),
+        ("time-unknown", "time --unknown bash", False, "unsupported"),
+        ("shell-unknown", "bash --unknown file", False, "unsupported"),
+    ]
+    wrappers = ("", "env -i ", "env -u NAME ", "env --unset=NAME ", "env -uNAME ",
+                "env --ignore-environment A=one -- ", "exec -cl -a name ",
+                "exec env -i ", "/usr/bin/env ", "command -p -- ", "nohup -- ",
+                "sudo -n -E -H -S -u user -g group -- ", "time -p -- ",
+                "timeout -s TERM -k 2 --preserve-status --foreground --verbose 10 ",
+                "timeout --signal=TERM --kill-after=2 10 ", "timeout -sTERM -k2 10 ",
+                "nice ", "nice -n 3 ", "nice --adjustment=3 ")
+    wrappers += tuple("/usr/bin/" + wrapper for wrapper in wrappers if wrapper and not wrapper.startswith("/"))
+    for index, wrapper in enumerate(wrappers):
+        for shell in ("bash", "/bin/bash"):
+            label = f"wrapper-{index}-{shell}"
+            rows += [
+                (label + "-stdin", wrapper + shell, False, "stdin"),
+                (label + "-heredoc", wrapper + shell + " <<'EOF'\ngo build ./...\nEOF", False, "stdin"),
+                (label + "-s", wrapper + shell + " -s -- arg", False, "stdin"),
+                (label + "-literal", wrapper + shell + " -c 'go build ./...'", True, None),
+                (label + "-dynamic", wrapper + shell + ' -c "$script"', False, "dynamic"),
+                (label + "-file", wrapper + shell + " -- script.sh", False, None),
+            ]
+    for shell in ("bash", "sh", "dash", "zsh", "/bin/sh", "/usr/bin/zsh"):
+        rows += [(shell + "-query", shell + " --version", False, None),
+                 (shell + "-help", shell + " --help", False, None),
+                 (shell + "-e", shell + " -e", False, "stdin"),
+                 (shell + "-file", shell + " -e script.sh", False, None)]
+    for flags in ("--rcfile /dev/null", "--init-file file", "-o pipefail", "+o pipefail",
+                  "-O extglob", "+O extglob", "-eo pipefail", "--noprofile --norc"):
+        rows += [(flags + "-stdin", "bash " + flags, False, "stdin"),
+                 (flags + "-file", "bash " + flags + " script.sh", False, None)]
+    for query in ("command -v go", "command -V go", "nohup --help", "nohup --version",
+                  "timeout --help", "nice --version"):
+        rows.append((query, query, False, None))
+    # Source-line APIs return original invocation text, not a boolean execution flag.
+    test_rows = {"regex-dollar", "case-substitution"}
+    source_rows = {"ansi-quote": [1], "arithmetic-heredoc": [3]}
+    cases = []
+    for label, script, general, kind in rows:
+        expected = ([script.split("\n")[line] for line in source_rows[label]]
+                    if label in source_rows else [script])
+        raw = [["go", "version"]] if label in ("arithmetic-nested", "array-substitution") else None
+        cases.append(SemanticCase(label, script, expected if general else [],
+                                  expected if label in test_rows else [], kind, raw, general))
+
+    def add(label, script, *, general=False, tests=False, kind=None, raw=None, roles=None):
+        cases.append(SemanticCase(label, script, [script] if general else [],
+                                  [script] if tests else [], kind, raw, general, roles))
+
+    # EOF case keeps its final esac. No test string gains a delimiter at its end.
+    add("EOF case keeps its final esac: data", "case go in go|test) echo build ;; esac", raw=[])
+    for terminator in (";;", ";&", ";;&"):
+        add("EOF case keeps its final esac: " + terminator,
+            f"case x in x) go test ./pkg {terminator} esac", general=True, tests=True,
+            raw=[["go", "test", "./pkg"]])
+    add("EOF case keeps its final esac: nested",
+        "case x in x) case y in y) go build ./pkg ;; esac ;; esac",
+        general=True, raw=[["go", "build", "./pkg"]])
+    for interpreter in ("bash -c", "sh -c", "eval"):
+        add("EOF case keeps its final esac: " + interpreter,
+            interpreter + " 'case x in x) go test ./pkg ;; esac'", general=True, tests=True,
+            raw=[["go", "test", "./pkg"]])
+    for label, script in (
+        ("case", "case x in x) go test ./pkg ;;"),
+        ("substitution", 'echo "$(case x in x) go test ./pkg ;; esac'),
+        ("quote", "bash -c 'case x in x) go test ./pkg ;; esac"),
+        ("heredoc", "cat <<EOF\ndata"),
+        ("case inside closed substitution", 'echo "$(case x in x) go test ./pkg)"'),
+        ("case inside closed backticks", "echo `case x in x) go test ./pkg`"),
+    ):
+        add("EOF invalid " + label, script, kind="unterminated")
+    for style in ("scalar", "strip"):
+        import yaml
+        script = "case x in x) go test ./pkg ;; esac"
+        text = ("run: " + yaml.safe_dump(script, default_flow_style=True).removesuffix("...\n")
+                if style == "scalar" else "run: |-\n  " + script + "\n")
+        add("EOF case keeps its final esac: YAML " + style, yaml.safe_load(text)["run"],
+            general=True, tests=True, raw=[["go", "test", "./pkg"]])
+
+    # Each reader has its own semantic oracle.
+    add("oracle-build", "go build ./pkg", general=True, raw=[["go", "build", "./pkg"]])
+    add("oracle-test", "go test ./pkg", general=True, tests=True, raw=[["go", "test", "./pkg"]])
+    add("oracle-version", "go version", raw=[["go", "version"]])
+    add("oracle-print", "printf '%s\\n' 'go test ./pkg'", raw=[])
+
+    for label, script in (
+        ("generated script identity survives a literal path alias",
+         "file=script.sh; printf '%s\\n' 'go build ./pkg' > \"$file\"; bash script.sh"),
+        ("generated input alias", "file=script.sh; printf '%s\\n' 'go build ./pkg' > script.sh; bash \"$file\""),
+        ("subshell", "(printf '%s\\n' 'go build ./pkg' > script.sh); bash script.sh"),
+        ("substitution", "x=$(printf '%s\\n' 'go build ./pkg' > script.sh); bash script.sh"),
+        ("process", "cat <(printf '%s\\n' 'go build ./pkg' > script.sh); bash script.sh"),
+        ("unquoted body", "cat <<EOF\n$(printf '%s\\n' 'go build ./pkg' > script.sh)\nEOF\nbash script.sh"),
+        ("literal interpreter", "bash -c \"printf '%s\\\\n' 'go build ./pkg' > script.sh\"; bash script.sh"),
+        ("eval", "eval \"printf '%s\\\\n' 'go build ./pkg' > script.sh\"; bash script.sh"),
+        ("subshell output target", "(printf '%s\\n' 'go build ./pkg') > script.sh; bash script.sh"),
+        ("case output target", "case x in x) printf '%s\\n' 'go build ./pkg' ;; esac>script.sh; bash script.sh"),
+    ):
+        add("file effects persist while child bindings stay scoped: " + label, script, kind="dynamic")
+    for producer in ("(tool='go test ./pkg')", "x=$(tool='go test ./pkg')",
+                     "cat <(tool='go test ./pkg')",
+                     "cat <<EOF\n$(tool='go test ./pkg')\nEOF\n",
+                     "bash -c \"tool='go test ./pkg'\""):
+        add("child binding is scoped: " + producer, 'tool=go; ' + producer + '; "$tool" build ./pkg', raw=[])
+    add("eval binding remains local to the current shell",
+        "eval \"cmd='go test ./pkg'\"; $cmd", kind="dynamic")
+
+    prefixes = (("then", "if true; then ", "; fi"), ("else", "if false; then :; else ", "; fi"),
+                ("do", "for value in x; do ", "; done"), ("group", "{ ", "; }"),
+                ("if", "if ", "; then :; fi"), ("while", "while ", "; do break; done"),
+                ("until", "until ", "; do break; done"), ("negation", "! ", ""))
+    for label, before, after in prefixes:
+        for body, general, tests in (("echo 'go test ./pkg'", False, False),
+                                     ("go test ./pkg", True, True)):
+            for nested in (False, True):
+                script = before + f"case x in x) {body} ;; esac" + after
+                if nested:
+                    script = 'echo "$(' + script + ')"'
+                add(f"case grammar follows supported control prefixes: {label}/{body}/{nested}",
+                    script, general=general, tests=tests,
+                    raw=[["go", "test", "./pkg"]] if general else [])
+    for script in ("case x in x) go test ./pkg ;; esac>result",
+                   'echo "$(if true; then case x in x) go test ./pkg ;; esac>result; fi)"'):
+        add("case esac immediately followed by redirection", script, general=True, tests=True,
+            raw=[["go", "test", "./pkg"]])
+
+    for flags in ("-c --", "-c -o pipefail", "-ec -o pipefail --", "-o pipefail -ec",
+                  "--noprofile --norc -c --", "-c -O extglob", "-c +o pipefail"):
+        add("interpreter options locate the real c operand: " + flags,
+            "bash " + flags + " 'go test ./pkg'", general=True, tests=True,
+            raw=[["go", "test", "./pkg"]])
+    add("sh c terminator", "sh -c -- 'go test ./pkg'", general=True, tests=True,
+        raw=[["go", "test", "./pkg"]])
+    for flags in ("-c", "-c --", "-c -o", "-c -o pipefail", "-c --rcfile", "-co pipefail",
+                  "--unknown file"):
+        add("interpreter missing or unsupported operand: " + flags, "bash " + flags, kind="unsupported")
+    for query in ("bash --version", "sh --help"):
+        add("interpreter terminal query: " + query, query, raw=[])
+
+    for label, script in (
+        ("scalar", "cmd=$(printf '%s' 'go test ./pkg'); $cmd"),
+        ("quoted", 'cmd=$(printf %s go); "$cmd" test ./pkg'),
+        ("declaration", "declare cmd=$(printf '%s' 'go test ./pkg'); $cmd"),
+        ("local", "local cmd=$(printf %s go); $cmd test ./pkg"),
+        ("export", "export cmd=$(printf %s go); $cmd test ./pkg"),
+        ("readonly", "readonly cmd=$(printf %s go); $cmd test ./pkg"),
+        ("typeset", "typeset cmd=$(printf %s go); $cmd test ./pkg"),
+        ("array", 'args=("$(printf %s go)"); "${args[@]}" test ./pkg'),
+        ("array append", 'args=(g); args+=("$(printf %s o)"); "${args[@]}" test ./pkg'),
+        ("scalar append", "cmd=g; cmd+=$(printf %s o); $cmd test ./pkg"),
+        ("for header", "for cmd in 'go test ./pkg'; do $cmd; done"),
+        ("for runtime", "for cmd in \"$(printf %s go)\"; do $cmd test ./pkg; done"),
+        ("adjacent parameters", "cmd='go test ./pkg'; suffix=; $cmd$suffix"),
+        ("braced adjacent parameters", "cmd='go test ./pkg'; suffix=; ${cmd}${suffix}"),
+        ("runtime alias", "cmd=$(printf '%s' 'go test ./pkg'); alias=$cmd; $alias"),
+        ("runtime adjacent alias", "cmd=$(printf %s go); suffix=; alias=$cmd$suffix; $alias test ./pkg"),
+        ("multiword alias", "cmd='go test ./pkg'; alias=$cmd; $alias"),
+        ("runtime origin reassigned", "cmd=$(printf '%s' 'go test ./pkg'); alias=$cmd; cmd=echo; $alias"),
+        ("multiword origin reassigned", "cmd='go test ./pkg'; alias=$cmd; cmd=echo; $alias"),
+    ):
+        add("stored command values retain provenance: " + label, script, kind="dynamic")
+    for script in ("cmd=$(printf '%s' 'go test ./pkg'); echo \"$cmd\"",
+                   "for cmd in 'go test ./pkg'; do echo \"$cmd\"; done",
+                   'tool=go; "$tool" build ./pkg', 'tool=/usr/bin/go; "$tool" build ./pkg',
+                   'directory="$RUNNER_TEMP/tools"; tool="$directory/bin/tool"; "$tool" --version',
+                   'tool=go; alias=$tool; "$alias" build ./pkg',
+                   '"$unbound" build ./pkg'):
+        add("unused data or harmless alias: " + script, script, raw=[])
+    cases.append(SemanticCase("wrapper roles", "sudo bash -c 'go test ./pkg'",
+                              ["sudo bash -c 'go test ./pkg'"], ["sudo bash -c 'go test ./pkg'"],
+                              raw=[["go", "test", "./pkg"]], workflow=True,
+                              roles=[("sudo", "wrapper"), ("bash", "wrapper"), ("go", "command")]))
+    # Indexed writes are data. Substitutions in either part still execute, and a later
+    # command consumer must retain the stored value's provenance without evaluating indices.
+    for label, script, roles in (
+        ("literal", "args[index]=value", []),
+        ("literal append", "args[index]+=value", []),
+        ("tracked index", "declare -A args=(); index=$(printf key); args[$index]=value", [("printf", "command")]),
+        ("tracked append", "declare -A args=(); index=$(printf key); args[$index]=one; args[$index]+=two", [("printf", "command")]),
+        ("CodeQL constructor", "declare -A extracted=(); module=$(printf module); extracted[$module]=1", [("printf", "command")]),
+        ("declaration", "declare args[0]=value", []),
+        ("runtime value unused", 'declare -A args=(); args[run]=$(printf "%s" "go test ./pkg"); printf "%s" "${args[@]}"',
+         [("printf", "command"), ("printf", "command")]),
+        ("one-word command alias", 'declare -A args=(); args[run]=go; "${args[@]}" build ./pkg',
+         [("${args[@]}", "command")]),
+    ):
+        add("indexed assignment data: " + label, script, raw=[], roles=roles)
+    for label, script, subcommand, roles in (
+        ("index", "declare -A args=(); args[$(go test ./pkg; printf key)]=value", "test",
+         [("go", "command"), ("printf", "command")]),
+        ("append index", "declare -A args=(); args[$(go test ./pkg; printf key)]+=value", "test",
+         [("go", "command"), ("printf", "command")]),
+        ("value", "declare -A args=(); index=key; args[$index]=$(go build ./pkg)", "build", [("go", "command")]),
+        ("append value", "declare -A args=(); index=key; args[$index]+=$(go build ./pkg)", "build", [("go", "command")]),
+        ("before command", "index=0; args[$index]=value go test ./pkg", "test", [("go", "command")]),
+    ):
+        add("indexed assignment execution: " + label, script, general=True, tests=subcommand == "test",
+            raw=[["go", subcommand, "./pkg"]], roles=roles)
+    for label, script in (
+        ("literal", 'declare -A args=(); args[run]="go test ./pkg"; "${args[@]}"'),
+        ("append", 'declare -A args=(); args[run]=go; args[run]+=" test ./pkg"; "${args[@]}"'),
+        ("runtime", 'declare -A args=(); args[run]=$(printf %s go); "${args[@]}" test ./pkg'),
+        ("declaration", 'declare -a args=(); declare args[0]="go test ./pkg"; "${args[@]}"'),
+        ("alias", 'declare -A args=(); args[run]="go test ./pkg"; alias="${args[@]}"; $alias'),
+        ("named element", 'declare -A args=(); args[run]=$(printf %s go); "${args[run]}" test ./pkg'),
+        ("numeric element", 'declare -a args=(); args[0]=$(printf %s go); "${args[0]}" test ./pkg'),
+    ):
+        add("indexed assignment command consumption: " + label, script, kind="dynamic")
+    # Parse-only frozen workflow fixture. Its real `go work edit` is a raw command and
+    # dependency, but is outside both unchanged filter patterns. Never execute this fixture.
+    codeql = """extract="$CODEQL_EXTRACTOR_GO_ROOT/tools/$CODEQL_PLATFORM/go-extractor"
+works=$(git ls-files -- '*go.work')
+if [ -z "$works" ]; then
+  echo "::error::git ls-files found no go.work, so this step would extract no Go"
+  exit 1
+fi
+declare -A extracted=()
+left_out=()
+for work in $works; do
+  dir=$(dirname "$work")
+  uses=$(cd "$dir" && go work edit -json | jq -r '.Use[].DiskPath')
+  patterns=()
+  for use in $uses; do
+    module=$(realpath "$dir/$use")
+    rel=$(realpath --relative-to="$dir" "$module")
+    case $rel in
+      .. | ../*) left_out+=("$module") ;;
+      *)
+        if [ -z "${extracted[$module]:-}" ]; then
+          if [ "$rel" = . ]; then patterns+=(./...); else patterns+=("./$rel/..."); fi
+          extracted[$module]=1
+        fi
+        ;;
+    esac
+  done
+  if [ "${#patterns[@]}" -gt 0 ]; then
+    (cd "$dir" && "$extract" -mod=readonly "${patterns[@]}")
+  fi
+done
+for module in "${left_out[@]}"; do
+  if [ -z "${extracted[$module]:-}" ]; then
+    echo "::error::no go.work whose directory holds $module uses it, so no run extracted it"
+    exit 1
+  fi
+done
+"""
+    add("indexed assignment CodeQL literal parse-only", codeql, raw=[["go", "work", "edit", "-json"]])
+    return cases
+
+
+def semantic_discovery(cases=None):
+    from shell_commands import commands_of
+    from types import SimpleNamespace
+    import ci_workflow_rules as rules
+    failures = []
+    for case in semantic_cases() if cases is None else cases:
+        label, script, kind = case.label, case.script, case.kind
+
+        def observe(reader, expected, read):
+            try:
+                actual = read()
+            except Exception as error:
+                actual = {"type": type(error).__name__, "kind": getattr(error, "kind", None),
+                          "message": str(error)}
+                if actual["type"] == "Unclassified" and actual["kind"] == kind:
+                    return
+            else:
+                if actual == expected and (not kind or expected == "refused"):
+                    return
+            failures.append(f"label={label!r} script={script!r} reader={reader} "
+                            f"expected={('U(' + kind + ')') if kind else expected!r} actual={actual!r}")
+
+        def raw_records():
+            records = commands_of(script)
+            for command in records:
+                if command.role not in ("command", "wrapper") or not (0 <= command.span[0] < command.span[1] <= len(script)):
+                    raise AssertionError(f"invalid record {command!r}")
+            if case.roles is not None and [(c.words[0], c.role) for c in records] != case.roles:
+                raise AssertionError(f"expected roles={case.roles!r}, actual records={records!r}")
+            return ([c.words for c in records if c.role == "command" and c.words[0] == "go"]
+                    if case.raw is not None else "valid command/span/role records")
+
+        observe("raw", case.raw if case.raw is not None else "valid command/span/role records", raw_records)
+        observe("general-Go", case.general, lambda: ci_filter_coverage.go_lines(script))
+        observe("Go-test", case.tests, lambda: ci_filter_coverage.step_go_lines({}, {}, {"run": script}))
+        documents = {ci_filter_coverage.WORKFLOW: {"jobs": {"app": {"steps": [{"name": label, "run": script}]}}}}
+        data = SimpleNamespace(GATES=[], EXCLUDED={}, RULES={}, TAG_RUNS=[])
+
+        def workflow():
+            problems = []
+            ci_filter_coverage.check_table(documents, data, set(), problems)
+            if kind:
+                if not any(label in p.message and f"[{kind}]" in p.message for p in problems):
+                    raise AssertionError([p.message for p in problems])
+                return "refused"
+            if any("unclassified run:" in p.message for p in problems):
+                raise AssertionError([p.message for p in problems])
+            return any("which no Run" in p.message for p in problems)
+
+        observe("miniature-workflow", "refused" if kind else case.workflow, workflow)
+        if kind:
+            for reader, read in (
+                ("TAG_RUNS", lambda problems: ci_filter_coverage.check_tag_runs(documents, data, {}, {}, {}, None, {}, problems)),
+                ("race_builds", lambda problems: rules.race_builds(
+                    {"jobs": {"fill": {"steps": [{"name": label, "run": script}]}}}, "fill", problems)),
+            ):
+                def refusal(read=read):
+                    problems = []
+                    read(problems)
+                    if not any(label in p.message and f"[{kind}]" in p.message for p in problems):
+                        raise AssertionError([p.message for p in problems])
+                    # These policy consumers report refusals rather than raise them.
+                    return "refused"
+                try:
+                    actual = refusal()
+                except Exception as error:
+                    failures.append(f"label={label!r} script={script!r} reader={reader} "
+                                    f"expected=U({kind}) actual={type(error).__name__}: {error}")
+    return "\n".join(failures) or "held"
+
+
+def inventory_diagnostics():
+    """Each inventory reader reports its own failure, and independent rows still run."""
+    report = semantic_discovery([
+        SemanticCase("unexpected-refusal", 'echo "open', [], []),
+        SemanticCase("independent-row", "go version", ["wrong source"], ["wrong source"], raw=[]),
+    ])
+    expected = [("unexpected-refusal", reader) for reader in ("raw", "general-Go", "Go-test", "miniature-workflow")]
+    expected += [("independent-row", reader) for reader in ("raw", "general-Go", "Go-test")]
+    lines = report.splitlines()
+    if not all(any(f"label={label!r}" in line and f"reader={reader} " in line
+                       and "script=" in line and "expected=" in line and "actual=" in line
+                   for line in lines) for label, reader in expected):
+        return report
+    return "held"
+
+
+def race_fill_packages_refusals():
+    """A refused build stays a refusal; an absent build still fails, despite earlier errors."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    import yaml
+    import ci_workflow_rules as rules
+    from shell_commands import Unclassified
+    failures = []
+    fills = [("fill", "FILL_JOB", ["./pkg"], "RACE_PACKAGES", "Restore cache", "reader", "race steps")]
+    earlier = ci_filter_coverage.error("earlier.yaml", "an unrelated earlier problem")
+    cases = [
+        ("refused unterminated race build", 'echo "open', "unterminated"),
+        ("refused stdin race build", "bash -e", "stdin"),
+        ("refused dynamic race build", 'script="go test -race ./pkg"; eval "$script"', "dynamic"),
+        ("refused unsupported race build", "env -S 'go test -race ./pkg'", "unsupported"),
+        ("absent race build", "echo no-build", None),
+        ("readable race build", "go test -race ./pkg", None),
+    ]
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / rules.CACHE_WORKFLOW).parent.mkdir(parents=True)
+        with patch.object(rules, "REPO", root):
+            for label, script, kind in cases:
+                try:
+                    rules.executed_commands(script, rules.RACE_TEST, rules.RACE_FLAG)
+                except Unclassified as refusal:
+                    actual_kind = refusal.kind
+                else:
+                    actual_kind = None
+                if actual_kind != kind:
+                    failures.append(f"label={label!r} script={script!r} reader=race-build-type "
+                                    f"expected={kind!r} actual={actual_kind!r}")
+                document = {"jobs": {"fill": {"steps": [{"name": label, "run": script}]}}}
+                (root / rules.CACHE_WORKFLOW).write_text(yaml.safe_dump(document))
+                refused = []
+                rules.race_builds(document, "fill", refused)
+                for seed in ([], [earlier]):
+                    problems = list(seed)
+                    rules.check_race_fill_packages(fills, problems)
+                    new = problems[len(seed):]
+                    if kind:
+                        held = (bool(refused) and problems == [*seed, *refused] and
+                                all(p.severity == "error" and p.file == rules.CACHE_WORKFLOW and
+                                    label in p.message and f"[{kind}]" in p.message for p in new))
+                    elif label == "absent race build":
+                        held = (not refused and bool(new) and problems[:len(seed)] == seed and
+                                all(p.severity == "error" and p.file == rules.CACHE_WORKFLOW and
+                                    "job fill" in p.message and "-race" in p.message and
+                                    "./pkg" in p.message and "unclassified run:" not in p.message for p in new))
+                    else:
+                        held = not refused and problems == seed
+                    if not held:
+                        failures.append(f"label={label!r} script={script!r} reader=race-fill-packages "
+                                        f"earlier={seed!r} expected={kind or label!r} actual={problems!r}")
+    return "\n".join(failures) or "held"
+
+
+def semantic_consumers():
+    """The existing fill and step-expansion consumers read the same repaired inputs."""
+    from pathlib import Path
+    from runpy import run_path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+    import yaml
+    import ci_workflow_rules as rules
+    expansion = run_path(str(Path(ci_filter_coverage.__file__).with_name("go-test-step-expansion.py")))
+    failures = []
+    report = race_fill_packages_refusals()
+    if report != "held":
+        failures.extend(report.splitlines())
+    for case in semantic_cases():
+        try:
+            actual = expansion["runs_go_test"]("fixture.yaml", "app", case.label, {}, {}, {"run": case.script})
+        except Exception as error:
+            if not (isinstance(error, expansion["Refused"]) and case.kind and
+                    case.label in str(error) and f"[{case.kind}]" in str(error)):
+                failures.append(f"label={case.label!r} script={case.script!r} reader=runs_go_test "
+                                f"expected={case.kind or bool(case.tests)!r} actual={type(error).__name__}: {error}")
+        else:
+            if case.kind or actual != bool(case.tests):
+                failures.append(f"label={case.label!r} script={case.script!r} reader=runs_go_test "
+                                f"expected={case.kind or bool(case.tests)!r} actual={actual!r}")
+    # Exercise real file-backed policy consumers without importing ci_job_reads or running tools.
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / ".github/workflows").mkdir(parents=True)
+        reader_path = ".github/workflows/reader.yaml"
+        setup = {"uses": "actions/setup-go@fixture", "with": {"go-version": "1.2.3"}}
+        pair = {"name": "Paired build", "run": "go build ./pkg"}
+        fills = [("fill", reader_path, "reader", "", [("Paired build", "Paired build", pair["run"])])]
+        (root / rules.CACHE_WORKFLOW).write_text(yaml.safe_dump({"jobs": {"fill": {"steps": [setup, pair]}}}))
+        with patch.object(rules, "REPO", root), patch.object(ci_filter_coverage, "REPO", root):
+            for case in semantic_cases():
+                # Refusal and reader-domain rows exercise each applicable policy consumer.
+                if not (case.kind or case.label.startswith(("EOF", "case grammar", "case esac", "interpreter ", "oracle-"))):
+                    continue
+                step = {"name": case.label, "run": case.script}
+                (root / reader_path).write_text(yaml.safe_dump({"jobs": {"reader": {"steps": [setup, pair, step]}}}))
+                checks = [("binaries-fill", lambda problems: rules.check_binaries_fill(fills, problems),
+                           bool(case.general))]
+                if case.kind:
+                    (root / rules.CACHE_WORKFLOW).write_text(yaml.safe_dump({"jobs": {"fill": {
+                        "steps": [setup, pair, {"run": "fixture.sh compile"}, step]}}}))
+                    checks.append(("race-script-fill", lambda problems: rules.check_race_fill_scripts(
+                        [("fill", "fixture.sh", "", "fixture.sh compile")], problems), False))
+                for reader, read, executes in checks:
+                    try:
+                        problems = []
+                        read(problems)
+                        actual = [p.message for p in problems]
+                        if case.kind:
+                            held = any(case.label in message and f"[{case.kind}]" in message for message in actual)
+                        else:
+                            held = (any(case.label in message and any(line in message for line in case.general)
+                                        for message in actual) if executes else not actual)
+                        if held:
+                            continue
+                    except Exception as error:
+                        actual = f"{type(error).__name__}: {error}"
+                    failures.append(f"label={case.label!r} script={case.script!r} reader={reader} "
+                                    f"expected={case.kind or case.general!r} actual={actual!r}")
+                (root / rules.CACHE_WORKFLOW).write_text(yaml.safe_dump({"jobs": {"fill": {"steps": [setup, pair]}}}))
+    return "\n".join(failures) or "held"
+
+PY
+)
+
 coproc READS {
-  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c "$formal_models_source"'
+  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c "$formal_models_source"$'\n'"$scanner_semantics_source"'
 import os
 import traceback
 from pathlib import Path
@@ -550,9 +1125,31 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def discovered(script):
+    """What go_lines of the engine reads a run: script to execute, one text a line, or REFUSED: and
+    why for a script it cannot read to its end."""
+    from shell_commands import Unclassified
+    try:
+        return "\n".join(ci_filter_coverage.go_lines(script))
+    except Unclassified as refusal:
+        return f"REFUSED: {refusal.kind}"
+
+
+def tagged(script):
+    """The go test lines TAG_RUNS reads a step of that run: by (step_go_lines), as discovered says them."""
+    from shell_commands import Unclassified
+    try:
+        return "\n".join(ci_filter_coverage.step_go_lines({}, {}, {"run": script}))
+    except Unclassified as refusal:
+        return f"REFUSED: {refusal.kind}"
+
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
              "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
-             "formal_models": formal_models}
+             "formal_models": formal_models, "discovered": discovered, "tagged": tagged,
+             "semantic_discovery": semantic_discovery, "inventory_diagnostics": inventory_diagnostics,
+             "semantic_consumers": semantic_consumers}
 
 
 def field():
@@ -588,14 +1185,93 @@ while (count := field()) is not None:
 # print it. A question that raises ends that python3, its traceback on stderr, and ask then fails
 # with no answer, as a fresh python3 that raised failed.
 ask() {
-  local answer
-  printf '%s\0' "$#" "$@" >&"${READS[1]}"
-  if ! IFS= read -r -d '' answer <&"${READS[0]}"; then
-    echo "the python3 that answers for ci_job_reads.py ended without answering '$1'" >&2
+  local answer input output writer
+  if [ -e "$work/reads.failed" ] || [ -z "${READS_PID:-}" ] ||
+    [ -z "${READS[1]:-}" ] || [ -z "${READS[0]:-}" ] || ! kill -0 "$READS_PID" 2>/dev/null; then
+    reads_failed "the python3 that answers for ci_job_reads.py is unavailable for '$1'"
+    return 1
+  fi
+  input=${READS[1]}
+  output=${READS[0]}
+  # A duplicate remains available in the writer subshell. The coprocess's own fd does not.
+  if ! { exec {writer}>&"$input"; } 2>/dev/null; then
+    reads_failed "the python3 that answers for ci_job_reads.py has no input descriptor for '$1'"
+    return 1
+  fi
+  # Ignore SIGPIPE only in the writer, so a closed pipe returns a status we can preserve.
+  if ! (trap '' PIPE; printf '%s\0' "$#" "$@" >&"$writer") 2>/dev/null; then
+    exec {writer}>&-
+    reads_failed "the python3 that answers for ci_job_reads.py could not receive '$1'"
+    return 1
+  fi
+  exec {writer}>&-
+  if ! IFS= read -r -d '' answer <&"$output"; then
+    reads_failed "the python3 that answers for ci_job_reads.py ended without answering '$1'"
     return 1
   fi
   printf '%s\n' "$answer"
 }
+# A failed READS request cannot pass as empty. These real child processes exercise the actual
+# ask/assertion/EXIT functions without importing the repository table or invoking Go.
+reads_process_cases() {
+  local definitions shape child_status child_out
+  definitions=$(declare -f ask check summary test_check test_summary reads_failed finish)
+  for shape in nested assignment status contains empty; do
+    child_status=0
+    child_out=$(TEST_LIB="$script_dir/test-lib.sh" DEFINITIONS="$definitions" \
+      SHAPE="$shape" bash -c '
+set -euo pipefail
+shopt -s inherit_errexit
+work=$(mktemp -d)
+source "$TEST_LIB"
+eval "$DEFINITIONS"
+summary_reached=false
+trap finish EXIT
+coproc READS {
+  python3 -c '"'"'
+import os, sys
+def field():
+    value = bytearray()
+    while (part := sys.stdin.buffer.read(1)) != b"\0":
+        if not part:
+            return None
+        value += part
+    return value.decode()
+while (count := field()) is not None:
+    question, *args = [field() for _ in range(int(count))]
+    child = os.fork()
+    if child == 0:
+        if question == "die":
+            os._exit(9)
+        sys.stdout.write("\0")
+        sys.stdout.flush()
+        os._exit(0)
+    if os.waitpid(child, 0)[1] != 0:
+        sys.exit(1)
+'"'"'
+}
+case $SHAPE in
+  nested) check "unobserved nested" "$(is "$(ask die)" "")" ;;
+  assignment) answer=$(ask die) ;;
+  status) status=0; answer=$(ask die) || status=$?; check "unobserved status" true ;;
+  contains) check "unobserved contains" "$(contains " $(ask die) " " ")" ;;
+  empty) check "observed empty" "$(is "$(ask empty)" "")"; summary "live empty answer" ;;
+esac
+' 2>&1) || child_status=$?
+    if [ "$shape" = empty ]; then
+      check "live empty answer passes" "$(is "$child_status" 0)"
+      check "live empty answer is observed" "$(contains "$child_out" '  PASS: observed empty')"
+      if [ "$child_status" -ne 0 ]; then printf '%s\n' "$child_out"; fi
+    else
+      check "$shape: child exits nonzero" "$(is "$([ "$child_status" -ne 0 ] && echo true || echo false)" true)"
+      check "$shape: backend death grants no PASS" "$(is "$(contains "$child_out" '  PASS: unobserved')" false)"
+      check "$shape: incomplete Results summary" "$(contains "$child_out" 'Results: .* failed.*incomplete')"
+    fi
+  done
+}
+
+echo "case: a failed READS request cannot pass as empty"
+reads_process_cases
 
 # fixture <name>: a tree that passes. The app job runs `go test ./cmd/app ./lib`, whose closure is
 # cmd/app and lib (cmd/app imports lib); lib's test reads fixtures/data.json through `..`, which
@@ -624,9 +1300,9 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/ci-gates" "$root/mod/cmd/app" \
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
-  for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
-    workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py \
-    ci_ok_classes.py ci-ok-classes.jq; do
+  for linked in check-ci-filters.sh ci_filter_coverage.py shell_commands.py ci_filter_sources.py ci_workflow_rules.py \
+    ci_report_rule.py workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py \
+    audited_scripts.py ci_ok_classes.py ci-ok-classes.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -3706,6 +4382,22 @@ check "fails" "$(is "$status" 1)"
 check "names the step: its go test selects nothing, so it runs the untagged tests itself" \
   "$(contains "$out" 'TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
 
+# Both sides read a step's go tests as the commands its run: executes (step_go_lines), so a go test
+# an echo prints, flags and all, is no tag step, and one after a separator is.
+echo "case: a printed tagged go test is no tag step, and one after a separator is"
+root=$(fixture tag-run-printed)
+replace "$root/.github/workflows/ci.yaml" "        run: go build ./..." \
+  '        run: echo "go test -tags live -count=1 -run TestLive ./..."'
+run_check "$root"
+check "passes: the echo runs no go test" "$(is "$status" 0)"
+check "and asks for no TAG_RUNS entry" "$(is "$(contains "$out" 'no TAG_RUNS entry names it')" false)"
+replace "$root/.github/workflows/ci.yaml" 'run: echo "go test -tags live -count=1 -run TestLive ./..."' \
+  'run: echo testing; go test -tags live -count=1 -run TestLive ./...'
+run_check "$root"
+check "fails once the step runs it after a separator" "$(is "$status" 1)"
+check "naming the step and the gate file it must be declared in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py')"
+
 # A job that calls a reusable workflow keeps its gate in ci.yaml and gives its steps away, so a
 # why cites the step in the file that holds it. ci.yaml's docs job does that with docs-site.yaml.
 echo "case: a why cites a step of another workflow file"
@@ -5706,6 +6398,153 @@ for odd in cr nbsp; do
   check "and the filter takes every Go file" "$(widened app)"
 done
 
+# The engine reads a step's run: whole, as the shell reader (shell_commands.py) reads it, and names
+# each go command the script executes by the complete lines that command spans. Text an echo, or a
+# printf without -v, prints is no go command; one in a substitution, after a separator, behind a
+# wrapper, or after a quote or a here-document that spans lines is one. The rows below ask the
+# engine itself (`discovered`, go_lines; `tagged`, step_go_lines), and the fixtures after them run
+# the check over the same shapes. The first two printed rows and the listing are a race-listing
+# step's own three lines.
+# discovered <script>: the go commands the engine reads the script to execute, one text a line,
+# or REFUSED: and why.
+discovered() { ask discovered "$1"; }
+# tagged <script>: the go test lines TAG_RUNS reads a step with that run: by, as discovered says them.
+tagged() { ask tagged "$1"; }
+
+echo "case: the complete shell context inventory preserves execution and typed refusals"
+for question in semantic_discovery inventory_diagnostics semantic_consumers; do
+  question_status=0
+  question_out=$(ask "$question") || question_status=$?
+  check "$question: every reader retains its semantic oracle" "$(is "$question_status:$question_out" 0:held)"
+  if [ "$question_out" != held ]; then printf '%s\n' "$question_out"; fi
+done
+listing_printed=$(cat <<'SH'
+printf '%s\n' 'go list -find -json -tags race ./...' >"$dir/command"
+SH
+)
+status_printed=$(cat <<'SH'
+echo "go list exited $status"
+SH
+)
+listing_run=$(cat <<'SH'
+go list -find -json -tags race ./... >"$dir/infra-race-files.json" 2>"$dir/stderr" || status=$?
+SH
+)
+echo "case: go_lines reads what a run: prints as text, never as a go command"
+check "a printf of a listing's command" "$(is "$(discovered "$listing_printed")" "")"
+check "an echo that names go list" "$(is "$(discovered "$status_printed")" "")"
+check "an unquoted echo of go list" "$(is "$(discovered 'echo go list ./...')" "")"
+check "a separator inside an echo's quotes" "$(is "$(discovered 'echo "a; go list ./..."')" "")"
+check "parentheses inside an echo's quotes" "$(is "$(discovered 'echo "(go list ./...)"')" "")"
+check "a substitution inside single quotes" "$(is "$(discovered "echo '\$(go list ./...)'")" "")"
+check "the words after a substitution, which stay the echo's" \
+  "$(is "$(discovered 'echo "$(date)" go list ./...')" "")"
+check "a word a substitution starts, which stays the echo's" \
+  "$(is "$(discovered 'echo "$(date)go" list ./...')" "")"
+check "a go test an echo prints across two lines" "$(is "$(discovered $'echo "first\ngo test ./..."')" "")"
+check "a substitution in a quoted here-document's body" \
+  "$(is "$(discovered $'cat <<\'EOF\'\n$(go build ./...)\nEOF')" "")"
+
+echo "case: go_lines reads each go command a run: executes, by the lines it is written on"
+check "a plain listing" "$(is "$(discovered 'go list ./...')" 'go list ./...')"
+check "the race listing, beside its redirections" "$(is "$(discovered "$listing_run")" "$listing_run")"
+check "a quoted go and subcommand" "$(is "$(discovered '"go" "list" ./...')" '"go" "list" ./...')"
+check "go -C behind an assignment" \
+  "$(is "$(discovered 'GOPROXY=off go -C mod list ./...')" 'GOPROXY=off go -C mod list ./...')"
+check "a substitution inside an echo's quotes" \
+  "$(is "$(discovered 'echo "$(go list ./...)"')" 'echo "$(go list ./...)"')"
+check "a substitution nested in another" \
+  "$(is "$(discovered 'x=$(echo "$(go list ./...)")')" 'x=$(echo "$(go list ./...)")')"
+check "backticks" "$(is "$(discovered 'x=`go list ./...`')" 'x=`go list ./...`')"
+check "a process substitution" \
+  "$(is "$(discovered 'diff <(go list ./a) /dev/null')" 'diff <(go list ./a) /dev/null')"
+check "after a ;" "$(is "$(discovered 'echo start; go list ./...')" 'echo start; go list ./...')"
+check "after &&" "$(is "$(discovered 'true && go build ./...')" 'true && go build ./...')"
+check "behind sh -c" "$(is "$(discovered "sh -c 'go build ./...'")" "sh -c 'go build ./...'")"
+check "behind eval" "$(is "$(discovered 'eval "go build ./..."')" 'eval "go build ./..."')"
+check "behind xargs" \
+  "$(is "$(discovered 'printf packages | xargs -r go test')" 'printf packages | xargs -r go test')"
+check "behind nohup" "$(is "$(discovered 'nohup go build ./... &')" 'nohup go build ./... &')"
+check "a printf -v, whose text a later command may run" \
+  "$(is "$(discovered "printf -v line 'go test %s' ./...")" "printf -v line 'go test %s' ./...")"
+check "two on one line, named once" \
+  "$(is "$(discovered 'go build ./a && go test ./b')" 'go build ./a && go test ./b')"
+check "a go build after a two-line quote closes, by the closing line" \
+  "$(is "$(discovered $'echo "one\ntwo"; go build ./...')" 'two"; go build ./...')"
+check "the same where the closing line starts with a #" \
+  "$(is "$(discovered $'echo "one\n# two"; go build ./...')" '# two"; go build ./...')"
+check "a continued command, by both its lines" \
+  "$(is "$(discovered $'go test ./a \\\n  ./b')" $'go test ./a \\\n./b')"
+check "a go build after a quoted here-document whose body holds an apostrophe" \
+  "$(is "$(discovered $'cat <<\'EOF2\'\nit\'s data\nEOF2\ngo build ./...')" 'go build ./...')"
+check "a substitution in an unquoted here-document's body, by its line" \
+  "$(is "$(discovered $'cat <<EOF\n$(go build ./...)\nEOF')" '$(go build ./...)')"
+check "a gotestsum command, read as its go test" \
+  "$(is "$(discovered 'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/app.jsonl" --format standard-quiet --raw-command -- go test -json ./pkg')" 'go test ./pkg')"
+check "an Actions expression, as the step writes it" \
+  "$(is "$(discovered 'go test ${{ matrix.pkg }}')" 'go test ${{ matrix.pkg }}')"
+check "a go build after an Actions expression that spans lines, by the line it is on" \
+  "$(is "$(discovered $'echo "${{ format(\'a\n  b\') }}"; go build ./...')" $'b\') }}"; go build ./...')"
+check "a script bash -c is handed, by the lines of the invocation" \
+  "$(is "$(discovered $'bash -c \'\n  go build ./...\n\'')" $'bash -c \'\ngo build ./...\n\'')"
+check "a go build after a carriage return and a #, which bash reads as one word" \
+  "$(is "$(discovered $'go test ./a\n\r# || go build ./b')" $'go test ./a\n\r# || go build ./b')"
+
+echo "case: go_lines refuses a run: it cannot read to its end, rather than read no go command in it"
+check "a double quote never closed" \
+  "$(is "$(discovered $'echo "never closed\ngo build ./...')" 'REFUSED: unterminated')"
+check "a here-document no line ends" \
+  "$(is "$(discovered $'cat <<EOF\ngo build ./...')" 'REFUSED: unterminated')"
+check "a substitution never closed" \
+  "$(is "$(discovered 'x=$(go build ./...')" 'REFUSED: unterminated')"
+check "a go build an echo pipes into a shell, which reads it from its standard input" \
+  "$(is "$(discovered "echo 'go build ./...' | bash")" 'REFUSED: stdin')"
+check "a go build a shell reads from a here-document" \
+  "$(is "$(discovered $'sh <<\'EOF\'\ngo build ./...\nEOF')" 'REFUSED: stdin')"
+check "a shell that reads its script with -s" \
+  "$(is "$(discovered "printf 'go build ./...' | bash -s -- arg")" 'REFUSED: stdin')"
+
+echo "case: TAG_RUNS reads a tagged go test a step runs, never one it prints"
+check "a printed tagged go test is none" \
+  "$(is "$(tagged 'echo "go test -tags live -run TestLive ./lib"')" "")"
+check "one after a separator is one" \
+  "$(is "$(tagged 'echo start; go test -tags live -run TestLive ./lib')" 'echo start; go test -tags live -run TestLive ./lib')"
+check "one in a substitution is one" \
+  "$(is "$(tagged 'out=$(go test -tags live -run TestLive ./lib)')" 'out=$(go test -tags live -run TestLive ./lib)')"
+check "a go build beside it is no go test" \
+  "$(is "$(tagged $'go build ./...\ngo test -tags live -run TestLive ./lib')" 'go test -tags live -run TestLive ./lib')"
+
+echo "case: a step that prints a listing's command and its status runs no go command, and the listing is one"
+root=$(fixture printed-listing)
+replace "$root/.github/workflows/ci.yaml" $'        working-directory: mod\n      - name: Report ci-ok' \
+  $'        working-directory: mod\n      - name: Record the race listing\n        run: |\n          '"$listing_printed"$'\n          '"$status_printed"$'\n        working-directory: mod\n      - name: Report ci-ok'
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "and claims neither printed line" "$(is "$(has "$out" 'step "Record the race listing" runs')" false)"
+replace "$root/.github/workflows/ci.yaml" "          $status_printed" "          $listing_run"$'\n'"          $status_printed"
+run_check "$root"
+check "fails once the step runs the listing" "$(is "$status" 1)"
+check "naming the step and the listing's line" \
+  "$(has "$out" "job app step \"Record the race listing\" runs \`$listing_run\`, which no Run")"
+
+echo "case: a quoted here-document's apostrophe hides no go command after it"
+root=$(fixture heredoc-apostrophe)
+replace "$root/.github/workflows/ci.yaml" $'        working-directory: mod\n      - name: Report ci-ok' \
+  $'        working-directory: mod\n      - name: Write a note\n        run: |\n          cat <<\'EOF2\'\n          it\'s data\n          EOF2\n          go build ./...\n        working-directory: mod\n      - name: Report ci-ok'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the go build after the here-document" \
+  "$(has "$out" 'job app step "Write a note" runs `go build ./...`, which no Run')"
+
+echo "case: a step whose run: the check cannot read to its end is refused, never read as running no go command"
+root=$(fixture unread-run)
+replace "$root/.github/workflows/ci.yaml" $'        working-directory: mod\n      - name: Report ci-ok' \
+  $'        working-directory: mod\n      - name: Leave a quote open\n        run: |\n          echo "never closed\n          go build ./...\n        working-directory: mod\n      - name: Report ci-ok'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the step and what it leaves open" \
+  "$(contains "$out" 'job app step "Leave a quote open".*\[unterminated\]')"
+
 # HOME, XDG_CONFIG_HOME and PATH reach go's env file or binary; PROBE_SETTING stands for any other
 # name outside ENV_ALLOWED.
 for name in XDG_CONFIG_HOME HOME PATH PROBE_SETTING; do
@@ -6307,6 +7146,23 @@ check "names the job and what it no longer builds" \
 check "and the packages the race step then links from nothing" \
   "$(contains "$out" "that step links ./lib/ from nothing on every run")"
 
+# A race build is a command the fill job's run: executes, its packages that command's own words: a
+# printed one builds nothing, and one behind an echo and a separator names only what it compiles.
+echo "case: a printed race build is none, and one after a separator names its own packages"
+root=$(fixture race-fill-printed)
+cache_workflow "$root"
+replace "$root/.github/workflows/ci-caches.yaml" $'        run: go test -c -o /dev/null -race ./lib/\n        working-directory: mod\n' \
+  $'        run: go test -c -o /dev/null -race ./lib/\n        working-directory: mod\n      - run: echo "go test -c -o /dev/null -race ./other/"\n        working-directory: mod\n'
+run_check "$root"
+check "passes: the echo builds nothing" "$(is "$status" 0)"
+check "and names no race build of ./other/" "$(is "$(contains "$out" "race build names ./other/")" false)"
+replace "$root/.github/workflows/ci-caches.yaml" 'run: echo "go test -c -o /dev/null -race ./other/"' \
+  'run: echo ./lib/ && go test -c -o /dev/null -race ./other/'
+run_check "$root"
+check "fails once the step runs that build" "$(is "$status" 1)"
+check "naming the build's own packages, not the echo's" \
+  "$(has "$out" "job fill's race build names ./other/, which .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES does not (./other/ against ./lib/)")"
+
 # The rule holds the race build of the job DAEMON_RACE_FILL_JOB names, and that job only: a race
 # build of another job fills another family, for another lane, and names its own packages. The
 # control for this case is "a race build naming a package the lane does not" above, where the same
@@ -6413,6 +7269,22 @@ check "names the job and the copied line" \
   "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job script-fill runs \`go list ./... | grep -Ev '/textcheck\\\$' | xargs go test -c -o /dev/null -race\`, a race build of its own")"
 check "and says the fill no longer calls the script" \
   "$(contains "$out" "job script-fill runs \`scripts/race.sh compile\` 0 times in mod")"
+
+echo "case: a printed race build beside the script's call is no copy, and one after a separator is"
+root=$(fixture race-script-fill-printed)
+cache_workflow "$root"
+script_fill "$root"
+replace "$root/.github/workflows/ci-caches.yaml" "          scripts/race.sh compile" \
+  $'          scripts/race.sh compile\n          echo "go test -c -o /dev/null -race ./..."'
+run_check "$root"
+check "passes: the echo builds nothing" "$(is "$status" 0)"
+check "and names no race build of its own" "$(is "$(contains "$out" 'a race build of its own')" false)"
+replace "$root/.github/workflows/ci-caches.yaml" '          echo "go test -c -o /dev/null -race ./..."' \
+  '          echo copying; go test -c -o /dev/null -race ./...'
+run_check "$root"
+check "fails once the step runs that build" "$(is "$status" 1)"
+check "naming the copy by its line" \
+  "$(has "$out" 'job script-fill runs `echo copying; go test -c -o /dev/null -race ./...`, a race build of its own')"
 
 # Rule 20. darwin_vet <root> <set>...: a step of the app job that vets ./... of mod for
 # darwin/arm64 once per <set> (an empty one is no tag), pinned as an exact entry with one Run
@@ -7859,6 +8731,49 @@ check "and why its packages miss" \
   "$(contains "$out" "names it: job browser-binaries of .github/workflows/ci-caches.yaml does not run that step, so this job restores the entry and that step's own packages miss on every run, with nothing failing; add it to BINARIES_FILLS and run its text in the fill, or move it out of this job")"
 check "and not the fill, which runs every pair's text" \
   "$(is "$(contains "$out" "file=.github/workflows/ci-caches.yaml::")" false)"
+
+echo "case: a reader job's step that only prints a go command is no unpaired build, and one that runs it is"
+binaries_case binaries-fill-reader-printed
+cat >> "$root/.github/workflows/dispatch-browser.yaml" <<'YAML'
+      - name: Say what the seed build runs
+        run: echo "go build -o seed ./cmd/app"
+        working-directory: mod
+YAML
+run_check "$root"
+check "passes: the echo runs no go command" "$(is "$status" 0)"
+check "and names no step BINARIES_FILLS leaves unpaired" "$(is "$(contains "$out" 'and no pair of')" false)"
+replace "$root/.github/workflows/dispatch-browser.yaml" 'run: echo "go build -o seed ./cmd/app"' \
+  'run: echo "building the seed"; go build -o seed ./cmd/app'
+run_check "$root"
+check "fails once the step runs the build after a separator" "$(is "$status" 1)"
+check "naming the step and the build's line" \
+  "$(has "$out" "job binaries's step \"Say what the seed build runs\" runs \`echo \"building the seed\"; go build -o seed ./cmd/app\`, and no pair of")"
+
+echo "case: every shell refusal kind reaches the fill consumers"
+for kind in unterminated stdin dynamic unsupported; do
+  case $kind in
+    unterminated) script='echo "open' ;;
+    stdin) script='/usr/bin/env bash' ;;
+    dynamic) script='bash -c "$script"' ;;
+    unsupported) script='env -S command' ;;
+  esac
+  binaries_case "binaries-refusal-$kind"
+  printf '      - name: Shell refusal\n        run: |\n          %s\n        working-directory: mod\n' "$script" \
+    >> "$root/.github/workflows/dispatch-browser.yaml"
+  run_check "$root"
+  check "binaries $kind: fails" "$(is "$status" 1)"
+  check "binaries $kind: names workflow, job, step and kind" \
+    "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::job binaries's step \"Shell refusal\".*\\[$kind\\]")"
+  root=$(fixture "race-script-refusal-$kind")
+  cache_workflow "$root"
+  script_fill "$root"
+  printf '      - name: Shell refusal\n        run: |\n          %s\n        working-directory: mod\n' "$script" \
+    >> "$root/.github/workflows/ci-caches.yaml"
+  run_check "$root"
+  check "race script $kind: fails" "$(is "$status" 1)"
+  check "race script $kind: names workflow, job, step and kind" \
+    "$(contains "$out" "::error file=.github/workflows/ci-caches.yaml::job script-fill's step \"Shell refusal\".*\\[$kind\\]")"
+done
 
 echo "case: an entry whose text is empty holds the fill to nothing, and fails"
 binaries_case binaries-fill-empty-text

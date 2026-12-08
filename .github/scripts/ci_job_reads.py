@@ -446,6 +446,18 @@ def install_gotestsum(job, workflow=""):
     )
 
 
+def install_helm(job, workflow=""):
+    return reads(
+        (".github/actions/install-helm/**", at(job, "./.github/actions/install-helm", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-helm/action.yml#ci_tools_fetch` fetches the tarball "
+                                  "of the helm row, or helm-aarch64 on an arm64 runner, and ci_tools_field reads "
+                                  "that row's primary for the tarball's name and its version for the helm-install "
+                                  "record"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-helm/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
+                                        "sources it, and ci_tools_fetch reads that row's two sources"),
+    )
+
+
 def install_model_tools(job, workflow="", step="Install pinned Quint for model replay"):
     return reads(
         (".github/actions/install-model-tools/**", at(job, step, workflow)),
@@ -2980,7 +2992,7 @@ TOOL_REPORT_STEP = "Report what this job ran on"
 TOOL_ARM_READ_STEP = "Read the Bun the release asset served"
 TOOL_ARM_WATCH_STEP = "Start the machine watch over both halves"
 # The step that reads every other -aarch64 row's healthy install against its row.
-TOOL_ARM_ROWS_STEP = "Read what the release assets served of the other arm64 rows"
+TOOL_ARM_ROWS_STEP = "Read what the primaries served of the other arm64 rows"
 # The session message-wait suite's own job: the test job's one step that needs a database.
 SESSIONS_JOB = "sessions-script"
 SESSIONS_STEP = "Test the session message-wait script"

@@ -2,8 +2,7 @@
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
 # command, so the gate is its reads alone: the base script that finds a merge group's base, the
 # manifest, the fetch helper, the filler and the gate beside it, the rig and the fault proxy it
-# drives, the ten actions it installs through, and the two files a row's version is pinned in
-# that a step of it reads.
+# drives, the ten actions it installs through and the two files a step reads a tool pin from.
 GATE = gate("tool_fallback", "tool-fallback", reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at('tool-fallback', TOOL_BASE_STEP)} runs it on a merge group for the base "
                              "the negative control's second tree is checked out at"),
@@ -18,7 +17,7 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                                           "too, and the test job runs its ladder-report verb over logs of its "
                                           "own"),
     (".github/scripts/ci-fault-proxy.py", f"{at('tool-fallback', TOOL_FAULT_STEP)}: the rig starts it in front "
-                                          "of GitHub's release assets"),
+                                          "of GitHub's release assets and get.helm.sh"),
     (".github/scripts/mirror-ci-tools.sh", f"{at('tool-fallback', TOOL_BLOB_STEP)} refuses a row that script has "
                                            "not filled, and states the rule that is the opposite of its own"),
     (".github/scripts/check-ci-tools.sh", f"{at('tool-fallback', TOOL_ROWS_STEP)} prints the one literal both "

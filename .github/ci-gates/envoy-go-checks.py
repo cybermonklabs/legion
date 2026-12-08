@@ -17,11 +17,6 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     ("scripts/e2e/lib/proof-wait.sh",
      f"{at('envoy-go-checks', LOADTEST_CLUSTER)}: cluster.test.sh sources it and sets its guard with "
      "`packages/envoy/loadtest/cluster/cluster.test.sh#proof_guard_from_env`"),
-    # The helm the cluster suite's render runs, installed by its own step from the helm row.
-    (".github/actions/install-helm/**", at("envoy-go-checks", "./.github/actions/install-helm")),
-    (".github/ci-tools.yaml", "`.github/actions/install-helm/action.yml#ci_tools_fetch` installs the tarball of the helm row"),
-    (".github/scripts/ci-tools.sh", "`.github/actions/install-helm/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
-                                    "reads that row's two sources"),
     # The scan tests of approve-check's session spawn `bun scripts/approve/scan.ts`, which loads
     # node's builtins, scripts/approve/dispatch-env.ts beside it (read by the {ENVOY}/** row above)
     # and cipher-client's DPoP key, and nothing else from outside packages/envoy.
@@ -38,4 +33,6 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     # The runner's load, sampled from before the first harness until the upload keeps it.
     (".github/scripts/runner-load.sh", at("envoy-go-checks", "Sample the runner's load while the harnesses run")),
 ) + go_cpu_reads("envoy-go-checks") + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + bun_job("envoy-go-checks")
-  + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP))
+  + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP)
+  # The helm the cluster suite's render runs, installed by its own step from the helm row.
+  + install_helm("envoy-go-checks"))

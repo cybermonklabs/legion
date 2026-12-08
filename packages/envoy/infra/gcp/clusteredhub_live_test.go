@@ -51,8 +51,7 @@ import (
 // into its own temporary directory, and a tool that does not install fails the test. The chart
 // is the vendored archive, so no test reaches the chart repository.
 //
-// The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
+// The NATS tools are the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
 // promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
 // the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in

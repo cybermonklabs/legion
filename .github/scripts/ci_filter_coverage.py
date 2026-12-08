@@ -5,6 +5,8 @@ read none of that - what no if: condition of ci.yaml may say, what every job's `
 the cache fill workflows must save for the entries ci.yaml restores, and that ci.yaml is the only
 workflow of this repository running on a merge group - and ci_report_rule.py the rule that a job
 running the results action runs go test only as a line of its list; main() runs them all.
+shell_commands.py, the shell reader check-release-credentials.sh reads command position with, gives
+the commands a run: script executes, which go_lines and its kin (executed_commands) read.
 
 check-ci-filters.sh runs it from the repository root with this directory on PYTHONPATH, through
 `import ci_filter_coverage` rather than as a script, so ci_job_reads.py gets these very classes
@@ -51,6 +53,7 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
+from shell_commands import Unclassified, commands_of
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
                             UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
 
@@ -2003,9 +2006,74 @@ def pin_difference(script: str, pinned: str) -> str:
             f"`{excerpt(pin, start, len(pin) - same_end)}`" + held_character(line[start:len(line) - same_end]))
 
 
+def prints_only(words: list) -> bool:
+    """Whether a command only prints its arguments: an `echo`, or a `printf` whose first argument is
+    not a -v, which would assign the text to a variable a later command may run."""
+    return words[0] == "echo" or (words[0] == "printf" and not (len(words) > 1 and words[1].startswith("-v")))
+
+
+def executed_commands(text: str, *patterns: re.Pattern) -> list:
+    """Each command a run: script executes whose words match every one of `patterns`, as (its words,
+    the first and the last line it spans, counted from 0). The script is read whole by
+    shell_commands.commands_of, so a quote, a continuation, a substitution and a here-document carry
+    from one line to the next, and each command, one a substitution, a separator or an
+    interpreter's -c or eval starts among them, is read for itself. A command that only prints
+    (prints_only) runs none of its words; any other is matched on its words joined by spaces,
+    wherever a match falls in them for opaque repository wrappers. Known wrapper carriers are
+    excluded by role, while their resolved executable records retain the invocation's source.
+    Every Unclassified kind propagates to a refusal rather than an empty reading."""
+    found = []
+    for command in commands_of(text):
+        if command.role != "command":
+            continue
+        joined = " ".join(command.words)
+        if not prints_only(command.words) and all(pattern.search(joined) for pattern in patterns):
+            start, end = command.span
+            found.append((command.words, text.count("\n", 0, start), text.count("\n", 0, max(start, end - 1))))
+    return found
+
+
+def source_lines(lines: list, first: int, last: int) -> str:
+    """Lines first to last of a script split at \\n, each stripped of spaces and tabs and with a CI
+    gotestsum command read as its go test, as script_lines reads a line, joined by \\n: the text a
+    command a script executes is matched against a Run's text by, reduced from and named by."""
+    return "\n".join(as_go_test(line.strip(" \t")) for line in lines[first:last + 1])
+
+
+def executed_lines(text: str, *patterns: re.Pattern) -> list:
+    """The source of each command of executed_commands(text, *patterns), in the script's order: the
+    whole lines it spans (source_lines), one text for commands whose lines overlap, so a line that
+    holds two of them is named once. A line a comment would start, inside a quote, is kept: the
+    command after the quote's close is on it. Raises shell_commands.Unclassified as
+    executed_commands does."""
+    merged: list = []
+    for first, last in sorted((first, last) for _, first, last in executed_commands(text, *patterns)):
+        if merged and first <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], last)
+        else:
+            merged.append([first, last])
+    lines = text.split("\n")
+    return [source_lines(lines, first, last) for first, last in merged]
+
+
 def go_lines(text: str) -> list:
-    """The lines of a run: script that hold a go command, stripped, comments aside."""
-    return [line for line in script_lines(text) if GO_COMMAND.search(line)]
+    """The source of each go command a run: script executes (executed_lines over GO_COMMAND): an
+    echo's or a printf's text is no go command, and one in a substitution, after a separator or
+    after a quote that spans lines is. Each is the whole lines its command spans, stripped and with
+    gotestsum read as go test, so a Run's text and the simple form are held to what the step's lines
+    say. Raises shell_commands.Unclassified, which a caller turns into a refusal (unread_shell),
+    never into no go command."""
+    return executed_lines(text, GO_COMMAND)
+
+
+def unread_shell(why) -> str:
+    """Kind-correct refusal guidance after the implicated step's context."""
+    remedy = {"unterminated": "close the incomplete shell syntax",
+              "stdin": "make the interpreter's script visible in run:",
+              "dynamic": "use a visible literal script or command instead of generated code",
+              "unsupported": "use a shell form this bounded reader supports"}[why.kind]
+    return (f"has an unclassified run: script ({why}), so no rule here can tell which "
+            f"go commands it runs; {remedy}")
 
 
 def continued(lines: list, i: int) -> bool:
@@ -2249,9 +2317,9 @@ ENV_WRITE = re.compile(r"\$\{?GITHUB_(?:ENV|PATH)\b|\bgo\s+env\s+-w\b")
 
 def job_reason(job: dict) -> str:
     """The first step of the job whose run: writes $GITHUB_ENV or $GITHUB_PATH or runs `go env -w`,
-    which reach every later go command of the job without showing on its line, or ''. Read line by
-    line through script_lines, as a step's go commands are: a `#` line is not a command, so a step
-    whose comment names $GITHUB_ENV to say it writes none writes none here either."""
+    which reach every later go command of the job without showing on its line, or ''. This policy
+    reads physical lines through script_lines, unlike whole-script executable Go discovery.
+    A comment-only line is ignored, including one that names $GITHUB_ENV."""
     for step in job.get("steps") or []:
         for line in script_lines(str(step.get("run", ""))):
             written = ENV_WRITE.search(line)
@@ -2583,8 +2651,10 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             problems.append(error(kept.source or GATES_DIR,
                                   f"EXCLUDED names filter {name}, which no output of the changes job hands on"))
 
-    # Every go command line of a run: step must be claimed: by a pinned Run of a gate on that job,
-    # or by an Exact entry pinning the step's whole script. A line claimed by a Run is reduced only
+    # Every go command a run: step executes (go_lines, which reads no go command in what a step
+    # only prints) must be claimed: by a pinned Run of a gate on that job, or by an Exact entry
+    # pinning the step's whole script. Every shell refusal kind is refused with its source
+    # context (unread_shell). A line claimed by a Run is reduced only
     # in its one simple form, the whole script of its step, under an env, job, shell and directory
     # that cannot move it; its packages, -tags, -race and mode must then be exactly the Run's. Any
     # other claimed command is unreduced and falls to everything a go command can read. A step an
@@ -2637,7 +2707,13 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                 continue  # every go line of the step is claimed by its Exact entries
             around = around_reason(holder, job_up_to(job, step), [step], own in wrapped) or script_reason(script)
             mine = [r for (j, ref), rs in claims.items() if j == own and step_matches(step, ref) for r in rs]
-            for line in go_lines(script):
+            try:
+                lines = go_lines(script)
+            except Unclassified as why:
+                problems.append(error(path, f"{where_job(path, name_there, own)} step \"{step_label(step)}\" "
+                                            f"{unread_shell(why)}"))
+                continue
+            for line in lines:
                 where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\" runs `{line}`"
                 pinned = [r for r in mine if squash(as_go_test(r.text)) in squash(line)]
                 if not pinned:
@@ -3166,28 +3242,32 @@ TAG_RUN_FLAGS = (re.compile(r"(?<![\w-])-tags\b"), re.compile(r"(?<![\w-])-run\b
 
 
 def step_go_lines(document: dict, job: dict, step: dict) -> list:
-    """The `go test` lines a step runs, as this rule reads them: the comment-free lines of its
-    run: that start a `go test`, or, for a run: that is an AUDITED_SCRIPTS script, those lines of
+    """The `go test` lines a step runs, as this rule reads them: the source of each `go test` its
+    run: executes (executed_lines, so a printed one is none, and one in a substitution or after a
+    separator is one), or, for a run: that is an AUDITED_SCRIPTS script, those of
     audited_scripts.reading_of's reading of it. reading_of is the one function that says whether a run:
     is such a script and what it runs, and go-test-step-expansion.py's audited_step calls it for
     the same step, so the two read it alike (go-test-step-expansion.test.sh holds them to that over
-    every step of this head). So a step that hands its go tests to a script (envoy-infra-go's
+    every step of this head); that tool's steps_of asks this function which other steps run a
+    `go test`. So a step that hands its go tests to a script (envoy-infra-go's
     natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as the commands a person
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
-    script runs depends on its control flow, which a line-by-line reading cannot see. Raises
-    audited_scripts.Unreadable for a run: that names such a script in a form no entry reads."""
+    script runs depends on its control flow, which no reading of a step's run: can see. Raises
+    audited_scripts.Unreadable for a run: that names such a script in a form no entry reads, and
+    shell_commands.Unclassified for unterminated, stdin, dynamic or unsupported shell forms."""
     # An events filename is not a reference to an audited script, even if it shares its name.
     run = as_go_test(str(step.get("run", "")))
     reading = reading_of(step_workdir(document, job, step), run)
-    return [line for line in script_lines(run if reading is None else reading.script) if TAG_RUN_TEST.search(line)]
+    return executed_lines(run if reading is None else reading.script, TAG_RUN_TEST)
 
 
 def tag_run_steps(documents: dict) -> tuple[list, list]:
     """Every run: step of ci.yaml and the workflows it calls that runs `go test` with both -tags
     and -run, as (the workflow file, the job, the step); and every run: step whose go test lines
-    cannot be read, because it names an audited script in a form no entry reads, as (the file, the
-    job, the step, why). Read with step_go_lines, so a comment is no trigger, both flags must be on
-    the go test line itself, as every such step of ci.yaml writes them, and a step that is an
+    cannot be read, because it names an audited script in a form no entry reads or has any
+    Unclassified kind, as (the file, the job, the step, what the refusal says after the
+    step). Read with step_go_lines, so a comment or a printed line is no trigger, both flags must be
+    on the go test's own lines, as every such step of ci.yaml writes them, and a step that is an
     audited script is read through that script's entry."""
     found, unreadable = [], []
     for path, document in documents.items():
@@ -3196,7 +3276,13 @@ def tag_run_steps(documents: dict) -> tuple[list, list]:
                 try:
                     lines = step_go_lines(document, job or {}, step)
                 except Unreadable as why:
-                    unreadable.append((path, name, step, str(why)))
+                    unreadable.append((path, name, step, f"{why}; TAG_RUNS reads what a step runs only in those "
+                                                         f"forms, so it cannot tell whether this step runs only what "
+                                                         f"its tag adds: run the script as its entry reads it, or read "
+                                                         f"the new form into .github/scripts/audited_scripts.py"))
+                    continue
+                except Unclassified as why:
+                    unreadable.append((path, name, step, unread_shell(why)))
                     continue
                 if any(all(flag.search(line) for flag in TAG_RUN_FLAGS) for line in lines):
                     found.append((path, name, step))
@@ -3265,6 +3351,9 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
                                                 f"whether that step passes -run: run the script as its entry reads "
                                                 f"it, or read the new form into .github/scripts/audited_scripts.py"))
             continue
+        except Unclassified as why:
+            problems.append(error(entry.source, f"TAG_RUNS names {where}, whose step {unread_shell(why)}"))
+            continue
         if not any(TAG_RUN_FLAGS[1].search(line) for line in ran):
             problems.append(error(entry.source, f"TAG_RUNS names {where}, which passes no "
                                                 f"-run, so it runs the package's untagged tests itself; drop the entry"))
@@ -3324,12 +3413,10 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
             found_files.update(files_of[f] for f in gated if f in files_of)
         return sorted(found_files)
 
-    for path, name, step, why in unreadable:
+    for path, name, step, said in unreadable:
         if named_by_entry(path, name, step):
             continue
-        problems.append(error(path, f"{name} step \"{step_label(step)}\" {why}; TAG_RUNS reads what a step runs only in "
-                                    f"those forms, so it cannot tell whether this step runs only what its tag adds: run the "
-                                    f"script as its entry reads it, or read the new form into .github/scripts/audited_scripts.py"))
+        problems.append(error(path, f"{name} step \"{step_label(step)}\" {said}"))
     for path, name, step in found:
         if named_by_entry(path, name, step):
             continue

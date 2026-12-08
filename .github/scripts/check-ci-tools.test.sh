@@ -51,6 +51,7 @@ SOLO=5f60718293a4b5c65f60718293a4b5c65f60718293a4b5c65f60718293a4b5c6
 UV=4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
 UV_ARCHIVE=60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PLUGIN=718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
+HELM_ARM64=93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
 REGISTRY=ghcr.io/example/fixture/ci
 TOOL_URL=https://github.com/example/tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
 MISE_URL=https://github.com/example/mise/releases/download/v7.7.7/mise-v7.7.7-linux-x64.tar.gz
@@ -505,21 +506,27 @@ check "names both values and both files" \
 check "and says which of the two to move" \
   "$(contains "$out" "move this row to the constant's version, or the constant to the row's.")"
 
+# helm_row <root> <version> [arm64]: appends the helm row at that version, or with arm64 the
+# helm-aarch64 row, the arm64 build beside it.
 helm_row() {
+  local name=helm build=linux-amd64 digest=$SOLO
+  if [ "${3:-}" = arm64 ]; then
+    name=helm-aarch64 build=linux-arm64 digest=$HELM_ARM64
+  fi
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
-  - name: helm
+  - name: $name
     version: $2
-    digest: $SOLO
+    digest: $digest
     digest_of: the release tarball, whole
     primary_source: helm-releases
-    primary: https://get.helm.sh/helm-v$2-linux-amd64.tar.gz
+    primary: https://get.helm.sh/helm-v$2-$build.tar.gz
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://get.helm.sh/helm-v$2-linux-amd64.tar.gz
+    mirror_from: https://get.helm.sh/helm-v$2-$build.tar.gz
     mirror_member: ""
 YAML
 }
@@ -533,14 +540,23 @@ render_nats() {
     > "$1/packages/envoy/loadtest/cluster/render-nats.sh"
 }
 
-echo "case: rule 2 — the helm row at the version render-nats.sh's HELM= line pins"
+# helm_tool <root> [line]: writes packages/envoy/infra/gcp/clusteredhub_helm_test.go, a Go file
+# made up here that holds a package clause and that line, by default the const helmTool a helm
+# row at 3.3.3 agrees with. Nothing of the real file is copied: the gate reads the one line. The
+# green fixture writes no such file either, for the reason render_nats gives.
+helm_tool() {
+  mkdir -p "$1/packages/envoy/infra/gcp"
+  printf 'package gcp_test\n\n%s\n' "${2:-const helmTool = \"helm.sh/helm/v3/cmd/helm@v3.3.3\"}" \
+    > "$1/packages/envoy/infra/gcp/clusteredhub_helm_test.go"
+}
+
+echo "case: rule 2 — the helm row at the version both helm pins hold"
 root=$(fixture pin-helm-agrees)
 helm_row "$root" 3.3.3
 render_nats "$root"
+helm_tool "$root"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
-check "and counts the helm row with the rest" \
-  "$(contains "$out" '^.github/ci-tools.yaml holds 7 row(s), each agreeing with the pin that installs it')"
 
 echo "case: rule 2 — the helm row and render-nats.sh's HELM= line disagree"
 # The render runs an installed helm only where it answers the version that line names, so a row
@@ -548,6 +564,7 @@ echo "case: rule 2 — the helm row and render-nats.sh's HELM= line disagree"
 root=$(fixture pin-helm-version)
 helm_row "$root" 3.3.3
 render_nats "$root" HELM=helm.sh/helm/v3/cmd/helm@v3.4.0
+helm_tool "$root"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
@@ -558,10 +575,13 @@ check "and says which of the two to move" \
 echo "case: rule 2 — a helm row and no render-nats.sh"
 root=$(fixture pin-helm-no-render)
 helm_row "$root" 3.3.3
+helm_tool "$root"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file and the row that answers to it" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file is missing or is not readable as text, and the helm row of .github/ci-tools.yaml carries the version its HELM= line pins\$")"
+check "names the renderer source and its read refusal" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*missing or is not readable as text")"
+check "names the held row and manifest" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*helm row.*.github/ci-tools.yaml")"
 
 echo "case: rule 2 — a helm row and a render-nats.sh with no HELM= line"
 # A comment that names the pin is no pin: the line the gate reads is the assignment the script
@@ -569,10 +589,113 @@ echo "case: rule 2 — a helm row and a render-nats.sh with no HELM= line"
 root=$(fixture pin-helm-no-line)
 helm_row "$root" 3.3.3
 render_nats "$root" '# HELM=helm.sh/helm/v3/cmd/helm@v3.3.3'
+helm_tool "$root"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file and the line it lacks" \
-  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
+check "names the renderer source and missing assignment" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*declares no HELM=")"
+check "names the held row and manifest" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*helm row.*.github/ci-tools.yaml")"
+
+echo "case: rule 2 — the helm and helm-aarch64 rows at the version both helm pins hold"
+root=$(fixture pin-helm-rows-agree)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.3.3 arm64
+render_nats "$root"
+helm_tool "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 2 — both helm rows and no render-nats.sh"
+root=$(fixture pin-helm-rows-no-render)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.3.3 arm64
+helm_tool "$root"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the renderer source and its read refusal" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*missing or is not readable as text")"
+for row in helm helm-aarch64; do
+  check "names the held $row row and manifest" \
+    "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .* $row[[:space:]].*.github/ci-tools.yaml")"
+done
+
+echo "case: rule 2 — both helm rows and a render-nats.sh with no HELM= line"
+root=$(fixture pin-helm-rows-no-line)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.3.3 arm64
+render_nats "$root" '# HELM=helm.sh/helm/v3/cmd/helm@v3.3.3'
+helm_tool "$root"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the renderer source and missing assignment" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .*declares no HELM=")"
+for row in helm helm-aarch64; do
+  check "names the held $row row and manifest" \
+    "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: .* $row[[:space:]].*.github/ci-tools.yaml")"
+done
+
+echo "case: rule 2 — both helm rows and the const helmTool disagree"
+# Both architecture rows answer to the same Go pin, independent of which row a job installs.
+root=$(fixture pin-helm-tool-version)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.3.3 arm64
+render_nats "$root"
+helm_tool "$root" 'const helmTool = "helm.sh/helm/v3/cmd/helm@v3.4.0"'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the helm row's value, the constant's and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm row's version is 3.3.3 and packages/envoy/infra/gcp/clusteredhub_helm_test.go pins const helmTool = \"helm.sh/helm/v3/cmd/helm@v3.4.0\", whose version is 3.4.0.")"
+check "names the helm-aarch64 row's value, the constant's and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm-aarch64 row's version is 3.3.3 and packages/envoy/infra/gcp/clusteredhub_helm_test.go pins const helmTool = \"helm.sh/helm/v3/cmd/helm@v3.4.0\", whose version is 3.4.0.")"
+for row in helm helm-aarch64; do
+  check "the $row refusal says which of its two pins to move" \
+    "$(contains "$out" "the $row row's version is .*move this row to the constant's version, or the constant to the row's.$")"
+done
+
+echo "case: rule 2 — the helm-aarch64 row at another version than both helm pins"
+root=$(fixture pin-helm-aarch64-version)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.4.0 arm64
+render_nats "$root"
+helm_tool "$root"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names that row's value against the HELM= line's, and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm-aarch64 row's version is 3.4.0 and packages/envoy/loadtest/cluster/render-nats.sh pins HELM=helm.sh/helm/v3/cmd/helm@v3.3.3, whose version is 3.3.3.")"
+check "and against the constant's, and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm-aarch64 row's version is 3.4.0 and packages/envoy/infra/gcp/clusteredhub_helm_test.go pins const helmTool = \"helm.sh/helm/v3/cmd/helm@v3.3.3\", whose version is 3.3.3.")"
+check "the ARM row's render-nats mismatch gives its correction" \
+  "$(contains "$out" "the helm-aarch64 row's version is .*HELM=.*move this row to the HELM= line's version, or that line to the row's.$")"
+check "the ARM row's Go-pin mismatch gives its correction" \
+  "$(contains "$out" "the helm-aarch64 row's version is .*const helmTool = .*move this row to the constant's version, or the constant to the row's.$")"
+
+echo "case: rule 2 — a helm row and no clusteredhub_helm_test.go"
+root=$(fixture pin-helm-no-tool-file)
+helm_row "$root" 3.3.3
+render_nats "$root"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the Go source and its read refusal" \
+  "$(contains "$out" "^packages/envoy/infra/gcp/clusteredhub_helm_test.go${colon}1: .*missing or is not readable as text")"
+check "names the held row and manifest" \
+  "$(contains "$out" "^packages/envoy/infra/gcp/clusteredhub_helm_test.go${colon}1: .*helm row.*.github/ci-tools.yaml")"
+
+echo "case: rule 2 — both helm rows and a clusteredhub_helm_test.go with no const helmTool line"
+# A comment that names the pin is no pin: the line the gate reads is the declaration Go compiles.
+root=$(fixture pin-helm-no-tool-line)
+helm_row "$root" 3.3.3
+helm_row "$root" 3.3.3 arm64
+render_nats "$root"
+helm_tool "$root" '// const helmTool = "helm.sh/helm/v3/cmd/helm@v3.3.3"'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the Go source and missing constant" \
+  "$(contains "$out" "^packages/envoy/infra/gcp/clusteredhub_helm_test.go${colon}1: .*declares no const helmTool = ")"
+for row in helm helm-aarch64; do
+  check "names the held $row row and manifest" \
+    "$(contains "$out" "^packages/envoy/infra/gcp/clusteredhub_helm_test.go${colon}1: .* $row[[:space:]].*.github/ci-tools.yaml")"
+done
 
 quint_row() {
   local root=$1 name=$2 version=$3 digest=$4

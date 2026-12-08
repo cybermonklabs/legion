@@ -1082,9 +1082,12 @@ worker image's Dockerfile for mise, jj and uv).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
-holds the helm row's version to, are not here and no step of either job reads
+holds both helm rows' version to, are not here and no step of either job reads
 them: a raise of either pin must move its row, and .github/ci-tools.yaml is in
 this list.
+The Go pin in packages/envoy/infra/gcp/clusteredhub_helm_test.go is not a fallback-job read either.
+Unfiltered lint runs check-ci-tools.sh and holds both architecture rows to both Helm pins.
+A pin change that moves a manifest row selects both fallback jobs through that manifest.
 One filter for the two jobs, as `envoy_go_race_docs` is for its two: the arm64
 job drives the same action over the same manifest through the same helper, so a
 change that selects one of them must select both, and one list cannot drift from
@@ -3253,10 +3256,14 @@ action over the same manifest through the same helper, so one filter decides bot
 neither can drift from the other. ci-ok reads this job as selected by that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
-release asset and once under the fault, where each must read its ghcr copy and each install's
-own 504 is read after a probe of its own (the called file's comments say how). Those faulted
-installs read the copies the ci-images job fills, so this job needs that job for order and
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64 and helm-aarch64.
+Each is installed once from its primary and once under the fault, where it must read its ghcr copy.
+Each install's own 504 is read after a probe of its own (the called file's comments say how).
+The helm-aarch64 primary is get.helm.sh, not a GitHub release asset.
+The rig faults that host too, so the helm probe and refusal reading name get.helm.sh rather than github.com.
+envoy-infra-go installs helm-aarch64 for its infra/gcp live tests on the same runner architecture.
+This job drives both sources of that row.
+Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red gives.
 
 ## Why the tool-fallback-arm job needs no other scope
@@ -4133,9 +4140,18 @@ cancels this job at its 32 minutes, so a hung test prints the dump that names it
 not a run: block, because what a script runs cannot be read line by line: one reading of it is
 pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's race-unit.sh is,
 and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
-that one reading. The gcp natslive tests pull no image: they install helm,
-nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the bundled chart from the path in the hub's registration.
+that one reading. The gcp natslive tests pull no image: they install nats-server, the config
+reloader and the exporter with go install, at the versions the clustered hub runs, and render the
+bundled chart from the path in the hub's registration. Each render runs the helm on PATH only
+where its answer to `version --template '{{.Version}}'` is exactly the version of helmTool, the
+pin in packages/envoy/infra/gcp/clusteredhub_helm_test.go, and otherwise installs that version
+with go install into a directory of its own and checks the executable's Go build metadata. The
+job's install-helm step, the step before the live tests, puts the helm-aarch64 row's helm on
+PATH, and .github/scripts/check-ci-tools.sh holds that row to helmTool's version, so each render
+runs that helm rather than building one. The action logs one `helm-install` line naming the
+executable it installed and what that executable answers, and each render logs one
+`helm-render` line naming the executable it ran, the version it read and whether it built helm
+from source.
 The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch

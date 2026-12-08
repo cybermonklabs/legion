@@ -122,19 +122,26 @@
 # file outside the checkout, resolved as the runner resolves it (`..` removed as text, then every
 # symbolic link followed), is one this check cannot read and never reads. Command position is found
 # by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
-# `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
-# assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
-# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a program
-# not on the list passes here; the job-level tripwire (`release-push.sh no-credential`) and review
-# hold the rest.
+# whole `run:` by, as bash does: comments, quotes, line joins, substitutions (each a command of its
+# own, the command it stands in keeping its later words as arguments, so `echo "$(date)" bun
+# install` runs only echo and date), here-documents (a quoted one's body is data, an unquoted one's
+# substitutions run), redirections, the assignments and keywords before a command, and an
+# interpreter, `-c` or `eval` classified with retained word provenance. The dependency reader
+# checks command and wrapper records, preserving sudo's policy effect. Checkout order checks
+# executable records. Deploy-key permission uses its explicit restricted allowlist.
+# An Unclassified ValueError has kind unterminated, stdin, dynamic or unsupported. Every kind
+# refuses dependency/checkout classification and grants no deploy-key permission.
+# The dependency reader classifies command heads, not an opaque command's entire argv.
+# Unbound program variables and unlisted wrappers can therefore hide dependency arguments.
+# The Go reader separately matches opaque argv conservatively.
+# The job-level tripwire (`release-push.sh no-credential`) and review hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
 # wrong job, or loosens a checkout — not against someone editing a workflow file to hide a command
 # from it, who could as well remove this check from ci.yaml. The build/publish split is
-# the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
-# variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
-# debug run`) is accepted on that ground.
+# the boundary; this check is a tripwire on that boundary. Opaque program variables, `xargs`,
+# unlisted programs and `bun` behind `docker -Dl debug run` remain outside its named patterns.
 # Scope: the three release workflows and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3
 # and 6 read jobs with steps, not reusable workflow calls such as release.yaml's worker_image.
 # Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every
@@ -155,7 +162,7 @@ from pathlib import Path
 
 import yaml
 
-from shell_commands import commands_of
+from shell_commands import Unclassified, commands_of
 
 
 class LineLoader(yaml.SafeLoader):
@@ -429,9 +436,19 @@ def action_uses(uses: str, seen: set[Path]) -> list[str]:
     return found
 
 
+def run_commands(run: str) -> tuple[list, str | None]:
+    """Classified commands and wrappers, or no records and a typed refusal's text.
+    All four Unclassified kinds fail closed in each of the three policy readers."""
+    try:
+        return commands_of(run), None
+    except Unclassified as why:
+        return [], str(why)
+
+
 def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
     """How the step runs dependency code (`runs 'bun'`, `uses 'actions/setup-go@…'`, `runs its body
-    under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None."""
+    under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`, or a typed
+    unclassified run:), or None."""
     found = []
     uses = step.get("uses")
     if isinstance(uses, str) and uses.lower().startswith(DEPENDENCY_USES):
@@ -446,8 +463,14 @@ def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Pa
         if interpreter not in SHELLS:
             found.append(f"runs its body under shell '{interpreter}', not bash or sh")
         else:
+            read, unread = run_commands(run)
+            if unread:
+                found.append(f"has an unclassified run: ({unread})")
             commands = []
-            for words in commands_of(run):
+            for command in read:
+                words = command.words
+                if command.role == "wrapper":
+                    words = [os.path.basename(words[0]), *words[1:]]
                 what = dependency_command(words)
                 if what and what not in commands:
                     commands.append(what)
@@ -503,10 +526,26 @@ def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
-        for words in commands_of(run)
-    )
+    if not isinstance(run, str):
+        return False
+    read, unread = run_commands(run)
+    if unread:
+        return False
+    for command in read:
+        if command.role != "command" or not (
+                from_checkout(command.words[0]) and is_release_push(command.words[0])
+                and command.words[1:2] == ["push-tag"]):
+            continue
+        carriers = [record.words for record in read
+                    if record.role == "wrapper" and record.span == command.span]
+        # Only these explicit interpreter and plain env/exec/time forms authorize a key.
+        if all((words[0] in ("bash", "sh", "dash", "zsh", "source", ".", "eval") and
+                not any(flag in ("--rcfile", "--init-file") for flag in words[1:])) or
+               (words[0] in ("env", "exec", "time") and
+                (len(words) < 2 or not words[1].startswith("-")))
+               for words in carriers):
+            return True
+    return False
 
 
 def describe(step: Mapping, index: int) -> str:
@@ -592,7 +631,8 @@ def check_job(
 
     # 6. release-push.sh is in the checkout, so a checkout comes before the step that runs it:
     # the steps before the job's first checkout are the ones that would run it without one. Of
-    # those, only the steps the tokeniser reads: another shell's body is not its to parse.
+    # those, only the steps the tokeniser reads: another shell's body is not its to parse, and one
+    # it cannot read to its end may run the script, so it is refused.
     for index, step in enumerate(steps):
         if is_checkout(step):
             break
@@ -601,7 +641,15 @@ def check_job(
             continue
         if shell_of(step, job, workflow)[0] not in SHELLS:
             continue
-        if any(is_release_push(words[0]) for words in commands_of(run)):
+        read, unread = run_commands(run)
+        if unread:
+            problem(
+                path, line_of(step, job_line),
+                f"job '{name}' {describe(step, index)} has an unclassified run: "
+                f"({unread}), so it may run {RELEASE_PUSH} before any actions/checkout puts the "
+                f"script in the workspace",
+            )
+        elif any(command.role == "command" and is_release_push(command.words[0]) for command in read):
             problem(
                 path, line_of(step, job_line),
                 f"job '{name}' {describe(step, index)} runs {RELEASE_PUSH}, but no "

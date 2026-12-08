@@ -13,6 +13,7 @@ GATE = harness("ci_router_carry_test", "Test that two jobs added to the router m
     (f"{SCRIPTS}/ci_job_reads.py", "the harness carries a copy of it from the old layout, and the check loads it"),
     (f"{SCRIPTS}/ci_filter_sources.py", "the loader of the gate files and their TAG_RUNS the check runs"),
     (f"{SCRIPTS}/ci_filter_coverage.py", "the engine of the check the harness runs over the merged tree"),
+    (f"{SCRIPTS}/shell_commands.py", "the shell reader that engine imports"),
     (f"{SCRIPTS}/check-ci-filters.sh", "the check the harness runs over the merged tree"),
     (".github/ci-gates/*.py", "the harness adds a gate file per job, and the carry writes a TAG_RUNS entry into one"),
 ])

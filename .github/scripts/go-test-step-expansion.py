@@ -75,8 +75,10 @@ merge base in a clone under a temporary directory:
     diff "$TMPDIR/base.pairs" "$TMPDIR/head.pairs"   # empty: the change loses no test
 
 It reads the repository root off its own path, so the copy under the temporary directory checks
-itself and not the workspace it was copied from, and it reads a step's directory and its
-comment-free lines with `ci_filter_coverage`'s own helpers, which sit beside it in both trees.
+itself and not the workspace it was copied from, and it reads a step's directory and whether the
+step executes a `go test` with `ci_filter_coverage`'s own helpers (step_workdir, step_go_lines),
+which sit beside it in both trees; at the merge base they are that tree's own, so its steps are
+read as its own gate read them.
 Which steps run an audited script, and what they then run, it reads from `audited_scripts.py`,
 which it imports; a merge base older than that module does not hold it, so the recipe copies it
 beside the tool, with this head's AUDITED_SCRIPTS and the base's scripts, whose digests it checks.
@@ -93,6 +95,10 @@ How it reads a step:
   * the working directory is the step's own `working-directory`, else the job's, else the
     workflow's `defaults.run.working-directory`, else the repository root, as GitHub reads it and
     as check-ci-filters.sh reads it (`ci_filter_coverage.step_workdir`);
+  * a step is expanded when its run: executes a `go test`, read whole as check-ci-filters.sh's
+    TAG_RUNS rule reads it (`ci_filter_coverage.step_go_lines`): a `go test` an `echo` or a
+    `printf` only prints makes no such step, one in a `$(…)` or after a `;` does, and a run: that
+    reader classifies as unterminated, stdin, dynamic or unsupported is refused by step;
   * a `go vet`, `go build`, `go list` or `go install` line runs no test and is skipped; a line it
     cannot read stops the run, since silently skipping a `go test` would hide both a duplicate
     and a function that step is the only one to compile;
@@ -175,7 +181,7 @@ from pathlib import Path
 
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
+from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, step_go_lines, step_workdir
 from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -358,12 +364,14 @@ def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
 
 
 def steps_of(found: dict) -> list[Step]:
-    """Every step of those documents whose run: holds a `go test`, or names an AUDITED_SCRIPTS
+    """Every step of those documents whose run: executes a `go test`, or names an AUDITED_SCRIPTS
     script, and whose directory is one of the three modules. A step of a matrix job that writes a
-    matrix value is one step per row, read with the row's values written in. The directory and the
-    comment-free lines are read with check-ci-filters.sh's own helpers
-    (ci_filter_coverage.step_workdir, script_lines), so this tool and the gate agree on what a
-    step runs and where."""
+    matrix value is one step per row, read with the row's values written in. The directory and
+    which steps execute a `go test` are read with check-ci-filters.sh's own helpers
+    (ci_filter_coverage.step_workdir, step_go_lines, which reads a printed `go test` as none and
+    one in a substitution or after a separator as one), so this tool and the gate agree on what a
+    step runs and where. Every Unclassified kind is refused by step (runs_go_test),
+    never passed over."""
     steps = []
     for path, document in found.items():
         for job, body in (document.get("jobs") or {}).items():
@@ -379,8 +387,7 @@ def steps_of(found: dict) -> list[Step]:
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
                 audited = bool(names_audited(as_go_test(script)))
-                if not audited and (workdir not in MODULE_DIRS
-                                    or not re.search(r"\bgo\s+test\b", "\n".join(script_lines(script)))):
+                if not audited and (workdir not in MODULE_DIRS or not runs_go_test(path, job, name, document, body, step)):
                     continue
                 for row, text in rows_of(path, job, name, body, script):
                     read = audited_step(path, job, name, workdir, text, row)
@@ -389,6 +396,17 @@ def steps_of(found: dict) -> list[Step]:
                     elif workdir in MODULE_DIRS:
                         steps.append(Step(workflow=path, job=job, name=name, workdir=workdir, script=text, row=row))
     return steps
+
+
+def runs_go_test(path: str, job: str, name: str, document: dict, body: dict, step: dict) -> bool:
+    """Whether a step that names no audited script executes a `go test`, as check-ci-filters.sh's
+    TAG_RUNS rule reads it (step_go_lines). Every shell refusal kind (unterminated, stdin, dynamic,
+    unsupported) is refused by step. ValueError also permits the header's recipe to use a merge
+    base's own engine without importing types that engine predates."""
+    try:
+        return bool(step_go_lines(document, body, step))
+    except ValueError as unread:
+        raise Refused(f"{path}'s {job} / {name}: its run: is unclassified ({unread})") from None
 
 
 def rows_of(path: str, job: str, name: str, body: dict, script: str) -> list[tuple[str, str]]:
