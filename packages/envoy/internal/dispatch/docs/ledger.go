@@ -997,6 +997,8 @@ type ledgerVersion struct {
 type ledgerVersionText struct {
 	artifactID string
 	markdown   string
+	number     int
+	sources    []byte
 }
 
 // ledgerSeed is a document SeedText wrote in this transaction: the actor who wrote its first
@@ -1095,15 +1097,12 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 	return ledger.tx, true
 }
 
-// collectVersionText records the markdown a version write of this transaction stored, whose
-// display tree the commit stores once that version is durable (storeVersionTrees). It is
-// collected here, where the version is written, rather than at the routes that write one: the
-// markdown is the service's - a route hands it a tree and is given a version number back - and
-// four routes, a settlement and the block-id backfill all write versions through writeVersionTx.
-func collectVersionText(ctx context.Context, artifactID, markdown string) {
-	if ledger := ledgerFrom(ctx); ledger != nil {
-		ledger.versionTexts = append(ledger.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
-	}
+// collectVersionText records the markdown and live source record of the version just inserted.
+// The display tree and both source maps are stored only after the version commits.
+func (l *Ledger) collectVersionText(artifactID string, number int, markdown string, sources []byte) {
+	l.versionTexts = append(l.versionTexts, ledgerVersionText{
+		artifactID: artifactID, markdown: markdown, number: number, sources: sources,
+	})
 }
 
 // Commit runs the transaction's write phase (its queue, one batch with the settlement credit's
@@ -1153,10 +1152,9 @@ func (l *Ledger) publishEvents() {
 // stored must not fail a write that has committed: a read of a version whose tree is missing
 // reads the markdown, exactly as it did before there was a table.
 //
-// A failure is logged with the documents it was for and changes no answer. The store itself is
-// texttrees.StoreFor, the one policy every path that writes a stored text keeps, which is also
-// why a caller still holding a pooled connection stores nothing; the texts are gathered only
-// where there is something to store, so that caller builds no slice either.
+// A failure is logged with the documents it was for and changes no answer.
+// texttrees.StoreDocumentTexts also stores the source map for the display tree. A caller still
+// holding a pooled connection stores neither map nor the tree.
 func (l *Ledger) storeVersionTrees(ctx context.Context) {
 	if len(l.versionTexts) == 0 || store.HoldsPooledConnection(ctx) {
 		return
@@ -1166,8 +1164,13 @@ func (l *Ledger) storeVersionTrees(ctx context.Context) {
 	texts := make([]string, 0, len(written))
 	for _, one := range written {
 		texts = append(texts, one.markdown)
+		if len(one.sources) != 0 {
+			if err := l.service.storeVersionSources(ctx, one.artifactID, one.number, one.sources); err != nil {
+				l.log().Warn("dispatch: store document version sources failed", "artifact", one.artifactID, "version", one.number, "error", err)
+			}
+		}
 	}
-	if err := texttrees.StoreFor(ctx, l.service.store, pmdoc.DisplayLatest, texts...); err != nil {
+	if err := texttrees.For(l.service.store).StoreDocumentTexts(ctx, texts...); err != nil {
 		// The documents are listed for this line alone, so they are gathered where it is written
 		// rather than on every committed write.
 		documents := make([]string, 0, len(written))
@@ -1505,16 +1508,19 @@ func (l *Ledger) WroteVersion(artifactID string, version model.Version, markdown
 	l.recordVersion(artifactID, version, uploadCapture(write))
 }
 
-// WroteVersionText records the markdown of a version the caller wrote itself in this transaction,
-// outside the document service, whose display tree this transaction's commit stores
-// (storeVersionTrees). It is what a caller with no authors to clear records: a new issue's spec,
-// whose version is the document's first and lists its writer alone (api's createIssue). A version
-// written through the service records its own (collectVersionText).
+// WroteVersionText records a version's markdown when its insert was not queued through the
+// ledger. A queued version carries its own text and its live source record from the insert.
 func (l *Ledger) WroteVersionText(artifactID, markdown string) {
 	if l == nil {
 		return
 	}
-	l.versionTexts = append(l.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
+	for i := len(l.versionTexts) - 1; i >= 0; i-- {
+		one := l.versionTexts[i]
+		if one.artifactID == artifactID && one.markdown == markdown {
+			return
+		}
+	}
+	l.collectVersionText(artifactID, 0, markdown, nil)
 }
 
 func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {
@@ -1721,7 +1727,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, sources: write.sources}
 	}
 	return l.seeds[artifactID].rendered
 }

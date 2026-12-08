@@ -311,6 +311,144 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/document-notices": {
+      "get": {
+        "description": "Test hook: count the notices of the document this process has dropped. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNoticesState"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      },
+      "put": {
+        "description": "Test hook: drop every notice of the document this process hears from now on (its head, its change, its removal and its editors), as a notice lost between processes is.",
+        "operationId": "putApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      },
+      "delete": {
+        "description": "Test hook: let the document's next notices through on this process again, and answer how many it dropped.",
+        "operationId": "deleteApiV2TestArtifactsByIdDocumentNotices",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNoticesState"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/artifacts/{id}/emptied-task": {
       "post": {
         "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
@@ -1989,7 +2127,7 @@
     },
     "/api/v2/artifacts/{id}": {
       "get": {
-        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
+        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. With Dispatch-Trees: 1 the markdown is also given as markdown_tree, the tree it is shown as, each top-level block the server pairs with the live document carrying that block's id; only a reader that also sends Dispatch-Marks: 1 is served on it the marks of the comments, suggestions and anchored asks it may read, each with its mark id over its own words, and a request without that header no anchor mark. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsById",
         "parameters": [
           {
@@ -2633,7 +2771,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+        "description": "Open a question ask on a project document, a bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the document's project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. An anchor in a retired document, which takes no new text, on a quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and writes nothing.",
         "operationId": "postApiV2ArtifactsByIdAsks",
         "parameters": [
           {
@@ -2737,6 +2875,7 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "DOCUMENT_RETIRED": 409,
           "DOCUMENT_UNLOADABLE": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
@@ -3115,7 +3254,7 @@
         }
       },
       "post": {
-        "description": "Comment on a project document or one of its quotes, a bearer naming its session in actor: a reply names the comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers 201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+        "description": "Comment on a project document or one of its quotes, a bearer naming its session in actor: a reply names the comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers 201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. A new anchor in a retired document, which takes no new text, on a quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and writes nothing. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
         "operationId": "postApiV2ArtifactsByIdComments",
         "parameters": [
           {
@@ -3221,6 +3360,7 @@
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
           "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_RETIRED": 409,
           "DOCUMENT_UNLOADABLE": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
@@ -3703,6 +3843,140 @@
           "SIGN_IN_REQUIRED": 403,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/artifacts/{id}/quoted-comments": {
+      "post": {
+        "description": "Comment on a quote of a project document, placed by the text it was read from: the comment POST /api/v2/artifacts/{id}/comments writes, its anchor replaced by quoted, which starts a thread, so reply_to, reply_to_block and ask_id are 400 INVALID_COMMENT; quoted.artifact names this document by its id or its slug, and any other is 400 INVALID_ANCHOR. quoted names the document (artifact, its id or slug), the quote, and the text it was read from: exactly one of token, the token (sha256: and 64 hex digits) of the text read the reader quoted, which needs place, and version, the number of a stored version, which needs exactly one of place and occurrence. place is first_block and last_block, the ids of the top-level blocks holding the quote's first and last characters, as the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space between two blocks and each run of white space one space. A prefix or a suffix longer than 256 characters (Unicode code points, counted as sent) is 400 INVALID_ANCHOR; up to 32 is recommended. The token's form is checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of the current text where the quote stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps its id from version to version); a place it holds twice is 409 QUOTE_PLACE_AMBIGUOUS. An occurrence takes the place from that version: each endpoint block's whole text around the quote, and a typed block's id, so an untyped block is found by its whole text, and two current blocks holding it are 409 QUOTE_PLACE_AMBIGUOUS. A refusal writes no comment, no mark and no version. A malformed quoted is 400 INVALID_ANCHOR naming its member. A quoted comment on a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. Answers 201 the comment with ask_waiting_on beside it, as the comments route does; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "postApiV2ArtifactsByIdQuotedComments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotedCommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_LINKED": 400,
+          "ARTIFACT_NOT_FOUND": 404,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_RETIRED": 409,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_ANCHOR": 400,
+          "INVALID_COMMENT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "MENTION_INPUT": 400,
+          "NOT_DOCUMENT": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "QUOTE_NOT_IN_VERSION": 409,
+          "QUOTE_PLACE_AMBIGUOUS": 409,
+          "QUOTE_PLACE_NOT_FOUND": 409,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROUTE_CHANGED": 409,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "TURN_REQUIRES_ASK": 400,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
         },
         "x-write-scope": "project"
       }
@@ -7192,7 +7466,7 @@
     },
     "/api/v2/comments/{id}/state": {
       "put": {
-        "description": "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or rejected is closed. {state: open} reopens a resolved thread root, which needs the person scope (a resolved reply or ask thread's comment is 400 INVALID_COMMENT). {state: accepted} accepts a suggestion, which needs the person scope: its replacement is applied to the live document and a version is named after the comment, and the answer carries lost, whether the document already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer holds is recorded orphaned and refused. {state: rejected} rejects a suggestion, which needs the person scope, and removes its mark. Accepting an unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 INVALID_SUGGESTION. A suggestion already accepted or rejected is a thread resolved by whoever decided it: accepting, rejecting or resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the person who decided it. A body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an accept's answer with lost null), and {state: resolved} from the person who accepted or rejected a suggestion is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
+        "description": "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or rejected is closed. {state: open} reopens a resolved thread root, which needs the person scope (a resolved reply or ask thread's comment is 400 INVALID_COMMENT). {state: accepted} accepts a suggestion, which needs the person scope: its replacement is applied to the live document and a version is named after the comment, and the answer carries lost, whether the document already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer holds is recorded orphaned and refused. {state: rejected} rejects a suggestion, which needs the person scope, and removes its mark. Accepting an unanchored suggestion, and accepting or rejecting a comment with no suggestion, are 400 INVALID_SUGGESTION. Accepting or rejecting a suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing, the suggestion left pending; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A suggestion already accepted or rejected is a thread resolved by whoever decided it: accepting, rejecting or resolving it is 409 ALREADY_ACTIONED, but for the body equal to its state from the person who decided it. A body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an accept's answer with lost null), and {state: resolved} from the person who accepted or rejected a suggestion is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
         "operationId": "putApiV2CommentsByIdState",
         "parameters": [
           {
@@ -7378,6 +7652,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "COMMENT_NOT_FOUND": 404,
+          "DECISIONS_ARE_NODES": 409,
+          "DOCUMENT_RETIRED": 409,
           "DOCUMENT_UNLOADABLE": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
@@ -10459,7 +10735,7 @@
     },
     "/api/v2/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. With Dispatch-Trees: 1 the markdown is also given as markdown_tree, the tree it is shown as, each top-level block the server pairs with the live document carrying that block's id; only a reader that also sends Dispatch-Marks: 1 is served on it the marks of the comments, suggestions and anchored asks it may read, each with its mark id over its own words, and a request without that header no anchor mark. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -10941,7 +11217,7 @@
         }
       },
       "post": {
-        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+        "description": "Open a question ask on an issue, a bearer naming its session in actor: kind question (the default) and no other, at most 8 options with unique labels, urgency low, med (the default), high or blocking. Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the advice's suggestions say whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state, and, where the meaning search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND. An anchor in a retired document of the issue, which takes no new text, on a quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and writes nothing; in the issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec.",
         "operationId": "postApiV2IssuesByKeyAsks",
         "parameters": [
           {
@@ -11042,6 +11318,8 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "DECISIONS_ARE_NODES": 409,
+          "DOCUMENT_RETIRED": 409,
           "DOCUMENT_UNLOADABLE": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
@@ -11720,7 +11998,7 @@
         }
       },
       "post": {
-        "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor: a reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+        "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor: a reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. A new anchor in a retired document of the issue, which takes no new text, on a quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and writes nothing; in the issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
         "operationId": "postApiV2IssuesByKeyComments",
         "parameters": [
           {
@@ -11822,7 +12100,9 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
+          "DECISIONS_ARE_NODES": 409,
           "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_RETIRED": 409,
           "DOCUMENT_UNLOADABLE": 409,
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
@@ -13048,6 +13328,140 @@
           "STEP_WRITER": 403,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/issues/{key}/quoted-comments": {
+      "post": {
+        "description": "Comment on a quote of one of the issue's documents, placed by the text it was read from: the comment POST /api/v2/issues/{key}/comments writes, its anchor replaced by quoted, which starts a thread, so reply_to, reply_to_block and ask_id are 400 INVALID_COMMENT. quoted names the document (artifact, its id or slug), the quote, and the text it was read from: exactly one of token, the token (sha256: and 64 hex digits) of the text read the reader quoted, which needs place, and version, the number of a stored version, which needs exactly one of place and occurrence. place is first_block and last_block, the ids of the top-level blocks holding the quote's first and last characters, as the text read's markdown_tree names them (attrs.blockId), with prefix, text the first block holds just before the quote, and suffix, text the last block holds just after it, either of them empty; occurrence is which match of the quote in that version it is, counted from 0. Each is read against the document's text as one run, one space between two blocks and each run of white space one space. A prefix or a suffix longer than 256 characters (Unicode code points, counted as sent) is 400 INVALID_ANCHOR; up to 32 is recommended. The token's form is checked and nothing else: the server resolves by the place whatever the token says. It marks the one place of the current text where the quote stands at the place, a block named by its id: none is 409 QUOTE_PLACE_NOT_FOUND, several 409 QUOTE_PLACE_AMBIGUOUS. With version, that version must hold the quote first: 404 VERSION_NOT_FOUND for a number the document has no version of, and 409 QUOTE_NOT_IN_VERSION for no occurrence-th match, no match at the place, or a place naming an id that version does not prove for the block holding the quote (only a typed block keeps its id from version to version); a place it holds twice is 409 QUOTE_PLACE_AMBIGUOUS. An occurrence takes the place from that version: each endpoint block's whole text around the quote, and a typed block's id, so an untyped block is found by its whole text, and two current blocks holding it are 409 QUOTE_PLACE_AMBIGUOUS. A refusal writes no comment, no mark and no version. A malformed quoted is 400 INVALID_ANCHOR naming its member. A quoted comment on a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec. A closed issue takes a quoted comment but refuses a suggestion, 409 ISSUE_CLOSED. Answers 201 the comment with ask_waiting_on and advice beside it, as the comments route does; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 404 ISSUE_NOT_FOUND, and 404 NOT_FOUND for an artifact that names no document of the issue.",
+        "operationId": "postApiV2IssuesByKeyQuotedComments",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotedCommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResponseWithWriteAdvice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "DECISIONS_ARE_NODES": 409,
+          "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_RETIRED": 409,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_ANCHOR": 400,
+          "INVALID_COMMENT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "ISSUE_CLOSED": 409,
+          "ISSUE_NOT_FOUND": 404,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "MENTION_INPUT": 400,
+          "NOT_DOCUMENT": 400,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "QUOTE_NOT_IN_VERSION": 409,
+          "QUOTE_PLACE_AMBIGUOUS": 409,
+          "QUOTE_PLACE_NOT_FOUND": 409,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "ROUTE_CHANGED": 409,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "TURN_REQUIRES_ASK": 400,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
         },
         "x-write-scope": "project"
       }
@@ -20283,7 +20697,7 @@
     },
     "/api/v2/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. With Dispatch-Trees: 1 the markdown is also given as markdown_tree, the tree it is shown as, each top-level block the server pairs with the live document carrying that block's id; only a reader that also sends Dispatch-Marks: 1 is served on it the marks of the comments, suggestions and anchored asks it may read, each with its mark id over its own words, and a request without that header no anchor mark. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "getApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -26546,17 +26960,7 @@
             "type": "string"
           },
           "markdown_tree": {
-            "additionalProperties": true,
-            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
-            "properties": {
-              "type": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "type"
-            ],
-            "type": "object"
+            "$ref": "#/components/schemas/CurrentTextTree"
           },
           "name": {
             "type": "string"
@@ -31371,6 +31775,114 @@
         ],
         "type": "object"
       },
+      "CurrentTextTree": {
+        "additionalProperties": true,
+        "description": "The current text's ProseMirror display tree, present only for a caller that sent `Dispatch-Trees: 1`: each top-level block the server pairs with the live document carries that block's id, and only for a caller that also sent `Dispatch-Marks: 1` does it carry the anchor marks the reader may see.",
+        "properties": {
+          "attrs": {
+            "properties": {
+              "blockId": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "content": {
+            "items": {
+              "$ref": "#/components/schemas/CurrentTextTree"
+            },
+            "type": "array"
+          },
+          "marks": {
+            "items": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "attrs": {
+                      "properties": {
+                        "by": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "insert",
+                            "delete",
+                            "replace"
+                          ],
+                          "type": "string"
+                        },
+                        "resolved": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "accepted",
+                            "rejected"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "type": "object"
+                    },
+                    "type": {
+                      "enum": [
+                        "proofComment",
+                        "proofSuggestion",
+                        "dispatchAsk"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "attrs"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "type": {
+                      "not": {
+                        "enum": [
+                          "proofComment",
+                          "proofSuggestion",
+                          "dispatchAsk"
+                        ]
+                      },
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "DashboardBuildV2": {
         "additionalProperties": false,
         "properties": {
@@ -33539,6 +34051,18 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "DocumentNoticesState": {
+        "additionalProperties": false,
+        "properties": {
+          "dropped": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dropped"
+        ],
         "type": "object"
       },
       "DocumentWriteAdvice": {
@@ -42549,6 +43073,155 @@
         ],
         "type": "object"
       },
+      "QuotedAnchorInput": {
+        "properties": {
+          "artifact": {
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "place": {
+            "$ref": "#/components/schemas/QuotedPlaceInput"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "QuotedCommentInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ask_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "mentions": {
+            "items": {
+              "properties": {
+                "target": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "target"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "occurrence": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "quote": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "quoted": {
+            "$ref": "#/components/schemas/QuotedAnchorInput"
+          },
+          "reply_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reply_to_block": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "suggestion": {
+            "properties": {
+              "replace_with": {
+                "type": "string"
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "turn": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "quoted"
+        ],
+        "type": "object"
+      },
+      "QuotedPlaceInput": {
+        "properties": {
+          "first_block": {
+            "type": "string"
+          },
+          "last_block": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "suffix": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_block",
+          "last_block"
+        ],
+        "type": "object"
+      },
       "RankUnread": {
         "additionalProperties": false,
         "properties": {
@@ -46628,6 +47301,9 @@
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
       "QUEUED_ON_BUS": 404,
+      "QUOTE_NOT_IN_VERSION": 409,
+      "QUOTE_PLACE_AMBIGUOUS": 409,
+      "QUOTE_PLACE_NOT_FOUND": 409,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
       "READ_ONLY_TOKEN": 403,

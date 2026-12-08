@@ -103,19 +103,21 @@ type displayTreeReader struct {
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
-	texts []readDisplayText
-	at    map[texttrees.Key]int
+	texts      []readDisplayText
+	at         map[texttrees.Key]int
+	hasCurrent bool
 }
 
 // readDisplayText is one distinct text of a request in one mode, the fields its tree fills, and
 // that tree once resolve has it. A text registered twice in one mode - one body quoted in two rows
 // - is one of these, so it is asked for once and read once.
 type readDisplayText struct {
-	text   string
-	key    texttrees.Key
-	tree   json.RawMessage
-	fields []*model.DisplayTree
-	into   []func(json.RawMessage)
+	text    string
+	key     texttrees.Key
+	tree    json.RawMessage
+	fields  []*model.DisplayTree
+	into    []func(json.RawMessage)
+	current []currentTextField
 	// exact are the fields told whether Parse takes text whole (textExact), and verdict is that
 	// answer once resolve has it.
 	exact   []**bool
@@ -311,7 +313,7 @@ func (r *displayTreeReader) resolve() {
 		}
 		ask = append(ask, slot.key)
 	}
-	missing := make([]int, 0, len(ask))
+	var missing []int
 	if len(ask) > 0 {
 		stored := r.storedTrees(ask)
 		for index := range r.texts {
@@ -322,10 +324,13 @@ func (r *displayTreeReader) resolve() {
 			if tree, held := stored[slot.key]; held {
 				slot.tree = tree
 				pmdoc.PutStoredDisplayTree(slot.key.Sum, slot.key.Mode, tree)
-				continue
+			} else if len(slot.current) == 0 {
+				missing = append(missing, index)
 			}
-			missing = append(missing, index)
 		}
+	}
+	if r.hasCurrent {
+		r.resolveCurrentTextSources()
 	}
 	buildDisplayTrees(len(missing), func(at int) {
 		slot := &r.texts[missing[at]]

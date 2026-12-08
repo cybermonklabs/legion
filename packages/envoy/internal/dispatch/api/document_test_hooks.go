@@ -25,6 +25,8 @@ type documentTestHooks interface {
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
+	DropDocumentNotices(artifactID string, drop bool) error
+	DroppedDocumentNotices(artifactID string) (int, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -75,6 +77,13 @@ type liveAskAttributes struct {
 // /api/v1/artifacts/{id}/_test/live-write-pauses/{point} answer.
 type liveWritePauseState struct {
 	Parked bool `json:"parked"`
+}
+
+// documentNoticesState is the body the GET and the DELETE of
+// /api/v1/artifacts/{id}/_test/document-notices answer: how many notices of the document this
+// process has dropped since it started (docs.Service.DroppedDocumentNotices).
+type documentNoticesState struct {
+	Dropped int `json:"dropped"`
 }
 
 // listResidentRooms answers {"rooms": [artifact id, ...]}: the documents this process holds a
@@ -208,4 +217,54 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+}
+
+// dropDocumentNotices makes this process drop every notice of the document it hears from now on -
+// its stored head, its change, its removal and its editors - as a notice lost between processes is
+// (docs.Service.DropDocumentNotices): neither its room's catch-up nor its document views' watch
+// hears one. 204 once set.
+func (s *server) dropDocumentNotices(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	if err := hooks.DropDocumentNotices(r.PathValue("id"), true); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// passDocumentNotices lets the document's next notices through again and answers {"dropped": n}:
+// how many this process dropped. A notice dropped stays dropped; nothing sends it again.
+func (s *server) passDocumentNotices(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	artifactID := r.PathValue("id")
+	if err := hooks.DropDocumentNotices(artifactID, false); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	s.writeDroppedDocumentNotices(w, r, hooks, artifactID)
+}
+
+// getDroppedDocumentNotices answers {"dropped": n}: how many notices of the document this process
+// has dropped (dropDocumentNotices).
+func (s *server) getDroppedDocumentNotices(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	s.writeDroppedDocumentNotices(w, r, hooks, r.PathValue("id"))
+}
+
+func (s *server) writeDroppedDocumentNotices(w http.ResponseWriter, r *http.Request, hooks documentTestHooks, artifactID string) {
+	dropped, err := hooks.DroppedDocumentNotices(artifactID)
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, documentNoticesState{Dropped: dropped})
 }

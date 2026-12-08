@@ -720,7 +720,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), s.resolveAnchor)
 }
 
 // getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under

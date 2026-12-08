@@ -153,6 +153,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
 	},
+	"POST /api/v2/artifacts/{id}/quoted-comments": quotedCommentTourRefusals,
 	"POST /api/v2/issues/{key}/comments": {
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
@@ -163,6 +164,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the spec holds in several places", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "a"}), Code: apicode.TargetAmbiguous},
 		{Name: "an anchor naming no document of the issue", Change: refusalBody("anchor", map[string]any{"artifact": "no-such-document", "quote": "a"}), Code: apicode.NotFound},
 	},
+	"POST /api/v2/issues/{key}/quoted-comments": quotedCommentTourRefusals,
 	"PATCH /api/v2/issues/{key}": {
 		{Name: "a status-change option beside ordinary patch fields",
 			Change: refusalBody("include_children", true), Code: apicode.StatusChangeInput},
@@ -489,5 +491,71 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = withQueryValue(request.Query, "include", "blocks")
 		return request
+	}
+}
+
+// tourQuotedOccurrence is the quoted member of the route tour's quoted comments: "passage" in
+// version 1 of the tour's document, whose paragraph holds it once, named by artifact, its id or
+// slug.
+func tourQuotedOccurrence(artifact string) map[string]any {
+	return map[string]any{"artifact": artifact, "quote": "passage", "version": 1, "occurrence": 0}
+}
+
+// quotedCommentTourRefusals are the refusals of both quoted-comment routes' steps: a malformed
+// anchor, a version the document does not have, a quote that version does not hold, and a place
+// the current text holds the quote at nowhere and at several places.
+var quotedCommentTourRefusals = []tourRefusal{
+	{Name: "an anchor naming both a token and a version", Change: refusalQuoted(map[string]any{"token": tourStaleDocumentToken}), Code: apicode.InvalidAnchor},
+	{Name: "a version the document does not have", Change: refusalQuoted(map[string]any{"version": 999}), Code: apicode.VersionNotFound},
+	{Name: "a quote its version does not hold", Change: refusalQuoted(map[string]any{"quote": "words the tour never wrote"}), Code: apicode.QuoteNotInVersion},
+	{Name: "a place naming a block the document does not hold", Change: refusalQuoted(map[string]any{
+		"version": nil, "occurrence": nil, "token": tourStaleDocumentToken,
+		"place": map[string]any{"first_block": "no-such-block", "last_block": "no-such-block", "prefix": "", "suffix": ""},
+	}), Code: apicode.QuotePlaceNotFound},
+	{Name: "a quote its paragraph holds three times", Change: refusalQuotedParagraph("a"), Code: apicode.QuotePlaceAmbiguous},
+}
+
+// refusalQuoted is a tourRefusal's change that sets each member of change in its quoted comment's
+// quoted member, and removes each member change sets to nil, the step's own body left as it was.
+func refusalQuoted(change map[string]any) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		quoted := maps.Clone(request.Body.(map[string]any)["quoted"].(map[string]any))
+		for name, value := range change {
+			if value == nil {
+				delete(quoted, name)
+				continue
+			}
+			quoted[name] = value
+		}
+		return refusalBody("quoted", quoted)(t, tour, request)
+	}
+}
+
+// refusalQuotedParagraph is a tourRefusal's change that quotes quote in its quoted comment's
+// document as a text read places it: under a token, at a place naming the document's paragraph,
+// its second block after the heading, by its id, with no prefix or suffix.
+func refusalQuotedParagraph(quote string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		document, onIssue := request.Path["id"], request.Path["key"] != ""
+		if onIssue {
+			if err := tour.database.Pool.QueryRow(t.Context(), `select id from artifacts where issue_key = $1 and slug = 'spec'`,
+				request.Path["key"]).Scan(&document); err != nil {
+				t.Fatalf("read the spec of %s: %v", request.Path["key"], err)
+			}
+		}
+		read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read the blocks of %s: %d %s", document, read.Code, read.Body.String())
+		}
+		blocks := decodeBody[[]model.ArtifactBlock](t, read)
+		if len(blocks) != 2 {
+			t.Fatalf("the document %s holds the blocks %+v, want its heading and its paragraph", document, blocks)
+		}
+		paragraph := blocks[1].ID
+		return refusalQuoted(map[string]any{
+			"version": nil, "occurrence": nil, "token": tourStaleDocumentToken, "quote": quote,
+			"place": map[string]any{"first_block": paragraph, "last_block": paragraph, "prefix": "", "suffix": ""},
+		})(t, tour, request)
 	}
 }

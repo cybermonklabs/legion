@@ -2418,6 +2418,19 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
 
+- **Document views, followers and quoted comments.**
+  Build N without these surfaces refuses each in its own way:
+  a `document` subscription on `/ws/live` gets an `error` frame `INVALID_FRAME`;
+  `GET /ws/doc/{room}/follow` gets JSON `404 NOT_FOUND` with no upgrade;
+  and either `/api/v2/…/quoted-comments` route gets `404 NO_ROUTE` and writes nothing.
+  A refused view means that process serves no document view, not that there are no editors.
+  A refused follow upgrade means that process admits no follower: a client writes nothing through a socket it opened to follow.
+  A client never resends a refused quoted comment through `/comments`, whose quote and occurrence resolve against the current text instead.
+  On build N+1, `editors` is `null`, not 0, while any live `server_processes` row has no row in `server_process_room_editors`.
+  `processes.Register` writes that row in the statement that admits the process, beside its `server_processes` row; a build before the table writes none.
+  The count becomes known after the last earlier process deregisters or its heartbeat leaves `processes.LiveWindow` (15 s).
+  No notice says so: the document view reads that change at its next 5 s reread (`api/live_document.go`, `docs/editor_presence.go`).
+
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
   A member is removed only once no page or command still serving reads it.
@@ -3747,6 +3760,24 @@ The live socket's retirement reads it to count its hour from when the fleet last
 The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
 it refuses and rewrites no row, and its census answers `0`.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
+
+Migration `20261204154738_document_room_editors` creates `document_room_editors`, one row per document, process and editing actor, with a foreign key to `artifacts` that cascades on deletion and an index on `(artifact_id, seen_at)`.
+Its statement-level insert and delete triggers call `notify_document_room_editors`, notifying `dispatch_document_editors` once per touched document; heartbeat updates of `seen_at` notify nothing.
+It also creates `server_process_room_editors`, a key-only table whose one column, `instance uuid primary key`, is where a process states that it reports its editors.
+The statement that admits a process (`processes.admit`) writes its row beside the process's `server_processes` row, and deregistration and the registry's prune delete both, `server_processes` first.
+The prune also deletes, under the registry's lock, each row of the table whose process has no `server_processes` row: a process of an earlier build holds the same prune lease and deletes `server_processes` rows alone, so a process of this build that died without deregistering can leave its row in the table behind.
+A live `server_processes` row with no row in the table is a process of an earlier build, which leaves its editors out, so the count is `null` while one is live.
+The table has no foreign key to `server_processes`, since adding one would take `SHARE ROW EXCLUSIVE` on the registry, which every page reads and every heartbeat writes, and no statement of the migration names `server_processes`, so it takes no lock there.
+Both tables are new and empty when the editor table's index and foreign key are created.
+No stored row is refused or rewritten, and its census answers `0`.
+The previous release names its registry columns and neither reads nor writes either table, so it continues serving; rolling back is an image rollback alone, with the count unknown while that release serves.
+
+Migration `20261204154902_text_tree_sources` creates `text_tree_sources`, keyed like `text_trees` by `(sum, mode, version)`, its index on `version`, and `artifact_version_sources`, one live source record per document for a stored version.
+The latter's foreign key to `artifact_versions (artifact_id, number)` deletes the record when its version is deleted.
+Both tables are new and empty.
+The foreign keys of these two migrations take `SHARE ROW EXCLUSIVE` on their referenced tables (`artifacts` and `artifact_versions`) but check no existing row; neither migration scans or rewrites one.
+The sources migration's census answers `0`, and the previous release neither reads nor writes its tables, so rolling back is an image rollback alone.
+The Text trees section below describes their writers and retention.
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
@@ -6044,6 +6075,34 @@ A pointer's allowed targets come from the attribute node once the store answers 
 The reads of the `block_refs` rows themselves, a document's links out (`refs.Edges`) and `refs.BlockLinks`, make the same test of a row that names its node (`refs.blockRefListed`), so no reader lists a link another hides; a row that names no node keeps the `to_types` its index copied.
 `TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list back out of the catalogue and reads the whole view, the previous release's view over the same rows and each arm on its own before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
 
+## Text trees
+
+`text_trees` stores display trees by the text's SHA-256, display mode and `pmdoc.DisplayTreeVersionNow()`.
+Those keys describe text, not a document's identity: two documents with the same markdown share the stored tree.
+`text_tree_sources` uses the same key and stores the byte ranges that connect a document text's displayed nodes and characters to its markdown (`pmdoc.ReadForDisplayWithSources`, `AppendDisplaySources`).
+Only document texts get source rows.
+The live ids and anchor marks in a current text's answer are never written into either text-keyed cache and are not part of `DisplayTreeVersion`.
+
+There are three writers of display sources:
+
+- A document version's post-commit store (`docs/ledger.go`, `Ledger.storeVersionTrees`) calls `texttrees.Table.StoreDocumentTexts` to store its latest-mode tree and sources.
+
+- The background fill (`texttreefill.textsOf`, `storeTexts`) calls the same function for the document versions it reads.
+  Its cursor is `text_tree_rebuild`; a version whose fill already finished is not filled again for missing sources.
+
+- A current-text read with trees (`api/text_sources.go`, `resolveCurrentTextSources`) reads missing source rows together through `texttrees.Table.ReadSourceKeys`.
+  A missing tree or source row takes one display parse, and `StoreModeSources` stores the sources and any missing tree before the answer, outside the request's transaction.
+  A caller still holding a pooled connection stores neither; a failed store is logged and changes no answer.
+
+`pmdoc` keeps encoded sources in a separate 4 MiB byte-bounded cache beside its 64 MiB display-tree cache (`display_json.go`, `displaySourcesCache`).
+Each hourly `texttreefill` pass first runs `retainQuery`, deleting trees, sources and fill cursors below the older of the two newest parser versions in `text_trees`, with that cutoff never above the running build's own version.
+It runs retention even after that version's fill has finished, so an old parser's sources go with its trees while two builds can still share the database.
+
+`artifact_version_sources` is the other half of the pairing: a document's top-level live block ids, types and markdown ranges, and its anchor marks' ranges (`docs/render_stamp.go`, `RenderStamp`, `renderTextSources`).
+The version's ledger stores it after commit, and a current-text read can fill a missing record only after proving the same markdown, token and stored head.
+Its upsert replaces a record only with a higher version number, so a delayed older write cannot replace a newer record.
+There is at most one row per document, and deleting its version or the document deletes it by cascade; the display-parser retention does not prune it.
+
 ## Stored-order check
 
 `envoy-dispatch stored-order [--artifact <uuid>]... [--since <RFC 3339 time>]` reads, and never writes, whether each document's stored history replays:
@@ -7687,6 +7746,14 @@ Each item below names a path with its method and identity, then its purpose.
   `404 PAUSE_NOT_ARMED` when no pause is armed.
   Not mounted otherwise.
 
+- `/api/v1/artifacts/{id}/_test/document-notices` (PUT, GET, DELETE; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `PUT` makes this process drop the document's head, change, removal and editor notices and answers `204`.
+  Neither its room catch-up nor its document views hear those notices (`docs.Service.DropDocumentNotices`).
+  `GET` answers `{"dropped": n}`, and `DELETE` lets future notices through again and answers the same count.
+  A dropped notice stays dropped: nothing replays it.
+  These hooks affect only the process reached and are not mounted without test hooks.
+
 - `/api/v1/live/_test/disconnect` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
   Close every open live socket on every process with 1012, as a restart does; not mounted otherwise.
@@ -7721,9 +7788,19 @@ Each item below names a path with its method and identity, then its purpose.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
   Not mounted otherwise.
 
+- `/ws/doc/{room}` and `/ws/doc/{room}/follow` (GET; cookie or trusted header)
+
+  The document room socket and its read-only follower route (`api/server.go`, `docs.Service.ServeHTTP`, `ServeFollowHTTP`).
+  Append `DOCUMENT_FOLLOW_SOCKET_SUFFIX` (`/follow`) to the socket's path, keeping its query and token.
+  A follower receives the room's live edits, but admission is always read-only and every token answer has Hocuspocus scope `DOCUMENT_FOLLOW_SOCKET_SCOPE` (`readonly`).
+  The provider drops its document updates; it contributes no editor, edit attribution or open composer.
+  The room and connection caps, credential rechecks, process header and other document-socket rules apply to both routes.
+  A follower that starts editing must close and open the editing route instead.
+  No HTTP `101` means that process admitted no follower; a client writes nothing through a socket opened to follow.
+
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
-  One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
+  One WebSocket per browser tab, serving delivery, events, agent and document subscriptions.
   A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
   A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
   The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
@@ -7740,6 +7817,29 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
+
+  - A `document` view names `{"kind":"document","artifact_id":"<document uuid>"}` and takes no `resume`.
+    It starts with `{"type":"document_start","sub":"<sub>","token":"sha256:<64 hex>","unsettled":false,"version":3,"editors":0}`.
+    Later `document` frames carry the same members whenever `token` or `editors` changes; a settlement that moves only `version` or `unsettled` sends none.
+    `token`, `version` and `unsettled` are the text read's values; `version` is `null` when there is no stored version.
+    `editors` counts distinct actors with at least one joined, writable editing socket across processes, not sockets or followers.
+    It is `null` while a live process of an earlier build reports no editors (Two builds at once, above).
+    `docs/editor_presence.go` writes each process's actors to `document_room_editors`, heartbeats every 5 s and counts rows seen within 15 s of the database clock.
+    Graceful shutdown deletes its rows; a killed process's rows stop counting after 15 s and are pruned after 10 minutes.
+
+  - A process shares one watch per watched document (`api/live_document.go`, `startDocumentView`), stopping it with its last subscription.
+    Document and editor notices and a listener reconnect wake it; it also reads every 5 s, coalescing wakes for 50 ms.
+    The timed reread renders only if the stored stamp or this process's resident room changed.
+    A slow socket gets the newest state the watch has read, not a queue of old counts; a wake makes an unsent state stale until the next read.
+    Changes reach a healthy deployment's subscriber within 2 s; a lost notice, and an earlier build's process joining or leaving the registry, which no notice announces, wait up to 5 s plus one read, and a killed process's editors leave the view within 20 s.
+    A reconnect subscribes again for a new start rather than resuming.
+
+  - The document view checks access as the text read does (`textDocument`) and asks for no additional scope.
+    Its `error` codes are `LIVE_DOCUMENT_REFUSAL_CODES`: `INVALID_FRAME`, `ARTIFACT_NOT_FOUND`, `NOT_DOCUMENT`, `DOC_SERVICE_UNAVAILABLE`, `DOCUMENT_UNLOADABLE`, `DOC_NEWER_CONTENT`, `DOC_SCHEMA` and `INTERNAL`.
+    A missing `artifact_id`, a `session_id`, `project`, `window`, `query` or `at` beside it, or a non-null `resume`, is `INVALID_FRAME`; an id that is not a document artifact is `ARTIFACT_NOT_FOUND` or `NOT_DOCUMENT`.
+    A confirmed deletion or change to a non-document ends a started subscription with that refusal, even if its notice was lost.
+    Other failed rereads are logged and send no frame; the next wake reads again.
+    The socket's `TOO_MANY_SUBSCRIPTIONS` bound still applies.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
@@ -8832,6 +8932,48 @@ Each item below names a path with its method and identity, then its purpose.
   a comment, reply or suggestion that would leave either past its bound and bigger is `413 CAP_EXCEEDED`, naming the bound and both sizes.
   A quote anchor that would leave the marks on the document's text carrying more than 1 MiB of ids and authors, and more than they carried, is `413 CAP_EXCEEDED` too, as for an ask's.
 
+- `/api/v2/issues/{key}/quoted-comments` (POST; cookie, trusted header, or bearer)
+
+  Create the comment or suggestion the comments route creates, with a required `quoted` anchor instead of `anchor` (`api/quoted_comments.go`, `writeQuotedComment`).
+  The answer is `201` with the comment's `mark_id`, `block_id`, `version` and `quote` in its anchor, and the comments route's advice.
+  A repeat under its `Idempotency-Key` reads the comment as it stands and retries its owed mentions.
+  This route starts a thread: `reply_to`, `reply_to_block` and `ask_id` are `400 INVALID_COMMENT`.
+  A closed issue takes a quoted comment but refuses a suggestion with `409 ISSUE_CLOSED`.
+  A missing issue is `404 ISSUE_NOT_FOUND`; a document the issue does not hold is `404 NOT_FOUND`, and a non-document is `400 NOT_DOCUMENT`.
+
+  - `quoted` names `artifact` (the document's id or slug), `quote` and exactly one of `token` and `version`.
+    With `token`, send `place`; the server checks the token's form (`sha256:` and 64 lowercase hex digits), not an old text or equality with the current token.
+    It always resolves by place, even when that token equals the current token.
+    With `version`, send exactly one of `place` and zero-based `occurrence`.
+    A malformed combination, an empty quote or block id, or a negative occurrence is `400 INVALID_ANCHOR`, naming its member.
+
+  - `place` is `{first_block, last_block, prefix, suffix}`.
+    The block ids name the top-level blocks holding the quote's first and last characters (`markdown_tree`'s `attrs.blockId`), equal for a quote within one block.
+    `prefix` is text immediately before the quote in its first block, and `suffix` text immediately after it in its last block; either may be empty.
+    Quote matching reads the text runs in order, one space between textblocks and every run of whitespace as one space, so a quote can span paragraphs.
+    The quote, prefix and suffix use that same reading (`pmdoc.FindPlace`); up to 32 characters of prefix and suffix each is recommended.
+    A `prefix` or `suffix` longer than 256 characters (Unicode code points, counted as sent) is `400 INVALID_ANCHOR`, naming its member.
+
+  - With `version` and `place`, the place must stand in that version: each id it names must be a typed block's id, which the version's stored text names and a version read with blocks lists (`include=blocks` on `/api/v2`, `blocks=true` on `/api/v1`; it lists no untyped block).
+    The current text is then searched with the reader's place: a typed block by its id, an endpoint the place names by no id in any block.
+    With `occurrence`, the server selects the quote in that version and takes all the text around it in its endpoint blocks (`pmdoc.WholeBlockPlace`).
+    An endpoint with no surviving id must have exactly one current top-level block with that whole text, whatever its marks, attributes or node type.
+    A missing version is `404 VERSION_NOT_FOUND`; no selected quote or an id that version cannot prove is `409 QUOTE_NOT_IN_VERSION`, and several matches in that version are `409 QUOTE_PLACE_AMBIGUOUS`.
+
+  - The search and the mark are one joined mutation (`docs.Service.MarkPlace`).
+    Exactly one current place writes the mark; none is `409 QUOTE_PLACE_NOT_FOUND`, and several are `409 QUOTE_PLACE_AMBIGUOUS`.
+    Two current blocks holding an untyped endpoint's whole text are ambiguous even if only one complete quote would match.
+    A refusal writes no comment, mark or version.
+    An untyped pinned block is found by text, not historical identity: if it is deleted and another block is edited to its exact text, the comment lands on those words.
+    Block ids also follow settlement's duplicate-id repair: an anchor taken before a copy is inserted above its block can land on the copy after repair keeps the id on the first block.
+    A build without these routes answers `404 NO_ROUTE`; never send the same comment through `/comments` instead.
+
+- `/api/v2/artifacts/{id}/quoted-comments` (POST; cookie, trusted header, or bearer)
+
+  The same quoted-comment forms and refusals, for a project's document.
+  `quoted.artifact` must name that document by id or slug, else `400 INVALID_ANCHOR`.
+  An issue's document is `400 ARTIFACT_LINKED`, a conversation's file `400 ARTIFACT_AGENT_OWNED`, and a missing artifact `404 ARTIFACT_NOT_FOUND`.
+
 - `/api/v1/comments/{id}` (GET; cookie, trusted header, or bearer)
 
   Read a comment and its reply chain.
@@ -9581,6 +9723,21 @@ Each item below names a path with its method and identity, then its purpose.
   Read a live document's markdown.
   `{id}` must be a UUID.
   A stored tree outside the Proof schema is `409 DOC_SCHEMA`, a stored tree holding an element this build cannot read `409 DOC_NEWER_CONTENT`, and a stored history that cannot load `409 DOCUMENT_UNLOADABLE` (Document errors).
+  With `Dispatch-Trees: 1`, its current `markdown_tree` is `CurrentTextTree`, also served by the issue and project text routes and `/api/v2` document reads with `include=text`.
+  Each top-level node that can be paired with one live block of the same type carries that block's `attrs.blockId`.
+  Pairing uses both trees' ranges in the same markdown, never equal text (`pmdoc.StampTopLevelBlockIDs`).
+  A repeated id, a missing id, a block drawn as several nodes or a node whose range or type cannot be paired gets no id.
+  Anchor marks (`proofComment`, `proofSuggestion`, `dispatchAsk`) are added only for a request that also sends `Dispatch-Marks: 1` (`contracts.DispatchMarksHeader`); a tree read without it carries the block ids and no anchor mark, and each of these routes names `Dispatch-Marks` in `Vary`.
+  A server of a build before the header does not read it and serves no anchor mark, which a page reads as none.
+  They are added over their own characters, including marks in table cells, only when their row is readable (`api/text_sources.go`, `currentTextField.stamp`).
+  They carry `id`, `by`, any `createdAt`, a comment's `resolved`, and a suggestion's `kind`, `status` and pending insert or replacement `content`.
+  Only marks still in the current tree are served: a resolved comment keeps its mark, but accepting or rejecting a suggestion removes its live mark.
+  Unproved mark segments are left off and logged; block identity and character pairing are independent, so a node without a block id can still carry a mark.
+  The Text trees section explains why neither the text-keyed cache nor its stored rows hold these additions.
+  A read at a past cut, a pinned version and a read without the header keep their existing shapes.
+  If history cannot load and the stored version must be rendered again to strip ask attributes, the read serves only ids its markdown writes and no anchor mark, and logs that it cannot prove them (`docs/ask_text.go`, `storedAskedText`).
+  No id minted by that read-back parse is served.
+  An id-only settlement repair changes no text token, so it sends no document-view frame.
 
 - `/api/v1/artifacts/{id}/versions/{n}` (GET; cookie, trusted header, or bearer)
 
@@ -10588,6 +10745,28 @@ Each item below names a status and code, then its meaning.
 
   A reply must target a thread-root comment.
   A reply's `quote` and `occurrence` are refused with it too, the message naming the field: an `occurrence` without `quote`, a `quote` without `reply_to_block`, an empty `quote`, and an `occurrence` below 0.
+  A quoted comment also refuses `reply_to`, `reply_to_block` or `ask_id` with this code: it starts a thread.
+
+- `400 INVALID_ANCHOR`
+
+  A quoted comment's required `quoted` anchor is missing or malformed, naming the member: `artifact`, `quote`, exactly one of `token` and `version`, a `place` beside `token`, or exactly one of `place` and `occurrence` beside `version`.
+  An empty quote or block id, an occurrence below 0, a token outside `sha256:` plus 64 lowercase hex digits, and a `place.prefix` or `place.suffix` longer than 256 characters are refused too.
+
+- `409 QUOTE_PLACE_NOT_FOUND`
+
+  A quoted comment's quote no longer stands at its named place in the current text.
+  Nothing is written.
+
+- `409 QUOTE_PLACE_AMBIGUOUS`
+
+  A quoted comment has several matching places, or several current blocks hold an endpoint block's whole text from the pinned version.
+  Nothing is written.
+
+- `409 QUOTE_NOT_IN_VERSION`
+
+  The pinned version does not hold the selected quote, or its place names an id that version cannot prove for the quote's endpoint.
+  A number for which no version exists is `404 VERSION_NOT_FOUND` instead.
+  Nothing is written.
 
 - `403 NOT_AUTHOR`
 

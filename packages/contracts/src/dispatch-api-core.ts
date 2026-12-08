@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
+import {
+  type ANCHOR_MARK_TYPES,
+  DISPATCH_SCOPES,
+  type DISPATCH_TOKEN_SCOPES,
+} from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
@@ -23,6 +27,45 @@ export type DisplayTree = {
 /** `DisplayTree` for a schema that must hold one: a ProseMirror node, read as whatever its own
  *  node type names, so nothing the server's schema grows has to be re-declared here. */
 export const DisplayTreeSchema: z.ZodType<DisplayTree> = z.looseObject({ type: z.string() });
+
+/** An anchor the served text carries over the words it marks. */
+export interface CurrentTextAnchorMark extends DisplayTree {
+  readonly type: (typeof ANCHOR_MARK_TYPES)[number];
+  readonly attrs: {
+    readonly id: string;
+    readonly by?: string;
+    readonly resolved?: boolean;
+    readonly kind?: "insert" | "delete" | "replace";
+    readonly status?: "pending" | "accepted" | "rejected";
+    readonly content?: string;
+    readonly createdAt?: string;
+    readonly [key: string]: unknown;
+  };
+}
+
+interface CurrentTextNode extends DisplayTree {
+  readonly content?: readonly CurrentTextNode[];
+  // Non-anchor mark types are open. TypeScript cannot subtract the three anchor names from string.
+  readonly marks?: readonly (CurrentTextAnchorMark | DisplayTree)[];
+}
+
+interface CurrentTextBlock extends CurrentTextNode {
+  readonly attrs?: {
+    readonly blockId?: string;
+    readonly [key: string]: unknown;
+  };
+}
+
+/**
+ * A current document's display tree (`markdown_tree`), served for a request that sent
+ * `Dispatch-Trees: 1`: each top-level block the server pairs with the live document carries that
+ * block's id (`attrs.blockId`). It carries anchor marks (`CurrentTextAnchorMark`) only for a
+ * request that also sent `Dispatch-Marks: 1` (`DISPATCH_MARKS_HEADER`); a request without it, as
+ * any request to a server of a build before that header, is served no anchor mark.
+ */
+export interface CurrentTextTree extends CurrentTextNode {
+  readonly content?: readonly CurrentTextBlock[];
+}
 
 export type AskUrgency = (typeof ASK_URGENCIES)[number];
 

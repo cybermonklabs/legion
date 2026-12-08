@@ -376,6 +376,17 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 	return markdown, offsets, nil
 }
 
+// renderTreeWithSources is renderTreeWithOffsets with the text's sources (TextSources) from the
+// same render (renderTextSources), for a write that stores the version's record of them with its
+// rendering. Its error is classified as renderTreeWithOffsets classifies it (renderTreeError).
+func renderTreeWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSources, error) {
+	markdown, offsets, sources, err := renderTextSources(tree)
+	if err != nil {
+		return "", nil, TextSources{}, renderTreeError(err)
+	}
+	return markdown, offsets, sources, nil
+}
+
 // renderTreeWithLayout is renderTreeWithOffsets recording the rendering's pmdoc.Layout as well,
 // from the same render: for a write that hands the operation it writes through the rendering it
 // made of the tree it wrote, which a warm operation offers the room's update observer, whose
@@ -415,6 +426,14 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
+// documentMarkdownWithSources is documentMarkdownWithOffsets with the text's sources
+// (TextSources) from the same render (renderTextSources). Its error is classified as
+// documentMarkdownWithOffsets classifies it (documentSchemaError).
+func documentMarkdownWithSources(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, TextSources, error) {
+	markdown, offsets, sources, err := renderTextSources(tree)
+	return markdown, offsets, sources, documentSchemaError(err)
+}
+
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
 // pmdoc.Layout as well, from the same render, for a rendering the room's replica may keep and
 // splice a changed block into later (renderedReplica.updateChangesMarkdown).
@@ -434,14 +453,6 @@ func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
 		return nil, err
 	}
 	return &replicaRendering{markdown: markdown, layout: layout}, nil
-}
-
-// documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
-// validated, which the render then does not validate again (pmdoc.ValidDocument.RenderWithLayout).
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
 }
 
 // documentMarkdownValid is documentMarkdown of a tree readForkTree already validated, which the

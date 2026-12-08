@@ -70,7 +70,8 @@ type renderer struct {
 	blockOffsets []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
-	layout *Layout
+	layout  *Layout
+	sources *renderSources
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -155,7 +156,11 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
 // the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
 // of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
+	return renderDocumentWithSources(doc, spanCells, validate, recordLayout, nil)
+}
+
+func renderDocumentWithSources(doc *Node, spanCells int, validate, recordLayout bool, sources *renderSources) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -173,7 +178,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// runs, and an escape is decided within one run: rendering the document without them merges
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
+	live := doc.Children
 	doc = asWritten(doc)
+	sources.bindOrigins(live, doc)
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
@@ -181,15 +188,17 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		}
 		return r, nil
 	}
+	sources.startTopLevel()
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, false, spanCells, recordLayout, sources)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, true, spanCells, recordLayout)
+		sources.restartDocument()
+		r = renderBlocks(doc, labels, true, spanCells, recordLayout, sources)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -200,8 +209,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool, sources *renderSources) *renderer {
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, sources: sources}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -295,7 +304,9 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		start := r.b.Len()
 		r.block(n, prefix)
+		r.sources.keepTopLevel(i, start, r.b.Len())
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -375,6 +386,10 @@ func (r *renderer) block(n *Node, prefix string) {
 	}()
 	if r.err != nil {
 		return
+	}
+	if IsTextblock(n.Type) {
+		r.sources.begin(n)
+		defer r.sources.finish()
 	}
 	switch n.Type {
 	case "paragraph":
@@ -724,11 +739,11 @@ func (r *renderer) writeCodeText(node *Node, prefix string) {
 	for offset := 0; offset < len(value); {
 		newline := strings.IndexByte(value[offset:], '\n')
 		if newline < 0 {
-			r.writeText(value[offset:])
+			r.writeSourceText(value[offset:], sourceVerbatim)
 			return
 		}
 		end := offset + newline + 1
-		r.writeText(value[offset:end])
+		r.writeSourceText(value[offset:end], sourceVerbatim)
 		r.writeCodeLinePrefix(value[end:], prefix)
 		offset = end
 	}

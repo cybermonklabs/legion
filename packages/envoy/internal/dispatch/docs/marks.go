@@ -57,6 +57,13 @@ var (
 	ErrAnchorMissing = errors.New("anchor mark is not in the document")
 	// ErrAnchorOrphaned reports a suggestion mark that no longer exists.
 	ErrAnchorOrphaned = errors.New("anchor mark no longer exists")
+	// ErrQuoteVersionMissing reports a versioned anchor whose document has no version of the
+	// number it names (MarkPlace).
+	ErrQuoteVersionMissing = errors.New("the document has no version of that number")
+	// ErrQuoteNotInVersion reports a versioned anchor whose version does not hold its quote where
+	// it says: no occurrence-th match, or no match at its place, or a place naming an id that
+	// version proves for no block holding the quote (MarkPlace).
+	ErrQuoteNotInVersion = errors.New("the version does not hold the quote at that place")
 	// ErrRetiredDocumentKeepsText answers RejectDeletedCommentSuggestion for a suggestion in a
 	// retired document (RetireDocument): a retired document takes no new text, so the suggestion
 	// can never apply there, and its mark, an insert's words with it, stays in the frozen text.
@@ -94,6 +101,84 @@ type Anchored struct {
 // MarkQuote marks one matching quote and returns what the new mark anchors to. A comment mark
 // made under WithCommentMarks is written on a closed issue's document too; a suggestion's is not.
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
+	return s.markAt(ctx, artifactID, mark, func(tree *pmdoc.Node) (pmdoc.Range, error) {
+		return pmdoc.FindQuote(tree, quote, occurrence, nil)
+	})
+}
+
+// MarkPlace marks the one place where quote stands at place in the live document
+// (pmdoc.FindPlace) and returns what the new mark anchors to, as MarkQuote does: the search and
+// the mark are one joined mutation (applyLive), so a comment mark made under WithCommentMarks is
+// written on a closed issue's document too, and a suggestion's is not. None is
+// pmdoc.ErrPlaceNotFound and several pmdoc.ErrPlaceAmbiguous, and either writes nothing.
+//
+// A version is the number of the stored version the quote was read from, nil for the current
+// text (a text read's token, which names no text the server keeps). Its stored markdown is read
+// in the joined transaction, ErrQuoteVersionMissing for a number the document has no version of.
+// With occurrence, the occurrence-th match of quote in that version (pmdoc.FindQuote) gives the
+// place: its blocks' whole text around it and each typed block's id (pmdoc.WholeBlockPlace),
+// ErrQuoteNotInVersion where there is no such match. Without it, place must stand in that version
+// first, each id it names on a block that version proves it for: ErrQuoteNotInVersion where it
+// does not, pmdoc.ErrPlaceAmbiguous where it stands twice; the current text is then searched with
+// place as given.
+func (s *Service) MarkPlace(ctx context.Context, artifactID string, mark MarkSpec, quote string, place pmdoc.QuotePlace, version, occurrence *int) (Anchored, error) {
+	if version != nil {
+		var err error
+		if place, err = versionPlace(ctx, artifactID, *version, quote, place, occurrence); err != nil {
+			return Anchored{}, err
+		}
+	}
+	return s.markAt(ctx, artifactID, mark, func(tree *pmdoc.Node) (pmdoc.Range, error) {
+		return pmdoc.FindPlace(tree, quote, place)
+	})
+}
+
+// versionPlace is the place MarkPlace searches the current text with for a quote read from
+// version number of artifactID, as MarkPlace says. The version is parsed with the ids its
+// markdown writes and no other (pmdoc.ParseRenderingWithStoredIDs): only a typed block writes its
+// id, and an id a parse mints for any other block names no block of any other read of it.
+func versionPlace(ctx context.Context, artifactID string, number int, quote string, place pmdoc.QuotePlace, occurrence *int) (pmdoc.QuotePlace, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return pmdoc.QuotePlace{}, errUnjoined
+	}
+	stored, found, err := editNoticeVersionMarkdown(ctx, tx, artifactID, number)
+	if err != nil {
+		return pmdoc.QuotePlace{}, err
+	}
+	if !found {
+		return pmdoc.QuotePlace{}, ErrQuoteVersionMissing
+	}
+	tree, err := pmdoc.ParseRenderingWithStoredIDs(stored)
+	if err != nil {
+		return pmdoc.QuotePlace{}, documentSchemaError(err)
+	}
+	if occurrence != nil {
+		quoted, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+		if errors.Is(err, pmdoc.ErrTargetNotFound) {
+			return pmdoc.QuotePlace{}, ErrQuoteNotInVersion
+		}
+		if err != nil {
+			return pmdoc.QuotePlace{}, documentSchemaError(err)
+		}
+		whole := pmdoc.WholeBlockPlace(tree, quoted)
+		if !whole.WholeBlockContext {
+			return pmdoc.QuotePlace{}, ErrQuoteNotInVersion
+		}
+		return whole, nil
+	}
+	if _, err := pmdoc.FindPlace(tree, quote, place); errors.Is(err, pmdoc.ErrPlaceNotFound) {
+		return pmdoc.QuotePlace{}, ErrQuoteNotInVersion
+	} else if err != nil {
+		return pmdoc.QuotePlace{}, err
+	}
+	return place, nil
+}
+
+// markAt marks the range find answers over the live tree with mark, as one joined mutation
+// (applyLive), and returns what the new mark anchors to: the work of MarkQuote and MarkPlace. A
+// refusal find answers writes nothing.
+func (s *Service) markAt(ctx context.Context, artifactID string, mark MarkSpec, find func(*pmdoc.Node) (pmdoc.Range, error)) (Anchored, error) {
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
@@ -103,11 +188,14 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err != nil {
 			return err
 		}
-		tree := valid.Node()
+		r, err := find(valid.Node())
+		if err != nil {
+			return err
+		}
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
+			markErr = documentSchemaError(pmdoc.MarkRange(txn, fragment, r, mark.pmMark()))
 		})
 		return markErr
 	})
@@ -138,18 +226,6 @@ func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) 
 		return Anchored{}, err
 	}
 	return Anchored{Quote: quote, BlockID: blockID}, nil
-}
-
-// markQuoteInTxn finds quote in doc and writes the supplied mark within txn.
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
-	if err != nil {
-		return pmdoc.Range{}, err
-	}
-	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
-		return pmdoc.Range{}, documentSchemaError(err)
-	}
-	return range_, nil
 }
 
 // VerifyMark returns what a browser-written mark anchors to, now or after its next document
@@ -714,7 +790,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 	// no set and concatenates no reference.
 	var authors map[string]struct{}
 	if len(state.unrecorded) > 0 {
-		authors = connectedMarkAuthors(state.connected)
+		authors = connectedMarkAuthors(state)
 	}
 	for _, mark := range marks {
 		if mark.Type != string(MarkAsk) && mark.Type != string(MarkComment) && mark.Type != string(MarkSuggestion) {
@@ -770,18 +846,19 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 }
 
 // connectedMarkAuthors is every spelling of a mark's `by` attribute that names a user with a
-// browser on the room: the bare login a browser's own mark carries, and the user:<login> of a
+// browser on state's room: the bare login a browser's own mark carries, and the user:<login> of a
 // mark the server wrote (ActorRef). It is nil when no such browser is there, which answers every
 // mark the same way. An actor with no id names nobody, so a mark with no author matches nothing
-// here. Its caller holds state.mu.
-func connectedMarkAuthors(connected map[uint64]model.Actor) map[string]struct{} {
+// here, and a follower's socket holds no composer open, so it names nobody either
+// (roomState.authors). Its caller holds state.mu.
+func connectedMarkAuthors(state *roomState) map[string]struct{} {
 	var authors map[string]struct{}
-	for _, actor := range connected {
+	for actor := range state.authors() {
 		if actor.Kind != "user" || actor.ID == "" {
 			continue
 		}
 		if authors == nil {
-			authors = make(map[string]struct{}, 2*len(connected))
+			authors = make(map[string]struct{}, 2*len(state.connected))
 		}
 		authors[actor.ID] = struct{}{}
 		authors[ActorRef(actor)] = struct{}{}
@@ -792,13 +869,15 @@ func connectedMarkAuthors(connected map[uint64]model.Actor) map[string]struct{} 
 // recordMarkAuthorDeparture records in state that actor's last browser left the room at now, from
 // when an unrecorded mark of theirs ages (sweepUnrecordedMarks). Another browser of the same
 // actor still on the room leaves nothing to record: the composer is still open in front of them.
-// Both spellings of a mark's `by` are recorded, the two connectedMarkAuthors answers, so the
-// sweep reads a departure with the one lookup it already makes. Its caller holds state.mu.
+// A follower's socket of the same actor holds no composer open, so it keeps nothing
+// (roomState.authors). Both spellings of a mark's `by` are recorded, the two connectedMarkAuthors
+// answers, so the sweep reads a departure with the one lookup it already makes. Its caller holds
+// state.mu.
 func recordMarkAuthorDeparture(state *roomState, actor model.Actor, now time.Time) {
 	if actor.Kind != "user" || actor.ID == "" {
 		return
 	}
-	for _, other := range state.connected {
+	for other := range state.authors() {
 		if other.Kind == actor.Kind && other.ID == actor.ID {
 			return
 		}

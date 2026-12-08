@@ -174,6 +174,14 @@ require (
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
 // personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
 // request.
+// v1.55.1-legion.11 is the cut release/v1.55.1/2026-12-05. It holds every member of
+// v1.55.1-legion.7, below, at the same commits, and the member rel/v1.55.1-peer-hooks:
+// Server.OnPeerJoin, run on a goroutine of its own once a peer is in its room, and
+// Server.OnPeerLeave, called right after the peer leaves the room and after its join hook
+// returned, before the last-peer flush, each with the peer's request context, by which the docs
+// service counts each editing socket (internal/dispatch/docs, onPeerJoin and onPeerLeave). A join
+// hook may close its own room. It does not hold the members v1.55.1-legion.8 and
+// v1.55.1-legion.9 added.
 // v1.55.1-legion.7 is the cut release/v1.55.1/2026-11-29.2. It holds every member of
 // v1.55.1-legion.6, which brings ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
 // its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
@@ -194,7 +202,7 @@ require (
 // (closeHandshakeTimeout).
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.7
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.11
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

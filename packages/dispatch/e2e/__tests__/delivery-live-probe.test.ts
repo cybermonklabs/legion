@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type DocumentLiveView, LIVE_DOCUMENT_REFUSAL_CODES } from "@legion/contracts";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
@@ -11,11 +12,15 @@ import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
 import delta from "../../../contracts/fixtures/live/delta.json";
+import documentFrame from "../../../contracts/fixtures/live/document.json";
+import documentError from "../../../contracts/fixtures/live/document_error.json";
+import documentStart from "../../../contracts/fixtures/live/document_start.json";
 import error from "../../../contracts/fixtures/live/error.json";
 import heartbeat from "../../../contracts/fixtures/live/heartbeat.json";
 import legionDelta from "../../../contracts/fixtures/live/legion_delta.json";
 import legionSnapshot from "../../../contracts/fixtures/live/legion_snapshot.json";
 import snapshot from "../../../contracts/fixtures/live/snapshot.json";
+import subscribeDocument from "../../../contracts/fixtures/live/subscribe_document.json";
 import { REQUEST_DEADLINE_MS } from "../../web/src/api/client";
 import { RECONNECT_SPREAD_MS, reconnectDelayMs } from "../../web/src/api/live-socket";
 import type {
@@ -1133,3 +1138,179 @@ test("--reconnect-spread-ms is the window the first attempt's wait is drawn from
     }
   }
 });
+
+const documentView: DocumentLiveView = {
+  artifact_id: subscribeDocument.view.artifact_id,
+  kind: "document",
+};
+const documentTarget = `/api/v1/artifacts/${documentView.artifact_id}/text`;
+type DocumentTextState = "document_start" | "document";
+
+/** A text read with the state of the named document fixture. */
+function documentText(name: DocumentTextState = "document_start") {
+  const state = name === "document_start" ? documentStart : documentFrame;
+  return {
+    markdown:
+      name === "document_start" ? "A document before its edit.\n" : "A document after its edit.\n",
+    token: state.token,
+    unsettled: state.unsettled,
+    version: state.version,
+  };
+}
+
+/** The normal argv with a document view, watched for 600 ms unless the row drives it itself. */
+const documentArgs = (dispatch: { readonly url: string }, minutes = "0.01") =>
+  args(dispatch, TOKEN, minutes).map((arg) =>
+    arg === JSON.stringify(view) ? JSON.stringify(documentView) : arg
+  );
+
+/** The document fixtures over the same loopback server as the delivery rows.
+ *  `order` records text requests on either side of the start frame, not their elapsed time.
+ *  A later document frame has a different token, so comparing that instead of the start fails. */
+function documentDispatch(
+  script: {
+    readonly before?: DocumentTextState;
+    readonly after?: DocumentTextState;
+    readonly refusal?: string;
+  } = {}
+) {
+  const order: string[] = [];
+  const textReads: {
+    readonly method: string;
+    readonly path: string;
+    readonly bearer: string | null;
+  }[] = [];
+  let started = false;
+  const dispatch = startFakeDispatch<LiveClientFrame>({
+    token: TOKEN,
+    handler(call) {
+      order.push(started ? "read after start" : "read before start");
+      textReads.push({
+        bearer: call.headers.get("authorization"),
+        method: call.method,
+        path: call.url.pathname + call.url.search,
+      });
+      if (call.url.pathname !== documentTarget) {
+        return Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 });
+      }
+      return Response.json(documentText(textReads.length === 1 ? script.before : script.after));
+    },
+    live(socket, sent) {
+      if (sent.type !== "subscribe") return;
+      if (script.refusal !== undefined) {
+        socket.send(forSub({ ...documentError, code: script.refusal }, sent.sub));
+        return;
+      }
+      order.push("document_start");
+      socket.send(forSub(documentStart, sent.sub));
+      started = true;
+      socket.send(forSub(documentFrame, sent.sub));
+    },
+  });
+  servers.push(dispatch);
+  return { ...dispatch, order, textReads };
+}
+
+test(
+  "a document view prints its start and changed state as JSON lines, without the credential",
+  async () => {
+    const dispatch = documentDispatch();
+    const run = await runProbeToEnd(documentArgs(dispatch));
+    const start = { ...documentStart, sub: "probe" };
+    const changed = { ...documentFrame, sub: "probe" };
+    const frames = linesOf(run.stdout).filter((line) => line.type.startsWith("document"));
+    expect(frames, "the document start and change frames were not printed").toEqual([
+      expect.objectContaining(start),
+      expect.objectContaining(changed),
+    ]);
+    expect(run.code, run.stderr).toBe(0);
+    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: documentView }]);
+    expect(dispatch.upgrades).toEqual([`Bearer ${TOKEN}`]);
+    expect(dispatch.textReads).toEqual([]);
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+  },
+  rowLimit("short")
+);
+
+test(
+  "a document view's --compare brackets the start with two authenticated text reads that repeat its token",
+  async () => {
+    const dispatch = documentDispatch();
+    const run = await runProbeToEnd([...documentArgs(dispatch), "--compare"]);
+    expect(dispatch.order, "the text reads did not bracket document_start").toEqual([
+      "read before start",
+      "document_start",
+      "read after start",
+    ]);
+    expect(dispatch.textReads).toEqual([
+      { bearer: `Bearer ${TOKEN}`, method: "GET", path: documentTarget },
+      { bearer: `Bearer ${TOKEN}`, method: "GET", path: documentTarget },
+    ]);
+    expect(run.code, run.stderr).toBe(0);
+    // The change fixture follows the start and has a different token.
+    // Equality must use the start's token, not the last document frame's.
+    expect(documentText("document").token).not.toBe(documentText().token);
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+  },
+  rowLimit("short")
+);
+
+for (const { name, before, after } of [
+  { name: "both text reads agree on a different token", before: "document", after: "document" },
+  { name: "only the before read matches the start", before: "document_start", after: "document" },
+  { name: "only the after read matches the start", before: "document", after: "document_start" },
+] as const) {
+  test(
+    `a document view's --compare exits 1 when ${name}`,
+    async () => {
+      const dispatch = documentDispatch({ after, before });
+      const run = await runProbeToEnd([...documentArgs(dispatch), "--compare"]);
+      expect(run.code, `${name}: ${run.stderr}`).toBe(1);
+      expect(dispatch.order).toEqual(["read before start", "document_start", "read after start"]);
+      expect(dispatch.textReads.map((read) => read.path)).toEqual([documentTarget, documentTarget]);
+      expect(run.stdout + run.stderr).not.toContain(TOKEN);
+    },
+    rowLimit("short")
+  );
+}
+
+test(
+  "every document refusal ends the probe with exit 1, naming its code",
+  async () => {
+    const verdicts = [];
+    for (const code of LIVE_DOCUMENT_REFUSAL_CODES) {
+      const dispatch = documentDispatch({ refusal: code });
+      const run = await runProbeToEnd(documentArgs(dispatch));
+      verdicts.push({
+        code,
+        exit: run.code,
+        named: run.stderr.includes(`Dispatch refused the view: ${code}:`),
+        ended: endsOf(run.stdout).length,
+        credential: (run.stdout + run.stderr).includes(TOKEN),
+      });
+    }
+    expect(verdicts).toEqual(
+      LIVE_DOCUMENT_REFUSAL_CODES.map((code) => ({
+        code,
+        credential: false,
+        ended: 0,
+        exit: 1,
+        named: true,
+      }))
+    );
+  },
+  rowLimit(...LIVE_DOCUMENT_REFUSAL_CODES.map(() => "short" as const))
+);
+
+test(
+  "a document view whose socket misses --open-within fails instead of reporting a clean watch",
+  async () => {
+    const dispatch = heldDispatch(2_500);
+    const run = await runProbeToEnd([...documentArgs(dispatch), "--open-within", "1"]);
+    expect(run.code, run.stderr).toBe(1);
+    expect(run.stderr).toContain("did not open within 1 s (--open-within)");
+    expect(endsOf(run.stdout)).toEqual([]);
+    expect(run.stdout + run.stderr).not.toContain(TOKEN);
+  },
+  rowLimit("short")
+);

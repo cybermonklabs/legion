@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The `/api/v2` OpenAPI document lists 409 `DOCUMENT_RETIRED` in the `x-refusal-codes` of
+  `POST /api/v2/artifacts/{id}/comments` and `POST /api/v2/artifacts/{id}/asks`, and 409
+  `DOCUMENT_RETIRED` and 409 `DECISIONS_ARE_NODES` in those of `POST /api/v2/issues/{key}/comments`,
+  `POST /api/v2/issues/{key}/asks` and `PUT /api/v2/comments/{id}/state`, which the server already
+  answered: a new anchor in a retired document on a quote or a mark_id the document holds, and the
+  accept or the reject of a suggestion in one. Each operation's description says so.
+time: 2026-12-06T20:05:51Z
+custom:
+  Issue: pr7345

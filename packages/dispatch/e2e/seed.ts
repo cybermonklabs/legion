@@ -294,6 +294,8 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_room_editors:
+    "where a live server process states that it reports its document editors, one key-only row beside its server_processes row, which the statement that admits it writes at boot (migration 20261204154738_document_room_editors; internal/dispatch/processes/processes.go): emptied while server_processes is kept, every live process would read as an earlier build that reports no editors, and every document view would answer editors null (internal/dispatch/docs/editor_presence.go)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -328,6 +330,8 @@ const kept: Readonly<Record<string, string>> = {
   search_coverage_deltas: keptCoverageCounts,
   text_trees:
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
+  text_tree_sources:
+    "the source ranges of each stored display tree, keyed as text_trees is, by the text's own SHA-256, the display mode and the tree version (migration 20261204154902_text_tree_sources; internal/dispatch/texttrees/texttrees.go): kept with text_trees, so a text read whose tree is stored finds its sources and parses no markdown",
   comment_watermarks:
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   question_document_revisions: keptQuestionRevisions,

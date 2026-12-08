@@ -19,11 +19,15 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
 	// the server's context in work the request starts or waits on, such a route writes nothing
-	// but these nine:
+	// but these ten:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
-	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes;
+	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes, and the insert into
+	//     text_tree_sources, the display tree's sources, beside it in the same statement;
+	//   - the upsert into artifact_version_sources that a current-text read with
+	//     Dispatch-Trees: 1 of a settled resident document makes when it had to render: one row
+	//     a document, the live record of its newest stored version (docs' storedTextSources);
 	//   - the upsert of a stale route_roster;
 	//   - the event horizon's observer persisting event_horizon;
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and

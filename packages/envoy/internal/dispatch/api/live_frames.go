@@ -33,10 +33,12 @@ const (
 	legionIssueView      = "legion_issue"
 )
 
-// The two views beside the delivery views: the event feed, and one session's live conversation.
+// The views beside the delivery views: the event feed, one session's live conversation, and one
+// document's text token and editor count.
 const (
-	liveEventsView = "events"
-	liveAgentView  = "agent"
+	liveEventsView   = "events"
+	liveAgentView    = "agent"
+	liveDocumentView = "document"
 )
 
 // DeliveryLiveWindow is a window by preset (7, 14, 28 or 84 days), whose end stays at the
@@ -88,10 +90,16 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; or an agent view, which names the session it watches.
+// events view, by its kind alone; an agent view, which names the session it watches; or a
+// document view, which names the document it watches.
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
+	// ArtifactID is the document a document view watches, held as the frame's raw JSON for the
+	// reason DeliveryLiveView.Issue is: the socket's decode type-checks every member its struct
+	// declares, so a typed field would refuse a frame of any kind whose artifact_id is no string.
+	// Only the document view reads it, and every other kind ignores it whatever its type.
+	ArtifactID json.RawMessage `json:"artifact_id,omitempty"`
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
@@ -201,6 +209,29 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
+// LiveDocumentStart opens every document subscription: the document's text token, unsettled and
+// version as its text read answers them (GET /api/v1/artifacts/{id}/text; version is nil for a
+// document with no version), and its editor count, nil while the count is not known.
+type LiveDocumentStart struct {
+	Type      string `json:"type"`
+	Sub       string `json:"sub"`
+	Token     string `json:"token"`
+	Unsettled bool   `json:"unsettled"`
+	Version   *int   `json:"version"`
+	Editors   *int   `json:"editors"`
+}
+
+// LiveDocumentFrame is a document subscription's state after its start, sent at each change of its
+// token or its editor count, with all four values as the read that found the change gave them.
+type LiveDocumentFrame struct {
+	Type      string `json:"type"`
+	Sub       string `json:"sub"`
+	Token     string `json:"token"`
+	Unsettled bool   `json:"unsettled"`
+	Version   *int   `json:"version"`
+	Editors   *int   `json:"editors"`
+}
+
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
 // dropped its viewer ("dropped"). The page subscribes it again at once.
 type LiveEnded struct {
@@ -226,9 +257,10 @@ func liveEnded(sub, reason string) LiveEnded {
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
 // (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
 // LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
+// TOO_MANY_SUBSCRIPTIONS), an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
+// STREAM_UNAVAILABLE) or a document view's, which are the text read's
+// (contracts.LiveDocumentRefusalCodes). Sub names the subscription it refuses, and is empty for a
+// frame Dispatch could not read a sub from.
 type LiveError struct {
 	Type    string `json:"type"`
 	Sub     string `json:"sub,omitempty"`

@@ -81,6 +81,28 @@ var keyedWriteGuardAllowed = map[string]string{
 	// written costs a reader one markdown parse; a failure is only logged, and no write is
 	// undone for it.
 	"texttrees.Table.StoreModeTrees": "stores the reading of a text a committed write stored, idempotent and never undoing that write",
+	// The display sources of a text (text_tree_sources), with the display tree beside them where
+	// the caller holds one: stored for each version a committed write stored, after that write's
+	// transaction marked the key (docs' storeVersionTrees through StoreDocumentTexts), and for the
+	// texts a current-text read parsed for itself, on a detached context (api's
+	// resolveCurrentTextSources through StoreModeSources). Each row is keyed by the text itself and
+	// inserted `on conflict do nothing`, so a repeat after a takeover writes nothing and a row
+	// never written costs a reader one markdown parse; a failure is only logged, and no write is
+	// undone for it.
+	"texttrees.Table.storeSourceBatch": "stores the source map of a text's reading, keyed by the text, idempotent and never undoing a write",
+	// A document's version live record (artifact_version_sources), stored for each version a
+	// committed write stamped, after that write's transaction marked the key (docs'
+	// storeVersionTrees). The upsert replaces a record only for a newer version number, so a repeat
+	// after a takeover, or an older write finishing late, leaves the record as it stands; a failure
+	// is only logged, and the write is never undone for it.
+	"docs.Service.storeVersionSources": "stores a committed version's live record behind its commit, fenced to newer versions and never undoing that write",
+	// The same record, backfilled by a stored text read (askedText through storedText, which
+	// answers no read joined to a transaction) for the document's newest version when it has
+	// none, once the read rendered the resident tree to that version's exact markdown and token.
+	// The statement checks the document's stamp and its newest version in its own snapshot and
+	// takes the same newer-version fence, so a repeat after a takeover writes nothing; a failure is
+	// only logged, and the read answers as it would have.
+	"docs.Service.storedTextSources": "backfills the newest version's live record a read proved, fenced to newer versions and never undoing a write",
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the edit.

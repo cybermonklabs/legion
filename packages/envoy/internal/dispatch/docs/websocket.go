@@ -28,6 +28,9 @@ type connectionState struct {
 	actor model.Actor
 	issue issueRead
 	added bool
+	// follows marks a follower's socket (ServeFollowHTTP): admitted read-only whatever its issue
+	// and the fleet allow, and registered as a follower (roomConnection.follows).
+	follows bool
 	// admission is this socket's schema admission: ServeHTTP makes it with the document's
 	// documentSince and the cancel of the socket's own request context, authorize decides and
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
@@ -601,6 +604,8 @@ func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) er
 // its ask blocks, its replica and its instance, and the update observer that classifies and
 // credits every update the room commits.
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
+	// A test's hold of the room's load (HoldRoomLoad) waits here, before the load reads anything.
+	s.hooks.awaitLoadHold(room)
 	// A refusal of this hook is, but for one, this service's own answer to the load - the
 	// document is being rebuilt, the room has already failed, the store did not answer - and not
 	// one to fail the room for a second time. The load it refuses is failed here, where that
@@ -1092,11 +1097,12 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	return true, contentChanged, !remote
 }
 
-// soleConnectedActor is the one actor connected to a room, and whether more than one distinct
-// actor is: an update made while exactly one of them is connected can be pinned on that actor; one
-// made while several are cannot be pinned on any single one of them.
-func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, ambiguous bool) {
-	for _, actor := range connected {
+// soleConnectedActor is the one actor connected to state's room, and whether more than one
+// distinct actor is: an update made while exactly one of them is connected can be pinned on that
+// actor; one made while several are cannot be pinned on any single one of them. A follower writes
+// nothing, so it is passed over (roomState.authors). The caller holds state.mu.
+func soleConnectedActor(state *roomState) (sole *model.Actor, ambiguous bool) {
+	for actor := range state.authors() {
 		if sole == nil {
 			sole = new(actor)
 		} else if actorKey(actor) != actorKey(*sole) {
@@ -1138,7 +1144,7 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	var author *model.Actor
 	if _, remote := origin.(*remoteUpdateOrigin); remote {
 		author = nil
-	} else if sole, ambiguous := soleConnectedActor(state.connected); ambiguous {
+	} else if sole, ambiguous := soleConnectedActor(state); ambiguous {
 		author = new(SettlementActor)
 	} else {
 		author = sole
@@ -1229,25 +1235,29 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 }
 
 // connectedCreditLocked is a credit record naming the peers connected to state, and the one of
-// them it pins the edit on, if one. The caller holds state.mu.
+// them it pins the edit on, if one. A follower writes nothing and is credited with nothing
+// (roomState.authors). The caller holds state.mu.
 func connectedCreditLocked(state *roomState) *inflightCredit {
 	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.connected))}
-	for _, actor := range state.connected {
+	for actor := range state.authors() {
 		mergeAuthor(record.authors, actor)
 	}
-	record.lastActor, _ = soleConnectedActor(state.connected)
+	record.lastActor, _ = soleConnectedActor(state)
 	return record
 }
 
 // registerConnectionLocked registers a browser connected to the room whose state is state, which
 // the caller holds locked. It is credited only with browser edits observed while it is connected
-// (creditContentChange), never for connecting or for an agent's edit. It counts nothing: the
-// browser's count (connections) is the place under the connection cap reserveConnection took for
-// it before, which removeConnection gives back as it forgets the browser. authorize registers each
-// document socket's browser through it.
-func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor) {
-	state.connected[id] = actor
-	forgetMarkAuthorDeparture(state, actor)
+// (creditContentChange), never for connecting or for an agent's edit, and a follower never. It
+// counts nothing: the browser's count (connections) is the place under the connection cap
+// reserveConnection took for it before, which removeConnection gives back as it forgets the
+// browser. authorize registers each document socket's browser through it. A browser that is not
+// a follower brings its actor's composers back (forgetMarkAuthorDeparture).
+func (s *Service) registerConnectionLocked(state *roomState, id uint64, connection roomConnection) {
+	state.connected[id] = connection
+	if !connection.follows {
+		forgetMarkAuthorDeparture(state, connection.actor)
+	}
 }
 
 // removeConnection forgets a browser that left room, and with the last one, once ygo has retired
@@ -1255,19 +1265,65 @@ func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor mo
 // The service's count of connections drops only for an id the record held: a failed room's
 // browsers are found on the record that replaced it (handOverFailedRoomLocked), so each leaves
 // the count once. The departure of the last browser of an actor is when the unrecorded marks that
-// actor wrote start to age (sweepUnrecordedMarks).
+// actor wrote start to age (sweepUnrecordedMarks); a follower's is no departure, since it held no
+// composer open.
 func (s *Service) removeConnection(room string, id uint64) {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
 	}
-	actor, registered := state.connected[id]
+	connection, registered := state.connected[id]
 	if registered {
 		delete(state.connected, id)
 		s.connections.Add(-1)
-		recordMarkAuthorDeparture(state, actor, s.now())
+		if !connection.follows {
+			recordMarkAuthorDeparture(state, connection.actor, s.now())
+		}
+		s.noteEditorsLocked(room, connection.editing(), false)
 	}
 	s.unlockState(room, state)
+}
+
+// updateConnection applies change to the connection a document socket's request context carries
+// (connectionContextKey), on the record of its room, under the record's lock, and marks the room
+// dirty for the presence writer when the connection went from editing to not or back. A context
+// of no admission of this service, a connection authorize never registered, and a connection the
+// record no longer holds - removed already, or its record gone - change nothing.
+func (s *Service) updateConnection(ctx context.Context, change func(*roomConnection)) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection == nil || !connection.added {
+		return
+	}
+	state := s.lockExistingState(connection.room)
+	if state == nil {
+		return
+	}
+	if entry, registered := state.connected[connection.id]; registered {
+		was := entry.editing()
+		change(&entry)
+		state.connected[connection.id] = entry
+		s.noteEditorsLocked(connection.room, was, entry.editing())
+	}
+	s.unlockState(connection.room, state)
+}
+
+// onPeerJoin is the provider's join hook (Server.OnPeerJoin): the socket whose request context is
+// ctx is now a peer of room, so it is an editing socket from here if it was admitted writable,
+// its token answer allows it and it does not follow (roomConnection.editing). The provider runs it
+// on a goroutine of its own, beside the socket's handshake and read loop, so it takes the room's
+// record under its lock, and finds the connection already removed when the socket ended first.
+func (s *Service) onPeerJoin(ctx context.Context, room string) {
+	s.updateConnection(ctx, func(connection *roomConnection) { connection.joined = true })
+	if s.afterPeerJoin != nil {
+		s.afterPeerJoin(room)
+	}
+}
+
+// onPeerLeave is the provider's leave hook (Server.OnPeerLeave), which runs once the provider has
+// removed the peer and after its join hook returned: the socket is no editing socket from here,
+// though it stays registered until ServeHTTP's end forgets it (removeConnection).
+func (s *Service) onPeerLeave(ctx context.Context, _ string) {
+	s.updateConnection(ctx, func(connection *roomConnection) { connection.joined = false })
 }
 
 // settleLastPeer runs the settlement a room's last browser leaving owes now rather than when its

@@ -63,6 +63,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
+  ["POST", "/api/v2/artifacts/{id}/quoted-comments", "document", COMMENT],
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
@@ -71,6 +72,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/issues/{key}/comments", "issue", COMMENT],
   ["POST", "/api/v2/issues/{key}/handoffs", "none", BODY],
   ["POST", "/api/v2/issues/{key}/messages", "issue", BODY],
+  ["POST", "/api/v2/issues/{key}/quoted-comments", "issue", COMMENT],
   ["PATCH", "/api/v2/messages/{id}", "text", BODY],
   ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
 ] as const satisfies readonly TextRoute[];

@@ -106,16 +106,19 @@ func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestio
 	if comment.Suggestion != nil {
 		record.Kind = suggestionKind
 		record.Content = comment.Suggestion.ReplaceWith
-		record.Status = "pending"
-		if comment.Suggestion.Accepted != nil {
-			if *comment.Suggestion.Accepted {
-				record.Status = "accepted"
-			} else {
-				record.Status = "rejected"
-			}
-		}
+		record.Status = suggestionStatus(comment.Suggestion)
 	}
 	return record
+}
+
+func suggestionStatus(suggestion *model.Suggestion) string {
+	if suggestion.Accepted == nil {
+		return "pending"
+	}
+	if *suggestion.Accepted {
+		return "accepted"
+	}
+	return "rejected"
 }
 
 // commentEventThread is what a comment payload says about the thread the comment joined:

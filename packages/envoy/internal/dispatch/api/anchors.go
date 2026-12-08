@@ -78,6 +78,14 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 			return &anchor, artifact.Name, nil, err
 		}
 	}
+	return s.snapshotAnchor(ctx, artifact, anchor, anchored, actor)
+}
+
+// snapshotAnchor completes anchor, on artifact, from what its mark anchors to, and pins the version
+// the mark stands in (SnapshotVersion): the anchor, its document's name, and the version the
+// snapshot wrote, nil where the newest version already held the live document. resolveAnchor and
+// a quoted comment's resolver (quotedAnchorResolver) end with it.
+func (s *server) snapshotAnchor(ctx context.Context, artifact model.Artifact, anchor model.Anchor, anchored docs.Anchored, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
 	anchor.Quote = anchored.Quote
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID

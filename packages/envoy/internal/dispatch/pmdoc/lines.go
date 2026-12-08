@@ -755,8 +755,8 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 // they end the span nothing is taken off. ok is false for a span goldmark reads as no text, or as
 // one text that its closer follows on the same line, whose goldmark reading stands: a span on one
 // line, but for one in a table cell that `\|` splits, which goldmark reads as more than one text.
-func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
-	return multilineCodeSpanTextPieces(span, source, nil)
+func multilineCodeSpanText(span *ast.CodeSpan, source []byte, record *displayTextRecorder) (text string, ok bool) {
+	return multilineCodeSpanTextPieces(span, source, record, nil)
 }
 
 // multilineCodeSpanTextPieces is multilineCodeSpanText, and where pieces is not nil, it sets
@@ -765,7 +765,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 // each later line that goldmark's paragraph trimmed (untrimmedIndent). The columns left of a tab,
 // written as spaces, are characters of the text that no piece holds, and the character taken off
 // each end of the text is taken off its pieces too. Where ok is false, *pieces holds none.
-func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]sourcePiece) (text string, ok bool) {
+func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, record *displayTextRecorder, pieces *[]sourcePiece) (text string, ok bool) {
 	if pieces != nil {
 		*pieces = (*pieces)[:0]
 	}
@@ -785,6 +785,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		return "", false
 	}
 	var content strings.Builder
+	var segments gmtext.Segments
 	split, endsSplit := false, false
 	// copied writes the bytes [from, to) of source to the text and, where pieces is not nil,
 	// records them as a piece of it.
@@ -798,6 +799,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		columns, whitespace := untrimmedIndent(span, start, source)
 		content.WriteString(strings.Repeat(" ", columns))
 		copied(start-len(whitespace), start)
+		record.appendLine(&segments, gmtext.NewSegmentPadding(start-len(whitespace), start, columns))
 		split = split || columns > 0
 		endsSplit = columns > 0 && whitespace == ""
 	}
@@ -813,6 +815,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 			to++
 		}
 		copied(from, to)
+		record.appendLine(&segments, gmtext.NewSegment(from, to))
 		endsSplit = endsSplit && from == to
 	}
 	if closerAlone {
@@ -822,12 +825,15 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		}
 	}
 	text = content.String()
+	skip := 0
 	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
+		skip = 1
 		if pieces != nil {
 			*pieces = piecesWithin(*pieces, 1, len(text)+1)
 		}
 	}
+	record.segments(&segments, source, text, skip, true)
 	return text, true
 }
 

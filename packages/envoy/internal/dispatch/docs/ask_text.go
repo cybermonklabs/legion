@@ -29,10 +29,39 @@ type AskedText struct {
 	// and wherever the read took no attribute off; else the kept form rendered (keptMarkdown).
 	//
 	// kept for one release: stored-ask-state
-	Kept   string
-	Token  string
-	Blocks []model.ArtifactBlock
-	Asks   []model.TextAsk
+	Kept    string
+	Token   string
+	Blocks  []model.ArtifactBlock
+	Asks    []model.TextAsk
+	Sources TextSources
+}
+
+// TextSources describes the live children and anchor segments of the served Markdown. Its
+// slices and mark attributes are read-only; a cached read can share them with other readers.
+type TextSources struct {
+	TopLevel []pmdoc.BlockOffset
+	Anchors  []TextAnchorSegment
+	// WrittenIDsOnly leaves intact only the typed IDs already present in the display tree.
+	// No IDs from a read-back tree or anchor segments are proved by this fallback.
+	WrittenIDsOnly bool
+}
+
+// TextAnchorSegment is an anchor mark's part in one textblock and its margin creation time.
+type TextAnchorSegment struct {
+	pmdoc.AnchorMarkSegment
+	CreatedAt *string
+}
+
+// WithTextSources asks a current text read for its live source ranges.
+func WithTextSources(ctx context.Context) context.Context {
+	return context.WithValue(ctx, textSourcesKey{}, true)
+}
+
+type textSourcesKey struct{}
+
+func wantsTextSources(ctx context.Context) bool {
+	want, _ := ctx.Value(textSourcesKey{}).(bool)
+	return want
 }
 
 // TextWithAsks is the document an agent of this build reads through the text routes (GET
@@ -104,24 +133,35 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 
 // askedText is TextWithAsks, or KeptText where kept.
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	var stored *AskedText
+	withSources := wantsTextSources(ctx)
+	var stored *storedTextRead
 	if !withBlocks {
-		markdown, token, served, err := s.storedText(ctx, artifactID)
+		var err error
+		stored, err = s.storedText(ctx, artifactID, withSources)
 		if err != nil {
 			return AskedText{}, err
 		}
-		if served {
-			if !holdsAskOpener(markdown) {
-				// kept for one release: stored-ask-state
-				return AskedText{Markdown: markdown, Kept: markdown, Token: token}, nil
+		if stored != nil && !holdsAskOpener(stored.markdown) {
+			answer := AskedText{Markdown: stored.markdown, Kept: stored.markdown, Token: stored.token}
+			if !withSources {
+				return answer, nil
 			}
-			stored = &AskedText{Markdown: markdown, Token: token}
+			if sources, proved := s.storedTextSources(ctx, artifactID, stored, true); proved {
+				answer.Sources = sources
+				return answer, nil
+			}
+			stored = nil
 		}
 	}
-	read, tree, err := s.readDocument(ctx, artifactID)
+	var times anchorTimes
+	var takeTimes *anchorTimes
+	if withSources {
+		takeTimes = &times
+	}
+	read, tree, err := s.readDocumentWithTimes(ctx, artifactID, takeTimes)
 	if err != nil {
 		if stored != nil && errors.Is(err, ErrDocumentUnloadable) {
-			return s.storedAskedText(ctx, artifactID, *stored, err, kept)
+			return s.storedAskedText(ctx, artifactID, stored, err, kept, withSources)
 		}
 		return AskedText{}, err
 	}
@@ -130,7 +170,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 	var text *renderedDocument
 	switch {
 	case read != nil:
-		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}
+		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks, sources: read.sources}
 		tree = read.tree
 	case tree == nil:
 		return AskedText{}, nil
@@ -152,12 +192,19 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 				// kept for one release: stored-ask-state
 				keptRendered = true
 			}
+			if withSources && text != nil {
+				times = text.sources.anchorTimes()
+			}
 			tree, text = served, nil
 		}
 	}
 	switch {
 	case text == nil && withBlocks:
-		rendered, err := renderDocumentTree(tree)
+		render := renderDocumentTree
+		if withSources {
+			render = renderDocumentTreeWithSources
+		}
+		rendered, err := render(tree)
 		if err == nil {
 			err = rendered.tokenErr
 		}
@@ -165,6 +212,18 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 			return AskedText{}, err
 		}
 		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.blocks
+		answer.Sources = rendered.sources
+		answer.Sources.setTimes(times)
+	case text == nil && withSources:
+		answer.Markdown, _, answer.Sources, err = documentMarkdownWithSources(tree)
+		if err != nil {
+			return AskedText{}, err
+		}
+		answer.Token, err = nodeToken(tree)
+		if err != nil {
+			return AskedText{}, err
+		}
+		answer.Sources.setTimes(times)
 	case text == nil:
 		if answer.Markdown, answer.Token, err = renderTokenTree(tree); err != nil {
 			return AskedText{}, err
@@ -174,6 +233,9 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		answer.Markdown, answer.Token, answer.Blocks = text.markdown, text.token, slices.Clone(text.blocks)
 	default:
 		answer.Markdown, answer.Token = text.markdown, text.token
+	}
+	if withSources && text != nil {
+		answer.Sources = text.sources
 	}
 	// kept for one release: stored-ask-state
 	if !keptRendered {
@@ -215,12 +277,49 @@ func holdsAskOpener(markdown string) bool {
 // (pmdoc.ParseRendering), rendered again only where an ask block of it held an attribute the
 // read takes off (servedAskTree), with the version's own token, and the asks of the tree it
 // serves. A markdown that does not read back answers unloadable.
-func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored AskedText, unloadable error, kept bool) (AskedText, error) {
-	tree, err := pmdoc.ParseRendering(stored.Markdown)
+func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored *storedTextRead, unloadable error, kept, withSources bool) (AskedText, error) {
+	s.hooks.countStoredAskedText(artifactID)
+	tree, err := pmdoc.ParseRendering(stored.markdown)
 	if err != nil {
 		return AskedText{}, unloadable
 	}
-	return s.servedText(ctx, artifactID, stored, tree, false, kept)
+	answer := AskedText{Markdown: stored.markdown, Token: stored.token}
+	served, took := servedAskTree(tree, kept)
+	if withSources && took {
+		// ParseRendering mints missing IDs. Retain only typed IDs the stored Markdown
+		// actually writes before rendering the stripped form.
+		removeUnwrittenTypedIDs(served, stored.markdown)
+	}
+	answer, err = s.renderServedText(ctx, artifactID, answer, served, false, took)
+	if err != nil || !withSources {
+		return answer, err
+	}
+	if answer.Markdown == stored.markdown {
+		if sources, proved := s.storedTextSources(ctx, artifactID, stored, false); proved {
+			answer.Sources = sources
+			return answer, nil
+		}
+	}
+	s.log().Warn("dispatch: cannot prove live block IDs or anchor marks from an unloadable document", "artifact", artifactID)
+	answer.Sources.WrittenIDsOnly = true
+	return answer, nil
+}
+
+func removeUnwrittenTypedIDs(tree *pmdoc.Node, markdown string) {
+	type identity struct{ kind, id string }
+	written := make(map[identity]bool)
+	pmdoc.Walk(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
+		if pmdoc.IsTypedBlock(node.Type) {
+			written[identity{node.Type, node.ID()}] = true
+		}
+		return true
+	})
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if pmdoc.IsTypedBlock(node.Type) && !written[identity{node.Type, node.ID()}] {
+			node.Attrs.BlockID = pmdoc.Attr[string]{}
+		}
+		return true
+	})
 }
 
 // VersionAskedText is markdown, the text of a version of document artifactID, as the text routes
@@ -259,9 +358,13 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 // attribute the read takes off; and the asks of that tree (textAsks). The token is text's, and its
 // kept form is the markdown tree was read back from, a version's stored text.
 func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
+	served, took := servedAskTree(tree, kept)
+	return s.renderServedText(ctx, artifactID, text, served, withBlocks, took)
+}
+
+func (s *Service) renderServedText(ctx context.Context, artifactID string, text AskedText, served *pmdoc.Node, withBlocks, took bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown
-	served, took := servedAskTree(tree, kept)
 	var err error
 	switch {
 	case withBlocks:

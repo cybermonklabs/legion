@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -396,12 +395,12 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	})
 }
 
-// headNotified is documentHeadChannel's handler.
-func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
-	var head documentHead
-	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
+// headNotified is documentHeadChannel's handler for head, which documentHeadNotified decoded. A
+// head that names no room, a payload that did not decode, decides nothing, though it ends the
+// wait for the bare twin of this process's own head (changed), as every head does.
+func (c *roomCatchUps) headNotified(head documentHead) {
+	if head.R == "" {
 		c.ownHead = ""
-		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
 		return
 	}
 	defer c.noteDecided(head.R)

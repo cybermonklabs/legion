@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1062,7 +1065,10 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// no entry whose values only grew with the clock. It writes a document view's subscribe, the
+// document_start and the document frame the view writes (documentViewState), and the error frame
+// refusing a view of a document that does not exist (documentViewRefusal).
+// `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
@@ -1112,6 +1118,11 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt
 
 	event := liveFixtureEventFrame(t)
+	version := 3
+	documentStart := documentViewState{token: fileVersionTokenOf([]byte("the document at its start")), version: &version, editors: new(0)}
+	documentTyped := documentViewState{token: fileVersionTokenOf([]byte("the document once an editor typed")), unsettled: true, version: &version, editors: new(1)}
+	documentError := documentViewRefusal(errorf(apicode.ArtifactNotFound, "artifact not found"))
+	documentError.Sub = "doc-1"
 	frames := map[string]any{
 		"snapshot.json":        held.snapshot("timeline-1", 41, &snapshotAt),
 		"delta.json":           delta,
@@ -1130,10 +1141,14 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json": liveEventsStart("events-1", 41, true),
-		"event.json":        event,
-		"ended.json":        liveEnded("events-1", liveEndedBehind),
-		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"events_start.json":       liveEventsStart("events-1", 41, true),
+		"event.json":              event,
+		"ended.json":              liveEnded("events-1", liveEndedBehind),
+		"agent.json":              liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"subscribe_document.json": liveSubscribe("doc-1", documentView(liveFixtureDocumentID), ""),
+		"document_start.json":     documentStart.start("doc-1"),
+		"document.json":           documentTyped.change("doc-1"),
+		"document_error.json":     documentError,
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")
@@ -1161,6 +1176,9 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 }
 
+// liveFixtureDocumentID is the document the fixtures' document view watches.
+const liveFixtureDocumentID = "8d3f1c52-6a0e-4b7d-9c21-5e4f7a90b6d3"
+
 // TestTheClientLiveFixturesAreFramesTheSocketReads holds the page's frames in
 // packages/contracts/fixtures/live, which the contracts' Bun tests hold to LiveSubscribe and
 // LiveUnsubscribe key for key, to what the socket reads: each decodes into the struct the socket
@@ -1183,6 +1201,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		"subscribe_timeline.json": deliveryLiveTimeline,
 		"subscribe_events.json":   liveEventsView,
 		"subscribe_agent.json":    liveAgentView,
+		"subscribe_document.json": liveDocumentView,
 	} {
 		frame := decodeSocketFrameAs[LiveSubscribe](t, read(name))
 		if frame.Type != "subscribe" || frame.Sub == "" || frame.View.Kind != kind {
@@ -1190,7 +1209,8 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			continue
 		}
 		// Each fixture carries every member its view's kind takes: a delivery or events view its
-		// resume, an agent view its session_id and no resume.
+		// resume, an agent view its session_id and no resume, a document view its artifact_id, a
+		// document's uuid, and no resume.
 		var err error
 		complete := false
 		switch kind {
@@ -1204,6 +1224,12 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			complete = resume != nil
 		case liveAgentView:
 			complete = !hasLiveResume(frame.Resume) && frame.View.SessionID != nil
+		case liveDocumentView:
+			var artifactID string
+			if err = json.Unmarshal(frame.View.ArtifactID, &artifactID); err == nil {
+				_, err = uuid.Parse(artifactID)
+			}
+			complete = !hasLiveResume(frame.Resume)
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)

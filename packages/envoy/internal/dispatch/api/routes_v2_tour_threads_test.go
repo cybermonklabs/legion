@@ -122,6 +122,13 @@ func threadsTourSteps() []tourStep {
 			Setup: on("key", issueKey, nil, map[string]any{"body": "A comment the tour leaves on an issue."}, alice), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/quoted-comments", Status: http.StatusCreated,
+			Setup: on("key", issueKey, nil, map[string]any{
+				"body": "A comment the tour leaves on a passage it quoted.", "quoted": tourQuotedOccurrence("spec"),
+			}, alice),
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Status: http.StatusOK,
 			Setup: on("id", targeted, nil, nil, alice), Missing: messageMissing,
 		},

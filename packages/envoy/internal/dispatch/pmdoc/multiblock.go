@@ -15,7 +15,7 @@ func MultiblockRange(doc *Node, r Range) (Range, bool) {
 	var blocks []Range
 	units := 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if !isTextblock(node.Type) {
+		if !IsTextblock(node.Type) {
 			return true
 		}
 		from, to := pos+1, end-2

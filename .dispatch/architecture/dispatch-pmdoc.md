@@ -51,6 +51,25 @@ A build at version 7 does not declare `owner`. It reads a document that holds `o
 
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 
+Document display sources have a separate 4 MiB byte-bounded cache (`display_json.go`, `displaySourcesCache`) charged by the same rule.
+`ReadForDisplayWithSources` returns the display tree and a `DisplaySources` map from each served top-level node and each textblock's characters to byte ranges in the original markdown (`display_sources.go`).
+Its offsets account for escapes, character references, line-ending normalization and replacement of NUL; a literal fallback keeps no sources.
+`AppendDisplaySources` and `ReadDisplaySources` encode and decode the ranges as varint runs for `text_tree_sources`, using the tree's text sum, mode and display-parser version.
+`DisplayJSONWithSourcesOf` uses both caches, counting one display build when it must parse; the stored-tree path can read the source row without parsing again.
+
+`RenderWithSources` records the other map: live top-level blocks and the markdown byte ranges of requested anchor segments (`render_sources.go`).
+Segments use UTF-16 offsets within live textblocks; only the requested characters' endpoints need records, and later respellings move their byte ranges with the written markdown.
+`StampTopLevelBlockIDs` pairs each served top-level node with exactly one live block of the same type by their ranges in that markdown (`stamp_ids.go`).
+Missing or duplicate ids and a live block drawn as several served nodes prove no id.
+`StampAnchorMarks` maps the live marks' byte endpoints onto served characters, splitting text nodes as needed; a block can carry a mark even where its identity could not be proved.
+An unpaired mark is left off and logged, never relocated by matching its words.
+The API applies both stamp functions only to the answer, so text-keyed cached trees retain no document's live ids or anchor marks, which are not part of `DisplayTreeVersion`.
+
+`FindPlace` finds a quote by its top-level endpoint blocks and surrounding text (`place.go`), over the same flattened, whitespace-normalized text as `FindQuote`.
+A `QuotePlace` endpoint can name a live id or a whole block's text, and `WholeBlockPlace` derives all the context around a range in a pinned version.
+Whole-text endpoints are resolved independently before quote matching, so two blocks holding that text are ambiguous even where only one complete quote would match.
+`ErrPlaceNotFound` and `ErrPlaceAmbiguous` distinguish no matching place from several; no offset or text-token equality replaces those checks.
+
 `ReadInView` reads the document's fragment as a remote apply has left it, for a check that runs inside that apply (`crdt.Doc.SetApplyCheck`) under the document's write lock: it reads each text through the apply's own view (`crdt.ApplyView.TextDelta`), which takes no lock, where `ReadForRendering`'s `ToDelta` takes that lock and would deadlock. Like `ReadForRendering`, it copies none of the document's values, so its caller renders the tree and drops it before the check returns (`TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck`).
 
 Attribute numbers compare as `float64`, with two NaNs treated as equal; value types inside carried objects still matter.

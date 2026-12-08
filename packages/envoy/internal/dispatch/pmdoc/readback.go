@@ -318,7 +318,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	case own.attribute != "":
 		add(want.ID(), want.Type+" "+own.attribute, own.attribute)
 	}
-	if isTextblock(want.Type) {
+	if IsTextblock(want.Type) {
 		if own.text != "" {
 			add(want.ID(), want.Type+" text "+own.textDiffers, own.text)
 		}
@@ -365,7 +365,7 @@ func selfDifference(want, got *Node, ignore skip) ownDifference {
 		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
 	}
 	own := ownDifference{attribute: attributeReason(want, got, ignore)}
-	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
+	if IsTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
 		own.textDiffers = differingSpan(wanted, read)
@@ -470,7 +470,7 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
 func dropUnwrittenHalves(node *Node) {
-	if isTextblock(node.Type) {
+	if IsTextblock(node.Type) {
 		return
 	}
 	written := writtenChildren(node)
@@ -488,7 +488,7 @@ func dropUnwrittenHalves(node *Node) {
 // blockSpreadDifferences is spreadDifferences for node, which pairs with back, and the blocks it
 // holds, visiting node before them.
 func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
-	if node.Type != back.Type || isTextblock(node.Type) {
+	if node.Type != back.Type || IsTextblock(node.Type) {
 		return
 	}
 	if (node.Type == "bullet_list" || node.Type == "ordered_list" || node.Type == "list_item") && !equalAttr(listSpread(node), listSpread(back)) {
@@ -620,7 +620,7 @@ func collectDrift(node, back *Node, drift map[string]bool) {
 		drift[key] = true
 	}
 	children := back.Children
-	if isTextblock(node.Type) {
+	if IsTextblock(node.Type) {
 		return
 	}
 	for index, child := range writtenChildren(node) {
@@ -641,7 +641,7 @@ func readDifference(want, got *Node, ignore skip) string {
 	if !list && own.attribute != "" {
 		return own.attribute
 	}
-	if isTextblock(want.Type) {
+	if IsTextblock(want.Type) {
 		return own.text
 	}
 	written := writtenChildren(want)

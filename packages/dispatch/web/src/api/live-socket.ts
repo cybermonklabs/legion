@@ -585,6 +585,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return held(frame.sub, "events")?.handlers.onEvent(frame.id, frame.event);
       case "agent":
         return onAgent(frame, receivedAt, roundTrip);
+      case "document_start":
+      case "document":
+        // The page does not hold document subscriptions.
+        return;
       case "ended":
         return onEnded(frame);
       case "error":

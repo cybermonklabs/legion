@@ -1293,9 +1293,10 @@ type artifactText struct {
 	Asks     []model.TextAsk `json:"asks,omitzero"`
 	Markdown string          `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
-	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	// sent `Dispatch-Trees: 1`, with anchor marks only for one that also sent `Dispatch-Marks: 1`
+	// (wantsAnchorMarks).
+	MarkdownTree model.CurrentTextTree `json:"markdown_tree,omitempty"`
+	Token        string                `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1306,22 +1307,17 @@ type artifactText struct {
 	Unsettled bool                   `json:"unsettled"`
 	Version   *int                   `json:"version"`
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	sources   docs.TextSources
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
-	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
-	// Dispatch hands a reader that sent it the answer written for one that did not.
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := textDocument(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
@@ -1329,20 +1325,26 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The tree is built only for a caller that asked for one: the command line and the agent
-	// clients read this route for its markdown, and a tree they discard would cost them the
-	// read and evict from the cache what a browser is reading.
-	//
-	// Where this markdown is a document version's own text (unsettled false), the ledger stored
-	// its tree behind the commit that wrote it (docs.Ledger.storeVersionTrees), so a browser
-	// opening a document this process has not served since it started copies those bytes. An
-	// unsettled text is no version's stored markdown, so no commit stored its tree.
-	if wantsDisplayTrees(r) {
-		reader := s.readDisplayTrees(r.Context(), true)
-		reader.text(&answer.MarkdownTree, answer.Markdown)
+	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
+		reader.currentText(&answer.MarkdownTree, artifact.ID, answer.Markdown, answer.sources, wantsAnchorMarks(r))
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// textDocument is the access the text read of a document and the document view share
+// (startDocumentView): the artifact a load answered, which must be a document. A load that found
+// no artifact, or read an id that is none, answers 404 ARTIFACT_NOT_FOUND as it is; an artifact of
+// another kind is 400 NOT_DOCUMENT. getArtifactText loads the artifact its path names, and the
+// view loads one by its id (loadArtifactRowByID), each time a watch reads the document too.
+func textDocument(artifact model.Artifact, err error) (model.Artifact, error) {
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	return artifact, nil
 }
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
@@ -1357,10 +1359,34 @@ func readsAsks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
 }
 
+// wantsAnchorMarks reports whether this request asked for the anchor marks on the tree of a
+// document's current text: `Dispatch-Marks: 1` (contracts.DispatchMarksHeader) and nothing else,
+// beside `Dispatch-Trees: 1`, which asks for the tree. Such a tree carries the marks of the
+// comments, suggestions and anchored asks its reader may read; every other tree read is served
+// the top-level block ids and no anchor mark (displayTreeReader.currentText), so a page of a
+// release before the header, which sends none, is served no mark it does not draw.
+func wantsAnchorMarks(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchMarksHeader) == "1"
+}
+
+// varyByTextHeaders names, in Vary, the two request headers a document's text read answers by: the
+// markdown depends on the request's Dispatch-Asks header (readsAsks), and the anchor marks on its
+// tree on its Dispatch-Marks header (wantsAnchorMarks), so no cache between a reader and Dispatch
+// hands a reader that sent either the answer written for one that did not. A caller adds it before
+// its auth check, so a refusal carries it too.
+func varyByTextHeaders(w http.ResponseWriter) {
+	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	w.Header().Add("Vary", contracts.DispatchMarksHeader)
+}
+
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
 // the blocks for a request that asked for them with ?blocks=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+	ctx := r.Context()
+	if wantsDisplayTrees(r) {
+		ctx = docs.WithTextSources(ctx)
+	}
+	return s.documentText(ctx, artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1418,6 +1444,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	}
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		sources: text.Sources,
 	}, nil
 }
 

@@ -14,7 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the advice's suggestions say whether it found related items (outcome, with the reason in missing when not " +
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
-			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
+			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. An anchor in a retired " +
+			"document, which takes no new text, on a quote or a mark_id the document holds, is 409 DOCUMENT_RETIRED and " +
+			"writes nothing.",
 		Handler:  s.createArtifactAskV2,
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
@@ -24,6 +26,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
-		Refusals: askOpenRefusals(projectDocumentRefusals()...),
+		Refusals: askOpenRefusals(projectDocumentRefusals(retiredDocumentWriteRefusal)...),
 	}
 })

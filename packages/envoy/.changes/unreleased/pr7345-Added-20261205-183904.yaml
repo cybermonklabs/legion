@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The `/ws/live` `document` view sends a document's current text token and distinct editor count
+  across processes, starting with `document_start` and sending `document` when either changes.
+  The count is `null` while a live earlier build does not report its editors. The document socket's
+  `/follow` route is always read-only and contributes no editor or edit credit. New v2-only
+  `POST /api/v2/issues/{key}/quoted-comments` and `/api/v2/artifacts/{id}/quoted-comments` routes
+  anchor a comment by a text token and block place, or a stored version and place or occurrence;
+  a missing, ambiguous or unproved quoted place is refused without writing a comment, mark or
+  version. Current-text trees requested with `Dispatch-Trees: 1` carry proved live top-level block
+  ids, and with `Dispatch-Marks: 1` beside it readable comment, suggestion and ask marks over their
+  own words, without putting either in the text-keyed cache. Two additive migrations store editor
+  presence, display sources and one live source record per document's stored version; the hourly
+  display-tree retention prunes old parser versions' sources with their trees.
+time: 2026-12-05T18:39:04Z
+custom:
+  Issue: pr7345

@@ -587,8 +587,10 @@ func openAPITypeHolds(declared any, want string) bool {
 
 // holdOpenAPIRequiredToTags holds one request body's schema to its Go fields' tags, and every
 // unnamed struct it holds to theirs: those are written where they stand rather than declared, so
-// nothing else reaches them. It answers how many schemas it read, so a walk that silently found
-// nothing cannot pass for a walk that found everything right.
+// nothing else reaches them. The fields are the members of the body's own object as encoding/json
+// reads them (openAPIObjectMembers), so an unnamed struct a struct the body embeds holds is held
+// too. It answers how many schemas it read, so a walk that silently found nothing cannot pass for
+// a walk that found everything right.
 func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[string]any) int {
 	t.Helper()
 	name := openAPIGoTypeName(body)
@@ -599,8 +601,7 @@ func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[strin
 	}
 	read := 1
 	properties, _ := schema["properties"].(map[string]any)
-	for index := range body.NumField() {
-		field := body.Field(index)
+	for _, field := range openAPIObjectMembers(body) {
 		held := openAPIStructOf(field.Type)
 		if held == nil || held.Name() != "" {
 			continue
@@ -629,6 +630,51 @@ func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[strin
 		}
 	}
 	return read
+}
+
+// openAPIObjectMembers is every field encoding/json reads as a member of goType's own object: its
+// own exported fields that json does not leave out, and those of each struct it embeds with no
+// json name of its own, directly or through a pointer, which encoding/json promotes into the
+// object. A field of goType's own hides a promoted one of the same json name, as it does in
+// encoding/json, whose shallower field wins.
+func openAPIObjectMembers(goType reflect.Type) []reflect.StructField {
+	var members, promoted []reflect.StructField
+	own := map[string]bool{}
+	for index := range goType.NumField() {
+		field := goType.Field(index)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if field.Anonymous && name == "" {
+			embedded := field.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if embedded.Kind() == reflect.Struct {
+				promoted = append(promoted, openAPIObjectMembers(embedded)...)
+				continue
+			}
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		own[name] = true
+		members = append(members, field)
+	}
+	for _, field := range promoted {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if name == "" {
+			name = field.Name
+		}
+		if !own[name] {
+			members = append(members, field)
+		}
+	}
+	return members
 }
 
 // sortedOpenAPITypes orders a set of Go types by the name their package writes, so a failure

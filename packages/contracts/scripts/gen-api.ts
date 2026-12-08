@@ -26,23 +26,21 @@ import openapiTS, { astToString } from "openapi-typescript";
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-// The shapes whose exported type the hand-written split owns, as `z.output` of the zod schema
-// that reads them, because the two spellings are the same type: a `tsc` probe over both
-// directions says each of these is mutually assignable with the alias this file would render, so
-// taking the type from the schema moves no consumer and no route answer. `dispatch-api.ts`
+// A type the hand-written split owns must be mutually assignable with the alias this file would
+// render, so taking the type from the split moves no consumer and no route answer. `dispatch-api.ts`
 // re-exports this module and the split together, and one name cannot come from both, so the
 // alias is left out here rather than shadowed there.
 //
-// A name is added here only with that probe run both ways: where the two differ - `Actor`, whose
+// A name is added here only after checking mutual assignability: where the two differ - `Actor`, whose
 // schema reads `kind` as a literal union while the document says `string`, and the shapes with a
 // field the bus takes as optional - the document's reading is the one the route table answers
 // with and the alias stays.
 //
 // A probe run once says nothing about the next regeneration, which is why this list is rendered
-// into the generated module as `SplitOwnedSchemaName` as well: `dispatch-api-owned.ts` answers
-// that union with the schema reading each of these names, and asserts the two assignable both
-// ways at compile time. So a Go change that moves one of these shapes reds the typecheck by the
-// name it moved, instead of leaving the split's reading quietly wrong.
+// into the generated module as `SplitOwnedSchemaName` as well: `dispatch-api-owned.ts` maps each
+// name to its schema's reading, or to the handwritten `CurrentTextTree` type, which has no schema,
+// and asserts mutual assignability at compile time. A Go change that moves one of these shapes
+// fails the typecheck by name instead of leaving the split's reading quietly wrong.
 const OWNED_BY_THE_SPLIT: Record<string, true> = {
   ActorOrigin: true,
   AgentInterruptNoAnswerResponse: true,
@@ -52,6 +50,7 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   AskBlockArtifact: true,
   AskOption: true,
   BlockPathEntry: true,
+  CurrentTextTree: true,
   ExternalLink: true,
   InboxDocument: true,
   IssueRoleHolderRecord: true,

@@ -128,6 +128,7 @@ type liveWrite struct {
 	tree     *pmdoc.Node
 	markdown string
 	offsets  []pmdoc.BlockOffset
+	sources  *TextSources
 	// forkMarkdown is the fork's rendering as the transaction's read of the document left it,
 	// known without rendering it: the room replica's rendering of the very state that read copied
 	// (warmFork says when that is exact), nil when nothing vouches for it - a cold fork's, and a
@@ -793,7 +794,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	if w.tree == nil || w.fork != fork {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, sources: w.sources}, true
 }
 
 // releaseFork drops write's fork and the renderings taken from it - the operation's and the one
@@ -807,6 +808,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
 	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.sources = nil
 }
 
 // joinRead joins a read of artifactID to the calling transaction, as joinLiveWrite joins a write.

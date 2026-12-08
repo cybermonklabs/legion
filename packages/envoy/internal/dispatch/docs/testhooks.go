@@ -493,6 +493,15 @@ func countDocumentRender(markdown string) {
 	}
 }
 
+// WatchDocumentRendersForTest records process-wide renders until stop is called.
+func WatchDocumentRendersForTest() (rendered func() []string, stop func()) {
+	record := &renderRecord{}
+	if !documentRenders.CompareAndSwap(nil, record) {
+		panic("another test is recording document renders")
+	}
+	return record.rendered, func() { documentRenders.CompareAndSwap(record, nil) }
+}
+
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.

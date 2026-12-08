@@ -49,7 +49,8 @@ import (
 // listener's sessions).
 var shotWriteChannels = map[string]map[string]string{
 	shotReadChannel: {
-		"text_trees": "the display-tree cache a read with Dispatch-Trees: 1 fills, built from what Dispatch holds",
+		"text_trees":        "the display-tree cache a read with Dispatch-Trees: 1 fills, built from what Dispatch holds",
+		"text_tree_sources": "the sources cache of the display tree, written beside text_trees in one statement and keyed as it is, built from what Dispatch holds",
 	},
 	shotLiveChannel: {
 		"event_horizon":         "the event log's shared safe horizon the event feed reads up to, persisted at most once an interval: a cursor, which no page draws",

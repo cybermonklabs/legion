@@ -86,6 +86,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	written := string(r.b.Bytes()[from:])
+	firstSources := r.sources.saveRun()
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
@@ -96,7 +97,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		// fuses a delimiter run, which is never kept.
 		reads := make([]int, len(spellings))
 		for index, spelling := range spellings {
-			r.b.Truncate(from)
+			r.truncateInline(from)
 			if r.writeInlineRun(nodes, prefix, context, spelling) && spelling.order != marksAsWritten {
 				reads[index] = -1
 				continue
@@ -115,7 +116,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		for under := readBackReaderCount - 1; under > firstReads; under-- {
 			for index, spelling := range spellings {
 				if reads[index] >= under {
-					r.b.Truncate(from)
+					r.truncateInline(from)
 					r.writeInlineRun(nodes, prefix, context, spelling)
 					return true
 				}
@@ -129,6 +130,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	r.b.WriteString(written)
+	r.sources.restoreRun(firstSources)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a

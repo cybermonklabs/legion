@@ -172,7 +172,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	if len(escaped) == 0 {
 		return fused
 	}
-	r.b.Truncate(from)
+	r.truncateInline(from)
 	r.escapedOpeners = escaped
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
@@ -386,6 +386,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = next
 			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
 				// An autolink's text is literal to both parsers, so it takes no escape.
+				r.sources.literal(n.Text, r.b.Len()+1, sourceVerbatim)
 				r.writeSyntax("<" + n.Text + ">")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
@@ -401,7 +402,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				// them, so its text takes no escape either. A www URL begins only after some
 				// characters; where its run does not read back, the angleURLs spelling writes it as
 				// an explicit link.
-				r.writeSyntax(n.Text)
+				r.writeSourceText(n.Text, sourceVerbatim)
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
@@ -437,12 +438,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
 			// soft break, losing the line break, so the break is written as two spaces there.
+			marker := "\\"
 			if r.endsWith('\\') {
-				r.writeSyntax("  ")
-			} else {
-				r.writeSyntax("\\")
+				marker = "  "
 			}
+			r.writeSyntax(marker)
 			r.endLine(true)
+			end := r.b.Len()
+			r.sources.character(1, end-len(marker), end+1)
 			r.writeSyntax("\n" + prefix)
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
@@ -516,6 +519,7 @@ func (r *renderer) endLine(continues bool) {
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
+	r.sources.replace(candidate.at+width, len(escape)-width)
 	// The openers after the escaped character are on its line, the last ones recorded.
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
 		r.openers[index].at += len(escape) - width
@@ -642,22 +646,26 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
 		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
+		kind := sourceVerbatim
+		if context.tableCell {
+			kind = sourceTableCode
+		}
 		endsLine := false
 		for {
 			lineEnd := strings.IndexByte(value, '\n')
 			if lineEnd < 0 {
 				break
 			}
-			r.writeText(value[:lineEnd])
+			r.writeSourceText(value[:lineEnd], kind)
 			r.endLine(true)
-			r.writeText(value[lineEnd : lineEnd+1])
+			r.writeSourceText(value[lineEnd:lineEnd+1], kind)
 			value = value[lineEnd+1:]
 			if r.takesCodeLineIndent(value) || codeLineOpensHTML(value) {
 				r.writeSyntax(prefix)
 			}
 			endsLine, position.afterLine = value == "", true
 		}
-		r.writeText(value)
+		r.writeSourceText(value, kind)
 		position.atLineStart = endsLine
 		position.atTextStart = position.atLineStart
 		return
@@ -697,22 +705,23 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			// digit it stands for keeps the delimiter run beside it from opening or closing. A
 			// literal backslash written right before it escapes its `&`, so that the writing never
 			// reads back, unless the spelling writes that backslash `\\` (pairBackslash).
-			r.writeText(value[segmentStart:byteOffset])
+			r.writeSourceText(value[segmentStart:byteOffset], sourceInline)
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
+				r.sources.replace(r.b.Len(), 1)
 				r.writeSyntax(`\`)
 			}
-			r.writeSyntax(numericEntity(char))
+			r.writeSourceSpelling(numericEntity(char), char)
 			segmentStart = byteOffset + width
 		} else if escape {
-			r.writeText(value[segmentStart:byteOffset])
-			r.writeSyntax(textEscape(char, context.tildeBackslash))
+			r.writeSourceText(value[segmentStart:byteOffset], sourceInline)
+			r.writeSourceSpelling(textEscape(char, context.tildeBackslash), char)
 			segmentStart = byteOffset + width
 		} else if char == '<' {
 			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
 		}
 		lineEnd := char == '\n'
 		if lineEnd {
-			r.writeText(value[segmentStart:byteOffset])
+			r.writeSourceText(value[segmentStart:byteOffset], sourceInline)
 			segmentStart = byteOffset
 			r.endLine(true)
 			lineStart, textLineStart = byteOffset+width, byteOffset+width
@@ -722,7 +731,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		position.atTextStart = lineEnd
 		position.afterMarker = false
 	}
-	r.writeText(value[segmentStart:])
+	r.writeSourceText(value[segmentStart:], sourceInline)
 }
 
 func markdownLineStart(written []byte, offset int) int {
@@ -735,7 +744,7 @@ func markdownLineStart(written []byte, offset int) int {
 }
 
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first bool) {
-	r.writeText(before)
+	r.writeSourceText(before, sourceInline)
 	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
 		at:          r.b.Len(),

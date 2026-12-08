@@ -37,7 +37,7 @@ const BODY = exclusions(
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote quoted.artifact quoted.place.first_block quoted.place.last_block quoted.place.prefix quoted.place.suffix quoted.quote quoted.token rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
   [

@@ -434,10 +434,14 @@ func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
 }
 
 func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
-	return scanComment(q.QueryRow(ctx, `
-		select `+commentColumns+`
-		from comments where id = $1
-	`, id))
+	return scanComment(q.QueryRow(ctx, readableCommentRows(commentColumns, "id = $1"), id))
+}
+
+// readableCommentRows is the row read shared by the thread and the current text's marks. Every
+// recorded comment is readable today; a row visibility predicate belongs here for both readers.
+// The projection and selector are SQL from the caller, never request values.
+func readableCommentRows(columns, selector string) string {
+	return "select " + columns + " from comments where " + selector
 }
 
 // loadOwnedComment reads a comment and refuses one that is not on this owner, with the 400 every

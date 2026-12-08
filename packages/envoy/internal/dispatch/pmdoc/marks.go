@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -77,8 +78,19 @@ var renderedMarkTypes = map[string]bool{
 // cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
 // proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may
 // cover one character and each is stored under its own Y attribute key (markAttributeKey). The
-// set moves with those schemas.
-var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}
+// set comes from the shared contract.
+var anchorMarkTypes = func() map[string]bool {
+	types := make(map[string]bool, len(contracts.AnchorMarkTypes))
+	for _, name := range contracts.AnchorMarkTypes {
+		types[name] = true
+	}
+	return types
+}()
+
+// IsAnchorMark reports whether markType identifies an ask or comment anchor.
+func IsAnchorMark(markType string) bool {
+	return anchorMarkTypes[markType]
+}
 
 // MarksCovering returns the marks text written over r takes from the text r held, from one walk
 // of doc: each mark that every text run inside r carries.
@@ -531,7 +543,7 @@ func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
 		if pos >= r.To {
 			return false
 		}
-		if !isTextblock(node.Type) || end <= r.From {
+		if !IsTextblock(node.Type) || end <= r.From {
 			return true
 		}
 		at := TextblockAt{Node: node, Content: Range{From: pos + 1, To: end - 1}}

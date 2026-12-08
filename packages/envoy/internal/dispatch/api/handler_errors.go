@@ -135,6 +135,33 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
+// documentErrorAnswer is the code and message shared by HTTP and live document refusals.
+func documentErrorAnswer(err error) (apicode.Code, string, bool) {
+	code, ok := documentErrorCode(err)
+	if !ok {
+		return code, "", false
+	}
+	switch code {
+	case apicode.DocServiceUnavailable:
+		return code, docs.ErrServiceUnavailable.Error(), true
+	case apicode.DocumentUnloadable:
+		return code, docs.ErrDocumentUnloadable.Error(), true
+	case apicode.DocNewerContent:
+		var newer *docs.NewerContentError
+		if errors.As(err, &newer) {
+			return code, newer.Error(), true
+		}
+		return code, docs.ErrDocNewerContent.Error(), true
+	case apicode.DocSchema:
+		var outside *docs.OutsideSchemaError
+		if errors.As(err, &outside) {
+			return code, outside.Error(), true
+		}
+		return apicode.DocSchemaInternal, err.Error(), true
+	}
+	return code, "", false
+}
+
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
@@ -183,25 +210,23 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, open.body(code))
 		return
 	}
-	documentCode, documentError := documentErrorCode(err)
+	documentCode, documentMessage, documentError := documentErrorAnswer(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		writeError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		writeError(w, r, documentCode, documentMessage)
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		writeError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
+		writeError(w, r, documentCode, documentMessage)
 		slog.Warn("dispatch: API document history cannot load", "error", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		// The message is the document's own (docs.NewerContentError), the same on every route.
 		var newer *docs.NewerContentError
-		message := docs.ErrDocNewerContent.Error()
 		var elements []string
 		if errors.As(err, &newer) {
-			message = newer.Error()
 			elements = newer.Elements
 		}
-		writeError(w, r, documentCode, message)
+		writeError(w, r, documentCode, documentMessage)
 		// The operator's line names the elements the document holds and nothing taken from the
 		// error: its chain carries whatever the request wrapped it in, the caller's own identity
 		// among it, which no log of ours writes (CodeQL go/clear-text-logging).
@@ -373,14 +398,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
 	// on every route whatever the route wrapped it in (docs.OutsideSchemaError). Any other schema
 	// refusal is a tree an operation produced, which is the server's fault.
-	if documentError && documentCode == apicode.DocSchema {
-		var outside *docs.OutsideSchemaError
-		if errors.As(err, &outside) {
-			writeError(w, r, apicode.DocSchema, outside.Error())
+	if documentError && (documentCode == apicode.DocSchema || documentCode == apicode.DocSchemaInternal) {
+		if documentCode == apicode.DocSchema {
+			writeError(w, r, documentCode, documentMessage)
 			slog.Warn("dispatch: API document outside Proof schema", "error", err)
 			return
 		}
-		writeError(w, r, apicode.DocSchemaInternal, err.Error())
+		writeError(w, r, documentCode, documentMessage)
 		slog.Error("dispatch: API document outside Proof schema", "error", err)
 		return
 	}

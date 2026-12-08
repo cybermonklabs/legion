@@ -174,6 +174,51 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	}
 }
 
+func TestTheFillStoresAVersionsSourcesWithItsTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database)
+
+	version := pmdoc.DisplayTreeVersionNow()
+	done, err := fillVersion(ctx, fill, version)
+	if err != nil || !done.finished {
+		t.Fatalf("fill the stored texts: finished = %v, error = %v", done.finished, err)
+	}
+	for _, text := range []texttrees.ModeText{
+		{Text: versionMarkdown, Mode: pmdoc.DisplayLatest},
+		{Text: commentBody, Mode: pmdoc.DisplayBody},
+	} {
+		tree, held := storedTreeOf(t, fill, text.Mode, text.Text)
+		if want := pmdoc.DisplayTreeToStore(text.Text, text.Mode); !held || !bytes.Equal(tree, want) {
+			t.Errorf("stored tree of %q in mode %d = %s, want %s", text.Text, text.Mode, tree, want)
+		}
+	}
+
+	key := texttrees.Key{Sum: pmdoc.TextSum(versionMarkdown), Mode: pmdoc.DisplayLatest}
+	rows, err := texttrees.New(fill).ReadSourceKeys(ctx, []texttrees.Key{key})
+	if err != nil {
+		t.Fatalf("read the document version's sources: %v", err)
+	}
+	encoded, held := rows[key]
+	if !held {
+		t.Fatal("the fill stored the document version's tree but no sources")
+	}
+	_, sources := pmdoc.ReadForDisplayWithSources(versionMarkdown, key.Mode)
+	if want := pmdoc.AppendDisplaySources(nil, sources); !bytes.Equal(encoded, want) {
+		t.Errorf("stored sources of %q = %x, want %x", versionMarkdown, encoded, want)
+	}
+
+	commentSum := pmdoc.TextSum(commentBody)
+	var commentSources int
+	if err := fill.QueryRow(ctx, `select count(*) from text_tree_sources where sum = $1`, commentSum[:]).Scan(&commentSources); err != nil {
+		t.Fatalf("count the comment body's source rows: %v", err)
+	}
+	if commentSources != 0 {
+		t.Errorf("the fill stored %d source rows for the comment body, want none", commentSources)
+	}
+}
+
 // seedBroadcasts writes count broadcasts, each a minute older than the one before it, and answers
 // them newest first. A broadcast carries no foreign key of its own, so a corpus of them is a
 // corpus of stored texts and nothing else.
@@ -371,6 +416,41 @@ func TestTheRetentionKeepsTheTwoNewestVersionsAndTheirCursors(t *testing.T) {
 	}
 	if trees != 0 || cursors != 0 {
 		t.Errorf("the second retention deleted %d trees and %d cursors, want none", trees, cursors)
+	}
+}
+
+func TestTheRetentionDeletesSourcesBelowTheTwoNewestVersions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database, fill := openFill(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	sum := pmdoc.TextSum(versionMarkdown)
+	tree, _, encoded := pmdoc.DisplayTreeWithSourcesToStore(sum, versionMarkdown, pmdoc.DisplayLatest)
+	if _, err := database.Pool.Exec(ctx, `
+		with trees as (
+			insert into text_trees (sum, mode, version, tree)
+			select $1, $2, version, $4 from generate_series($3::integer - 2, $3) as version
+			returning sum, mode, version
+		)
+		insert into text_tree_sources (sum, mode, version, sources)
+		select sum, mode, version, $5 from trees`,
+		sum[:], int16(pmdoc.DisplayLatest), version, []byte(tree), encoded,
+	); err != nil {
+		t.Fatalf("seed trees and sources at three parser versions: %v", err)
+	}
+
+	if _, _, err := retain(ctx, fill, version); err != nil {
+		t.Fatalf("run the retention: %v", err)
+	}
+	want := []int{version - 1, version}
+	for _, table := range []string{"text_trees", "text_tree_sources"} {
+		var got []int
+		if err := database.Pool.QueryRow(ctx, `select array_agg(version order by version) from `+table).Scan(&got); err != nil {
+			t.Fatalf("read retained %s versions: %v", table, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds parser versions %v, want %v", table, got, want)
+		}
 	}
 }
 

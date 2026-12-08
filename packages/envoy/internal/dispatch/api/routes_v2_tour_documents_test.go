@@ -178,6 +178,16 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/quoted-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				document := tour.document(t)
+				return tourRequest{Path: map[string]string{"id": document}, Body: map[string]any{
+					"body": "A comment the tour leaves on a passage of a document it quoted.", "quoted": tourQuotedOccurrence(document),
+				}, As: alice}
+			},
+			Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Status: http.StatusOK,
 			Setup: onSpec(nil, func(*testing.T, *routeTour, tourIssue) any {
 				return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}

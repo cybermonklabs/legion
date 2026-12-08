@@ -398,9 +398,10 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 // since the token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold
 // them). GET /ws/live answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut and
 // every other token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
-// 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
-// at all, answers 401. A row is counted once its assertions have run, and each token's count is
-// held to the rows the registered server mounts, as the walk above is.
+// 200 with the cut it carries, null for none, and GET /ws/doc/{room} and its follow route
+// GET /ws/doc/{room}/follow (contracts.DocumentFollowSocketSuffix), which read no broker token at
+// all, answer 401. A row is counted once its assertions have run, and each token's count is held
+// to the rows the registered server mounts, as the walk above is.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -451,18 +452,20 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
-			t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
+		for _, socket := range []string{room, room + contracts.DocumentFollowSocketSuffix} {
+			if document := rig.serve(token.presenting(t, caller, http.MethodGet, socket, nil)); document.Code != http.StatusUnauthorized {
+				t.Errorf("%s: GET %s answered %d %s, want 401: the document socket and its follow route take a cookie alone", token.name, socket, document.Code, document.Body.String())
+			}
 		}
 
 		if tally.walked == 0 || tally.walked != mounted {
 			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
 		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
+		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} and GET /ws/doc/{room}/follow 401",
 			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
 			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
 	}
-	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
+	t.Logf("walked the mounted table's %d rows, GET %s, GET /ws/doc/{room} and GET /ws/doc/{room}/follow with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
 
 // TestTheLiveSocketRefusesAReadOnlyPersonalToken: GET /ws/live under a read-only personal token,

@@ -92,7 +92,13 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
+/** The current text token and editor count of one document. */
+export interface DocumentLiveView {
+  readonly kind: "document";
+  /** The document artifact's id, a UUID. */
+  readonly artifact_id: string;
+}
+export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView | DocumentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
 export interface EventsLiveResume {
@@ -108,13 +114,14 @@ interface LiveSubscribeTo<V extends LiveView, R> {
   readonly resume?: R;
 }
 /** Starts the subscription `sub` names. Its resume is its view's kind's: a `DeliveryLiveResume`
- *  for a delivery view, an `EventsLiveResume` for the events view, and none for an agent view,
- *  which starts from the session's replay. Dispatch refuses any other pairing with an
- *  `INVALID_FRAME` error frame, so the type admits none. */
+ *  for a delivery view, an `EventsLiveResume` for the events view, and none for agent and
+ *  document views, which start from replay and current state respectively. Dispatch refuses any
+ *  other pairing with an `INVALID_FRAME` error frame, so the type admits none. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
-  | LiveSubscribeTo<AgentLiveView, never>;
+  | LiveSubscribeTo<AgentLiveView, never>
+  | LiveSubscribeTo<DocumentLiveView, never>;
 export interface LiveUnsubscribe {
   readonly type: "unsubscribe";
   readonly sub: string;
@@ -213,6 +220,36 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
+interface LiveDocumentState {
+  readonly sub: string;
+  readonly token: string;
+  readonly unsettled: boolean;
+  /** Null when the document has no version. */
+  readonly version: number | null;
+  /** The number of editors, or null when an earlier server build does not report its editors. */
+  readonly editors: number | null;
+}
+/** The current state, sent once at the start of a document subscription. */
+export interface LiveDocumentStart extends LiveDocumentState {
+  readonly type: "document_start";
+}
+/** The current state, sent when the token or editor count changes. */
+export interface LiveDocumentFrame extends LiveDocumentState {
+  readonly type: "document";
+}
+
+/** The codes an error frame can carry when Dispatch refuses a document subscription. */
+export const LIVE_DOCUMENT_REFUSAL_CODES = [
+  "INVALID_FRAME",
+  "ARTIFACT_NOT_FOUND",
+  "NOT_DOCUMENT",
+  "DOC_SERVICE_UNAVAILABLE",
+  "DOCUMENT_UNLOADABLE",
+  "DOC_NEWER_CONTENT",
+  "DOC_SCHEMA",
+  "INTERNAL",
+] as const;
+
 /** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
  *  viewer (`dropped`). The page subscribes it again at once. */
 export interface LiveEnded {
@@ -241,6 +278,8 @@ export type LiveServerFrame =
   | LiveEventsStart
   | LiveEventFrame
   | LiveAgentFrame
+  | LiveDocumentStart
+  | LiveDocumentFrame
   | LiveEnded
   | LiveError
   | LiveHeartbeat;

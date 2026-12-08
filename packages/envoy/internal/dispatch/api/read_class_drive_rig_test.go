@@ -244,13 +244,16 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 
 // readMayWrite is whether a read may write table with verb, statement being the whole statement.
 // A read writes nothing but the spec's closed list, wherever the write runs: the insert that
-// spends a broker token's proof, a personal token's last use, the inserts of the display trees,
-// the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
+// spends a broker token's proof, a personal token's last use, the inserts of the display trees
+// and of their sources (text_tree_sources, written beside text_trees in one statement), the live
+// record of a document's newest stored version a settled read that had to render stores
+// (artifact_version_sources, one row a document, which no page draws), the route roster and the
+// event horizon (writesOf reads an upsert as the insert it is), a project's term statistics,
+// GitHub's rate limits, a compaction's rewrite and delete of a document's updates, and a search's
+// record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "text_trees", "text_tree_sources", "artifact_version_sources", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)

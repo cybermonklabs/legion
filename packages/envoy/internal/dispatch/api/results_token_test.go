@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -185,7 +186,8 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 
 // walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
 // every row the list does not name, every /api/v2 row among them, and GET /ws/live answer 403
-// with its refusal; GET /ws/doc/{room}, which reads no broker token at all, answers 401; and each
+// with its refusal; GET /ws/doc/{room} and its follow route GET /ws/doc/{room}/follow
+// (contracts.DocumentFollowSocketSuffix), which read no broker token at all, answer 401; and each
 // listed row answers its handler's own answer (listAnswers). A row is counted once its assertions
 // have run, and the count is held to the rows the registered server mounts in both versions, as
 // the chain walk's is.
@@ -220,14 +222,16 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
 	}
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	if document := rig.serve(caller.presenting(t, http.MethodGet, room, presented, nil)); document.Code != http.StatusUnauthorized {
-		t.Errorf("GET %s answered %s %d %s, want 401: the document socket takes a cookie alone", room, token.kind, document.Code, document.Body.String())
+	for _, socket := range []string{room, room + contracts.DocumentFollowSocketSuffix} {
+		if document := rig.serve(caller.presenting(t, http.MethodGet, socket, presented, nil)); document.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s answered %s %d %s, want 401: the document socket and its follow route take a cookie alone", socket, token.kind, document.Code, document.Body.String())
+		}
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
-	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, liveSocketPattern, token.kind)
+	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s, GET /ws/doc/{room} and GET /ws/doc/{room}/follow with %s", walked, liveSocketPattern, token.kind)
 }
 
 // TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token

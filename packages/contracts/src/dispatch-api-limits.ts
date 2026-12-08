@@ -93,6 +93,19 @@ export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
 export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 
 /**
+ * The request header a reader of a document's current text sends, as `Dispatch-Marks: 1` beside
+ * `Dispatch-Trees: 1`, to be served on that text's `markdown_tree` (`CurrentTextTree`) the anchor
+ * marks (`ANCHOR_MARK_TYPES`) of the comments, suggestions and anchored asks it may read, each
+ * with its mark id, over its own words. The routes that read it are those that serve that tree:
+ * `GET /api/v1/artifacts/{id}/text`, its issue and project slug forms, and the `/api/v2` artifact
+ * reads with `include=text`; each names it in its answer's `Vary`. A tree read without it carries
+ * each top-level block's live id and no anchor mark, so a page that does not send it, as every
+ * page of a release before it, is served no mark it would not draw. A server of a build before
+ * the header does not read it and serves no anchor mark, which its reader reads as none.
+ */
+export const DISPATCH_MARKS_HEADER = "Dispatch-Marks";
+
+/**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
  * session and a service but no person under the project scope `person`: a machine's token, and
  * the machine holding it has signed nobody in, so Dispatch has nobody to record the write under.

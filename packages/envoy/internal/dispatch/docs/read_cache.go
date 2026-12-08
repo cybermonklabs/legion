@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,6 +59,45 @@ func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentSta
 	return stamp, nil
 }
 
+// DocumentStamp is artifactID's DocumentStamp now, read through the service's store: a reader
+// that has rendered the document's text once renders it again only when the stamp, or the room
+// this process holds of the document (ResidentRoomMark), moved since (the live document view's
+// reread).
+func (s *Service) DocumentStamp(ctx context.Context, artifactID string) (DocumentStamp, error) {
+	return s.persistence.DocumentStamp(ctx, artifactID)
+}
+
+// RoomMark names a state of the room this process holds of a document that no DocumentStamp
+// names: the run of the room's replica (renderedReplica.epoch), which a reload of the room or a
+// recover of its replica moves, and how many updates that run has consumed that no published live
+// write made (renderedReplica.foreign). Every update the room stores itself is such an update - a
+// browser's keystroke among them, which the 50 ms linger or a held append keeps from the store a
+// while - and so is another process's update a catch-up applies; each moves the count once the
+// room's update observer, or a read draining the room's log, consumes it. A published live
+// write's update is durable before the room takes it (publishLiveUpdate), so the DocumentStamp
+// has moved for it already. So a reader that reads the stamp and the mark before it reads the
+// text, and later finds both as they were, has no newer text to read; a commit the read took that
+// the replica had not yet consumed moves the mark after it, which costs one read more.
+type RoomMark struct {
+	epoch, foreign uint64
+}
+
+// ResidentRoomMark is the RoomMark of the room resident on this process for artifactID, and true;
+// false where no room is resident for it or its replica is gone (replicaOf), which leaves nothing
+// to mark. It takes no lock: it loads the replica's two counters (renderedReplica.mark).
+func (s *Service) ResidentRoomMark(artifactID string) (RoomMark, bool) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomMark{}, false
+	}
+	replica := s.replicaOf(live)
+	if replica == nil {
+		return RoomMark{}, false
+	}
+	mark := replica.mark()
+	return RoomMark{epoch: mark.epoch, foreign: mark.foreign}, true
+}
+
 // documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
 // process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
 // An entry heavier than an eighth of the budget is never stored.
@@ -102,6 +142,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	sources    TextSources
 	weight     int64
 }
 
@@ -216,6 +257,14 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
+	weight += int64(cap(read.sources.TopLevel))*int64(unsafe.Sizeof(pmdoc.BlockOffset{})) +
+		int64(cap(read.sources.Anchors))*int64(unsafe.Sizeof(TextAnchorSegment{}))
+	for _, segment := range read.sources.Anchors {
+		weight += int64(len(segment.Mark.Type)) + segment.Mark.Attrs.HeapBytes()
+		if segment.CreatedAt != nil {
+			weight += int64(unsafe.Sizeof("")) + int64(len(*segment.CreatedAt))
+		}
+	}
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
@@ -302,21 +351,29 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 // its caller validated it once (pmdoc.ValidDocument). Its error is the one any of them gives when
 // it refuses the tree, a document outside the schema, as the read computing it from the tree
 // would: the placement walk's as it is, the descendants', a block token's or the rendering's
-// through documentSchemaError (renderedBlocks), and the document token's as nodeToken returns it,
-// after the rendering's.
+// through documentSchemaError (renderedBlocksWithSources), and the document token's as nodeToken
+// returns it, after the rendering's.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
+	return buildDocumentReadOf(artifactID, stamp, tree, nil)
+}
+
+func buildDocumentReadOf(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument, doc *crdt.Doc) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := renderedBlocks(tree, rows)
+	rendered, err := renderedBlocksWithSources(tree, rows)
 	if err != nil {
 		return nil, err
 	}
 	if rendered.tokenErr != nil {
 		return nil, rendered.tokenErr
 	}
-	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token, blocks: rendered.blocks, paths: paths}
+	read := &documentRead{artifactID: artifactID, stamp: stamp, markdown: rendered.markdown, token: rendered.token,
+		blocks: rendered.blocks, paths: paths, sources: rendered.sources}
+	if doc != nil {
+		read.sources.takeMarginTimes(doc)
+	}
 	if pmdoc.HoldsAskBlock(tree.Node()) {
 		read.tree = tree.Node()
 	}
@@ -331,6 +388,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 type coldFold struct {
 	read    *documentRead
 	tree    *pmdoc.Node
+	times   anchorTimes
 	treeErr error
 }
 
@@ -345,7 +403,7 @@ type coldFold struct {
 // the fold to the others. Only the read's own context decides that it ended. A fold that fails
 // fails the room, as a failed room load does, and reaches each read as ErrServiceUnavailable,
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
-func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
+func (s *Service) coldRead(ctx context.Context, artifactID string, times *anchorTimes) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -379,6 +437,9 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 		}
 		fold := result.Val.(coldFold)
+		if times != nil {
+			*times = fold.times
+		}
 		return fold.read, fold.tree, fold.treeErr
 	}
 }
@@ -429,9 +490,9 @@ func foldLoaded(artifactID string, loaded LoadedDocument) (fold coldFold, render
 	if err != nil {
 		return coldFold{treeErr: documentSchemaError(err)}, nil
 	}
-	read, err := buildDocumentRead(artifactID, loaded.Stamp, valid)
+	read, err := buildDocumentReadOf(artifactID, loaded.Stamp, valid, loaded.Doc)
 	if err != nil {
-		return coldFold{tree: valid.Node()}, err
+		return coldFold{tree: valid.Node(), times: readAnchorTimes(loaded.Doc, valid.Node())}, err
 	}
 	return coldFold{read: read, tree: valid.Node()}, nil
 }

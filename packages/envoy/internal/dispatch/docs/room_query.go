@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"slices"
@@ -475,13 +476,22 @@ func roomAnswerPayloads(logger *slog.Logger, answer roomAnswerPart, actors []mod
 	return payloads, nil
 }
 
+// connectedActors is the distinct actors of room's sockets on this process, which a share answer
+// names as the room's participants (lostWriteParticipants). A follower writes nothing, so it is
+// no participant (roomState.authors).
 func (s *Service) connectedActors(room string) []model.Actor {
+	return s.actorsOf(room, (*roomState).authors)
+}
+
+// actorsOf returns the distinct actors that actors yields of room's record, sorted by actor. A
+// room with no record here has none.
+func (s *Service) actorsOf(room string, actors func(*roomState) iter.Seq[model.Actor]) []model.Actor {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return nil
 	}
 	distinct := make(map[string]model.Actor, len(state.connected))
-	for _, actor := range state.connected {
+	for actor := range actors(state) {
 		distinct[actorKey(actor)] = actor
 	}
 	s.unlockState(room, state)

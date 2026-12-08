@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  ANCHOR_MARK_TYPES,
   BROKER_REQUEST_REASON_MAX,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
@@ -28,6 +29,7 @@ import {
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
+  DISPATCH_MARKS_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
@@ -39,6 +41,8 @@ import {
   DOCUMENT_CLIENT_ID_MESSAGE_PREFIX,
   DOCUMENT_CLIENT_ID_PARAMETER,
   DOCUMENT_CLIENT_ID_REFUSED_CLOSE_REASON,
+  DOCUMENT_FOLLOW_SOCKET_SCOPE,
+  DOCUMENT_FOLLOW_SOCKET_SUFFIX,
   DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
@@ -68,6 +72,7 @@ import {
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
+  LIVE_DOCUMENT_REFUSAL_CODES,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
@@ -906,6 +911,24 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 const DocumentAdmissionRevokedCloseCode = ${DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE}
 const DocumentAdmissionRevokedCloseReason = ${JSON.stringify(DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON)}
 
+// DocumentFollowSocketSuffix extends the document socket's path, with the same query and token.
+// A refusal (no HTTP 101) means that process admits no follower.
+// Do not write through a socket you opened to follow.
+const DocumentFollowSocketSuffix = ${JSON.stringify(DOCUMENT_FOLLOW_SOCKET_SUFFIX)}
+
+// DocumentFollowSocketScope is the scope Dispatch answers with when a follower presents its token.
+const DocumentFollowSocketScope = ${JSON.stringify(DOCUMENT_FOLLOW_SOCKET_SCOPE)}
+
+// AnchorMarkTypes are the marks that anchor a comment, suggestion, or ask to document text.
+var AnchorMarkTypes = []string{
+${ANCHOR_MARK_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// LiveDocumentRefusalCodes are the error codes Dispatch can send when it refuses a document subscription.
+var LiveDocumentRefusalCodes = []string{
+${LIVE_DOCUMENT_REFUSAL_CODES.map((code) => `\t${JSON.stringify(code)},`).join("\n")}
+}
+
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
 // Identity-Aware Proxy assertion expires, and LiveSocketMaxSubscriptions the most subscriptions one
@@ -1081,6 +1104,13 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
 // DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
 const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
+
+// DispatchMarksHeader is the request header a reader of a document's current text sends, as
+// Dispatch-Marks: 1 beside Dispatch-Trees: 1, to be served the anchor marks of the comments,
+// suggestions and anchored asks it may read on that text's markdown_tree; a tree read without it
+// carries each top-level block's live id and no anchor mark. Generated from DISPATCH_MARKS_HEADER
+// in packages/contracts so the server and every client name it once.
+const DispatchMarksHeader = ${JSON.stringify(DISPATCH_MARKS_HEADER)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and

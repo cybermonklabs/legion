@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -70,7 +69,7 @@ const artifactIncludeText = "include=text adds to each document its canonical ma
 	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
 	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
 	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
-	"answer the same token. include=blocks adds its blocks; " +
+	"answer the same token. " + markdownTreeText + " include=blocks adds its blocks; " +
 	"include=text,blocks " +
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither."
@@ -229,10 +228,11 @@ type artifactV2 struct {
 	// and the version that markdown is, with include=text (documentText): the newest version whose
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
-	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`, with
+	// anchor marks only for one that also sent `Dispatch-Marks: 1` (wantsAnchorMarks).
+	MarkdownTree model.CurrentTextTree `json:"markdown_tree,omitempty"`
+	Token        *string               `json:"token,omitempty"`
+	Version      *int                  `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -287,6 +287,11 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 // for them.
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	readCtx := ctx
+	if reader != nil && include.text {
+		readCtx = docs.WithTextSources(ctx)
+	}
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index])
@@ -296,12 +301,13 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		switch {
 		case include.text:
 			// kept for one release: stored-ask-state
-			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r))
+			text, err := s.documentText(readCtx, row.ID, include.blocks, !readsAsks(r))
 			if err != nil {
 				return nil, err
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
+			reader.currentText(&row.MarkdownTree, row.ID, text.Markdown, text.sources, wantsAnchorMarks(r))
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -315,13 +321,9 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			row.Blocks = &blocks
 		}
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.textOf(&approval.ReasonTree, approval.Reason)
-		}
-		if rows[index].Markdown != nil {
-			reader.text(&rows[index].MarkdownTree, *rows[index].Markdown)
 		}
 	}
 	reader.resolve()
@@ -474,8 +476,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
 // /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one.
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -495,8 +496,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
 // project's own, as those reads, and without issue= each of its issues' too.
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -523,8 +523,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 // /api/v1/artifacts/{id} reads it (loadArtifact), with what include= adds in place of the /text and
 // /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
+	varyByTextHeaders(w)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -772,7 +771,7 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
+	s.writeComment(w, r, owner, v2Body[commentInput](r), s.resolveAnchor)
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST

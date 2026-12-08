@@ -36,6 +36,27 @@ A document socket's admission reads the issue and the caller once per open and h
 The read cache estimates the heap of a retained tree.
 It charges for node structs and mark slots separately from the attribute heap, which `Attrs.HeapBytes` and `MarkAttrs.HeapBytes` estimate.
 
+The follower route, `GET /ws/doc/{room}/follow`, uses `ServeFollowHTTP` and the same socket admission as `ServeHTTP`, but forces read-only access whatever the issue and fleet allow (`socket_admission.go`).
+Its token answer has Hocuspocus scope `readonly`, and the provider drops its document updates.
+`roomConnection.follows` keeps the peer visible to presence and room-lifetime checks while excluding it from edit credit, lost-edit authors and open composers; a plain read-only socket keeps its existing attribution.
+Only `roomConnection.editing` counts editors: the peer has joined, was admitted writable, has no read-only token answer and is not a follower.
+`onPeerJoin` and `onPeerLeave`, installed on the pinned ygo provider's per-peer hooks, track actual room membership rather than an admission whose load, upgrade or peer-cap check may still fail (`websocket.go`).
+
+`editor_presence.go` writes one `document_room_editors` row per document, process and distinct editing actor.
+Its state-based loop coalesces dirty rooms for 50 ms, writes each room's whole set, retries failures with a 1 s to 30 s backoff, heartbeats every 5 s and rewrites each held set every 15 s.
+It prunes rows unseen for 10 minutes and deletes its process's rows at shutdown.
+`EditorCount` counts distinct actors across processes whose rows were seen within 15 s of the database clock, but returns nil while any live `server_processes` row has no row in `server_process_room_editors`.
+`processes.Register` writes the process's row in `server_process_room_editors` in the statement that admits it, beside its `server_processes` row, and deregistration and the prune delete both; a build before the table writes none.
+`WatchDocument` (`room_sync.go`) signals subscribers for document head, change, removal and editor notices and each listener reconnect; no notice says an earlier process arrived or left, which the document live view reads at its 5 s reread.
+The API's document live view shares those signals without joining a room.
+
+`MarkPlace` (`marks.go`) finds and marks a quoted place inside one `applyLive` mutation, using `pmdoc.FindPlace`; a pinned version is checked first and can derive whole-block context for a zero-based occurrence.
+Current text reads that request `WithTextSources` return each top-level block and anchor segment from the same tree as their markdown (`ask_text.go`, `renderTextSources`).
+Each stamped version carries an encoded live source record through `RenderStamp` and the ledger's post-commit store into `artifact_version_sources`, with only a newer version allowed to replace a record (`render_stamp.go`, `ledger.go`).
+That store also writes the version's display tree and display sources through `texttrees.Table.StoreDocumentTexts`.
+A settled resident read can pair the two stored maps without rendering or parsing again; a read that fills a missing live record proves the same token, markdown and durable stamp before storing it.
+When unloadable history forces `storedAskedText` to render a stored version again to strip ask attributes, it serves only ids that markdown writes, no anchor mark, and logs the absence of proof rather than serving ids minted by the read-back parse.
+
 A document socket runs under the bounds `New` hands ygo's server (`write_queue.go`). A browser's message may carry at most 64 MiB (`maxMessageBytes`, ygo's own default). ygo closes a socket that it offers a frame while 70 MiB or more of frames beyond its handshake wait for it (`peerWriteQueueBytes`: the message floor and 6 MiB of lag), so the frame that crosses that budget is still queued, and so is a whole answer that starts under it. It also closes a socket whose queue is full at 1,121 frames (`peerWriteQueueFrames`) when one more arrives. The pinned fork answers a sync step 1 in Update frames of about 64 KiB and then a SyncStep2 (`stateFrameBytes`), and checks the budget once for the whole answer, so the count, not the budget, closes a socket whose answer runs past 1,121 frames: a room of more than about 70 MiB of state (about 32 MiB at ygo's own 512 frames), or less while other frames wait. Nothing in Dispatch bounds a room's state under that. One write to a socket has 280 s (`peerWriteTimeout`), the time a reader that takes one 64 KiB frame every 250 ms needs to drain the whole budget; a test hands an end of its own (`Deps.PeerWriteDeadline`). A close frame ygo sends for a cancel cause, the admission revoke's among them, waits out the WebSocket closing handshake, up to 5 s, before the connection closes, and nothing the page sends in that time lands: ygo drops each message that starts after the close, and `onPeerUpdate` (`websocket.go`) refuses one that started before it, since the cancel has ended the socket's request context.
 
 From the first `legion-envoy` release that carries pull request #4274 a document is also read and written at `/api/v2` (among them `GET`, `PATCH` and `DELETE /api/v2/artifacts/{id}`, `POST /api/v2/artifacts/{id}/edits` and `/versions`, and `GET` and `POST /api/v2/issues/{key}/artifacts` and `/api/v2/projects/{key}/artifacts`), and `/api/v1` is deprecated. An approval of a version that stores no markdown (a file or an image) approved no text, so the carry of an approval carries nothing from it (`approval_carry.go`).

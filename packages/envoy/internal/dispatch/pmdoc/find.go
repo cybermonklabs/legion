@@ -451,7 +451,7 @@ func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	if !f.textblocksDone {
 		f.textblocksDone = true
 		walk(f.doc, func(node *Node, _ []int, pos, end int) bool {
-			if isTextblock(node.Type) {
+			if IsTextblock(node.Type) {
 				f.textblocks = append(f.textblocks, Range{From: pos + 1, To: end - 1})
 			}
 			return true
@@ -1084,7 +1084,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	}
 	var candidates []ranked
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			candidate := TextContent(node)
 			candidates = append(candidates, ranked{text: candidate, prefix: commonPrefixLength(quote, candidate)})
 		}

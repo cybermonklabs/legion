@@ -29,7 +29,9 @@
 // pass's restore reads before it writes one whole again (NarrowingKeywordVersions), and whether it
 // reads the excerpts a document owes from the document's owed row (ExcerptsOwedByDocument,
 // migration 20261205112557), which a version write that owes its document reads
-// (ExcerptsOwedByRow).
+// (ExcerptsOwedByRow). That the process reports its document editors is a row of its own in
+// server_process_room_editors, not a column (migration 20261204154738, admit), which the live
+// document view's editor count reads before it answers one (docs.Service.EditorCount).
 package processes
 
 import (
@@ -82,7 +84,8 @@ const heartbeatTimeout = 2 * time.Second
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
-// meanwhile are serialised the same way (Registration.renew).
+// meanwhile are serialised the same way (Registration.renew), and so does each prune pass, so a
+// pass reads no registry an admission has written but not yet committed (prune).
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
 // three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
@@ -510,7 +513,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // (EarlierLegionIntake). So too this build's reading of the keyword table's issue versions,
 // KeywordSpecVectors, whose default, 0, is an earlier build's (EarlierKeywordSpecVectors). And it
 // names ExcerptsOwedByDocument, which no Instance carries either: the column's default, null, is
-// an earlier build's, which a version that owes its document reads (ExcerptsOwedByRow).
+// an earlier build's, which a version that owes its document reads (ExcerptsOwedByRow). In the same
+// statement, fed by the server_processes row, it writes id's row in server_process_room_editors
+// where it is not there already: that the process reports its document editors. A live process
+// with no such row is of an earlier build, which reports none, and the editor count is not known
+// while one is live (docs.Service.EditorCount). The fact is a table's row, not a column of
+// server_processes, so its migration takes no lock on server_processes, which every page reads
+// (migration 20261204154738).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -526,11 +535,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		on conflict (instance) do update set heartbeat_at = now()`,
+		with registered as (
+			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+				legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			on conflict (instance) do update set heartbeat_at = now()
+			returning instance
+		)
+		insert into server_process_room_editors (instance)
+		select instance from registered
+		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ExcerptsOwedByDocument); err != nil {
@@ -716,20 +731,33 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the row and closes the registry's pool. It is called
+// Deregister stops the heartbeat, deletes the process's row and its row in
+// server_process_room_editors (deregisterStatement) and closes the registry's pool. It is called
 // once the process's HTTP drain has ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if _, err := r.pool.Exec(ctx, `delete from server_processes where instance = $1`, r.ID); err != nil {
+	if _, err := r.pool.Exec(ctx, deregisterStatement, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil
 }
 
+// deregisterStatement deletes process $1's server_processes row first, then its row in
+// server_process_room_editors through the returning CTE, in one statement and so one transaction:
+// the order admit writes the two in and pruneStatement deletes them in.
+const deregisterStatement = `
+	with removed as (
+		delete from server_processes where instance = $1
+		returning instance
+	)
+	delete from server_process_room_editors e using removed where e.instance = removed.instance`
+
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock: what processes that died without deregistering left behind.
+// PruneAge by the database's clock, each with its process's row in server_process_room_editors,
+// and every row in server_process_room_editors whose process has no server_processes row
+// (pruneStatement): what processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
@@ -745,12 +773,52 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	})
 }
 
-// prune is one pass of RunPrune.
+// pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
+// older than $1 seconds of the database's now(), then each row in server_process_room_editors whose
+// process it pruned or whose process has no server_processes row, in one statement and so one
+// transaction (deregisterStatement's order), and answers how many processes it pruned.
+//
+// A row of the second kind is one no other statement deletes. A process of an earlier build holds
+// the same pruneLease during a mixed fleet or after a rollback, and its prune deletes
+// server_processes rows only, so a process of this build that died without deregistering leaves
+// its row in server_process_room_editors behind with no server_processes row. The not exists arm
+// alone would miss the rows of the processes this statement prunes: its subquery reads the
+// statement's snapshot, which still holds the server_processes rows pruned deletes, so the rows of
+// pruned processes are named by their own arm.
+const pruneStatement = `
+	with pruned as (
+		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
+		returning instance
+	), registrations as (
+		delete from server_process_room_editors e
+		where e.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = e.instance)
+	)
+	select count(*) from pruned`
+
+// prune is one pass of RunPrune: pruneStatement, in a transaction that takes registryLock first,
+// as tryRegister and renew do, and then commits. Without the lock, a pass whose snapshot was taken
+// before a rejoining process's admit committed would find that process with no server_processes
+// row and delete the row in server_process_room_editors it left behind, the row admit's
+// on conflict (instance) do nothing keeps rather than writes again: the process would count as an
+// earlier build's, and the editor count stay unknown, until it deregistered. Under the lock, the
+// statement's snapshot is taken once every admission before it has committed.
 func prune(ctx context.Context, pool *store.Pool) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)`,
-		PruneAge.Seconds())
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	// A no-op once the transaction has committed.
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, err
+	}
+	var pruned int64
+	if err := tx.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return pruned, nil
 }

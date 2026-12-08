@@ -114,14 +114,16 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 }
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
-// it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
-// pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
-// declares that tree where the answer carries it. The routes covered here are the issue's
-// comment list and one comment's thread, the issue's ask list and one ask, the answer of an ask
-// the issue's Decisions read lists, the issue's message list, the issue's event log, a
-// document's text, the caller's own answers, the caller's own replies (each row's subject line),
-// a project's architecture, one node's references and the excerpt of each of its backlinks; the
-// search snippet, whose tree is cut and marked rather than read whole, has its own test below.
+// it when, and only when, the request holds `Dispatch-Trees: 1`. The document's current text
+// serves live IDs on its tree, and marks too under `Dispatch-Marks: 1` (currentTextRequest); the
+// other routes serve the plain display reading.
+// The document the route table emits declares each tree where the answer carries it. The routes
+// covered here are the issue's comment list and one comment's thread, the issue's ask list and
+// one ask, the answer of an ask the issue's Decisions read lists, the issue's message list, the
+// issue's event log, a document's text, the caller's own answers, the caller's own replies (each
+// row's subject line), a project's architecture, one node's references and the excerpt of each
+// of its backlinks; the search snippet, whose tree is cut and marked rather than read whole, has
+// its own test below.
 func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -210,8 +212,6 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			"/api/v1/me/answers", "rows.0.question", "rows.0.question_tree"},
 		{"a thread row's subject", "/api/v1/me/replies",
 			"/api/v1/me/replies", "rows.0.subject", "rows.0.subject_tree"},
-		{"a document's text", "/api/v1/artifacts/{id}/text",
-			"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text", "markdown", "markdown_tree"},
 		{"a project's architecture", "/api/v1/projects/{key}/architecture", "", "", "components.0.prose_tree"},
 		{"a node's own text", "/api/v1/references", "", "", "node.text_tree"},
 		{"the text a reference pinned", "/api/v1/references", "", "", "node.pin.text_tree"},
@@ -270,6 +270,33 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			if !seen[kind] {
 				t.Errorf("the event log carried no %s", kind)
 			}
+		}
+	})
+
+	t.Run("a document's text", func(t *testing.T) {
+		const pattern = "/api/v1/artifacts/{id}/text"
+		anchor := sourceComment(t, handler, issue.Key, issue.PrimaryArtifactID, "plan")
+		target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true"
+		bare := treesRequest(t, handler, target, false)
+		if _, present := valueAt(t, bare, "markdown_tree"); present {
+			t.Error("GET document text without the header carries markdown_tree")
+		}
+		response := currentTextRequest(t, handler, target, true)
+		answer := decodeBody[struct {
+			sourceTextAnswer
+			Blocks []model.ArtifactBlock
+		}](t, response)
+		if answer.Tree == nil || len(answer.Blocks) != 2 {
+			t.Fatalf("GET document text with the header needs a tree and two blocks: %s", response.Body.String())
+		}
+		requireSourceIDs(t, answer.Tree, []string{answer.Blocks[0].ID, answer.Blocks[1].ID})
+		requireSourceMarks(t, answer.Tree, map[string]string{anchor.MarkID: "plan"})
+		if got := reflect.TypeOf(artifactText{}.MarkdownTree).Name(); got != "CurrentTextTree" {
+			t.Errorf("document text's MarkdownTree has type %s, want CurrentTextTree", got)
+		}
+		schema := openAPISchemaChild(document, openAPIAnswerSchema(t, document, pattern), "markdown_tree")
+		if !currentTreeSchemaHasBlockID(document, schema) {
+			t.Error("document text's emitted markdown_tree does not declare a string blockId")
 		}
 	})
 }

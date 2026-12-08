@@ -1,8 +1,9 @@
 /** `bun e2e/delivery-live-probe.ts`: an agent's client for `GET /ws/live`, the websocket the
- * Delivery and Pipeline pages keep themselves current over. It subscribes one view under a bearer
- * token and writes one JSON line per frame Dispatch sends, applying each to the body it holds with
- * the page's own `applyDelta` and `applyRevs`. It reconnects as the page does, and each new
- * connection resumes from the last change it applied. What bounds each wait of the probe:
+ * Delivery and Pipeline pages keep themselves current over, and over which a document's token and
+ * editor count reach a reader. It subscribes one view under a bearer token and writes one JSON line
+ * per frame Dispatch sends, applying each frame of a delivery view to the body it holds with the
+ * page's own `applyDelta` and `applyRevs`. It reconnects as the page does, and each new connection
+ * of a delivery view resumes from the last change it applied. What bounds each wait of the probe:
  *
  *  - Before the first open, `--open-within` seconds from the first dial; without that flag, the
  *    page's silence rule, `LIVE_SOCKET_SILENT_MS` (45 s, three heartbeats). A first dial that
@@ -27,8 +28,8 @@
  *    flag, the page's own deadline on a GET's silence, `REQUEST_DEADLINE_MS` (30 s). The time
  *    starts at the request and starts over as the headers arrive and as each piece of the body
  *    does, so a read that keeps sending goes on however slowly, and one that sends nothing for
- *    that long fails the probe. The reads run one after another, two for a timeline view and one
- *    for any other.
+ *    that long fails the probe. A delivery view's reads run one after another once the watch
+ *    ends, two for a timeline view and one for any other; a document view's two bracket its start.
  *
  *  No flag takes a time longer than the longest delay a timer keeps, 2^31-1 ms (about 24.9 days).
  *  Reading `--token-file` and writing `--body-file` wait as long as the named file makes them, as
@@ -41,7 +42,15 @@
  *  board's every field but `computed_at` and `header.facts_cursor_age_seconds`, each `issues`
  *  entry of both bodies grown to one moment first, `legionIssuesAt`, and its values compared to
  *  0.001 hour). Dispatch refusing the view ends the watch at once and the probe exits 1 with
- *  neither: no body is written and no route is read.
+ *  neither: no body is written and no route is read after the refusal.
+ *
+ *  A document view holds no body, so it takes no `--body-file`. Its `--compare` reads
+ *  `GET /api/v1/artifacts/<id>/text` before it subscribes and again once the view's first
+ *  `document_start` arrives, and once the watch ends writes a compare line for each read, equal
+ *  when that read answered the start's token. Both must be equal: the start's token is then the
+ *  token of a read that the other read repeats, and a document edited between the two reads
+ *  fails the comparison. Dispatch ends a document view's subscription at its first error frame,
+ *  so every error frame for it is a refusal, whatever its code.
  *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
@@ -49,16 +58,25 @@
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"legion","project":"INFRA"}' --minutes 10 --compare
  *
+ *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
+ *      --view '{"kind":"document","artifact_id":"<id>"}' --minutes 1 --open-within 30 --compare
+ *
  *  It exits 0 when every comparison is equal or none was asked for; 1 when one is not, a read
- *  fails or receives nothing for `--read-within`, `--compare` was asked for and no snapshot
- *  arrived to compare, the first connection is refused or does not open within `--open-within`,
- *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
+ *  fails or receives nothing for `--read-within`, `--compare` was asked for and no snapshot (for
+ *  a document view, no `document_start`) arrived to compare, the first connection is refused or
+ *  does not open within `--open-within`, Dispatch refuses the view, or a frame breaks the
+ *  contract; 2 on a usage error. It writes no credential: the token goes only into each
+ *  request's `Authorization` header. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  type ArtifactText,
+  type DocumentLiveView,
   type LegionBoardFacts,
   type LegionBoardResponse,
   LIVE_SOCKET_MAX_AGE_CLOSE,
+  type LiveDocumentFrame,
+  type LiveDocumentStart,
 } from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
@@ -83,12 +101,19 @@ import type {
 import { applyDelta, applyRevs } from "../web/src/features/delivery/lib/applyDelta";
 import { readUntilSilent } from "./silence-read";
 
-/** The frames `GET /ws/live` sends: a delivery view's own, the freshness verdict, a refusal and
+/** The frames `GET /ws/live` sends a delivery view: its own, the freshness verdict, a refusal and
  * the heartbeat. */
 type DeliveryServerFrame = Extract<
   LiveServerFrame,
   { readonly type: "snapshot" | "delta" | "freshness" | "error" | "heartbeat" }
 >;
+/** A document view's own frames: its state at the start, and its state at each change. */
+type DocumentServerFrame = LiveDocumentStart | LiveDocumentFrame;
+/** Every frame the probe reads. */
+type ServerFrame = DeliveryServerFrame | DocumentServerFrame;
+
+/** The views the probe watches: each delivery view, and a document's token and editor count. */
+type ProbeView = DeliveryLiveView | DocumentLiveView;
 
 /** A delta's changes to one list: the ids of the items it upserts, whole, and of those that left. */
 export interface ProbeListChanges {
@@ -120,6 +145,13 @@ export interface ProbeFrameLine {
   readonly freshness?: DeliveryTimelineWithMeasures["freshness"];
   readonly stale?: readonly string[];
 }
+
+/** One frame of a document view, whole, with when it arrived and its size on the wire in UTF-8
+ *  bytes: the document's token, whether it is unsettled, its version and its editors. */
+export type ProbeDocumentLine = {
+  readonly at: string;
+  readonly bytes: number;
+} & DocumentServerFrame;
 
 /** A connection opening, and the change it resumes from (null on the first subscribe). */
 export interface ProbeOpenLine {
@@ -154,9 +186,12 @@ export interface ProbeIdsComparison {
   readonly extra: readonly string[];
 }
 
-/** One GET route read for the last window the probe applied, against the body it holds. `prs`
- *  and `runs` are null for a route that answers neither; `measures` lists the JSON path of every
- *  measure (every card, for the pipeline) whose value differs. A refused read carries its error. */
+/** One GET route read for the last window the probe applied, against the body it holds, or, for
+ *  a document view, one text read against the token of the view's start. `prs` and `runs` are
+ *  null for a route that answers neither; `measures` lists the JSON path of every measure (every
+ *  card, for the pipeline) whose value differs, and for a text read `token` where the read
+ *  answered another token than the start's. A text read also carries the token it answered. A
+ *  refused read carries its error. */
 export interface ProbeCompareLine {
   readonly at: string;
   readonly type: "compare";
@@ -166,11 +201,13 @@ export interface ProbeCompareLine {
   readonly prs: ProbeIdsComparison | null;
   readonly runs: ProbeIdsComparison | null;
   readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
+  readonly token?: string;
   readonly error?: { readonly code: string; readonly message: string };
 }
 
 export type ProbeLine =
   | ProbeFrameLine
+  | ProbeDocumentLine
   | ProbeOpenLine
   | ProbeCloseLine
   | ProbeEndLine
@@ -200,9 +237,10 @@ export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const SERVICE_RESTART = 1012;
 /** The code the page closes a silent socket with before it opens another (api/live-socket.ts). */
 const REPLACED = 4000;
-/** The error codes that refuse what the probe sent: its view or its frame. Waiting cannot change
- *  either answer, so the watch ends; any other code (DELIVERY_NOT_CONFIGURED) is answered again
- *  once Dispatch can, and the watch goes on. */
+/** The error codes that refuse what the probe sent to a delivery view: its view or its frame.
+ *  Waiting cannot change either answer, so the watch ends; any other code
+ *  (DELIVERY_NOT_CONFIGURED) is answered again once Dispatch can, and the watch goes on. Every
+ *  error frame for a document view refuses it (`apply` in `watch`). */
 const REFUSALS: Readonly<Record<string, true>> = { INVALID_FRAME: true, INVALID_QUERY: true };
 
 const MAPS = [
@@ -243,8 +281,10 @@ const PIPELINE_FIELDS: Readonly<Record<PipelineField, true>> = {
  *  probe grows each value again from the rounded one. */
 export const LEGION_HOURS_TOLERANCE = 0.001;
 
-const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
+const SERVER_FRAME_TYPES: Readonly<Record<ServerFrame["type"], true>> = {
   delta: true,
+  document: true,
+  document_start: true,
   error: true,
   freshness: true,
   heartbeat: true,
@@ -262,7 +302,7 @@ class UsageError extends Error {}
 interface Options {
   readonly url: URL;
   readonly tokenFile: string;
-  readonly view: DeliveryLiveView;
+  readonly view: ProbeView;
   /** How long the watch runs from its first open, in milliseconds. */
   readonly minutesMs: number;
   /** How long the first dial has to open, in milliseconds. */
@@ -281,7 +321,7 @@ const now = () => new Date().toISOString();
 const write = (line: ProbeLine) => console.log(JSON.stringify(line));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function isServerFrame(value: unknown): value is DeliveryServerFrame {
+function isServerFrame(value: unknown): value is ServerFrame {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -371,9 +411,10 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
 }
 
 /** The view `--view` names. The probe checks what it reads itself (the kind, a timeline or
- *  measures view's window and query, a pipeline view's `at`, a legion view's project); Dispatch
- *  judges the rest and answers a view it refuses with an error frame. */
-function parseView(text: string): DeliveryLiveView {
+ *  measures view's window and query, a pipeline view's `at`, a legion view's project, a document
+ *  view's artifact id); Dispatch judges the rest and answers a view it refuses with an error
+ *  frame. */
+function parseView(text: string): ProbeView {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -406,13 +447,21 @@ function parseView(text: string): DeliveryLiveView {
         `a legion view's "project" is the key of the project whose board it shows`
       );
     }
+  } else if (kind === "document") {
+    if (
+      !("artifact_id" in value) ||
+      typeof value.artifact_id !== "string" ||
+      value.artifact_id === ""
+    ) {
+      throw new UsageError(`a document view's "artifact_id" is the id of the document it watches`);
+    }
   } else {
     throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline or legion, not ${String(kind)}`
+      `--view's "kind" is timeline, measures, pipeline, legion or document, not ${String(kind)}`
     );
   }
   // Checked above as far as the probe reads it; Dispatch refuses the rest of a malformed view.
-  const view = value as DeliveryLiveView;
+  const view = value as ProbeView;
   return view;
 }
 
@@ -443,7 +492,7 @@ function parseOptions(argv: readonly string[]): Options {
         `${MAX_TIMER_DELAY_MS}, not ${rawSpread}`
     );
   }
-  return {
+  const options: Options = {
     bodyFile: values["body-file"],
     compare: values.compare === true,
     minutesMs: duration("--minutes", required(values.minutes, "--minutes"), "minutes"),
@@ -460,6 +509,10 @@ function parseOptions(argv: readonly string[]): Options {
     url,
     view: parseView(required(values.view, "--view")),
   };
+  if (options.view.kind === "document" && options.bodyFile !== undefined) {
+    throw new UsageError("--body-file writes a delivery view's body, and a document view has none");
+  }
+  return options;
 }
 
 async function readToken(file: string): Promise<string> {
@@ -557,10 +610,16 @@ function frameLine(frame: DeliveryServerFrame, bytes: number): ProbeFrameLine {
 }
 
 /** Watches `options.view` until `--minutes` pass from its socket's first open, or a Ctrl-C or
- *  SIGTERM, and resolves with the body the probe holds then, or null when no snapshot arrived.
+ *  SIGTERM, and resolves with the body the probe holds then, or null when no snapshot arrived (a
+ *  document view's always). Each `document_start` of a document view goes to `onDocumentStart`.
  *  Rejects when the first connection is refused or does not open within `--open-within`,
  *  Dispatch refuses the view, or a frame breaks the contract. */
-async function watch(options: Options, token: string): Promise<ProbeHeld | null> {
+async function watch(
+  options: Options,
+  token: string,
+  onDocumentStart?: (start: LiveDocumentStart) => void
+): Promise<ProbeHeld | null> {
+  const documentView = options.view.kind === "document";
   const liveUrl = new URL("/ws/live", options.url);
   liveUrl.protocol = options.url.protocol === "https:" ? "wss:" : "ws:";
   let held: ProbeHeld | null = null;
@@ -591,8 +650,11 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     stop();
   };
 
-  const subscribeFrame = (): LiveSubscribe =>
-    held === null
+  const subscribeFrame = (): LiveSubscribe => {
+    if (options.view.kind === "document") {
+      return { sub: SUB, type: "subscribe", view: options.view };
+    }
+    return held === null
       ? { sub: SUB, type: "subscribe", view: options.view }
       : {
           resume: { revs: held.revs, seq: held.seq },
@@ -600,17 +662,29 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
           type: "subscribe",
           view: options.view,
         };
+  };
 
-  const apply = (frame: DeliveryServerFrame) => {
+  const apply = (frame: ServerFrame) => {
     if (frame.type === "error") {
-      if (frame.sub === SUB && Object.hasOwn(REFUSALS, frame.code)) {
+      // Dispatch ends a document view's subscription at its first error frame, so each one
+      // refuses it; a delivery view's other codes are answered again once Dispatch can.
+      if (frame.sub === SUB && (documentView || Object.hasOwn(REFUSALS, frame.code))) {
         fail(`Dispatch refused the view: ${frame.code}: ${frame.message}`);
       }
       return;
     }
-    if (frame.type !== "snapshot" && frame.type !== "delta") return;
+    if (frame.type === "freshness" || frame.type === "heartbeat") return;
     if (frame.sub !== SUB) {
       fail(`a ${frame.type} for subscription ${frame.sub}, which the probe never made`);
+      return;
+    }
+    if (frame.type === "document_start" || frame.type === "document") {
+      if (!documentView) fail(`a ${frame.type} for a ${options.view.kind} view`);
+      else if (frame.type === "document_start") onDocumentStart?.(frame);
+      return;
+    }
+    if (documentView) {
+      fail(`a ${frame.type} for a document view`);
       return;
     }
     if (frame.type === "snapshot") {
@@ -647,7 +721,12 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
       fail(`a frame of no type the contract names: ${data.slice(0, 200)}`);
       return;
     }
-    write(frameLine(frame, Buffer.byteLength(data)));
+    const bytes = Buffer.byteLength(data);
+    write(
+      frame.type === "document_start" || frame.type === "document"
+        ? { at: now(), bytes, ...frame }
+        : frameLine(frame, bytes)
+    );
     apply(frame);
   };
 
@@ -744,8 +823,9 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-/** The comparison of one route's answer with the body the probe holds. */
-type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "measures">;
+/** The comparison of one route's answer with the body the probe holds, or with the token of a
+ *  document view's start. */
+type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "measures" | "token">;
 
 interface Read {
   readonly route: string;
@@ -949,73 +1029,133 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
   }
 }
 
-/** One route read and compared. Dispatch has `withinMs` to send something, as the page gives a
- *  GET: `readUntilSilent` starts the time over as the headers arrive and as each piece of the body
+/** What one GET route answered: its status and its body, or, where Dispatch refused the read or
+ *  sent a body that is not JSON, the error its compare line carries. */
+type RouteAnswer = { readonly route: string; readonly status: number } & (
+  | { readonly body: unknown }
+  | { readonly error: { readonly code: string; readonly message: string } }
+);
+
+/** One route read. Dispatch has `withinMs` to send something, as the page gives a GET:
+ *  `readUntilSilent` starts the time over as the headers arrive and as each piece of the body
  *  does, so a body that keeps coming is read however slowly, and one that stops fails the read. */
-async function compareRead(
+async function readRoute(
   base: URL,
   token: string,
-  route: Read,
+  route: string,
   withinMs: number
-): Promise<ProbeCompareLine> {
+): Promise<RouteAnswer> {
   const { response, text } = await readUntilSilent(
-    route.route,
+    route,
     (signal) =>
-      fetch(new URL(route.route, base), {
+      fetch(new URL(route, base), {
         headers: { Authorization: `Bearer ${token}` },
         signal,
       }),
     withinMs
   );
-  const refused = (code: string, reason: string): ProbeCompareLine => ({
-    at: now(),
-    equal: false,
+  const status = response.status;
+  const refused = (code: string, reason: string): RouteAnswer => ({
     error: { code, message: reason },
-    measures: null,
-    prs: null,
-    route: route.route,
-    runs: null,
-    status: response.status,
-    type: "compare",
+    route,
+    status,
   });
-  let answer: unknown;
+  let body: unknown;
   try {
-    answer = JSON.parse(text);
+    body = JSON.parse(text);
   } catch {
-    return refused(response.ok ? "NOT_JSON" : `HTTP_${response.status}`, text.slice(0, 200));
+    return refused(response.ok ? "NOT_JSON" : `HTTP_${status}`, text.slice(0, 200));
   }
   if (!response.ok) {
-    if (typeof answer !== "object" || answer === null) {
-      return refused(`HTTP_${response.status}`, text.slice(0, 200));
+    if (typeof body !== "object" || body === null) {
+      return refused(`HTTP_${status}`, text.slice(0, 200));
     }
     return refused(
-      "code" in answer && typeof answer.code === "string" ? answer.code : `HTTP_${response.status}`,
-      "error" in answer && typeof answer.error === "string" ? answer.error : text.slice(0, 200)
+      "code" in body && typeof body.code === "string" ? body.code : `HTTP_${status}`,
+      "error" in body && typeof body.error === "string" ? body.error : text.slice(0, 200)
     );
   }
-  const checked = route.check(answer);
+  return { body, route, status };
+}
+
+/** The compare line of `answer`, checked by `check`: equal when every part it checks is equal. A
+ *  refused read is unequal and carries its error. */
+function compareLine(answer: RouteAnswer, check: Read["check"]): ProbeCompareLine {
+  const line = { at: now(), route: answer.route, status: answer.status, type: "compare" } as const;
+  if ("error" in answer) {
+    return { ...line, equal: false, error: answer.error, measures: null, prs: null, runs: null };
+  }
+  const checked = check(answer.body);
   const equal = [checked.prs, checked.runs, checked.measures].every(
     (part) => part === null || part.equal
   );
-  return {
-    at: now(),
-    equal,
-    ...checked,
-    route: route.route,
-    status: response.status,
-    type: "compare",
-  };
+  return { ...line, equal, ...checked };
 }
 
 /** Reads each GET route for `held`'s window and writes its comparison; true when all are equal. */
-async function compare(options: Options, token: string, held: ProbeHeld): Promise<boolean> {
+async function compare(
+  options: Options,
+  view: DeliveryLiveView,
+  token: string,
+  held: ProbeHeld
+): Promise<boolean> {
   let equal = true;
-  for (const route of readsFor(options.view, held.body)) {
-    const line = await compareRead(options.url, token, route, options.readWithinMs);
+  for (const route of readsFor(view, held.body)) {
+    const answer = await readRoute(options.url, token, route.route, options.readWithinMs);
+    const line = compareLine(answer, route.check);
     write(line);
     equal &&= line.equal;
   }
   return equal;
+}
+
+/** Watches a document view as `watch` does, and answers the probe's exit code. With `--compare`
+ *  it reads the document's text before it subscribes and again once the view's first
+ *  `document_start` arrives, and once the watch ends writes a compare line for each read: equal
+ *  when the read answered the start's token. It passes only when both are equal, so the start's
+ *  token is the token of a read that the other read repeats. A reconnect's start answers a
+ *  subscription of its own, which the reads do not bracket, so only the first start is read. */
+async function watchDocument(
+  options: Options,
+  view: DocumentLiveView,
+  token: string
+): Promise<number> {
+  const route = `/api/v1/artifacts/${encodeURIComponent(view.artifact_id)}/text`;
+  const readText = () => readRoute(options.url, token, route, options.readWithinMs);
+  const before = options.compare ? await readText() : undefined;
+  let start: LiveDocumentStart | undefined;
+  let after: Promise<RouteAnswer> | undefined;
+  await watch(options, token, (frame) => {
+    if (start !== undefined) return;
+    start = frame;
+    if (before === undefined) return;
+    after = readText();
+    // A watch that fails before this read ends never awaits it; where the watch ends cleanly,
+    // the await below still rejects with the read's own error.
+    after.catch(() => undefined);
+  });
+  if (before === undefined) return 0;
+  if (start === undefined || after === undefined) {
+    console.error("delivery-live-probe: nothing to compare: no document_start arrived");
+    return 1;
+  }
+  const startToken = start.token;
+  const sameToken = read<ArtifactText>(route, (answer) => {
+    const equal = answer.token === startToken;
+    return {
+      measures: { differ: equal ? [] : ["token"], equal },
+      prs: null,
+      runs: null,
+      token: answer.token,
+    };
+  });
+  let equal = true;
+  for (const answer of [before, await after]) {
+    const line = compareLine(answer, sameToken.check);
+    write(line);
+    equal &&= line.equal;
+  }
+  return equal ? 0 : 1;
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -1030,6 +1170,8 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
   try {
+    const view = options.view;
+    if (view.kind === "document") return await watchDocument(options, view, token);
     const held = await watch(options, token);
     if (options.bodyFile !== undefined) {
       writeFileSync(options.bodyFile, `${JSON.stringify(held)}\n`);
@@ -1039,7 +1181,7 @@ async function main(argv: readonly string[]): Promise<number> {
       console.error("delivery-live-probe: nothing to compare: no snapshot arrived");
       return 1;
     }
-    return (await compare(options, token, held)) ? 0 : 1;
+    return (await compare(options, view, token, held)) ? 0 : 1;
   } catch (error) {
     console.error(`delivery-live-probe: ${message(error)}`);
     return 1;
