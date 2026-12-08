@@ -329,8 +329,13 @@ function* rawMentions(text: string): Iterable<ShellWord> {
   for (const [part] of text.matchAll(MENTION_WORD)) yield { value: part, raw: part };
 }
 
-export function neverRuns(words: readonly ShellWord[], first: number): boolean {
-  const name = plainWord(words[first]);
+/** Whether the command at `first` never runs a program or sends its arguments. `name` is its
+ * program: the plain command word as spelled, unless the caller reads it otherwise. */
+export function neverRuns(
+  words: readonly ShellWord[],
+  first: number,
+  name = plainWord(words[first])
+): boolean {
   if (name === undefined) return false;
   if (name === "printf") {
     const option = words[first + 1];
@@ -744,13 +749,15 @@ function shellOptions(words: readonly ShellWord[], first: number) {
       start++;
       break;
     }
-    if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
+    if (option === "--rcfile" || option === "--init-file") {
       start++;
       continue;
     }
     if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
     readsCommand ||= /^-[a-zA-Z]*c/.test(option);
     readsStdin ||= /^-[a-zA-Z]*s/.test(option);
+    // Bash and dash give each o or O of a short-option cluster the next word: `-euo pipefail`.
+    if (!option.startsWith("--")) start += option.match(/[oO]/g)?.length ?? 0;
   }
   return { start, readsCommand, readsStdin };
 }

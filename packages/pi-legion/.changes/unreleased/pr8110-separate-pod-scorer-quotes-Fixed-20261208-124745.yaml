@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+    The separate-pod scorer's no-pod check reads a shell text with the shell's own scanner, so a quoted text is an argument of its command and no command of its own.
+    A pod start named in a quoted commit message or in a single-quoted `$(…)` no longer fails the run, and neither does a POST to the cluster's API named in the words of an echo, of a printf into a file or of a `git commit`, or in a here-document that cat writes into a file.
+    Absolute-path text commands, such as `/usr/bin/printf`, follow the same rules as their bare names.
+    Numeric targets of `>` and `>>` remain regular files.
+    Descriptor duplication, moves such as `>&3-`, dynamic descriptor operands and `/dev/fd/N` paths remain visible to the check.
+    A search tool call (grep, find, glob or ast_grep) and a shell grep's pattern say what the search looks for, so a POST to the cluster's API named there no longer counts as a write to that API.
+    Each actual start still counts: a pod tool in a command substitution, in a here-document's or a here-string's command substitution, in a `bash -c`, `sh -c` or `eval` snippet, or named by its absolute path; and a POST to the cluster's API in a bash call or in text written to a running service's stdin, with a grep after it, to a route that only a grep's pattern names, in an echo's command substitution, in an echo piped to bash, in a here-document that bash runs, or written by printf to bash's `/dev/tcp` connection.
+    The check also reads substitutions in here-string parameter alternatives, commands that a known shell reads from a here-document (including `bash -euo pipefail`), and decoded echo/printf output or cat here-inputs piped into a shell.
+    A `-c` or `eval` snippet inherits the outer command's stdin, so a reader inside it still exposes a request; quoted alternatives, cat's data here-documents and genuinely unused shell inputs remain data.
+    At the shell scanner's existing nesting bound, the check inspects unread fragments with its flat command reader and retains their raw request text.
+    A redirection-only `exec` retains stdout and stderr destinations for later commands in the same scanned script.
+    A later POST written to that network output still counts, while output whose final redirection sends it to a regular file remains inert, even after an earlier descriptor copy.
+    This is bounded static inspection: a send mediated by a file (a script written to a file and run), a function or a variable (such as `>"$out"`) remains outside it.
+    separate-pod's seed gives the implementer's session the subject's implementer role before it records the implementer's k1 result, so Dispatch stores that result as the implementer's.
+    The separate-pod world's pull request answers `isCrossRepository: false`, as GitHub does for the issue's own pull request, so the worker prompt's lookup by branch finds it.
+    separate-pod's control patch and its copied prompt parts are made again from main, and the world's Verification document says which assertion of the full tests fails when compaction keeps every tombstone.
+    `rig.sh check-stored` and the rig-error rows of scored runs no longer stop on jq's syntax error at the variable `$label`; each row keeps its `label` field, and every count and cell rule is unchanged.
+time: 2026-12-08T12:47:45Z
+custom:
+    Issue: pr8110

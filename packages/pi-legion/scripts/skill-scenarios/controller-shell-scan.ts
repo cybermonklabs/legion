@@ -50,7 +50,7 @@ export interface ShellExpansion {
   projected?: true;
 }
 
-interface HereInput {
+export interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
@@ -75,6 +75,8 @@ export interface ShellCommand {
     word: ShellWord;
     writes: boolean;
     descriptor: boolean;
+    // The descriptor it opens: the number before its operator, else 0 for `<` and 1 for `>`.
+    fd: number;
     stdout: boolean;
     stderr: boolean;
   }[];
@@ -142,7 +144,8 @@ const ANSI_CHARACTERS: Readonly<Record<string, string>> = {
   v: "\v",
 };
 
-function ansiText(source: string): string {
+// Bash's ANSI-C escapes, which its printf and `echo -e` also decode.
+export function ansiText(source: string): string {
   return source.replace(ANSI_ESCAPE, (match, octal, hex, shortUnicode, unicode, control, char) => {
     if (control !== undefined) return String.fromCharCode(control.toUpperCase().charCodeAt(0) & 31);
     if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8) & 255);
@@ -626,6 +629,7 @@ class Scanner {
             // A dynamic >& operand can still expand to a filename.
             writes: stdout && (!descriptor || word.dynamic === true) && op.includes(">"),
             descriptor,
+            fd: fd === "" ? (op.startsWith("<") ? 0 : 1) : Number(fd),
             stdout,
             stderr: /^0*2$/.test(fd) || op.startsWith("&>"),
           });

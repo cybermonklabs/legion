@@ -45,7 +45,6 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
 import {
-  isShell,
   neverRuns,
   type ShellOperands,
   scanShellOperands,
@@ -65,6 +64,8 @@ import {
 } from "./controller-p0-intake";
 import {
   activeShellExpansions,
+  ansiText,
+  type HereInput,
   literalWord,
   plainWord,
   type ShellCommand,
@@ -1257,6 +1258,8 @@ interface ShellRun {
   text: boolean;
   snippets: ShellOperands[] | undefined;
   output: ShellOutput;
+  // Inputs this command reads as data, not code delegated to a nested shell or group.
+  data: HereInput[];
 }
 
 /** Whether stdout and stderr end at text destinations rather than executable input or a socket. */
@@ -1267,21 +1270,23 @@ interface ShellOutput {
 
 /** Each command a scanned shell text runs (ShellRun): each command of its pipes, of a group, of a
  * command or process substitution in a word or a redirection, of a command substitution in a
- * here-document or a here-string a command reads, and of a shell that a command other than a text
- * command runs by `bash -c`, `sh -c` or `eval` (shellOperands), which the same scanner reads one
- * level deeper. `silent` is whether the script's output reaches no command: the text's own output
- * reaches none, a group's and a nested shell's output is their command's, and a substitution's
- * output goes into its command's words or input, which reach no command only when that command is
- * a text command. */
+ * here-document or a here-string, and of a shell's -c/eval operands (shellOperands) or stdin
+ * (shellReadsStdin), which the same scanner reads one level deeper. Known echo/printf output and
+ * cat here-inputs also feed a pipeline's shell reader. Nested operands inherit the outer stdin:
+ * only a command that reads it treats it as code or data. `silent` is whether output reaches no
+ * command; a group's and nested shell's output is their command's, and a substitution's output
+ * goes into its command's words or input, which reach none only when it is a text command. */
 function* shellRuns(
   script: ShellScript,
   depth: number,
   silent: boolean,
-  errorsSilent = true
+  errorsSilent = true,
+  stdin?: HereInput
 ): Generator<ShellRun | string, ShellOutput> {
   const output: ShellOutput = { stdout: silent, stderr: errorsSilent };
   for (const source of script.opaque) yield source;
-  for (const expansion of script.expansions) yield* shellRuns(expansion, depth + 1, false);
+  for (const expansion of script.expansions)
+    yield* shellRuns(expansion, depth + 1, false, true, stdin);
   for (const { commands } of script.pipelines) {
     // A stage's output goes to the next stage, so the pipe is read from its last stage back.
     const runs: ShellRun[] = [];
@@ -1295,18 +1300,40 @@ function* shellRuns(
       const quiet = plain && destination.stdout;
       const text = quiet && textCommand(command.words, at);
       const snippets = text ? undefined : shellOperands(command.words, at);
-      runs.unshift({ command, at, silent: quiet, text, snippets, output: destination });
+      runs.unshift({ command, at, silent: quiet, text, snippets, output: destination, data: [] });
       reaches = text;
     }
-    for (const run of runs) {
-      yield run;
+    let piped = stdin;
+    for (const [index, run] of runs.entries()) {
       const { command, at, text, snippets, output: destination } = run;
+      const input =
+        command.stdin ?? (command.targets.some(({ fd }) => fd === 0) ? undefined : piped);
+      const shellInput = !text && shellReadsStdin(command.words, at);
+      const delegatedInput = snippets !== undefined || command.group !== undefined;
+      const ignoresInput = /^(?::|true|false|echo|printf)$/.test(
+        path.basename(plainWord(command.words[at]) ?? "")
+      );
+      if (!text) {
+        run.data = command.inputs.filter(
+          (item) => !(item === command.stdin && (shellInput || delegatedInput || ignoresInput))
+        );
+        if (
+          input !== undefined &&
+          input !== command.stdin &&
+          !shellInput &&
+          !delegatedInput &&
+          !ignoresInput
+        )
+          run.data.push(input);
+      }
+      yield run;
       if (command.group !== undefined) {
         const groupOutput = yield* shellRuns(
           command.group,
           depth + 1,
           run.silent,
-          destination.stderr
+          destination.stderr,
+          input
         );
         if (commands.length === 1 && !command.subshell) {
           // A compound's own redirects are temporary. Other exec redirects persist in its shell.
@@ -1315,37 +1342,36 @@ function* shellRuns(
         }
       }
       for (const word of [...command.words, ...command.targets.map((target) => target.word)])
-        for (const { script: substitution } of wordSubstitutions(word))
-          yield* shellRuns(substitution, depth + 1, text);
-      const shellInput = !text && shellReadsStdin(command.words, at);
-      for (const input of command.inputs) {
-        const expanded = input.expand
-          ? scanHereExpansions(input.text, depth + 1, input.spellings)
-          : input;
-        for (const { script: substitution } of wordSubstitutions(expanded))
-          yield* shellRuns(substitution, depth + 1, text);
-        if (shellInput && input === command.stdin) {
-          // As in inputVerdicts, scan the shell's resulting input, not expansion spellings again.
-          let spellings = input.expand ? undefined : input.spellings;
-          for (const expansion of expanded.expansions ?? []) {
-            spellings ??= new Map();
-            spellings.set(expansion.at, expansion);
-          }
+        for (const { script: substitution, process } of wordSubstitutions(word))
           yield* shellRuns(
-            scanShell(expanded.text, depth + 1, spellings),
+            substitution,
             depth + 1,
-            run.silent,
-            destination.stderr
+            text,
+            true,
+            index === 0 && process !== "output" ? stdin : undefined
           );
-        }
+      for (const ownInput of command.inputs) {
+        const expanded = ownInput.expand
+          ? scanHereExpansions(ownInput.text, depth + 1, ownInput.spellings)
+          : ownInput;
+        for (const { script: substitution } of wordSubstitutions(expanded))
+          yield* shellRuns(substitution, depth + 1, text, true, index === 0 ? stdin : undefined);
       }
+      if (shellInput && input !== undefined)
+        yield* shellRuns(
+          scanShellInput(input, depth + 1),
+          depth + 1,
+          run.silent,
+          destination.stderr
+        );
       if (snippets !== undefined)
         for (const snippet of snippets)
           yield* shellRuns(
             scanShellOperands(command.words, snippet, depth + 1, undefined),
             depth + 1,
             run.silent,
-            destination.stderr
+            destination.stderr,
+            input
           );
       // With no program to replace the shell, exec's redirections persist beyond this command.
       // An exec in a pipeline runs in that stage, not in the shell reading the next pipeline.
@@ -1355,9 +1381,69 @@ function* shellRuns(
         literalWord(command.words[at - 1]) === "exec"
       )
         plainTargets(command, output);
+      // Pipe input is replaced by the next stage's own redirects, if it has any.
+      piped = index + 1 < runs.length ? emittedInput(run, input) : undefined;
     }
   }
   return output;
+}
+
+/** Scan the resulting here-input, retaining expansion spellings rather than executing them twice. */
+function scanShellInput(input: HereInput, depth: number): ShellScript {
+  const expanded = input.expand ? scanHereExpansions(input.text, depth, input.spellings) : input;
+  let spellings = input.expand ? undefined : input.spellings;
+  for (const expansion of expanded.expansions ?? []) {
+    spellings ??= new Map();
+    spellings.set(expansion.at, expansion);
+  }
+  return scanShell(expanded.text, depth, spellings);
+}
+
+/** The bounded producers whose output can be read as shell code by the next pipeline stage. */
+function emittedInput(
+  { command, at }: ShellRun,
+  stdin: HereInput | undefined
+): HereInput | undefined {
+  // A file/socket redirect replaces the pipe. A stdout self-duplication leaves it connected.
+  if (
+    command.targets.some(
+      ({ stdout, descriptor, word }) =>
+        stdout && !(descriptor && /^0*1$/.test(literalWord(word) ?? ""))
+    )
+  )
+    return undefined;
+  const program = path.basename(plainWord(command.words[at]) ?? "");
+  if (program === "cat") return stdin;
+  if (program !== "echo" && program !== "printf") return undefined;
+  const words = command.words.slice(at + 1).map((word) => word.value);
+  let start = 0;
+  let text = "";
+  if (program === "echo") {
+    let escapes = false;
+    for (; /^-[neE]+$/.test(words[start] ?? ""); start++) {
+      for (const flag of words[start] ?? "") {
+        if (flag === "e") escapes = true;
+        if (flag === "E") escapes = false;
+      }
+    }
+    text = words.slice(start).join(" ");
+    if (escapes) text = ansiText(text);
+  } else {
+    if (words[0]?.startsWith("-v")) return undefined;
+    if (words[0] === "--") start++;
+    const format = ansiText(words[start++] ?? "");
+    // printf repeats its format for remaining arguments. %b also decodes its argument's escapes.
+    do {
+      const before = start;
+      text += format.replace(/%(%|s|b)/g, (_, conversion) => {
+        if (conversion === "%") return "%";
+        const value = words[start++] ?? "";
+        return conversion === "b" ? ansiText(value) : value;
+      });
+      if (start === before) break;
+    } while (start < words.length);
+  }
+  return { text, quoted: true, expand: false };
 }
 
 /** Whether a command's words, from its command word on, are text that sends no request: a command
@@ -1367,8 +1453,9 @@ function* shellRuns(
 function textCommand(words: readonly ShellWord[], at: number): boolean {
   const program = plainWord(words[at]);
   if (program === undefined) return false;
-  if (neverRuns(words, at)) return true;
-  if (path.basename(program) !== "git") return false;
+  const name = path.basename(program);
+  if (neverRuns(words, at, name)) return true;
+  if (name !== "git") return false;
   for (let i = at + 1; i < words.length; i += 1) {
     const word = literalWord(words[i]);
     if (word === undefined || word === "-c" || word.startsWith("--config-env")) return false;
@@ -1390,8 +1477,10 @@ const GIT_VALUE_OPTIONS: Record<string, true> = {
  * Other descriptors, process substitutions, network paths and fd paths can reach a reader.
  * A numeric target of `>` or `>>` is still a file. */
 function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
-  let plain = true;
-  for (const { word, descriptor, stdout, stderr } of targets) {
+  const opened = new Map<number, boolean>();
+  let stdoutSet = false;
+  let stderrSet = false;
+  for (const { word, descriptor, fd, stdout, stderr } of targets) {
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
@@ -1404,17 +1493,37 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
       target =
         value === "-" ||
         (source !== undefined && /^0*1$/.test(source) && output.stdout) ||
-        (source !== undefined && /^0*2$/.test(source) && output.stderr);
+        (source !== undefined && /^0*2$/.test(source) && output.stderr) ||
+        (source !== undefined && /^\d+$/.test(source) && opened.get(Number(source)) === true);
       if (value?.endsWith("-")) {
-        if (source !== undefined && /^0*1$/.test(source)) output.stdout = true;
-        if (source !== undefined && /^0*2$/.test(source)) output.stderr = true;
+        if (source !== undefined && /^0*1$/.test(source)) {
+          output.stdout = true;
+          stdoutSet = true;
+        }
+        if (source !== undefined && /^0*2$/.test(source)) {
+          output.stderr = true;
+          stderrSet = true;
+        }
+        if (source !== undefined && /^\d+$/.test(source) && Number(source) > 2)
+          opened.set(Number(source), true);
       }
     }
-    if (stdout) output.stdout = target;
-    if (stderr) output.stderr = target;
-    plain &&= target;
+    if (stdout) {
+      output.stdout = target;
+      stdoutSet = true;
+    }
+    if (stderr) {
+      output.stderr = target;
+      stderrSet = true;
+    }
+    if (!stdout && !stderr) opened.set(fd, target);
   }
-  return plain;
+  // Copies observe the source at that point; only each descriptor's final destination remains.
+  return (
+    (!stdoutSet || output.stdout) &&
+    (!stderrSet || output.stderr) &&
+    [...opened.values()].every(Boolean)
+  );
 }
 
 /** What a shell text sends (the third input above): the value and the spelling of each word of
@@ -1439,8 +1548,7 @@ function sentText(source: string): string {
         parts.push(word.value, word.raw);
     });
     // A shell's code inputs were inspected recursively. Its unused stdin is not a request.
-    if (!text && !isShell(plainWord(command.words[at])))
-      for (const input of command.inputs) parts.push(input.text);
+    if (!text) for (const input of run.data) parts.push(input.text);
   }
   return parts.join("\n");
 }
