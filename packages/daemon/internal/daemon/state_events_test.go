@@ -303,9 +303,10 @@ func stateIssue() record.Issue {
 // the project's state lane as the write commits, and a row nothing woke is run by the next sweep.
 // A publish that fails is tried again on the outbox's backoff with the sequence it had, and holds
 // every later state row of the project until it goes. A publish the listener refuses the same way
-// however often it is sent, its own grant denying the subject or the message itself refused,
-// finishes its row with an ERROR line naming the sequence it drops, and the next row goes out one
-// above the gap. The dropped events reach Dispatch at its next whole read of the project. Every
+// however often it is sent, its own grant denying the subject, the message itself refused, or the
+// message bus stream refusing it (a sealed stream), finishes its row with an ERROR line naming the
+// sequence it drops, and the next row goes out one above the gap. The dropped events reach
+// Dispatch at its next whole read of the project. Every
 // message carries the store's one id (record.StatePublication.StateID), the id GET
 // /legion/v1/state serves as `daemon.stateId`.
 func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T) {
@@ -420,9 +421,10 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 			Message: `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "` + topic + `"`}),
 		fmt.Errorf("publish notice to %s: listener returned 413 Request Entity Too Large: %w", topic, notify.ErrMessageRefused{
 			Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}),
+		fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", topic, notify.ErrStreamRefused{Message: streamRefusal}),
 	} {
 		r.publisher.refuseWith(refusal)
-		dropped := one(r.commit(t, r.records, moveTo([]phase.Phase{phase.Accepting, phase.Merging}[i])))
+		dropped := one(r.commit(t, r.records, moveTo([]phase.Phase{phase.Accepting, phase.Merging, phase.Verifying}[i])))
 		r.drain(t)
 		if rows := r.stateRows(t); len(rows) != 0 {
 			t.Fatalf("after %v the state rows = %+v, want the refused row finished: it would hold the lane for ever", refusal, rows)
@@ -436,8 +438,8 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	r.publisher.refuseWith(nil)
 	next := one(r.commit(t, r.records, moveTo(phase.Done)))
 	r.drain(t)
-	if after := statesPublished(t, r.publisher, 9); len(after) != 1 || after[0].key != record.OutboxKey(next) || after[0].message.FirstSeq != 9 || after[0].message.Seq != 9 {
-		t.Fatalf("the publishes after the refusals = %+v, want sequence 9 alone under %q, above the two refused rows' gap", after, record.OutboxKey(next))
+	if after := statesPublished(t, r.publisher, 10); len(after) != 1 || after[0].key != record.OutboxKey(next) || after[0].message.FirstSeq != 10 || after[0].message.Seq != 10 {
+		t.Fatalf("the publishes after the refusals = %+v, want sequence 10 alone under %q, above the three refused rows' gap", after, record.OutboxKey(next))
 	}
 	if failed := loggedLines(t, r.logged.String(), `"msg":"outbox row failed"`); len(failed) != 1 {
 		t.Fatalf("logged %d failed rows, want the refusals logged as refusals and not as failures", len(failed))
@@ -454,8 +456,8 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 			StateID  string `json:"stateId"`
 		} `json:"daemon"`
 	}
-	if body := r.getState(t); json.Unmarshal(body, &served) != nil || served.Daemon.StateID == "" || served.Daemon.StateSeq == nil || *served.Daemon.StateSeq != 9 {
-		t.Fatalf("the state serves %s, want daemon.stateSeq 9 and the store's daemon.stateId", body)
+	if body := r.getState(t); json.Unmarshal(body, &served) != nil || served.Daemon.StateID == "" || served.Daemon.StateSeq == nil || *served.Daemon.StateSeq != 10 {
+		t.Fatalf("the state serves %s, want daemon.stateSeq 10 and the store's daemon.stateId", body)
 	}
 	for i, state := range statesPublished(t, r.publisher, 0) {
 		if state.message.StateID != served.Daemon.StateID {

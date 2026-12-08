@@ -43,13 +43,15 @@ const (
 // holder's answer names.
 const capturedNamed = "\x00named"
 
-// capturedAnswerRule is an answer of the route: the listener it was captured from; how it is told
-// from every other answer the route gives, by its status, its Retry-After ("" for none), the
-// members of its JSON body that name it (a nil value asks that the member be absent,
-// capturedNamed that it hold some session), and the words its error holds; and how Publish reads
-// it.
+// capturedAnswerRule is an answer of the route: the listener it was captured from; whether its
+// request asked the listener to keep the message for a role with no live holder (keep, the
+// PublishKept of the kept role messages); how it is told from every other answer the route gives,
+// by its status, its Retry-After ("" for none), the members of its JSON body that name it (a nil
+// value asks that the member be absent, capturedNamed that it hold some session), and the words
+// its error holds; and how Publish reads it.
 type capturedAnswerRule struct {
 	listener   string
+	keep       bool
 	status     int
 	retryAfter string
 	fields     map[string]any
@@ -74,11 +76,11 @@ type capturedAnswerRule struct {
 var capturedAnswerRules = map[string]capturedAnswerRule{
 	"503-starting": {listener: capturedListener, reading: readRetried,
 		status: 503, fields: map[string]any{"error": "service starting"}},
-	"401-unauthorized": {listener: capturedListener, reading: readRetried,
+	"401-unauthorized": {listener: capturedListener, reading: readFinal,
 		status: 401, fields: map[string]any{"error": "unauthorized"}},
 	"503-identity-unchecked": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", errorHas: "this identity token could not be checked"},
-	"421-host": {listener: capturedListener, reading: readRetried,
+	"421-host": {listener: capturedListener, reading: readFinal,
 		status: 421, errorHas: "is not a host this listener serves"},
 	"413-body": {listener: capturedListener, reading: readMessageRefused,
 		status: 413, errorHas: "body too large"},
@@ -119,9 +121,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	// rather than from one of the older releases above.
 	"409-stream-refused": {reading: readStreamRefused,
 		status: 409, fields: map[string]any{"code": "stream_refused"}, errorHas: "invalid operation on sealed stream"},
-	"503-keep-failed": {reading: readRetried,
+	"503-keep-failed": {reading: readRetried, keep: true,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": nil}, errorHas: "envoy: the message bus refused the message because its stream is full"},
-	"503-keep-failed-maybe-stored": {reading: readRetried,
+	"503-keep-failed-maybe-stored": {reading: readRetried, keep: true,
 		status: 503, retryAfter: "1", fields: map[string]any{"code": "maybe_stored"}},
 }
 
@@ -189,7 +191,7 @@ func capturedFixtureProblems(dir, id string) []string {
 	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
-	problems = append(problems, capturedRequestProblems(id, fixture.Request, body)...)
+	problems = append(problems, capturedRequestProblems(id, rule.keep, fixture.Request, body)...)
 
 	if fixture.Response.Status != rule.status {
 		fail("answered %d, not %d: %s", fixture.Response.Status, rule.status, fixture.Response.Body)
@@ -228,11 +230,11 @@ func capturedFixtureProblems(dir, id string) []string {
 
 // capturedRequestProblems is every way the request saved with the fixture of id is not a captured
 // role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false (true for the keep-failure fixtures) and handoff: false, and no source_session, whose bytes (body, as
-// publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
-// the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
-// holds no inline body beside it.
-func capturedRequestProblems(id string, request publishfixture.Request, body []byte) []string {
+// topic, keep as the answer's rule names it and handoff: false, and no source_session, whose bytes
+// (body, as publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped
+// file) are the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and
+// the fixture holds no inline body beside it.
+func capturedRequestProblems(id string, keep bool, request publishfixture.Request, body []byte) []string {
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": the request "+fmt.Sprintf(format, args...))
@@ -262,9 +264,8 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	if !strings.HasPrefix(topic, RoleTopicPrefix) || key == "" || !json.Valid([]byte(payload)) {
 		fail("names topic %q, dedupe_key %q and a payload that is JSON %t", topic, key, json.Valid([]byte(payload)))
 	}
-	wantKeep := id == "503-keep-failed" || id == "503-keep-failed-maybe-stored"
-	if sent["keep"] != wantKeep || sent["handoff"] != false {
-		fail("carries keep %v and handoff %v, want %t and false", sent["keep"], sent["handoff"], wantKeep)
+	if sent["keep"] != keep || sent["handoff"] != false {
+		fail("carries keep %v and handoff %v, want %t and false", sent["keep"], sent["handoff"], keep)
 	}
 	if _, named := sent["source_session"]; named {
 		fail("names a source_session")

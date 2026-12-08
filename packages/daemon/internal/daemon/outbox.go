@@ -485,21 +485,29 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 }
 
 // refusedForGood is the end of a role message's row on an answer the listener gives that message
-// however often it is sent (notify.FinalRefusal, R7 of dispatch://INFRA-8449, decision B): it logs
-// msg at ERROR with fields, the answer's status and code and the error, and says true, and the
-// executor ends the row with no error, since a retry could only repeat the refusal. For every
-// other answer it logs nothing and says false, and the executor gives that answer its own end: a
-// 404 that says no live session holds the role keeps the executor's own answer to it, and a 5xx,
-// a 504, a transport error, a 408 and a 429 sender_rate_limited are sent again under the row's own
+// however often it is sent (notify.FinalRefusal, R7 of dispatch://INFRA-8449): it logs one line at
+// ERROR with fields and says true, and the executor ends the row with no error, since a retry
+// could only repeat the refusal. The line is streamRefused, with the stream's reason, where the
+// message bus stream refused the message itself (notify.ErrStreamRefused: a sealed stream, a
+// message past its maxima), which stands until an operator changes the stream; and refused, with
+// the answer's status and code and the error, for every other final refusal. For every other
+// answer it logs nothing and says false, and the executor gives that answer its own end: a 404
+// that says no live session holds the role keeps the executor's own answer to it, and a 5xx, a
+// 504, a transport error, a 408 and a 429 sender_rate_limited are sent again under the row's own
 // key on its backoff. Every executor that publishes a role message (the notice, the role message,
 // the conflict notice, the kept role messages, the update ask, the controller notice, and the
 // merge-queue removal and merge-forward message) ends its row on it.
-func (r *outbox) refusedForGood(err error, msg string, fields ...any) bool {
+func (r *outbox) refusedForGood(err error, streamRefused, refused string, fields ...any) bool {
+	var stream notify.ErrStreamRefused
+	if errors.As(err, &stream) {
+		r.log.Error(streamRefused, append(fields, "refusal", stream.Message)...)
+		return true
+	}
 	refusal, final := notify.FinalRefusal(err)
 	if !final {
 		return false
 	}
-	r.log.Error(msg, append(fields, "status", refusal.Status, "code", refusal.Code, "error", err)...)
+	r.log.Error(refused, append(fields, "status", refusal.Status, "code", refusal.Code, "error", err)...)
 	return true
 }
 
@@ -1115,15 +1123,17 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
 		// Permanent where the listener answers the same message the same way however often it is
 		// sent: its own NATS grant denies the subject (notify.ErrPublishDenied), which ends a
-		// notice too, or it refuses the message itself, a field, the topic or a size NATS does not
-		// take (notify.ErrMessageRefused). The state lane publishes in sequence order
-		// (record.LaneState), so such a row would hold every later state event of the project
-		// behind it for ever. Every other failure — the listener, NATS or the stream down or full,
-		// a bearer the listener does not take — ends with an outage or an operator's repair, and
-		// the row retries on its backoff, keeping its sequence.
+		// notice too, it refuses the message itself, a field, the topic or a size NATS does not
+		// take (notify.ErrMessageRefused), or the stream refuses the message itself
+		// (notify.ErrStreamRefused: a sealed stream, a message past its maxima). The state lane
+		// publishes in sequence order (record.LaneState), so such a row would hold every later
+		// state event of the project behind it for ever. Every other failure — the listener,
+		// NATS or the stream down or full, a bearer the listener does not take — ends with an
+		// outage or an operator's repair, and the row retries on its backoff, keeping its sequence.
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
-		return errors.As(err, &denied) || errors.As(err, &refused)
+		var stream notify.ErrStreamRefused
+		return errors.As(err, &denied) || errors.As(err, &refused) || errors.As(err, &stream)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -2715,7 +2725,6 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
-	var streamRefused notify.ErrStreamRefused
 	switch {
 	case errors.Is(err, notify.ErrNoHolder):
 		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
@@ -2729,11 +2738,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message, "error", err)
 		return nil
-	case errors.As(err, &streamRefused):
-		r.log.Error("outbox role message finished undelivered: the message bus stream refused the message",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "refusal", streamRefused.Message)
-		return nil
-	case r.refusedForGood(err, "outbox role message finished undelivered: the listener refuses it however often it is sent",
+	case r.refusedForGood(err, "outbox role message finished undelivered: the message bus stream refused the message",
+		"outbox role message finished undelivered: the listener refuses it however often it is sent",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role):
 		return nil
 	case err != nil:
@@ -3141,21 +3147,16 @@ func roleToken(project string, row record.OutboxRow, role claim.Role) (claim.Tok
 // (notify.ErrStreamRefused) ends the row too: streamRefused is logged at Error with fields and the
 // stream's refusal, and the answer is false with no error; and so does every other answer the
 // listener gives the message however often it is sent (notify.FinalRefusal), with refused logged
-// at Error with fields and the answer's status and code (refusedForGood). Every other failure is
-// returned as the publisher gave it, and the row keeps its retry. The answer is true when the
-// publisher took the message.
+// at Error with fields and the answer's status and code, both through refusedForGood. Every other
+// failure is returned as the publisher gave it, and the row keeps its retry. The answer is true
+// when the publisher took the message.
 func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic, message, noHolder, streamRefused, refused string, fields ...any) (bool, error) {
 	err := r.publish(ctx, topic, message, message, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrNoHolder) {
 		r.log.Info(noHolder, append(fields, "error", err)...)
 		return false, nil
 	}
-	var stream notify.ErrStreamRefused
-	if errors.As(err, &stream) {
-		r.log.Error(streamRefused, append(fields, "refusal", stream.Message)...)
-		return false, nil
-	}
-	if r.refusedForGood(err, refused, fields...) {
+	if r.refusedForGood(err, streamRefused, refused, fields...) {
 		return false, nil
 	}
 	return err == nil, err
@@ -3291,15 +3292,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	}
 	topic := notify.RoleTopicPrefix + string(role)
 	err := r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), record.Notice(payload), record.OutboxKey(row.ID))
-	var refused notify.ErrStreamRefused
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-	case errors.As(err, &refused):
-		r.log.Error("outbox controller notice finished undelivered: the message bus stream refused the notice",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "topic", topic, "refusal", refused.Message)
-		return nil
-	case r.refusedForGood(err, "outbox controller notice finished undelivered: the listener refuses the notice however often it is sent",
+	case r.refusedForGood(err, "outbox controller notice finished undelivered: the message bus stream refused the notice",
+		"outbox controller notice finished undelivered: the listener refuses the notice however often it is sent",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "topic", topic):
 		return nil
 	case err != nil:

@@ -1047,7 +1047,7 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 			t.Fatalf("resend = %+v, want one successful resend and a finished row; logs %s", observed, logs.String())
 		}
 		if len(errorsLogged) != 1 || errorsLogged[0]["msg"] != "outbox row failed" {
-			t.Errorf("retry ERROR lines = %v, want only main's per-attempt outbox row failed", errorsLogged)
+			t.Errorf("retry ERROR lines = %v, want only settle's per-attempt outbox row failed", errorsLogged)
 		}
 		rpDeliveredOnce(t, control, started, rig.holder)
 	case "b", "c":
@@ -1058,11 +1058,10 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 			t.Fatalf("final refusal ERROR lines = %v, want one", errorsLogged)
 		}
 		if scenario.Row == "b" {
-			// The 409 stream_refused ends each row on the executor's own stream-refusal
-			// line (notify.ErrStreamRefused), which names the refusal by the listener's
-			// own words, as B0's 409_stream_refused row holds it: the status and the code
-			// are read from the wire above, and row c's rule that the line names them
-			// is the rule of every other final 4xx.
+			// The 409 stream_refused ends each row on the executor's own stream-refusal line
+			// (notify.ErrStreamRefused), which names the refusal in the listener's words.
+			// runRoleAnswer holds that rule too. The status and code are read from the wire
+			// above; every other final 4xx names them in its ERROR line.
 			var refusal struct {
 				Error string `json:"error"`
 			}
@@ -1091,22 +1090,19 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 	case "e":
 		reason := scenario.Variant
 		end := flow.noHolder[reason]
-		if reason == "holder_unresponsive" {
-			end = flow.noHolder[noHolderUnresponsive]
-		}
 		if end == endsUndelivered {
 			if standing || len(observed.Sends) != 1 {
-				t.Errorf("main's no-holder end = %+v, queued %t, want it ended at INFO", observed, standing)
+				t.Errorf("the no-holder end = %+v, queued %t, want it ended at INFO", observed, standing)
 			}
 		} else {
 			if !standing || len(observed.Sends) != 2 || observed.Sends[1].Status != 200 || outboxRowStands(t, rig.pool, id) {
-				t.Errorf("main's no-holder wait = %+v, queued %t, want a successful resend after the holder returned; logs %s", observed, standing, logs.String())
+				t.Errorf("the no-holder wait = %+v, queued %t, want a successful resend after the holder returned; logs %s", observed, standing, logs.String())
 			}
 			rpDeliveredOnce(t, control, started, rig.holder)
 		}
 		for _, line := range errorsLogged {
 			if end != sentAgain || line["msg"] != "outbox row failed" {
-				t.Errorf("no-holder ERROR line %v, want main's no-holder answer only", line)
+				t.Errorf("no-holder ERROR line %v, want the flow's no-holder answer only", line)
 			}
 		}
 	}

@@ -34,15 +34,13 @@ import (
 // message and a 202 that kept it end the row delivered; a 5xx, a 504 delivery_failed, a transport
 // error, a 408 and a 429 sender_rate_limited send the row again under its own key
 // (record.OutboxKey); a 404 that says no live session holds the role and nothing was kept keeps
-// the kind's own answer at main and ends no row with an ERROR; and a 409 stream_refused, like
-// every other 4xx, is final, and ends the row with exactly one ERROR line.
+// the kind's own answer and ends no row with an ERROR; and a 409 stream_refused, like every other
+// 4xx, is final, and ends the row with exactly one ERROR line.
 //
 // Each row is a row of the real store, run by the outbox's own drain (RunOnce) through the daemon's
 // own publisher (notify.HTTPPublisher) against a listener that answers as the real one writes each
 // answer, so a row turns on how the daemon reads the answer's status and body. The 409
-// stream_refused body is written as the listener of cybermonklabs/legion#4342 writes it
-// (listenerwire.CodeStreamRefused, writeBusUnavailable at c9ac1b17), raw, since main's daemon has
-// no name for it.
+// stream_refused body uses listenerwire.CodeStreamRefused, as writeBusUnavailable writes it.
 //
 // The test first walks every kind of every lane (record.OutboxLanes, record.LaneKinds), as
 // TestEveryOutboxKindIsInExactlyOneLane does, and fails a kind its tables name neither as a role
@@ -102,17 +100,16 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 }
 
 // conflictConfirmPublishesNothing is why the second read of a conflicting head is no role
-// publisher, though the plan's class table names it: the send site it gives, conflict_notice.go,
-// is a role_message row's.
-const conflictConfirmPublishesNothing = "reads a conflicting head again on GitHub and applies the answer as a fact (conflictConfirm, conflict_confirm.go:59-124); it publishes nothing. " +
-	"The conflict notice, deliverHeld at conflict_notice.go:41, is a role_message row whose payload carries Conflict (roleMessage, outbox.go:2652-2654): the role_message_conflict flow"
+// publisher: conflictRoleMessage publishes the notice through a role_message row.
+const conflictConfirmPublishesNothing = "reads a conflicting head again on GitHub and applies the answer as a fact (conflictConfirm); it publishes nothing. " +
+	"The conflict notice, conflictRoleMessage's deliverHeld, is a role_message row whose payload carries Conflict (roleMessage): the role_message_conflict flow"
 
 // stateEventsPublishNoRoleMessage is why the state lane's kinds are no role publishers.
-const stateEventsPublishNoRoleMessage = "publishes the project's state events to notifications.legion.<token>.state (stateEvents, outbox.go:3471), a topic no role holds"
+const stateEventsPublishNoRoleMessage = "publishes the project's state events to notifications.legion.<token>.state (stateEvents), a topic no role holds"
 
 // notRolePublishers is every kind the lanes run that publishes no role message, with the reason,
-// read from its executor at main (outbox.run). The publishes of the outbox are publish, publishTo
-// and publishKept (outbox.go), and their callers are the flows of roleFlows and the state events.
+// read from its executor (outbox.run). The publishes of the outbox are publish, publishTo and
+// publishKept (outbox.go), and their callers are the flows of roleFlows and the state events.
 var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindDispatchStatus:           "writes the issue's status on Dispatch (status); it publishes nothing to the listener",
 	record.OutboxKindDispatchMessage:          "posts a message on the Dispatch issue (message); it publishes nothing to the listener",
@@ -160,11 +157,11 @@ const (
 	// The ERROR lines it may log are settle's own line for each failed attempt ("outbox row
 	// failed"), and no other.
 	sentAgain
-	// waitsForAHolder: main's wait for the role's next holder; the row stays queued, its next
-	// attempt publishes again under its own key, and it logs no ERROR line.
+	// waitsForAHolder: the row waits for the role's next holder, stays queued, publishes again
+	// under its own key on its next attempt, and logs no ERROR line.
 	waitsForAHolder
-	// endsUndelivered: main's end of the row for a role no live session holds, at Info; the row
-	// ends at the answer, logs no ERROR line and is not sent again.
+	// endsUndelivered: the row ends at Info for a role no live session holds, logs no ERROR line
+	// and is not sent again.
 	endsUndelivered
 	// endsWithOneError: the row ends at the answer and is not sent again, with exactly one ERROR
 	// line in all it logs.
@@ -200,8 +197,8 @@ const (
 // roleAnswer is one answer of the listener's publish route. body writes the answer for a publish
 // that asked to keep (keep) to role; reset answers nothing and resets the connection instead. end
 // is what every role row does with it, but where noHolder names the reason of a 404 that keeps
-// nothing: then the end is the flow's own answer at main (roleFlow.noHolder). A final answer's one
-// ERROR line names its status where namesStatus is set, and each of names.
+// nothing: then the end is the flow's own answer (roleFlow.noHolder). A final answer's one ERROR
+// line names its status where namesStatus is set, and each of names.
 type roleAnswer struct {
 	name        string
 	status      int
@@ -245,14 +242,12 @@ func jsonBody(body string) func(bool, string) string {
 	return func(bool, string) string { return body }
 }
 
-// streamRefusedBody is the 409 the listener of cybermonklabs/legion#4342 answers a publish whose
-// message the stream refuses however often it is sent (writeBusUnavailable and
-// streamRefusedPrefix, packages/envoy/cmd/listener/api.go at c9ac1b17), under the code
-// listenerwire.CodeStreamRefused, which main does not declare.
-const streamRefusedBody = `{"code":"stream_refused","error":"envoy: the message bus stream refused the message, and refuses it however often it is sent: ` +
+// streamRefusedBody is the listener's 409 for a publish whose message the stream refuses however
+// often it is sent (writeBusUnavailable and streamRefusedPrefix, packages/envoy/cmd/listener/api.go).
+const streamRefusedBody = `{"code":"` + listenerwire.CodeStreamRefused + `","error":"envoy: the message bus stream refused the message, and refuses it however often it is sent: ` +
 	`bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"}`
 
-// roleAnswers is the listener's answers in the order of R7's table.
+// roleAnswers is the listener's answers in the order of R7 of dispatch://INFRA-8449's table.
 var roleAnswers = []roleAnswer{
 	{name: "200_stored", status: http.StatusOK, end: endsDelivered},
 	{name: "202_kept", status: http.StatusAccepted, keptOnly: true, end: endsDelivered,
@@ -319,8 +314,8 @@ type roleRig struct {
 	holder string
 }
 
-// roleFlow is one way the outbox sends a role message: the kind, the send site at main, whether it
-// publishes with keep, main's own answer to each 404 that keeps nothing (noHolder), and its rig,
+// roleFlow is one way the outbox sends a role message: the kind, the send site, whether it
+// publishes with keep, its own answer to each 404 that keeps nothing (noHolder), and its rig,
 // which builds the outbox over notices and log and answers the row's issue and payload.
 type roleFlow struct {
 	name     string
@@ -331,87 +326,84 @@ type roleFlow struct {
 	rig      func(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload)
 }
 
-// waitsOnEveryNoHolder is the answer at main of a flow that holds its row for the role's next
-// holder on each 404 that keeps nothing.
+// waitsOnEveryNoHolder is the answer of a flow that holds its row for the role's next holder on
+// each 404 that keeps nothing.
 var waitsOnEveryNoHolder = map[string]answerEnd{
 	noHolderUnclaimed: waitsForAHolder, noHolderLapsed: waitsForAHolder, noHolderUnresponsive: waitsForAHolder,
 }
 
-// roleFlows is every send of a role message the outbox makes at main, ten flows over nine kinds:
+// roleFlows is every send of a role message the outbox makes, ten flows over nine kinds:
 // role_message sends twice, the plain message and the conflict notice its payload's Conflict
 // turns it into.
 func roleFlows() []roleFlow {
 	return []roleFlow{
 		{
 			name: "notice", kind: record.OutboxKindNotice,
-			send: "deliverNotice's publishTo (outbox.go:2595) and its answers (noticeAnswered); a 504 receipt_timeout's re-hold is reholdNotice (notice_exceptions.go:338)",
+			send: "deliverNotice's publishTo and its answers (noticeAnswered); a 504 receipt_timeout's re-hold is reholdNotice",
 			// noticeAnswered: ErrNoHolder holds the row for an architect that can hold its role
-			// again (errNoticeWaits), ErrHolderUnresponsive is a wait (notice_exceptions.go:242-275).
+			// again (errNoticeWaits), ErrHolderUnresponsive is a wait.
 			noHolder: waitsOnEveryNoHolder,
 			rig:      noticeFlowRig,
 		},
 		{
 			name: "role_message", kind: record.OutboxKindRoleMessage,
-			send: "roleMessage's publish (outbox.go:2675)",
-			// roleMessage: ErrNoHolder ends the row at Info (outbox.go:2696-2699), unless a pause
-			// stopped the role, which this row's is not; ErrHolderUnresponsive waits
-			// (outbox.go:2676-2682).
+			send: "roleMessage's publish",
+			// roleMessage: ErrNoHolder ends the row at Info, unless a pause stopped the role,
+			// which this row's is not; ErrHolderUnresponsive waits.
 			noHolder: map[string]answerEnd{noHolderUnclaimed: endsUndelivered, noHolderLapsed: endsUndelivered, noHolderUnresponsive: waitsForAHolder},
 			rig:      roleMessageFlowRig,
 		},
 		{
 			name: "role_message_conflict", kind: record.OutboxKindRoleMessage,
-			send: "conflictRoleMessage's deliverHeld (conflict_notice.go:41, publishTo at merge_queue_removal.go:314)",
-			// deliverHeld waits on ErrNoHolder and on ErrHolderUnresponsive
-			// (merge_queue_removal.go:329-332).
+			send: "conflictRoleMessage's deliverHeld, which calls publishTo",
+			// deliverHeld waits on ErrNoHolder and on ErrHolderUnresponsive.
 			noHolder: waitsOnEveryNoHolder,
 			rig:      conflictNoticeFlowRig,
 		},
 		{
 			name: "phase_ended", kind: record.OutboxKindPhaseEnded, keeps: true,
-			send: "phaseEnded's publishKeptToRole (outbox.go:2802, publishKept at kept_role_message.go:205)",
-			// publishKeptToRole waits on both (kept_role_message.go:212-213).
+			send: "phaseEnded's publishKeptToRole, which calls publishKept",
+			// publishKeptToRole waits on both.
 			noHolder: waitsOnEveryNoHolder,
 			rig:      phaseEndedFlowRig,
 		},
 		{
 			name: "hook_prompt", kind: record.OutboxKindHookPrompt, keeps: true,
-			send:     "hookPrompt's publishKeptToRole (outbox.go:2921, publishKept at kept_role_message.go:205)",
+			send:     "hookPrompt's publishKeptToRole, which calls publishKept",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      hookPromptFlowRig,
 		},
 		{
 			name: "cap_prompt", kind: record.OutboxKindCapPrompt, keeps: true,
-			send:     "capPrompt's publishKeptToRole (outbox.go:2955, publishKept at kept_role_message.go:205)",
+			send:     "capPrompt's publishKeptToRole, which calls publishKept",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      capPromptFlowRig,
 		},
 		{
 			name: "update_ask", kind: record.OutboxKindUpdateAsk,
-			send: "updateAsk's publishToRole (outbox.go:3039, publish at outbox.go:3095)",
-			// publishToRole ends the row at Info on ErrNoHolder, the sweep asking the claim again
-			// (outbox.go:3094-3099); ErrHolderUnresponsive is not ErrNoHolder, so updateAsk returns
-			// it as a failed publish (outbox.go:3049-3050) and settle retries the row, logging
-			// "outbox row failed" at each attempt (outbox.go:558-560).
+			send: "updateAsk's publishToRole, which calls publish",
+			// publishToRole ends the row at Info on ErrNoHolder, the sweep asking the claim again;
+			// ErrHolderUnresponsive is not ErrNoHolder, so updateAsk returns it as a failed
+			// publish and settle retries the row, logging "outbox row failed" at each attempt.
 			noHolder: map[string]answerEnd{noHolderUnclaimed: endsUndelivered, noHolderLapsed: endsUndelivered, noHolderUnresponsive: sentAgain},
 			rig:      updateAskFlowRig,
 		},
 		{
 			name: "controller_notice", kind: record.OutboxKindControllerNotice,
-			send: "controllerNotice's publish (outbox.go:3225)",
-			// controllerNotice waits on both (outbox.go:3227-3228).
+			send: "controllerNotice's publish",
+			// controllerNotice waits on both.
 			noHolder: waitsOnEveryNoHolder,
 			rig:      controllerNoticeFlowRig,
 		},
 		{
 			name: "merge_queue_removal", kind: record.OutboxKindMergeQueueRemoval,
-			send:     "mergeQueueRemoval's deliverHeld (merge_queue_removal.go:159, publishTo at :314)",
+			send:     "mergeQueueRemoval's deliverHeld, which calls publishTo",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      mergeQueueRemovalFlowRig,
 		},
 		{
 			name: "merge_forward", kind: record.OutboxKindMergeForward,
-			send:     "mergeForwardMessage's deliverHeld (merge_forward.go:98, publishTo at merge_queue_removal.go:314)",
+			send:     "mergeForwardMessage's deliverHeld, which calls publishTo",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      mergeForwardFlowRig,
 		},
@@ -657,7 +649,7 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	if answer.noHolder != "" {
 		var known bool
 		if end, known = flow.noHolder[answer.noHolder]; !known {
-			t.Fatalf("the flow names no answer of its own at main for the 404 %s", answer.noHolder)
+			t.Fatalf("the flow names no answer of its own for the 404 %s", answer.noHolder)
 		}
 	}
 	listener := &answeringListener{answer: answer}
@@ -719,8 +711,8 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 		if len(publishes) != 2 {
 			t.Errorf("%s: the row was published %d times over two attempts, want twice, both under %q", want, len(publishes), key)
 		}
-		// settle logs each failed attempt that is no wait at ERROR (outbox.go:558-560), and R7
-		// asks nothing of that line; a wait logs none.
+		// settle logs each failed attempt that is no wait at ERROR, and R7 of
+		// dispatch://INFRA-8449 asks nothing of that line; a wait logs none.
 		allowed := `none but settle's "outbox row failed" for each failed attempt`
 		if end == waitsForAHolder {
 			allowed = "none"

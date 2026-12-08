@@ -38,8 +38,8 @@ import (
 // fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
 // landed would otherwise tell the worker to wait for a head that already came.
 // What follows - a claim that failed or retired, the design gate, the wake, the publish and a
-// message the stream refuses, which ends the row with one ERROR line - is
-// deliverHeld's, as it is a merge-queue removal's.
+// final refusal of the message (the stream's or any other), which ends the row with one ERROR
+// line - is deliverHeld's, as it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of
@@ -56,9 +56,9 @@ import (
 // under that lock, and the workflow sends the ask to a launch the row did not reach
 // (workflow.MergeForwardAskEnded). The row is the workflow's, and the executor writes no row of
 // the ask and no launch of the record's ask: it deletes its own row and hands the workflow what
-// it read. The one end that does not take it is the stream's refusal of the message, which
-// finishes the row as any row finishes (deliverHeld says why). The other steps end as they always
-// did: no ready leaves anything to them.
+// it read. The one end that does not take it is a final refusal of the message (the stream's or
+// any other), which finishes the row as any row finishes (deliverHeld says why). The other steps
+// end as they always did: no ready leaves anything to them.
 func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage) error {
 	if r.notices == nil {
 		return errors.New("merge-forward message executor has no Envoy publisher")

@@ -6,9 +6,11 @@ publish request, saved beside the request that drew it. The requests carry
 `dedupe_key`, `keep: false` (`true` for the keep-failure fixtures) and `handoff: false`, and no `source_session`.
 
 The fixtures come from live listeners: every answer the listener at
-`1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of
+`1917c68c619e8ead89046ff83011df4e392d5810` gives that request, the `receipt_timeout` 504 of
 the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
-receipt: 20 answers, each answer the route's code can give that request (the files and functions
+receipt, and three answers of the listener at the commit each of their fixtures names as its
+`base`: its 409 `stream_refused` and its two 503s of a keep that failed on the bus. That is 23
+answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
@@ -129,7 +131,9 @@ packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
-The three answers added for the held role lane are captured from the checkout's own commit.
+The fixtures for `409-stream-refused`, `503-keep-failed` and `503-keep-failed-maybe-stored`
+require the listener and capture program to come from the checkout's own commit.
+`capture.sh` makes them only when they are named, so the runs above make none of them.
 Run this from the repository root of a clean, committed checkout in a builds Job:
 
 ```sh
@@ -146,13 +150,14 @@ Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule a
 
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
-but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
-its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the
-notify package's test binary (`go test -c`). Every listener and NATS server it starts listens on
-loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
-own and the settings the script gives it. The capture program reads each bearer from a file in
-`CAPTURE_WORK` (`-token-file`).
+but `504-receipt-timeout` and the three of the checkout's own listener above, each of which it
+makes only when it is named. It builds `packages/envoy/cmd/listener` at that commit in a worktree
+of its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1
+for the listeners at `1917c68` and `d05a4bb`), natscli v0.5.2, and, at the checkout's own commit,
+the capture program and the notify package's test binary (`go test -c`). Every listener and NATS
+server it starts listens on loopback alone, and each listener starts under `env -i`, with an
+explicit `PATH`, a `HOME` of its own and the settings the script gives it. The capture program
+reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 Its environment:
 

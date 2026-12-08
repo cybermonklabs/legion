@@ -11,13 +11,21 @@ body: |-
     role, and the stream's reason or the answer's status and code. A 5xx, a 504, a 408, a 429
     `sender_rate_limited` and a failed connection are still sent again under the row's own key on
     its backoff, and the no-holder 404 keeps each row's own answer to it. Before, the daemon sent
-    the stream's refusal, which an older listener answered 503 or 504, again without end, and the
-    update ask, the phase-ended notice, the hook and cap prompts and the merge rows sent every
-    other 4xx again on their backoff too. The phase-ended notice and the hook and cap prompts, the
-    rows that ask the listener to keep their message for a role with no live holder, are answered
-    `503` by this listener when that keep failed on the bus, with the maybe-stored code when the
-    keep's publish went unanswered, where they were answered `404`; the row is sent again on its
-    backoff either way.
+    the stream's refusal, which an older listener answered 503 or 504, again without end, and every
+    one of these rows sent every other 4xx again on its backoff too; the architect notice and the
+    role message ended only a 403 capability or publish denial. The phase-ended notice and the hook
+    and cap prompts, the rows that ask the listener to keep their message for a role with no live
+    holder, are answered `503` by this listener when it runs with
+    `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` and that keep failed on the bus, with the
+    maybe-stored code when the keep's publish went unanswered, where they were answered `404`; the
+    row is sent again on its backoff either way. Without that setting the listener answers them
+    its no-source-session `404` before it tries a keep, since the daemon names no source session,
+    and the row waits for the role's next holder as before.
+
+    A state event the stream refuses now ends its row with an ERROR line naming the dropped
+    sequence, as a denied publish or a message the listener refuses already did. It no longer
+    retries forever and holds the project's later state events behind it. Dispatch reads the
+    dropped event at its next whole read of the project.
 time: 2026-11-18T05:02:50Z
 custom:
     Issue: pr4342

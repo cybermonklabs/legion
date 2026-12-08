@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -59,7 +61,7 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 		publishes.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
-		_, _ = io.WriteString(w, `{"code":"stream_refused","error":"`+streamRefusal+`"}`)
+		_, _ = io.WriteString(w, `{"code":"`+listenerwire.CodeStreamRefused+`","error":"`+streamRefusal+`"}`)
 	}))
 	t.Cleanup(listener.Close)
 	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())

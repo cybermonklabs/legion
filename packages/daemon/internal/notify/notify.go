@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
@@ -196,30 +197,29 @@ func (e ErrRefused) Error() string {
 const ReasonSenderRateLimited = "sender_rate_limited"
 
 // FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
-// for good (R7 of dispatch://INFRA-8449, decision B with C1), and the refusal it read, whose status
-// and code the ERROR line that ends the row names. It is final where err carries the listener's
-// answer (ErrRefused) with a 4xx status, a 409 stream_refused (ErrStreamRefused) among them, but
-// for three: a 408, a 429 sender_rate_limited (ReasonSenderRateLimited), and the 404 that says no
-// live session holds the role and nothing was kept (ErrNoHolder: the role unclaimed or its holder
-// lapsed, which since cybermonklabs/legion#5412 also answers a publish that names no source
-// session; ErrHolderUnresponsive: its lapsed holder only unresponsive). Each of those three keeps
-// the caller's own answer to it, a send again or a wait for the role's next holder. A 5xx, a 504
+// for good (R7 of dispatch://INFRA-8449), and the refusal it read, whose status and code the ERROR
+// line that ends the row names. It is final where err carries the listener's answer (ErrRefused)
+// with a 4xx status, a 409 stream_refused (ErrStreamRefused) among them, but for three: a 408, a
+// 429 sender_rate_limited (ReasonSenderRateLimited), and the 404 that says no live session holds
+// the role and nothing was kept (ErrNoHolder: the role unclaimed or its holder lapsed, which since
+// cybermonklabs/legion#5412 also answers a publish that names no source session;
+// ErrHolderUnresponsive: its lapsed holder only unresponsive). Each of those three keeps the
+// caller's own answer to it, a send again or a wait for the role's next holder. A 5xx, a 504
 // delivery_failed or receipt_timeout (ErrNotDelivered), a 3xx, a transport error and an answer
 // whose body could not be read are no final refusal either: the same message sent again under the
 // same key can be stored. Every other 4xx is final: the listener answers the same message the same
 // way however often it is sent, until a person or an operator changes something (a 400, the 401 of
 // a bearer or a broker token the listener does not take, a 403 capability or publish denial, a 404
 // that names no missing holder, any other 409, a 413, a 421, a 422, a 429 that is not
-// sender_rate_limited, and a 4xx whose body is not the listener's JSON).
+// sender_rate_limited, and a 4xx whose body is not the listener's JSON). The outages are
+// httpoutage.Is's (a 5xx, a 408 and a 429), a 429 among them only where it is sender_rate_limited.
 func FinalRefusal(err error) (ErrRefused, bool) {
 	var refused ErrRefused
 	if !errors.As(err, &refused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
 		return ErrRefused{}, false
 	}
-	switch {
-	case refused.Status < http.StatusBadRequest || refused.Status >= http.StatusInternalServerError,
-		refused.Status == http.StatusRequestTimeout,
-		refused.Status == http.StatusTooManyRequests && refused.Code == ReasonSenderRateLimited:
+	if refused.Status < http.StatusBadRequest ||
+		(httpoutage.Is(refused.Status) && (refused.Status != http.StatusTooManyRequests || refused.Code == ReasonSenderRateLimited)) {
 		return ErrRefused{}, false
 	}
 	return refused, true

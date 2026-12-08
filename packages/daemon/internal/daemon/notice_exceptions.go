@@ -201,7 +201,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
-	var streamRefused notify.ErrStreamRefused
 	switch {
 	case published == nil:
 		r.noticePublished(row, payload, architect)
@@ -244,11 +243,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
 		return nil
-	case errors.As(published, &streamRefused):
-		r.log.Error("outbox notice finished undelivered: the message bus stream refused the notice to its architect",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "refusal", streamRefused.Message)
-		return nil
-	case r.refusedForGood(published, "outbox notice finished undelivered: the listener refuses the notice to its architect however often it is sent",
+	case r.refusedForGood(published, "outbox notice finished undelivered: the message bus stream refused the notice to its architect",
+		"outbox notice finished undelivered: the listener refuses the notice to its architect however often it is sent",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect):
 		return nil
 	case errors.Is(published, notify.ErrHolderUnresponsive):

@@ -12,11 +12,14 @@
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# answers, as the listener at 1917c68 gives them. Four answers are made only when they are named:
+# 504-receipt-timeout, the answer of an older listener, which waits for its holder's receipt; and
+# 409-stream-refused, 503-keep-failed and 503-keep-failed-maybe-stored, whose fixtures require the
+# listener and capture program to come from this checkout's own commit:
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+#   capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
@@ -89,11 +92,15 @@ mkdir -p "$bin" "$logs" "$work/setup" "$out"
 
 # The answers this script makes, each listed once, under the listener that makes it: main_ids
 # the main listener's and those of the listeners started beside it, cluster_ids the frozen
-# cluster's and full_ids the full stream's, which together, confirming, are every answer of a
-# listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
-# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
-# refuses one of an id it does not hold.
+# cluster's, full_ids the full stream's and sealed_ids the sealed stream's, which together are
+# every answer of a listener that confirms a role message before it answers and
+# 400-forward-refused, which the run tries (forward_refused); and receipt_ids the older
+# listener's. own_ids also names the answers whose fixtures require the listener and capture
+# program to come from the same commit (capturedAnswerRules requires fixture.listener == fixture.base).
+# confirming, what a run that names no answer makes, is every answer of the first four lists but
+# own_ids: an own answer is made only when it is named, as receipt_ids are. Which answers the
+# route gives, and what each must hold, is the test's list (capturedAnswerRules), which judges each
+# fixture and refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
 	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
@@ -102,14 +109,21 @@ cluster_ids=(503-maybe-stored-in-process 503-keep-failed-maybe-stored)
 full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored 503-keep-failed)
 sealed_ids=(409-stream-refused)
 receipt_ids=(504-receipt-timeout)
-confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}" "${sealed_ids[@]}")
+own_ids=(409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored)
+confirming=()
+for id in "${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}" "${sealed_ids[@]}"; do
+	case " ${own_ids[*]} " in
+	*" $id "*) ;;
+	*) confirming+=("$id") ;;
+	esac
+done
 if [ $# -eq 0 ]; then
 	wanted=("${confirming[@]}")
 else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} ${receipt_ids[*]} " in
+	case " ${confirming[*]} ${own_ids[*]} ${receipt_ids[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac

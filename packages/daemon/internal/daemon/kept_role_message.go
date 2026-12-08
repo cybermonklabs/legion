@@ -220,7 +220,6 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
 	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
-	var refused notify.ErrStreamRefused
 	switch {
 	case err == nil:
 		if keeps {
@@ -229,10 +228,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
-	case errors.As(err, &refused):
-		r.log.Error(m.streamRefused, append(m.fields, "refusal", refused.Message)...)
-		return nil, nil
-	case r.refusedForGood(err, m.refused, m.fields...):
+	case r.refusedForGood(err, m.streamRefused, m.refused, m.fields...):
 		return nil, nil
 	}
 	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)

@@ -432,7 +432,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 // row's retry.
 func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the merger's topic: listener returned 409 Conflict: %w",
 		notify.ErrStreamRefused{Message: streamRefusal})}
 	logs := &syncBuffer{}
@@ -440,13 +439,7 @@ func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 	// A held message is published only once the merger's launch has registered its session
 	// (deliverHeld).
 	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(), Failing: []string{},
-			CheckRuns: []record.AttemptRun{}, Base: "main"})
-	}); err != nil {
-		t.Fatalf("seed the pull request: %v", err)
-	}
+	seedOpenPullRequest(t, runner, pool, nil)
 	row := mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now())
 	row.ID = 65
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))

@@ -332,7 +332,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	topic := notify.RoleTopicPrefix + string(m.token)
 	holder, published := r.publishTo(ctx, topic, m.message, m.message, record.OutboxKey(row.ID))
-	var streamRefused notify.ErrStreamRefused
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -351,10 +350,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
-	case errors.As(published, &streamRefused):
-		r.log.Error(m.streamRefused, append(m.attributes, "topic", topic, "refusal", streamRefused.Message)...)
-		return nil
-	case r.refusedForGood(published, m.refused, append(m.attributes, "topic", topic)...):
+	case r.refusedForGood(published, m.streamRefused, m.refused, append(m.attributes, "topic", topic)...):
 		return nil
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
@@ -390,7 +386,8 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 // merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Every way a held message
 // ends undelivered takes it: the workflow's rule of a merge-forward message (mergeForwardMessage),
 // a claim that failed or retired, and a launch below the one the row was sent at (deliverHeld).
-// The stream's refusal of the message alone does not, and runs no end (deliverHeld says why).
+// A final refusal of the message (the stream's or any other) alone does not, and runs no end
+// (deliverHeld says why).
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)

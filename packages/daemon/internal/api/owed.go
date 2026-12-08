@@ -35,7 +35,7 @@ type OwedRequest struct {
 // the claim owes, and left out for an architect, the controller, a failed claim and an issue the
 // workflow does not record. The reminder's architect notice goes to it (`tellArchitect` in
 // packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's notice of a stuck call
-// (packages/pi-legion/src/stall-evidence.ts), so both reach the architect the daemon's own notices
+// (packages/pi-legion/src/stall-teller.ts), so both reach the architect the daemon's own notices
 // of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`

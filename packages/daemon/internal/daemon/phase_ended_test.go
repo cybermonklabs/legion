@@ -82,10 +82,10 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 // can take the message on the next attempt. A holder that does not advertise the delivery mode and
 // a forward the listener's own NATS grant denies are answers the listener gives the message
 // however often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrRefused): the row
-// ends with no retry (R7 of dispatch://INFRA-8449, decision B). A role with no live holder is a
+// ends with no retry (R7 of dispatch://INFRA-8449). A role with no live holder is a
 // wait while the hour after the row was made runs (publishKeptToRole), since a listener that
 // refuses to keep a publish naming no source session keeps nothing for it.
-func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
+func TestAPhaseEndedMessageRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	row := mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now())

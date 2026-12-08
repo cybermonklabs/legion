@@ -2937,8 +2937,9 @@ const (
 	// UpdateAskDelivered is a publish that reached a session: the claim is marked asked.
 	UpdateAskDelivered UpdateAskOutcome = iota + 1
 	// UpdateAskUndelivered is a publish no live session took: the role's topic has no holder
-	// (notify.ErrNoHolder), or the message bus stream refused the ask (notify.ErrStreamRefused).
-	// Nothing is marked, so the sweep asks the claim again.
+	// (notify.ErrNoHolder), the message bus stream refused the ask (notify.ErrStreamRefused), or
+	// the listener gave any other answer it gives the ask however often it is sent
+	// (notify.FinalRefusal). Nothing is marked, so the sweep asks the claim again.
 	UpdateAskUndelivered
 	// UpdateAskAlreadyDelivered is an ask of a round an earlier ask of which reached a session:
 	// nothing is published.
@@ -2960,13 +2961,13 @@ const (
 // PublishUpdateAsk publishes one ask of the claim's update round through publish, and marks the
 // claim asked (UpdateTaskedAt) when, and only when, that publish reached a session. publish
 // answers true for a publish a session of the role took, false for a topic no live session holds
-// (notify.ErrNoHolder) or an ask the stream refused (notify.ErrStreamRefused), and an error for
-// every other failure; it must not call into this machine,
-// whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
-// updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
-// ask counts once it reached a session, and an ask that reached none is lost, not given, so the
-// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4).
+// (notify.ErrNoHolder), an ask the stream refused (notify.ErrStreamRefused) or any other answer the
+// listener gives the ask however often it is sent (notify.FinalRefusal), and an error for every
+// other failure; it must not call into this machine, whose lock it runs under. The outbox's
+// update-ask row is the one caller (internal/daemon's updateAsk). The sweep only enqueues the row
+// and marks nothing (internal/daemon's askRound): an ask counts once it reached a session, and an
+// ask that reached none is lost, not given, so the claim stays unasked and a later sweep asks it
+// again (dispatch://INFRA-4109 R4, dispatch://INFRA-4131 R4).
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:
