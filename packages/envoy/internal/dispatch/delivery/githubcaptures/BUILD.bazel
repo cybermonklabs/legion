@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "githubcaptures",
+    srcs = ["captures.go"],
+    embedsrcs = [
+        "commit_pulls/compare-behind.http",
+        "commit_pulls/compare-diverged.http",
+        "commit_pulls/compare-identical.http",
+        "commit_pulls/merged.http",
+        "commit_pulls/none.http",
+        "commit_pulls/paged-1.http",
+        "commit_pulls/paged-2.http",
+        "commit_pulls/ref-main.http",
+        "commit_pulls/repository.http",
+        "commit_pulls/unknown-422.http",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/githubcaptures",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
