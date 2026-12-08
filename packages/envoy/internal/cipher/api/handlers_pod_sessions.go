@@ -152,7 +152,18 @@ type podSessionResponse struct {
 // registrar included in neither. A write the generation rule refused changed nothing, so it is
 // not logged as registered: it logs a line of its own at Warn, naming the registrar and what it
 // sent beside the row it left as it was.
+//
+// A registrar that is a Legion daemon sends the epoch it leads at in one Legion-Epoch field line
+// (readEpoch, 400 EPOCH_INPUT for a malformed one, before anything else is read). The write is
+// then fenced by the fence of the registrar's account for the project, in its own transaction
+// (oauthstore.Store.RegisterPodSession): a lower epoch is 409 STALE_EPOCH, a higher one, or any
+// where the account holds no fence row for the project, 409 EPOCH_NOT_RAISED (writeEpochRefusal),
+// and either writes nothing. A registration with no header is served as before.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
+	epoch, ok := readEpoch(w, r)
+	if !ok {
+		return
+	}
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -189,9 +200,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
-	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, claims.Subject, claims.PodUID, body.Session, body.Thumbprint, body.Generation)
+	stored, err := s.deps.OAuth.RegisterPodSession(r.Context(), registrar.Subject, claims.Subject, claims.PodUID, body.Session, body.Thumbprint, body.Generation, epoch)
 	var held *oauthstore.PodSessionHeldError
 	switch {
+	case writeEpochRefusal(w, err):
 	case errors.Is(err, exchange.ErrNoPodBinding):
 		writeError(w, http.StatusBadRequest, "POD_NOT_BOUND", err.Error())
 	case errors.Is(err, exchange.ErrNoEntry):
@@ -375,7 +387,19 @@ type podSessionReleaseResponse struct {
 // Each release is logged at Info, naming the service, the registrar, the number of names asked
 // and the number of registrations released, since the registrar is the authority here and these
 // lines are the record of which registrar stopped its pods' trades, and when.
+//
+// A registrar that is a Legion daemon sends the epoch it leads at in one Legion-Epoch field line
+// (readEpoch, 400 EPOCH_INPUT for a malformed one, before anything else is read). The release is
+// then fenced by the fence of the registrar's account for the project, in its own transaction,
+// whatever names it sends (oauthstore.Store.ReleasePodSessions): a lower epoch is 409 STALE_EPOCH,
+// a higher one, or any where the account holds no fence row for the project, 409
+// EPOCH_NOT_RAISED (writeEpochRefusal), and either releases nothing. A release with no header is
+// served as before.
 func (s *server) releasePodSessions(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
+	epoch, ok := readEpoch(w, r)
+	if !ok {
+		return
+	}
 	var body podSessionReleaseBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -387,7 +411,10 @@ func (s *server) releasePodSessions(w http.ResponseWriter, r *http.Request, regi
 	}
 	slices.Sort(body.Sessions)
 	names := slices.Compact(body.Sessions)
-	released, err := s.deps.OAuth.ReleasePodSessions(r.Context(), registrar.Subject, names)
+	released, err := s.deps.OAuth.ReleasePodSessions(r.Context(), registrar.Subject, names, epoch)
+	if writeEpochRefusal(w, err) {
+		return
+	}
 	if err != nil {
 		writeInternal(w, "release the pod session names", err)
 		return

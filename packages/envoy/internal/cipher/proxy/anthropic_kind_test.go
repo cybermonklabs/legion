@@ -217,7 +217,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 // proxy, and the placeholder of the name's one value slot.
 func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, released *requests.AirlockRelease, placeholder string) {
 	t.Helper()
-	request, err := k.machine.Create(t.Context(), k.enrollmentID, k.sign(name), "")
+	request, err := k.machine.Create(t.Context(), k.enrollmentID, k.sign(name), "", nil)
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on a person, as an admin's federation secret is", name, request, err)
 	}

@@ -41,7 +41,7 @@ func newPrivateProfileFixture(t *testing.T, team projectaccesstest.Row) (m *Mach
 func TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newPrivateProfileFixture(t, publicTeam)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_READ"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_READ"), "", nil)
 	deniedFor(t, "a request for PRIV_READ, a profile of PRIV_KEY, from a session naming no project", request, err, "PRIV_READ", policy.ReasonProjectNotNamed)
 
 	nameProjects(t, m, enr, privProject)

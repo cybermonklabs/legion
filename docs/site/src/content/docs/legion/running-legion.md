@@ -275,8 +275,11 @@ its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the 
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
 `default_branch`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
-`other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
-the kind of the checks a released token is held to, shows on no line today.
+`other` for every other call), and the content writes among those calls, by the same code paths
+(`core_own_writes`, `graphql_own_writes`: each REST `POST`, `PATCH`, `PUT` and `DELETE`, and each
+GraphQL `POST` whose operation is a mutation, or whose operation the first 64 KiB of its body do
+not name, so the count is never short). An App on `token_command` is not read (below), so
+`token_identity`, the kind of the checks a released token is held to, shows on no line today.
 
 The used count is the largest observed in the established window, not necessarily the latest
 answer. An answer with used zero is idle: it starts no window and moves none. A live window

@@ -368,6 +368,14 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 	case repository + "/pulls/1":
 		counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
 		fmt.Fprint(w, `{"number":1}`)
+	case repository + "/issues/1/comments":
+		if r.Method != http.MethodPost {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"id":1}`)
 	default:
 		githubtest.Unexpected(t, w, r)
 	}
@@ -499,28 +507,32 @@ func (r *rateRig) passes(t *testing.T, n int, between func(next int)) ([]time.Ti
 }
 
 // rateLine is one line of the rate reading as the daemon's JSON log holds it. The counter fields
-// are pointers and maps, so a line that carries none of them reads as nil.
+// are pointers and maps, so a line that carries none of them reads as nil, and so does mints,
+// which no daemon line carries.
 type rateLine struct {
-	Msg            string            `json:"msg"`
-	Program        string            `json:"program"`
-	Process        string            `json:"process"`
-	Project        string            `json:"project"`
-	AppID          string            `json:"app_id"`
-	AppSlug        string            `json:"app_slug"`
-	Owner          string            `json:"owner"`
-	InstallationID string            `json:"installation_id"`
-	Installations  int               `json:"installations"`
-	Permissions    map[string]string `json:"permissions"`
-	BeforeReset    bool              `json:"before_reset"`
-	Error          string            `json:"error"`
-	CoreUsed       *int              `json:"core_used"`
-	CoreLimit      *int              `json:"core_limit"`
-	CoreReset      string            `json:"core_reset"`
-	CoreOwn        map[string]int    `json:"core_own"`
-	GraphQLUsed    *int              `json:"graphql_used"`
-	GraphQLLimit   *int              `json:"graphql_limit"`
-	GraphQLReset   string            `json:"graphql_reset"`
-	GraphQLOwn     map[string]int    `json:"graphql_own"`
+	Msg              string            `json:"msg"`
+	Program          string            `json:"program"`
+	Process          string            `json:"process"`
+	Project          string            `json:"project"`
+	AppID            string            `json:"app_id"`
+	AppSlug          string            `json:"app_slug"`
+	Owner            string            `json:"owner"`
+	InstallationID   string            `json:"installation_id"`
+	Installations    int               `json:"installations"`
+	Permissions      map[string]string `json:"permissions"`
+	BeforeReset      bool              `json:"before_reset"`
+	Error            string            `json:"error"`
+	CoreUsed         *int              `json:"core_used"`
+	CoreLimit        *int              `json:"core_limit"`
+	CoreReset        string            `json:"core_reset"`
+	CoreOwn          map[string]int    `json:"core_own"`
+	CoreOwnWrites    map[string]int    `json:"core_own_writes"`
+	GraphQLUsed      *int              `json:"graphql_used"`
+	GraphQLLimit     *int              `json:"graphql_limit"`
+	GraphQLReset     string            `json:"graphql_reset"`
+	GraphQLOwn       map[string]int    `json:"graphql_own"`
+	GraphQLOwnWrites map[string]int    `json:"graphql_own_writes"`
+	Mints            *int              `json:"mints"`
 }
 
 // rateLines is the reading lines of logs, a JSON log, in their order, each line of the log parsed
@@ -602,7 +614,8 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 	if !strings.Contains(line.Error, want) || line.BeforeReset != beforeReset {
 		t.Errorf("installation %s's line = %+v, want an error naming %q and before_reset %t", line.InstallationID, line, want, beforeReset)
 	}
-	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil {
+	if line.CoreUsed != nil || line.GraphQLUsed != nil || line.CoreOwn != nil || line.GraphQLOwn != nil ||
+		line.CoreOwnWrites != nil || line.GraphQLOwnWrites != nil {
 		t.Errorf("installation %s's failed line = %+v, want no counter", line.InstallationID, line)
 	}
 }
@@ -611,12 +624,13 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 // daemon holds a key for, whichever owners the project serves: here the implement App lists three,
 // and globex is an owner no role has minted a token for, which the reading mints one for itself.
 // Each line carries the App, the installation, the count the list held, both counters as GitHub
-// answered them, and the daemon's own calls on each counter by caller kind: the outbox's two REST
-// calls and one GraphQL call on acme's installation before the reading (the bot user its mint read,
-// a pull request read), and the reading's own two REST calls on each installation (its first
-// repository and the workflows read), the second pass reading only the workflows again. GET
-// /rate_limit counts for nothing. The review App is on a token_command, holds no key, and is not
-// read, which the reading says once. The pass after the first is due BeforeReset before the core
+// answered them, and the daemon's own calls on each counter by caller kind, with the content
+// writes among them: the outbox's three REST calls and one GraphQL call on acme's installation
+// before the reading (the bot user its mint read, a pull request read, and a comment it posts, the
+// one write), and the reading's own two REST calls on each installation (its first repository and
+// the workflows read), the second pass reading only the workflows again. No line carries mints.
+// GET /rate_limit counts for nothing. The review App is on a token_command, holds no key, and is
+// not read, which the reading says once. The pass after the first is due BeforeReset before the core
 // counter's reset, and its lines, read in that counter's last minute, say so. Each line carries the
 // permissions the list names its installation granted, an error line's too, where a refused or a
 // suspended installation is read no further. And where the installations of one pass reset at
@@ -646,6 +660,9 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Get(outbox, "/pulls/1", nil); err != nil {
 		t.Fatalf("read acme/widgets#1: %v", err)
+	}
+	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Post(outbox, "/issues/1/comments", map[string]string{"body": "Merged."}, nil); err != nil {
+		t.Fatalf("comment on acme/widgets#1: %v", err)
 	}
 	query, err := http.NewRequestWithContext(outbox, http.MethodPost, github.url+"/graphql", strings.NewReader(`{"query":"{viewer{login}}"}`))
 	if err != nil {
@@ -703,14 +720,25 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 				t.Errorf("pass %d's line for installation %s says permissions %v, want the list's %v", pass+1, installation.id, line.Permissions, installation.permissions)
 			}
 			wantCore, wantGraphQL := map[string]int{"rate_reading": 2 + pass}, map[string]int{}
+			wantCoreWrites := map[string]int{}
 			if installation.id == "77" {
-				wantCore["outbox"], wantGraphQL["outbox"] = 2, 1
+				wantCore["outbox"], wantGraphQL["outbox"] = 3, 1
+				wantCoreWrites["outbox"] = 1
 			}
 			if !maps.Equal(line.CoreOwn, wantCore) || line.CoreOwn == nil {
 				t.Errorf("pass %d's core_own of installation %s = %v, want %v", pass+1, installation.id, line.CoreOwn, wantCore)
 			}
+			if !maps.Equal(line.CoreOwnWrites, wantCoreWrites) || line.CoreOwnWrites == nil {
+				t.Errorf("pass %d's core_own_writes of installation %s = %v, want %v", pass+1, installation.id, line.CoreOwnWrites, wantCoreWrites)
+			}
 			if !maps.Equal(line.GraphQLOwn, wantGraphQL) || line.GraphQLOwn == nil {
 				t.Errorf("pass %d's graphql_own of installation %s = %v, want %v", pass+1, installation.id, line.GraphQLOwn, wantGraphQL)
+			}
+			if line.GraphQLOwnWrites == nil || len(line.GraphQLOwnWrites) != 0 {
+				t.Errorf("pass %d's graphql_own_writes of installation %s = %v, want {}: the outbox's GraphQL call is a query", pass+1, installation.id, line.GraphQLOwnWrites)
+			}
+			if line.Mints != nil {
+				t.Errorf("pass %d's line of installation %s carries mints %d, which only a cipherd line carries", pass+1, installation.id, *line.Mints)
 			}
 		}
 	}

@@ -180,7 +180,7 @@ func replacedPod(t *testing.T) pairedMove {
 	m.grant = insertLiveGrant(t, svc, old.ID)
 	m.request = insertPendingRequest(t, svc, old.ID)
 	withholdSecret(t, svc, old.ID, withheldFromReplacedPod)
-	if err := svc.Revoke(ctx, m.cluster, old.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, m.cluster, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	if left := readCarryState(t, svc, old.ID); !left.Dormant || left.LiveGrants != 1 || left.Pending != 1 {
@@ -332,7 +332,7 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 				t.Fatalf("the name %s is held by %q, want the first principal %q: an enrolment binds the name it enrols", session, got, held)
 			}
 			grant := insertLiveGrant(t, svc, owner.ID)
-			if err := svc.Revoke(ctx, first, owner.ID.String(), "launcher"); err != nil {
+			if err := svc.Revoke(ctx, first, owner.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("Revoke: %v", err)
 			}
 
@@ -383,7 +383,7 @@ func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 	session := "one-principal-two-boxes"
 	cred, old := carryEnrollment(t, svc, issuer, key, "session", session)
 	grant := insertLiveGrant(t, svc, old.ID)
-	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 

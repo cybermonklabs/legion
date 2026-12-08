@@ -73,21 +73,21 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 			// The scheduled reading 45 s before the real reset.
 			now = real.Add(-BeforeReset)
 			held, err := counter.Observe("101", Core, Bucket{Used: 14000, Limit: 15000, Reset: real})
-			core, _ := counter.Own("101")
-			t.Logf("before-reset reading: held %+v, err %v, own %v (real calls made %d)", held, err, core, realCalls)
+			core, _ := counter.OwnCounts("101")
+			t.Logf("before-reset reading: held %+v, err %v, own %v (real calls made %d)", held, err, core.Own, realCalls)
 			if err != nil {
 				t.Errorf("the real window's before-reset reading was refused: %v", err)
 			}
-			if core["api"] != realCalls {
-				t.Errorf("own api calls = %d, want the %d real-window calls made", core["api"], realCalls)
+			if core.Own["api"] != realCalls {
+				t.Errorf("own api calls = %d, want the %d real-window calls made", core.Own["api"], realCalls)
 			}
 
 			// Ten minutes after the real reset, the real hour is over.
 			now = real.Add(10 * time.Minute)
-			core, _ = counter.Own("101")
-			t.Logf("10 min after the real reset: own %v", core)
-			if len(core) != 0 {
-				t.Errorf("the window that ended at %s still counts %v at %s", real.Format(time.TimeOnly), core, now.Format(time.TimeOnly))
+			core, _ = counter.OwnCounts("101")
+			t.Logf("10 min after the real reset: own %v", core.Own)
+			if len(core.Own) != 0 {
+				t.Errorf("the window that ended at %s still counts %v at %s", real.Format(time.TimeOnly), core.Own, now.Format(time.TimeOnly))
 			}
 		})
 	}
@@ -116,10 +116,10 @@ func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 			call(t, client, path, "Bearer ghs_first", "api")
 			now = time.Date(2026, 11, 30, 15, 34, 41, 0, time.UTC)
 			held, err := counter.Observe("101", Core, Bucket{Used: 11146, Limit: 15000, Reset: real})
-			core, _ := counter.Own("101")
-			t.Logf("15:34:41 reading: held %+v, err %v, own %v", held, err, core)
-			if err != nil || core["api"] != 1 {
-				t.Errorf("the real window's reading at 15:34:41: err %v, own %v", err, core)
+			core, _ := counter.OwnCounts("101")
+			t.Logf("15:34:41 reading: held %+v, err %v, own %v", held, err, core.Own)
+			if err != nil || core.Own["api"] != 1 {
+				t.Errorf("the real window's reading at 15:34:41: err %v, own %v", err, core.Own)
 			}
 		})
 	}

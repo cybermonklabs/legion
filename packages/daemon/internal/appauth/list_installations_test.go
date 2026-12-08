@@ -231,11 +231,11 @@ func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIden
 	if lease.Installation != "100" {
 		t.Errorf("the release's lease names installation %q, want the release's 100", lease.Installation)
 	}
-	core, graphql := counter.Own("100")
-	if want := map[string]int{"token_identity": 2}; !maps.Equal(core, want) {
-		t.Errorf("installation 100's own core calls = %v, want %v: the App read and the bot user's", core, want)
+	core, graphql := counter.OwnCounts("100")
+	if want := map[string]int{"token_identity": 2}; !maps.Equal(core.Own, want) {
+		t.Errorf("installation 100's own core calls = %v, want %v: the App read and the bot user's", core.Own, want)
 	}
-	if want := map[string]int{"token_identity": 1}; !maps.Equal(graphql, want) {
-		t.Errorf("installation 100's own GraphQL calls = %v, want %v: the viewer read", graphql, want)
+	if want := map[string]int{"token_identity": 1}; !maps.Equal(graphql.Own, want) {
+		t.Errorf("installation 100's own GraphQL calls = %v, want %v: the viewer read", graphql.Own, want)
 	}
 }

@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -100,6 +101,10 @@ const readOnly = `{"contents": "read", "metadata": "read"}`
 // held, so a row asks what that held answer is worth once the profile it was read under is gone.
 type rolledGrants struct {
 	machine atomic.Pointer[requests.Machine]
+	// beforeRegistration, where a row stores one, runs before each registration of a write
+	// reaches the machine (RegisterEpochWrite): how a row commits a raise after a request's grant
+	// reads and before its registration.
+	beforeRegistration atomic.Pointer[func()]
 }
 
 func (g *rolledGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -124,6 +129,21 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 	return g.machine.Load().ProxyPlaceholderGrant(ctx, placeholder)
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
+
+func (g *rolledGrants) RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (string, error) {
+	if before := g.beforeRegistration.Load(); before != nil {
+		(*before)()
+	}
+	return g.machine.Load().RegisterEpochWrite(ctx, grant)
+}
+
+func (g *rolledGrants) RenewEpochWrite(ctx context.Context, id string, grant requests.AirlockConnection) (bool, error) {
+	return g.machine.Load().RenewEpochWrite(ctx, id, grant)
+}
+
+func (g *rolledGrants) EndEpochWrite(ctx context.Context, id string) error {
+	return g.machine.Load().EndEpochWrite(ctx, id)
+}
 
 // profileRig is the rig with a broker behind its proxy: the store, the stored App key, the GitHub
 // stand-in and the plain service its minter reaches it at, the grant source the proxy reads, and
@@ -219,6 +239,13 @@ func (pr *profileRig) roll(t *testing.T, file string) {
 // the grant's id and what the release names behind the proxy for name.
 func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, released *requests.AirlockRelease) {
 	t.Helper()
+	return pr.grantAt(t, name, target, nil)
+}
+
+// grantAt is grant asked at the Legion epoch epoch, as a request a daemon sends with its
+// Legion-Epoch header (requests.Machine.Create), nil for none.
+func (pr *profileRig) grantAt(t *testing.T, name, target string, epoch *epochfence.Epoch) (grantID string, released *requests.AirlockRelease) {
+	t.Helper()
 	m := pr.grants.machine.Load()
 	var locations []string
 	if target != "" {
@@ -230,9 +257,9 @@ func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, 
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), pr.enrollmentID, signed, "")
+	request, err := m.Create(t.Context(), pr.enrollmentID, signed, "", epoch)
 	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
+		t.Fatalf("Create(%s) at epoch %v = %+v, %v; want a grant at once", name, epoch, request, err)
 	}
 	release, err := m.Values(t.Context(), *request.GrantID, pr.enrollmentID, requests.ReleaseCall{})
 	if err != nil {

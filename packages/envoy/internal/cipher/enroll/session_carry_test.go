@@ -177,7 +177,7 @@ func TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding(t *test
 				}
 			}},
 			{"its launcher revoked it", "revoke", func(cred Credential, enr Enrollment) {
-				if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test"); err != nil {
+				if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test", nil); err != nil {
 					t.Fatalf("Revoke: %v", err)
 				}
 			}},
@@ -221,7 +221,7 @@ func TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses(t *te
 			cred, enr := carryEnrollment(t, svc, issuer, key, kind, "sweep-"+kind)
 			insertLiveGrant(t, svc, enr.ID)
 			pending := insertPendingRequest(t, svc, enr.ID)
-			if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test"); err != nil {
+			if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test", nil); err != nil {
 				t.Fatalf("Revoke: %v", err)
 			}
 			dormant := readCarryState(t, svc, enr.ID)
@@ -279,7 +279,7 @@ func TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce(t *testing.T) {
 	ctx := context.Background()
 	cred, enr := carryEnrollment(t, svc, nil, nil, "session", "carry-off")
 	insertLiveGrant(t, svc, enr.ID)
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	ended, err := svc.EndCarried(ctx)
@@ -383,7 +383,7 @@ func TestRevokingAMachineLoginTakesBackWhatItsDormantEnrollmentHeld(t *testing.T
 	}
 	insertLiveGrant(t, svc, enr.ID)
 	pending := insertPendingRequest(t, svc, enr.ID)
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test", nil); err != nil {
 		t.Fatalf("Revoke(the launcher's own end, which leaves it dormant): %v", err)
 	}
 	if got := readCarryState(t, svc, enr.ID); !got.Dormant || got.LiveGrants != 1 {

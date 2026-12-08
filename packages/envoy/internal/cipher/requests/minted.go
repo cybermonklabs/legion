@@ -135,9 +135,10 @@ func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oau
 // kind's table by the placeholder's hash and from nowhere else, so an ended grant's placeholder
 // never falls through to a secret grant's placeholders. The connection is the grant's: its id as
 // the kind's word, a colon and the uuid, its session, the check run of the CI job it was made for
-// (checkRunOf), its end, the Minted mark, and the kind's one name with its one slot, whose
-// placeholder is the one presented. It belongs to no enrollment, so the enrollment id is empty,
-// and the proxy names its calls by the grant alone.
+// (checkRunOf), its end, the Minted mark, its runner RunnerMinted, and the kind's one name with
+// its one slot, whose placeholder is the one presented. It belongs to no enrollment, so the
+// enrollment id is empty, and the proxy names its calls by the grant alone; nor to any Legion
+// epoch, so its Account and Epoch are empty and no write of it registers with the fence.
 func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented string) (AirlockConnection, error) {
 	if kind == nil || kind.Grants == nil {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -148,7 +149,7 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	}
 	expires := grant.ExpiresAt
 	return AirlockConnection{
-		GrantID: kind.Word + ":" + grant.ID, SessionID: grant.Session, CheckRunID: checkRunOf(grant), Minted: true, Expires: &expires,
+		GrantID: kind.Word + ":" + grant.ID, SessionID: grant.Session, CheckRunID: checkRunOf(grant), Minted: true, Expires: &expires, Runner: RunnerMinted,
 		Names: map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: presented}}},
 	}, nil
 }

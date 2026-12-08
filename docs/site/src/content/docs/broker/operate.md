@@ -2471,8 +2471,10 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: edge request method=<method> path=<path> protocol=<protocol> status=<status> user_agent=<User-Agent> x_forwarded_for=<X-Forwarded-For>` | At INFO, once for each request the edge answers, once its handler has returned: the edge's access log ([The edge](#the-edge-device-login-from-outside-the-private-network)). Every request writes one, the health check, a `404` or `405` of the edge's router and a refusal before any bucket among them. It names the method, the path without its query string, the protocol, the status the broker answered with, the `User-Agent` and `X-Forwarded-For`, its lines joined by `, `, and nothing else of the request: never the query string, the `Referer`, the body, the `Authorization` header, the DPoP proof or a cookie. The status is the handler's: a client the load balancer's 30-second backend timeout or the server's write timeout cut off first gets an error instead. The method, the path and the `User-Agent` keep their first 256 bytes and `X-Forwarded-For` its last 256, which hold the entries the load balancer appends after what the caller sent. A handler that panics writes it as a `500` with `aborted=true`. An answer Go's HTTP server writes itself before any of the broker's code runs writes none, and the API port and the airlock's proxy port write no such line. |
 | `broker: <operation> failed error=…` | A request failed with a 500 or 503; the line carries the cause the response does not. A token whose check reached no verdict, because the key set of its issuer could not be read, is one of these: the line names the check, such as `broker: verify the caller's identity token failed`, or `broker: OAuth request failed` on the token endpoint, and the route answers `503 ISSUER_UNAVAILABLE` with `Retry-After` ([What it depends on](#what-it-depends-on)). A reread whose caller went away before it finished is not one of these: it answers `503 REQUEST_ENDED`, logs nothing and is counted `cancelled`, since anyone can end a request. A reread that reached its route's 25-second bound first is one, `reread secret failed` with a `500`: the store did not answer in time ([Request bounds](#request-bounds)). One reread whose request ended only while it read the value of a `github-app`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret has already put the secret's new tags in force on that pod, so it still tells the other pods to reread the secret, as a `200` does, whichever way its request ended. A held read of a request (`GET /v1/requests/{id}?wait=`) whose caller went away before its wait ran out or in the half second after it, by a Ctrl-C, a timeout of its own or a front door that cut the call, is not one of these either: it answers `503 REQUEST_ENDED`, logs nothing, and is counted `cancelled`, not `failed` ([Metrics](#metrics)). Nor is a session's release of a grant's values (`POST /v1/grants/{id}/values`), a read of the pending list (`GET /v1/pending`), a grant's revoke Dispatch relays (`POST /v1/grants/{id}/revoke-by-approver`) or an OAuth request, a token revocation (`POST /v1/oauth/revoke`) among them, whose caller went away before it finished, so that a read of the store, a mint or a token exchange's wait for its issuer's key set failed on that end: the release, the list and the revoke answer `503 REQUEST_ENDED`, an OAuth request gets the library's own answer, or `503 ISSUER_UNAVAILABLE` where its key-set wait ended, and each logs nothing, not `read grant values failed`, `list pending requests failed`, `revoke grant failed`, `OAuth request failed`, `OAuth revocation failed` or `mint failed`, and is counted `cancelled`. A release whose minter refused the stored value still writes its `mint failed` line, of class `stored-value`, whoever waits (below). One that reached its route's bound first, 25 seconds for a release, 4 for the list and the revoke and 8 for an OAuth request ([Request bounds](#request-bounds)), waited on a store or an upstream too slow to answer, which is a failure: it writes its line and is counted `failed`, so a store that stalls on every request leaves a line for each request whose caller waits out that bound. Every other read of a request that ends early is one of these, `read request failed` with a failed `503 DATABASE_UNAVAILABLE`: a read with no wait, which owes its answer at once, and a held read the database stalled until its caller gave up or the 45-second bound ended it. A held read's wait counts from when the request arrived, before its proof is checked, so a caller that goes away while its proof is still being checked leaves inside its wait; one that goes away while the broker looks its enrollment up or records its proof's jti ends that check instead, which is `verify proof failed`, a failed `503 DATABASE_UNAVAILABLE`. |
 | `broker: mint failed name=<NAME> type=<type> class=<class> attempts=<attempts> error=…` | At ERROR, for each release of a type secret its minter could not make, but one whose caller went away first and whose stored value the minter did not refuse. `class` says whose fix it is: `stored-value`, the secret's value is not a key or login the type takes, so its owner stores a new one; `binding`, a `google-service-account` or `anthropic-federation` secret the deployment binds to no account, or to an account its stored value does not name, so the operator fixes `BROKER_SERVICE_ACCOUNT_SECRETS` — this one is not the secret's owner to fix by storing a new value, and the mint is refused before any call reaches Google; `refused`, GitHub, Google or Anthropic answered and refused, such as a Google login that needs a new sign-in, a GitHub App with no installation on a listed account, or Anthropic's `401 authentication_error` when no federation rule admits the account's token (its Console's authentication history names why), so its owner signs in again, fixes the App or fixes the rule; `upstream`, GitHub, Google or Anthropic could not be asked, did not answer before the release reached the broker's bound on it ([Request bounds](#request-bounds)), answered no usable reply or rate limited the call, or answered a narrowed GitHub token holding more than the narrowing asked, which the broker revokes at GitHub, so check the broker's egress and the upstream's status. For an `anthropic-federation` mint, a failure to mint the identity token at Google is `upstream`, with Google's own reason in the error, and so is an answer from Anthropic whose token does not start `sk-ant-oat01-` or names no lifetime. For a `github-installations` secret, a token its minter stored with 20 minutes or less left is `upstream`, naming the token's `expires_at`: check the minter, whose next write serves again. `attempts` is how many times the broker sent the call the mint failed at, `1` to `3` ([the mint retry](#the-mint-retry)), and `0` for a failure that was no call's, such as a stored value the minter could not read. An `upstream` failure of a call that could be retried names fewer than `3` when the time left before the release's bound did not hold the next wait and a whole 5-second attempt after it, so the broker made no further attempt. An `anthropic-federation` exchange is sent once and never again (`attempts=1`): the identity token it carries may be good for one exchange only, so the next release mints a new one and asks again. A `stored-value` failure also refuses the secret as `value-malformed`, so its grants release nothing until a value that decodes is stored. The minter refuses the value before any call, so a `stored-value` failure writes this line and refuses the secret whoever waits: a release whose caller went away meanwhile does both. A narrowing the caller got wrong is never this line: see `broker: narrowing refused`. A mint of any other class whose release's caller went away first is never this line either: the call it cut short is counted `cancelled` in `broker_mint_attempts_total`, the release answers `503 REQUEST_ENDED` (the line above), and nothing of the secret changes. The error never holds the stored value, a token or a value from GitHub's answer. The session is answered `502 MINT_FAILED` with the same error. |
-| `airlock proxy: a grant could not be read read=<connection, enrollment, values or azure access placeholder> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each check of a call the proxy carries; `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; and `azure access placeholder`, the placeholder of an access token the proxy exchanged for. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts; those of each check of a carried call end 25 seconds after the check starts ([Request bounds](#request-bounds)). So a store that stalls writes this line. A read whose command went away first writes the line below instead. |
+| `airlock proxy: a grant could not be read read=<connection, enrollment, values, azure access placeholder or epoch write> error=…` | At ERROR, for each grant read of the airlock's proxy port that did not happen: the store did not answer, or a mint's upstream did not answer or answered a `5xx`, a `408` or a rate limit. `read` names the read: `connection`, the grant behind the proxy password, read at each `CONNECT`, each plain-HTTP request, each request on a bound connection and each check of a call the proxy carries; `enrollment`, the other live grants of its enrollment that bind the host; `values`, the grant's values, which is the release itself; `azure access placeholder`, the placeholder of an access token the proxy exchanged for; and `epoch write`, the registration of a write of a grant made at a Legion epoch, before any byte of it leaves the proxy ([The Legion epoch fence](#the-legion-epoch-fence)), so such a write sends nothing. The command is answered `503 GRANT_UNREADABLE`, in words that name nothing of the failure, and counted `failed` ([Metrics](#metrics)), and a call the proxy carries is left alone. The proxy's grant reads of one request end 25 seconds after its handler starts, but for the read of an access token's placeholder, which comes after the exchange at the token endpoint and ends 25 seconds after that read starts, and for an epoch write's registration, which comes after the proxy may have read the command's body and ends 25 seconds after it starts; those of each check of a carried call end 25 seconds after the check starts ([Request bounds](#request-bounds)). So a store that stalls writes this line. A read whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before a grant could be read read=… error=…` | At INFO, in place of the line above, for a grant read whose command went away before it answered: the command closed its connection or ended its request, or the call the proxy carried ended before its check's read answered. It says nothing of the store. Where the command still reads, it is answered `503 GRANT_UNREADABLE`; that answer is counted `cancelled`, not `failed` ([Metrics](#metrics)), and a carried call is left alone. |
+| `airlock proxy: a write's cut could not be renewed grant=… epoch_write=<registration id> epoch=<project>/<epoch> error=…` | At ERROR, for each renewal of a write's cut that did not happen: while the proxy still sends a write of a grant made at a Legion epoch, it renews the write's cut every 3 seconds, to 10 seconds past that renewal ([The Legion epoch fence](#the-legion-epoch-fence)), and this renewal's transaction failed, so the cut stays where the last renewal put it. The next renewal tries again, and a write whose renewals keep failing is cut 10 seconds after its last one that committed, answered `504 EPOCH_WRITE_CUT`. Each renewal has 25 seconds of its own. A renewal the fence holds back, once a later leader raised it, is no failure and writes nothing, and neither does a renewal whose call ended first. |
+| `airlock proxy: a write's answer could not be recorded grant=… epoch_write=<registration id> epoch=<project>/<epoch> error=…` | At ERROR: the service answered a write of a grant made at a Legion epoch, and the broker could not mark its registration answered. The answer is carried to the command all the same, its body streaming as the service sends it. A raise of a later epoch waits for that write until 10 seconds past its cut, where it would have stopped waiting at the answer. The record has 25 seconds of its own, which the command's leaving does not end. |
 | `airlock proxy: whether Dispatch holds a person could not be read person=<email> error=…` | At ERROR, for each check of the hold on the airlock's proxy port that decided nothing: Dispatch refused the broker's own account, Dispatch could not be asked and its last answer could not be read from the broker's store, the person's last not-held answer has passed its deadline, or, on a new connection or request, Dispatch holds the person by an answer the broker could not keep. A new connection or request is answered `503 HOLD_UNCHECKABLE`, counted `failed` ([Metrics](#metrics)); a carried call is ended for a passed deadline and otherwise left alone. The check runs under the proxy's 25-second bound on its grant reads ([Request bounds](#request-bounds)). A check whose command went away first writes the line below instead. |
 | `airlock proxy: the caller ended before whether Dispatch holds a person could be read person=<email> error=…` | At INFO, in place of the line above, for a check of the hold whose command went away before it answered, or whose carried call ended first. It says nothing of Dispatch or of the store. The answer, and a carried call's end, are the line above's, but the answer is counted `cancelled`, not `failed` ([Metrics](#metrics)). |
 | `proxy: the grant of a placeholder left after the swap could not be read error=…` | At ERROR, for a request on a bound connection that still carried a whole placeholder after the swap, whose refusal, `403 PLACEHOLDER_NOT_SWAPPED`, would name the grant that placeholder was minted for, when that read of the grant did not happen: the store did not answer, or did not answer within the read's 25 seconds. The read takes them from its own start, not the request's, since it comes after the proxy may have read the command's body, a Limited name's Slack post or an AWS call's ([Request bounds](#request-bounds)). The request is refused all the same, and its refusal line names no `placeholder_grant`. A read whose command went away first writes the line below instead. |
@@ -2488,6 +2490,10 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the narrowing check was skipped enrollment=… name=… reason=… error=…` | At INFO, each time trouble, never a refusal, ended that check. `reason=` is one of ten, and each is the whole reason it ended: `the requester could not be read`; `this broker has no <type> minter` (`github-app` or `github-installations`, the profile's source's type); `this enrollment has made more checks than its bound allows` (five at once, one more every twelve seconds, counting checks of both types, though a `github-installations` check reads the secret store and not GitHub); `the stored value could not be read` (the secret store out of reach, or refusing the broker); `the stored value is not an App id and private key the minter can read`, or, for a `github-installations` secret, `the stored value is not installation tokens the minter can read`, which the secret's owner fixes by storing a new value, as they do for a release's `mint failed … class=stored-value`; `the stored installation token is within the margin of its expiry` (a `github-installations` token with 20 minutes or less left, which the minter's next write mends, so the person is asked); `the check's time ran out, or its caller went away, before GitHub answered` (the check's budget is ten seconds for the whole check and five for one mint, and a caller that goes away ends it too); `GitHub refused the App rather than the narrowing` (a 401 to the App's own token, a 403, or a 404 — the App's key, its clock or its installation, and nothing a caller mends by narrowing differently); or `GitHub's answer decided nothing about the narrowing` (a transport failure, a 5xx, or a rate limit). `error=` is there only where something failed, so the two reasons that need no failure carry none. `name=` is the secret the check had reached, and empty where it had reached none. The request then takes the path it took before this check existed: the person is asked, and the release makes the refusal. Nothing is wrong with the request, so one line needs no action; a run of them says GitHub, the secret store or the bounds are leaving the verdict unreached. |
 | `broker: a profile's permission was left out, since the installation does not hold it name=<NAME> account=<account> permission=<entry>` | At WARN, from a release of a GitHub profile, once in each broker process when an entry starts being left out: the cut of the profile's permissions to what the installation on that account holds leaves out an entry the process has not logged for that profile and account. `permission` is the permission alone, such as `issues`, where the installation holds none of it, or the permission and the level the profile asks for, such as `contents:write`, where the installation holds a lower level, which the token holds in its place. The releases after it that leave the same entry out write nothing, until the line below ends it, and a broker process that starts writes it again at its first release that leaves the entry out. The token was released without what the line names. Every release's answer names the entries its cut left out in `github_left_out`, by profile and then by account, `{"<NAME>": {"<account>": ["<entry>", …]}}`, a field present only where a cut left something out, whether or not that release wrote this line. The App's owner grants the permission on that account, or the profiles file stops asking for it. |
 | `broker: a profile's permission is no longer left out name=<NAME> account=<account> permission=<entry>` | At INFO, once, when an entry the line above named stops being left out: a release of the profile mints a token for that account and its cut no longer leaves the entry out, since the installation holds it now or the profile no longer asks for it. A release that mints nothing for the account changes nothing of its entries, and a release that asks for less than the profile, as a read-only `github_app` field does ([Earlier clients' github_app field](#earlier-clients-github_app-field)), says nothing of an entry it did not ask for. A release that leaves the entry out again writes the line above again. |
+| `github_rate_reading program=cipherd process=<host name> incarnation=<id> seq=<n> final=<true or false> installation_id=<id> …` | At INFO, for each GitHub installation that the process's `github-app` secrets' Apps list, that its `github-installations` secrets store, or that it minted or read a token of: every 10 minutes, in the last minute before each counter reset it knows, and once more, `final=true`, as the process stops. It holds GitHub's quota of the installation, or `error` in its place, and the process's own calls, content writes and token requests ([GitHub rate readings](#github-rate-readings) lists every field). |
+| `githubmeter: the meter's pass reads its other sources without this one, whose value it could not read secret=<NAME> type=<github-app or github-installations> error=…` | At WARN, at each pass of the GitHub meter whose read of a `github-app` or `github-installations` secret's value failed, or whose value no longer decodes as its minter decodes it. The pass reads every other source. An installation only that secret named gets a line with `error` where the process minted or read a token of it, and no line otherwise ([GitHub rate readings](#github-rate-readings)). The line names no part of the value. |
+| `broker: raised a Legion epoch service=<service> account=<namespace>/<name> project=<project> epoch=<epoch> retry=<true or false> grants_revoked=<n> requests_ended=<n> waited_for=<n>` | At INFO, for each raise of a Legion daemon's fence that answered `200` ([The Legion epoch fence](#the-legion-epoch-fence)): the service and the ServiceAccount the daemon logged in as, the project, the epoch its fence holds now, whether the raise was a retry of one to the same epoch, which revokes nothing, and how many grants it revoked, pending requests it ended and airlock writes of a lower epoch it waited for. Each grant it revoked and each request it ended writes its own `broker: grant log` line, under the actor `legion-epoch:<project>/<epoch>`. |
+| `broker: a Legion epoch raise's drain reached its bound with older airlock writes still open service=… account=… project=… epoch=… retry=… open=[<registration id> …]` | At WARN: a raise whose wait for the airlock's writes of a lower epoch passed the raise's 25 seconds, answered `503 EPOCH_DRAIN_INCOMPLETE`. `open` names the writes still open at the wait's last read. The fence has moved, and the grants and pending requests of the lower epochs were revoked and ended in its transaction; a raise to the same epoch waits for those writes again. |
 | `broker: grant log …` | At INFO, once for each request decision, each `request.judged` row and each grant end. Every line carries the event's `kind`, its `actor`, whichever of the enrollment, request and grant ids the row names, and `raw`, the audit row's own detail; it carries no audit id and no timestamp, since the line is written once the row has committed and the log keeps its own time. The rest is what the writer of that line had in hand, which differs by line: a `request.created` line adds the session and its person, the service the broker verified, the service the session's credential claims (`claimed_service`), the secrets and how each was decided, the state, the approver, the lifetime, the reason and the detail; a `request.granted` or `request.denied` line adds the session and its person, the claimed service, the state, the approver, who decided, the lifetime, the reason and the detail, and neither the verified service nor the secrets; a `request.cancelled` or `request.expired` line adds the state, the detail and, for a cancel, who decided; a `request.judged` line, written for every judge run that reached a verdict, its hand-overs to a person and its failed checks included, adds the session and its person, the claimed service, and the grant where the verdict granted one; a `grant.revoked` or `grant.withheld` line adds nothing more, except the session's person when a person's revoke ended it. A reader joins a line to its request's own `request.created` line by `request_id` for the rest, or reads that row from `GET /v1/grant-log`, which joins the tables and holds every field. The line is the copy a deployment's log pipeline keeps of the rows that route answers from the `audit` table, so a closed period's decisions can be read without the database ([the audit record](/legion/broker/concepts/#the-audit-record)). A release (`grant.used`) writes the line below instead, and an enrollment row writes none. |
 | `broker: a pending request's record is signed for another broker address; it is ended, and its session's new request replaces it request=… record_id=… new_request=… enrollment=…` | At INFO, once for each pending request the broker ended because its record is signed for another broker address: its session asked a broker at another `BROKER_PUBLIC_URL` that shares this database, or this broker before its public URL changed, and then asked this broker again for one of its names, where no person and no judge could decide the request it left waiting. The broker cancelled that request, recording itself as the one who decided it, with a detail that says the broker moved, and wrote the `broker: grant log` line of its `request.cancelled` row beside this one. `request` is the ended request, `record_id` its record, `new_request` the request the session is referred to now (the one its ask made, pending, granted or denied; the pending request of this broker the ask joined or was refused `REQUEST_PENDING` for; or the request of the live grant the ask was answered with), and `enrollment` the enrollment that asked. The line is written once the end has committed, so an ask whose transaction failed writes none; each value is an id, and the line holds no secret value, no token and no request object. It needs no action: the broker cleared a request its session left behind when it moved. |
 | `broker: a grant's approval chain does not verify; it releases nothing grant=… record_id=… enrollment=… at=<values, airlock or reuse> reason=…` | At WARN, each time a release finds that a grant's whole approval chain no longer verifies. `at` says where: `values`, the session's own release, answered `403 GRANT_CHAIN_INVALID`; `airlock`, the airlock proxy's read of the values it swaps in, which the proxy answers the same; or `reuse`, the broker's check of a live grant it would hand back to a new request for the same names, which passes that grant over for the next newest and, with none left, asks afresh. `grant` is the grant, `record_id` the record its chain rests on, `enrollment` the enrollment that holds it, and `reason` the refusal's text, which names the link that failed. Most often that is `aud does not match`: the grant's record was signed for another `BROKER_PUBLIC_URL`, by a broker at another address that shares this database or by this broker before its public URL changed, and the grant's session, which asks here now, still holds it. A database failure during the check writes no such line, and the line holds no secret value, no token and no request object. |
@@ -2506,7 +2512,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: a machine-login route holds the person to their own logins, since Dispatch could not say whether the person is a restricted member route=<list or revoke> person=<email> error=…` | At WARN, at most once a minute for each person: Dispatch's machine-login page listed, or revoked, a machine login while Dispatch did not answer what kind of member the person is, or answered what the broker cannot read. The broker then holds the person to their own machines' and pods' logins, as it holds a restricted member: they still list and end those, and a service's login is off their list and `404 NOT_FOUND` to their revoke until Dispatch answers. What remains meanwhile for a service's login is cluster access: delete the service's pods, or remove its account from `BROKER_SERVICE_LOGINS` and redeploy the broker. |
 | `approval page: Dispatch could not say whether the person may decide secret requests login=<email> error=…` | At WARN: the broker's approval page answered `503`, showing no request, because Dispatch did not say what kind of member the signed-in person is within the 2 seconds the page waits for it. It shows requests again once Dispatch answers. |
 | `broker sweeper: ended an enrollment whose lease lapsed enrollment_id=… kind=… runtime_id=… slot=… lease_expired_at=… grants_revoked=… requests_cancelled=… left_dormant=… handed_to=…` | A session stopped renewing (a pod that is gone, a box whose `agent-secrets renew` stopped) while a broker was serving; the sweep ended it, revoking its grants and cancelling its pending requests. `left_dormant=true` says it left them for the session's next enrollment instead, and a non-empty `handed_to` that it handed them to that enrollment, a running pod of the same Legion claim ([Concepts](/legion/broker/concepts/#requests-and-grants)). A lease that ran out while no broker was serving is not ended ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)). |
-| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the six other sweeps | At WARN, when one of the seven sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off`, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`) and `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`). A sweep the broker's shutdown cuts short logs nothing. |
+| `broker sweeper: end lapsed enrollments sweep=lapsed-enrollments error=…`, and the failure lines of the seven other sweeps | At WARN, when one of the eight sweeps the sweeper runs every `BROKER_SWEEP_SECONDS` fails after its run before did not. That sweep logs nothing more until it succeeds, which writes `broker sweeper: a sweep that failed succeeded again`, so a database that stays away for an hour is two lines for each sweep and not one for each run. Each sweep's line has its own message and `sweep`: `broker sweeper: end lapsed enrollments` (`lapsed-enrollments`), `broker sweeper: end dormant enrollments` (`dormant-enrollments`), `broker sweeper: expire or deny pending requests` (`pending-requests`: the expiry of overdue requests and, with `BROKER_SIGNIN=off`, the denial of the rest), `broker sweeper: expire pending machine logins` (`pending-machine-logins`), `broker sweeper: delete spent OAuth state` (`spent-oauth-state`), `broker sweeper: delete expired browser sessions` (`expired-browser-sessions`), `broker sweeper: delete the placeholders of grants that have ended` (`ended-grant-placeholders`) and `broker sweeper: delete the airlock's ended Legion epoch writes` (`ended-epoch-writes`: the registrations of the airlock's writes of a Legion epoch that their service answered or that are 10 seconds or more past their cut, which no raise waits for any more; [The Legion epoch fence](#the-legion-epoch-fence)). A sweep the broker's shutdown cuts short logs nothing. |
 | `broker sweeper: a sweep that failed succeeded again sweep=<sweep>` | At INFO: the first run of that sweep that succeeds after its failure line. `sweep` names it as that line did. |
 | `broker: gave back the time no broker was serving to every lease still running when the last broker served gap=… last_serving_at=… enrollments=…` | At INFO, on the first beat after more than three sweeps in which no broker beat: every broker process was down, or none could reach the database. Each enrollment not revoked whose lease was still running at `last_serving_at` had its lease moved on by `gap`, but no further than `BROKER_LEASE_SECONDS` from now; `enrollments` counts them. Their sessions renew as before. |
 | `broker: the serving clock could not beat; it retries every interval and logs again once it beats error=… timed_out=…` | At WARN: this process could not record its beat, usually because the database is out of reach. A beat may take at most one `BROKER_SWEEP_SECONDS`; `timed_out=true` says it ran out of that (its deadline, or a lock or statement past it), as when another transaction holds this process's row, while the other brokers go on beating. It retries every `BROKER_SWEEP_SECONDS` and logs `broker: the serving clock beats again` once it does. |
@@ -2530,7 +2536,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 
 ### Request bounds
 
-Each request is bounded to 45 seconds. Seven routes end sooner, below the timeout of every client
+Each request is bounded to 45 seconds. Eight routes end sooner, below the timeout of every client
 that calls them, so that a store or an upstream that does not answer ends the request as the
 broker's own failure while its caller still waits: the route writes its
 `broker: <operation> failed` line ([Health and logs](#health-and-logs)) and its answer is counted
@@ -2543,13 +2549,22 @@ every request would leave no line at all.
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
 | `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
+| `POST /v1/legion-epoch/raise` | 25 seconds, its drain of the airlock included | 30 seconds: the Legion daemon's client of the broker, which gives each of its calls 30 seconds |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and those of each check of a call it carries | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
 
 A route's bound covers its authentication, its hold check and its handler, on the edge as on the
-API port. The reread a call with no proof is answered `202` for runs after that answer, under its
-own 45 seconds. A caller whose own timeout is shorter than its route's bound still gives up
-first: its request ends as its leaving, writes no line and is counted `cancelled`, as every
-request whose caller went away is.
+API port, but for the raise's, which its handler takes once its login has been checked and which
+covers its transaction and its drain: a raise that reaches it while it drains answers
+`503 EPOCH_DRAIN_INCOMPLETE` and writes
+`broker: a Legion epoch raise's drain reached its bound with older airlock writes still open` at
+WARN, and one that reaches it before writes `broker: raise the Legion epoch failed` and answers
+`500` ([The Legion epoch fence](#the-legion-epoch-fence)). The reread a call with no proof is
+answered `202` for runs after that answer, under its own 45 seconds. A caller whose own timeout is
+shorter than its route's bound still gives up first: its request ends as its leaving, writes no
+line and is counted `cancelled`, as every request whose caller went away is. A raise whose caller
+leaves during its transaction or its drain is `503 REQUEST_ENDED`, counted `cancelled`, and writes
+neither `broker: raise the Legion epoch failed` nor
+`broker: drain the airlock's writes of the older epochs failed`.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch
@@ -2586,11 +2601,14 @@ The airlock's proxy port has no request bound of its own, since a call it carrie
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
 check take the release route's bound, since what the proxy reads is that same release: those of
 one request end 25 seconds after its handler starts, and those of each check of a call it carries
-25 seconds after the check starts. Two reads of a request take 25 seconds of their own from their
-own start, since each comes after the proxy has read the command's body or called an upstream,
-which takes as long as the command or the upstream does: the read of the grant a leftover
-placeholder was minted for, and the read of an access token's placeholder after an Azure
-exchange. A read the bound ends writes `airlock proxy: a grant could not be read`,
+25 seconds after the check starts. Three reads of a request take 25 seconds of their own from
+their own start, since each comes after the proxy may have read the command's body or called an
+upstream, which takes as long as the command or the upstream does: the read of the grant a
+leftover placeholder was minted for, the read of an access token's placeholder after an Azure
+exchange, and the registration of a write of a grant made at a Legion epoch
+([The Legion epoch fence](#the-legion-epoch-fence)). Each renewal of such a write's cut, and the
+record of its answer, has 25 seconds of its own too. A read the bound ends writes
+`airlock proxy: a grant could not be read`,
 `airlock proxy: whether Dispatch holds a person could not be read` or
 `proxy: the grant of a placeholder left after the swap could not be read` at ERROR, and the `503`
 it answers, where it answers one, is counted `failed`; a read whose command went away first
@@ -2700,7 +2718,13 @@ writes one line
 ([Run the broker locally](/legion/broker/guides/run-locally/#reach-a-secret-behind-the-airlock)
 shows both). A `429` that the Azure token endpoint answers and the proxy forwards is no refusal:
 it keeps its call line at INFO, which names its answer id and its status, and writes no refusal
-line.
+line. A call the proxy cut while it carried it, and answered itself with a status that is no
+refusal once the call may have reached its service, adds `forwarded=unknown`, as its answer's
+`Cipher-Proxy-Forwarded: unknown` header says: each write of a grant made at a Legion epoch that
+its cut ended (`504 EPOCH_WRITE_CUT`, [The Legion epoch fence](#the-legion-epoch-fence)), whatever
+its transport had reached, and a carried call that a passed hold deadline ended
+(`503 HOLD_UNCHECKABLE`) once its transport held a connection for it. Such a call may have taken
+effect at its service, and the line does not say whether it did.
 
 Each forwarded call also records `upstream_status`, the status that the service answered.
 A transport failure has no upstream status.
@@ -2966,9 +2990,16 @@ lines name is the store's own: Secrets Manager's version id, Secret Manager's ve
 ### The mint retry
 
 A minter's call to GitHub or Google is made again when another attempt can succeed: an answer of
-500 or above, a `408` (the upstream timed the request out), a rate limit (a `429`, GitHub's
-`X-RateLimit-Remaining: 0`, or a body naming a rate limit), or a call or a read of its answer that
-failed while the caller's request was still open. The broker does not retry a `4xx` that is no
+500 or above, a `408` (the upstream timed the request out), a rate limit, or a call or a read of
+its answer that failed while the caller's request was still open. A GitHub answer is read by the
+one classifier that every GitHub client of the module shares (`githubrate.ClassifyLimit`): a
+`403` or a `429` is a rate limit when its body names a secondary rate limit or GitHub's abuse
+detection mechanism, when it carries `X-RateLimit-Remaining: 0` or a `Retry-After`, when it is a
+`429`, or when its body names a rate limit, and any other GitHub answer, a `422` among them, is
+none. A Google or Anthropic answer is read by its own reasons, never by GitHub's headers: it is a
+rate limit when it is a `429` or when its body names one, as Google's reasons `rateLimitExceeded`,
+`userRateLimitExceeded` and `RATE_LIMIT_EXCEEDED` do (`ratelimit` or `rate_limit`, in any case).
+The broker does not retry a `4xx` that is no
 `408` and no rate limit, a call whose request its caller ended, an answer larger than the minter
 reads, or a `2xx` or `3xx` answer other than the one the call asked for. One more call is not
 retried: the GitHub token request that the check of a GitHub profile before the approval request
@@ -3020,6 +3051,86 @@ Each attempt counts in `broker_mint_attempts_total` ([Metrics](#metrics)), and a
 logs `broker: mint failed` with the attempts its last call made. A caller that gives up closes its
 request, and that stops the retry at once.
 
+### GitHub rate readings
+
+Each broker process counts its own calls to GitHub with the installation tokens it mints or reads,
+and the content writes among them (`internal/cipher/githubmeter`, on `githubrate.Counter`), and
+logs one `github_rate_reading` line at INFO for each GitHub installation, in the format the Legion
+daemon and Dispatch log theirs in, with fields of its own. The installations are each one a
+`github-app` secret's App lists at `GET /app/installations`, each one a `github-installations`
+secret stores, and each other one whose token the process minted or read; where an App's listing
+fails, they are the installations its last answered listing named, each line with the listing's
+error. A pass runs every 10 minutes, and 45 seconds before each counter reset the process has
+learnt from GitHub's answers, its calls' and its readings', where no line of that installation was
+written in that reset's last minute; a pass that ends inside such a minute makes the next one due
+at once. Each pass reads every installation at once, within 9 seconds: `GET /rate_limit`, which
+GitHub does not charge, with the stored token of a `github-installations` secret's installation,
+or else with a `metadata: read` token of the process's own, kept until 5 minutes before it expires.
+It sends nothing for an installation GitHub lists as suspended, or for one that a secondary limit
+GitHub answered this process with holds. A reset in GitHub's quota read that conflicts with the
+window the process holds writes a `github_rate_conflict` line, as the daemon's and Dispatch's
+readings do.
+
+Each line holds these fields and no others:
+
+- `program` (`cipherd`) and `process` (the host name); `incarnation`, the 32 hex digits of a random
+  id the process makes when it starts, so a container restarted in the same pod logs a collection
+  of its own; `seq`, the line's place among this incarnation's lines for the installation, from 1,
+  an error line and the stop line included; and `final`, true on the stop line alone.
+- `project` (empty: the broker serves every project), `app_id`, `app_slug`, `owner`,
+  `installation_id`, `installations` (how many installations the App's listing, or the secret,
+  held), `permissions` (as the listing, or the secret, names them, `{}` where it names none) and
+  `before_reset` (true where the line was written in the last minute before a reset of one of the
+  installation's counters). The line of an installation that only a `github-installations` secret
+  names has an empty `app_id` and `app_slug`.
+- GitHub's quota: `core_used`, `core_limit` and `core_reset`, and `graphql_used`, `graphql_limit`
+  and `graphql_reset`, each reset in RFC 3339 UTC. Where the read failed, timed out or was not
+  sent, or named a reset that passed before the line was written, the line holds `error` (at most
+  1,024 bytes) in place of all six, which are then absent, never zero.
+- The process's own counts, on every line, an error line's too: `core_own` and `graphql_own`, its
+  answered calls on that counter by consumer, and `core_own_writes` and `graphql_own_writes`, the
+  content writes among them: each REST `POST`, `PATCH`, `PUT` and `DELETE`, and each GraphQL `POST`
+  whose operation is a mutation, or whose operation the first 64 KiB of its body do not name, so
+  the count is never short. A consumer is `airlock:<name>:<runner>` for a call the airlock carried,
+  `<name>` the name it was carried under and `<runner>` what runs its grant's session (the pod's
+  Kubernetes ServiceAccount name, `machine` for a session on a machine, or `minted` for a minted
+  grant), and `cipherd` for the process's own calls with an installation token, such as the revoke
+  of a token it minted and handed to nobody (`DELETE /installation/token`). A call made with no
+  token the process minted or read, `GET /rate_limit` and an answer of `304 Not Modified`, the
+  airlock's cache revalidations among them, are not counted. `core_own_reset` and
+  `graphql_own_reset` (RFC 3339 UTC) name the reset of the window those counts are in, as GitHub's
+  answers to the process's own calls named it, on each line where that counter's own calls are not
+  empty.
+- `mints`: the access-token requests the process sent for the installation since its last line
+  for it, the meter's own among them, each attempt that may have reached GitHub.
+- `core_ended` and `graphql_ended`, only on a line where a window of that counter ended since the
+  last line: a list, oldest first, of `reset`, `own` and `own_writes`, one for each such window,
+  with its final counts. A window ends when its reset passes, whether or not a call came after it,
+  and the line that carries it takes it, so a call between the last line and a reset is on a later
+  line, across an idle window, a failed read or a secondary hold.
+
+An incarnation's collection for an installation is complete when its `seq` runs from 1, with no
+gap, to a line with `final` true. One with a gap, or with no final line, as a killed process's,
+is incomplete from its last line on: read that coverage as incomplete, never as zero. The periodic
+passes stop at the first SIGTERM, and a pass running then writes no line of an installation it had
+not yet logged; that installation's counts and `mints` go on to its stop line. The stop pass starts
+its reads as the broker starts shutting down, after `BROKER_DRAIN_SECONDS`, beside the ports'
+drains: every installation it knows at that point, under one bound of 10 seconds on a context of
+its own. It writes each installation's final line once every port has drained and before the
+broker closes its store, so a call the airlock answered during its drain is on it.
+A read that did not answer in time leaves `error` and the local counts.
+An installation that a source names (an App of a `github-app` secret lists it, or a
+`github-installations` secret holds its token) is among those reads from the start, so it keeps
+its quota read even when the broker first uses it during the drain. An installation that no
+source names and that the broker first mints for or serves after those reads started is not
+among them, and gets a final line without a quota read: `final` true, its local counts, `mints`
+and pending ended windows, and `error` in place of the quota fields. That line can complete the
+installation's collection when its `seq` runs from 1 without a gap; the quota error does not make
+it incomplete. No extra quota read starts, so the 10-second bound is unchanged.
+The stop line is therefore each installation's last line, and it comes inside the stop budget
+the broker logs at boot
+([Running more than one pod](#running-more-than-one-pod)).
+
 ## Metrics
 
 The broker serves its metrics in the Prometheus text format at `GET /metrics`, on a port of its
@@ -3041,7 +3152,7 @@ own listing.
 | Metric | Type | Labels | What it holds |
 | --- | --- | --- | --- |
 | `broker_answers_total` | counter | `outcome`, `code`, `caller_class`, and `port` on the edge's | Each answer the broker's code writes on the API port, on the edge and on the airlock's proxy port. The edge's samples carry `port="edge"`, and the API port's and the proxy port's carry no `port`, so `broker_answers_total{port!="edge"}` reads the private ports alone and an alert on refusals there is not fired by traffic from the internet. The answers Go's HTTP server writes itself before that code runs are not counted ([Refusals and the answer id](#refusals-and-the-answer-id)). `outcome` is `served` (below 400), `refused` (a refusal the `broker: answer refused` line records, and at the edge also the `404` and `405` its router answers, which write no refusal line), `rate_limited` (a `429`, and the device grant's `slow_down`), `pending` (the device grant's `authorization_pending`, a machine's poll while its person has not decided), `cancelled` (an answer to a request whose caller went away before the broker finished it, which writes no line: a held read of a request, `GET /v1/requests/{id}?wait=`, whose caller went away before its wait ran out or in the half second after it, and a session's reread, a release of a grant's values, a read of the pending list, an OAuth request (a token revocation, `POST /v1/oauth/revoke`, among them) and a grant's revoke whose caller went away; one that reached the broker's bound first, 45 seconds or its route's shorter bound ([Request bounds](#request-bounds)), is `failed`, with its line; a read of a request with no wait is never counted here, and one whose caller left while the broker looked its enrollment up or recorded its proof's jti is `failed`, under `caller_class` `unauthenticated`, with the `verify proof failed` line) or `failed` (500 and above, but a `cancelled` one). The airlock's proxy port counts a caller-ended answer as `cancelled` too: an answer of 500 and above that the proxy wrote itself, not one it carried, to a command that had closed its connection or ended its request first, such as the `503 GRANT_UNREADABLE` or `503 HOLD_UNCHECKABLE` of a read whose command went away, which writes the proxy's caller-ended line at INFO in place of its ERROR line ([Health and logs](#health-and-logs)); one whose read the proxy's 25-second bound ended is `failed`. `code` is a refusal's code, as its line names it, or the code the airlock's proxy port names for a failure of its own, such as `UPSTREAM_UNREACHABLE`. Every other answer's `code` is `HTTP_<status>`. `caller_class` is as the refusal line names it. A call the proxy carried to a service counts as `served`, with the service's own status as its `HTTP_<status>`. |
-| `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub or Google ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited`, `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
+| `broker_mint_attempts_total` | counter | `type`, `outcome`, `attempt` | Each attempt of each call a minter makes to GitHub or Google ([the mint retry](#the-mint-retry)). `type` is the secret's type. `outcome` is `ok`, `upstream` (an answer of 500 or above, a `408`, no answer, an answer it could not use, or no answer before the caller's deadline, such as the broker's bound on the request, [Request bounds](#request-bounds)), `rate_limited` (a GitHub answer that the classifier every GitHub client of the module shares, `githubrate.ClassifyLimit`, reads as a limit, primary or secondary, or a Google or Anthropic answer that is a rate limit by its own reasons), `refused` (a `4xx` that is no `408` and no rate limit) or `cancelled` (the caller went away). `attempt` is `1`, `2` or `3`. |
 | `broker_unservable_secrets` | gauge | `secret`, `reason`, `owner` | One series of value 1 for each secret the broker refuses to serve now. `secret` is the secret's whole name in the store, or `profile:<NAME>` for a refused profile, as the `agent secret policy refused` line names it, `reason` is that line's reason, and `owner` its owner tag, empty for `owner-tag-missing` and `owner-tag-malformed`. A secret that becomes servable, or leaves the store, is gone from the next scrape, and a reread of a name nobody created adds no series. Nor does a secret waiting for its value in the ten minutes after its creation (`agent secret policy waiting for a value`), which is no refusal, nor a source served only through its profiles. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
@@ -3113,7 +3224,10 @@ pause and the drain do the same job and are both paid out of the one grace perio
 period for their sum, or set the pause to 0 and let the drain do it alone. Past the grace period
 the kubelet kills the container whatever the broker still believes it is allowed, and the
 in-flight requests the budget exists for are dropped anyway. The broker logs the whole figure at
-boot, so nobody adds it up by hand: `broker stop budget drain=5s shutdown=60s total=65s`.
+boot, so nobody adds it up by hand: `broker stop budget drain=5s shutdown=60s total=65s`. The
+GitHub meter's stop line adds nothing to it: its reads run beside the ports' drains, within those
+60 seconds, and it is written once they have drained
+([GitHub rate readings](#github-rate-readings)).
 
 **`/healthz` as the readiness probe, and as nothing else.** A liveness probe on it has the kubelet
 kill the container in the middle of the drain, which is what the drain exists to prevent
@@ -3215,6 +3329,114 @@ lease at the default sweep, or anything from 271 s to 359 s at a sixty-second sw
 `BROKER_LEASE_SECONDS` to at least the figure for your sweep and roll that first.
 The refusal prints the figure itself
 ([when no broker is serving](/legion/broker/concepts/#when-no-broker-is-serving)).
+
+## The Legion epoch fence
+
+A Legion daemon leads a project at an epoch, and a later leader of the project raises the fence to
+a higher one. The broker fences the former leader: once the later one has raised, a write the
+former one sends at its older epoch is refused in the transaction that would make it
+(`internal/cipher/epochfence`). A write that carries no epoch is served as before, so the fence is
+off until a daemon raises; the Legion daemon of this release sends no epoch.
+
+**The header and the five fenced writes.** A daemon sends its epoch in one field line,
+`Legion-Epoch: <project>/<epoch>`: a Dispatch project key, a slash, and a decimal epoch from 1 to
+9223372036854775807 with no sign and no leading zero. Five writes read it: a credential request
+(`POST /v1/requests`), an enrollment (`POST /v1/enrollments`), its revoke
+(`DELETE /v1/enrollments/{id}`), a pod-session registration
+(`POST /v1/oauth/exchange/pod-sessions`) and a release
+(`POST /v1/oauth/exchange/pod-sessions/release`). Each handler reads the header first, and
+answers any other form `400 EPOCH_INPUT`, whatever login sent it: an empty value, two field lines,
+a comma list, a sign, a leading zero or a larger number. That is the rule Dispatch's fence keeps
+for the same header (cybermonklabs/legion#6854).
+
+**The fence row.** The broker keeps one row for each account and project (`legion_epoch_fences`,
+migration `0058`): the highest epoch the account raised for that project. The account is the
+`<namespace>/<name>` of the Kubernetes ServiceAccount the caller's login proved, in one form for
+every route: the service login of the two pod-session routes and of the raise, the launcher login
+of an enrollment and of a revoke, and, for a credential request, the launcher login behind the
+requesting session's enrollment. Each fenced write reads its account's row for the project
+`FOR SHARE`, in the transaction that makes the write and before its first write, and refuses an
+epoch below it `409 STALE_EPOCH`, and an epoch above it, or any epoch where the account holds no
+row for the project, `409 EPOCH_NOT_RAISED`: no row reads as epoch 0. Each refusal names the
+project, the epoch sent and the fence's, and leaves the handler's rows unchanged.
+Authentication has already recorded the identifier from any `Proof` header; that identifier
+stays recorded. A raise moves the row `FOR UPDATE`,
+so it waits for every write that read the row first, and a write that reads it later reads the
+raised epoch: no write of a lower epoch commits after a raise has committed. A credential request
+also reads the row once with no lock, before it hands back or ends a grant, or asks
+GitHub anything, so a stale or unraised epoch does none of these; it is a refusal before
+any decision, which the `broker: answer refused` line and `broker_answers_total` record as
+they record a malformed request. It records its request object's `jti` only in a
+transaction that holds the row `FOR SHARE`, so a request refused for its epoch can be sent
+again at the current epoch. A request made with an epoch stores its project and
+epoch on its row, so its grant carries them, and a live grant is handed back, or a pending request
+joined, only for a request of the same project and epoch. A write with no header, and a write
+whose login proved no ServiceAccount, a person's or a machine's among them, are served as before.
+
+**The raise.** A daemon raises its fence at `POST /v1/legion-epoch/raise`, with its
+`Legion-Epoch` header and its own service login, as for the pod-session routes: `401` for a token
+that does not verify, `403 ACCOUNT_NOT_LISTED` for an account `BROKER_SERVICE_LOGINS` does not
+list, and `403 PERSON_ACCOUNT` for an account `BROKER_POD_OPERATORS` maps to a person. A missing
+header, a header the rule above refuses, and a login whose subject is no ServiceAccount are
+`400 EPOCH_INPUT`. In one transaction the raise writes the row at that epoch where it held a lower
+one or none; locks each pending request of a lower epoch of that account and project and ends it,
+as a session's cancel ends one (`request.cancelled`); then revokes each live grant of a lower epoch
+of that account and project, a dormant enrollment's included, as a session's own revoke revokes one
+(`grant.revoked`), each row under the actor `legion-epoch:<project>/<epoch>`; and writes one
+`legion_epoch.raised` row, which names the account, the project, the epoch and how many grants and
+requests it revoked and ended. A decision that locked its request first makes the raise wait, and
+its grant is revoked; a decision that comes after finds its request ended. A raise below the row is
+`409 STALE_EPOCH` and moves nothing. A raise to the epoch the row holds is the retry of one that
+committed, which moves and revokes nothing.
+
+Then, a retry too, the raise drains the airlock (below). It waits until each write of a lower epoch
+of that account and project that any broker process registered has been answered by its service
+or is 10 seconds past its cut, reading them again every 250 ms on the database's clock, and then
+deletes them. The 10 seconds past a cut cover a broker process whose clock runs up to 10 seconds
+behind the database's. The raise answers `200` with `project` and `epoch`, the fence it holds now;
+`grants_revoked` and `requests_ended`, the ids of the grants it revoked and the requests it ended,
+empty for a retry; and `waited_for`, the ids of the airlock writes it waited for. The raise works
+for at most 25 seconds, its drain included ([Request bounds](#request-bounds)): a drain still
+waiting then answers `503 EPOCH_DRAIN_INCOMPLETE`, naming the writes still open. The fence has
+moved by then, and a raise to the same epoch waits for those writes again.
+
+**The airlock's writes.** A grant whose request carried an epoch is fenced in the airlock too.
+Each call of such a grant whose method is not `GET`, `HEAD` or `OPTIONS`, on any host the grant
+binds, registers once every other refusal of it has passed and before a byte of it goes upstream:
+one short transaction that reads the fence row `FOR SHARE` and writes one row of
+`legion_epoch_writes`, whose cut is 10 seconds past the database's clock. An epoch below the row is
+refused `409 STALE_EPOCH`, with `Cipher-Proxy-Forwarded: false`: nothing was sent. A registration
+that did not happen is answered `503 GRANT_UNREADABLE` and writes
+`airlock proxy: a grant could not be read read=epoch write`, as a grant read that did not happen
+does, and sends nothing either. The airlock cuts the write 10 seconds after the local time it read
+just before the registration, by its own clock, so before the cut the database stamped. While it
+still sends the request, up to its last byte, it renews the cut every 3 seconds: one short
+transaction that reads the fence row `FOR SHARE` and moves the row's cut to 10 seconds past the
+database's clock only while the row holds the write's epoch. Only a renewal that commits moves the
+airlock's own cut, to 10 seconds past that renewal. So a long upload that no raise ends is never
+cut, and after a raise no renewal of an older epoch moves anything: its write is cut within 10
+seconds of its last renewal, by its own clock, in a process that was paused too. After the
+request's last byte the cut stays where it is, GitHub's own window to answer. The airlock checks
+the cut again just before it sends the request and around each read of its body, so nothing of
+the write leaves after it. The service's status line ends the cut and the renewals and marks the
+row answered, so the body of an answered write streams on for as long as the service sends it. A
+write still unanswered at its cut is answered `504 EPOCH_WRITE_CUT`, with
+`Cipher-Proxy-Forwarded: unknown`: it may have reached the service, and whether it took effect
+there is unknown. The broker never calls such a write fenced. A `GET`, `HEAD` or `OPTIONS` call,
+and every call of a grant made at no epoch, registers nothing and is never cut this way. A raise
+therefore answers within about 21 seconds of the last registration or renewal of an older write it
+waits for.
+
+**Its lines.** Each raise that answers `200` writes `broker: raised a Legion epoch` at INFO, and
+each grant it revoked and request it ended writes its own `broker: grant log` line; a drain past
+the bound writes
+`broker: a Legion epoch raise's drain reached its bound with older airlock writes still open` at
+WARN. Each refusal writes `broker: answer refused` with its code, the airlock's `STALE_EPOCH`
+included. A cut write writes the call line `airlock proxy: a call to a bound host` with
+`status=504` and `forwarded=unknown`. A renewal, or an answer's record, that did not happen writes
+`airlock proxy: a write's cut could not be renewed` or
+`airlock proxy: a write's answer could not be recorded` at ERROR, and the sweeper deletes the
+registrations no raise came for (`ended-epoch-writes`) ([Health and logs](#health-and-logs)).
 
 ## The renew token check
 

@@ -32,6 +32,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -665,7 +666,11 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 // pod provider refuses every registration as an account no entry lists. A caller maps those
 // sentinels and the store's refusal of a held name onto its own refusals; anything else is the
 // store's.
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+//
+// epoch is the Legion epoch the registrar sent (its Legion-Epoch header), nil for none, which the
+// store checks against the fence of the registrar's account in the write's own transaction, and
+// refuses with an *epochfence.Refusal, writing nothing (oauthstore.Store.RegisterPodSession).
+func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64, epoch *epochfence.Epoch) (oauthstore.PodSessionRegistration, error) {
 	pods := p.exchange.Registry.Pods()
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
@@ -673,7 +678,7 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, p
 	if err := pods.Registration(account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation)
+	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation, epoch)
 }
 
 // ReleasePodSessions marks released every live registration of each of the session names
@@ -683,9 +688,10 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, p
 // each such registration, and each name stays bound to the registrar, as it is for good. It is
 // what POST /v1/oauth/exchange/pod-sessions/release does. The policy is not asked: a release
 // admits nothing, and a name no registration could have taken matches no row, so there is nothing
-// the configuration has to refuse.
-func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
-	return p.store.ReleasePodSessions(ctx, registrar, sessions)
+// the configuration has to refuse. epoch is the Legion epoch the registrar sent, nil for none,
+// which the store checks as RegisterPodSession's does, whatever names the release sends.
+func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string, epoch *epochfence.Epoch) (int, error) {
+	return p.store.ReleasePodSessions(ctx, registrar, sessions, epoch)
 }
 
 // writeError answers err as the library's OAuth error JSON, logging a server error's cause. A

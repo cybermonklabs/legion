@@ -230,12 +230,12 @@ func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	req, err := m.Create(t.Context(), enr, compact, "")
+	req, err := m.Create(t.Context(), enr, compact, "", nil)
 	if err != nil || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
 		t.Fatalf("a request naming no lifetime = %+v, %v; want the key's judge seconds, 300", req, err)
 	}
 
-	_, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY"), "")
+	_, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY"), "", nil)
 	if !errors.Is(err, ErrGrantRequiresLifetime) || handed != 1 {
 		t.Fatalf("a request for 600 seconds of a key whose judge grants 300 = %v, handed %d times; want ErrGrantRequiresLifetime and no second judge run", err, handed)
 	}
@@ -266,7 +266,7 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 		capped := policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 300, "")
 		capped.Tags[policy.TagMaxGrant] = "10m"
 		retag(t, m, capped)
-		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY"), "")
+		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY"), "", nil)
 		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
 			t.Fatalf("a request naming no lifetime for a judge key with judge 300 and max-grant 10m = %+v, %v; want it held for the judge, for 300 seconds", req, err)
 		}
@@ -275,14 +275,14 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
 		retag(t, m, policytest.Judged(policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"), 60, ""))
-		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY", "AGENT_KEY"), "")
+		req, err := m.Create(t.Context(), enr, unsigned(t, m, key, "DEEL_API_KEY", "AGENT_KEY"), "", nil)
 		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
 			t.Fatalf("a request naming no lifetime for a judge key (600) beside a key got at once (60) = %+v, %v; want it held for the judge, for 600 seconds", req, err)
 		}
 		if err := m.Cancel(t.Context(), req.ID, enr); err != nil {
 			t.Fatalf("cancel the first request: %v", err)
 		}
-		req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"), "")
+		req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"), "", nil)
 		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 300 {
 			t.Fatalf("a request for 300 seconds of the same two keys = %+v, %v; want it held for the judge, for 300 seconds, with AGENT_KEY's 60 no bound", req, err)
 		}
@@ -313,7 +313,7 @@ func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 			if c.noJudge {
 				m.Judge = nil
 			}
-			req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, c.names...), "")
+			req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, c.names...), "", nil)
 			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
 				t.Fatalf("a person's request for 600 seconds beside a judge key whose judge grants 300 = %+v, %v; want it written pending for its person, for 600 seconds", req, err)
 			}

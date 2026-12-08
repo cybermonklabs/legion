@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -769,18 +770,13 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var enrollmentID, requestID string
-	err = tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, GrantEndedActor).
-		Scan(&enrollmentID, &requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return reason
-	}
+	rowDetail := auditDetail{"reason": reason.Error()}
+	enrollmentID, requestID, revoked, err := revokeGrantTx(ctx, tx, grantID, GrantEndedActor, rowDetail)
 	if err != nil {
 		return err
 	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
-		return err
+	if !revoked {
+		return reason
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
@@ -790,6 +786,28 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 	// (grantLogEvent).
 	m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
 	return reason
+}
+
+// revokeGrantTx revokes grantID inside tx as actor, writing its grant.revoked audit row with
+// detail, and answers the enrollment and the request the grant names. A grant another writer
+// revoked first is left as it is, with no second audit row: revoked is false and nothing is
+// written. It is the one revoke of one grant, which each writer of one calls in its own
+// transaction and follows with the row's grant-log line once that transaction commits
+// (logGrantRow): a session's own revoke (RevokeGrant), the end a release writes (endGrant), and a
+// raise of a Legion epoch (RevokeBelow).
+func revokeGrantTx(ctx context.Context, tx pgx.Tx, grantID, actor string, detail auditDetail) (enrollmentID, requestID string, revoked bool, err error) {
+	err = tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, actor).
+		Scan(&enrollmentID, &requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, actor, detail); err != nil {
+		return "", "", false, err
+	}
+	return enrollmentID, requestID, true, nil
 }
 
 // release is one granted name's value, and when that value stops working for a type whose
@@ -1547,6 +1565,9 @@ type pendingRequestRow struct {
 	// which pgx scans into no string and no time.Time.
 	RecordBody      *string
 	RecordCreatedAt *time.Time
+	// Epoch is the Legion epoch the request was made at (legion_project and legion_epoch), nil for
+	// none: Create joins it only for a request of the same epoch (sameEpoch).
+	Epoch *epochfence.Epoch
 }
 
 // pendingRequests returns every pending request of the enrollment for any name sorted names
@@ -1572,12 +1593,13 @@ type pendingRequestRow struct {
 // (endSignedForAnotherBroker). The record is a left join, so a request with no record is still
 // found. The order is the request's created_at and then its id, a total order, so two
 // transactions that end the same requests take their row locks in one order.
+// It reads each request's Legion epoch too, which Create's join compares (sameEpoch).
 // It reads every row and closes them before it returns: a caller that ends requests does so in
 // the same transaction, and a pgx transaction runs no statement while rows of its connection are
 // open.
 func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted []string) ([]pendingRequestRow, error) {
 	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name), `+writtenBeforeMigration13("req")+`,
-			cr.body, cr.created_at
+			cr.body, cr.created_at, req.legion_project, req.legion_epoch
 		from requests req join request_secrets s on s.request_id=req.id
 		left join credential_requests cr on cr.id = req.record_id
 		where req.enrollment_id=$1 and req.state='pending' and `+requestBeforeDeadline+` and exists (
@@ -1588,7 +1610,10 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRequestRow, error) {
 		var p pendingRequestRow
-		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt)
+		var project *string
+		var epoch *int64
+		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt, &project, &epoch)
+		p.Epoch = storedEpoch(project, epoch)
 		return p, err
 	})
 }
@@ -1775,7 +1800,10 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
-func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
+// A grant is a candidate only for a request of the Legion epoch its own request was made at,
+// epoch here, both none included (sameEpoch, Create): a grant of another epoch is passed
+// over, as one of another target is, so no grant serves two epochs.
+func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, bool, error) {
 	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
@@ -1796,8 +1824,13 @@ candidates:
 			continue
 		}
 		var rulesVersion, decidedBy string
-		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, '') from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy); err != nil {
+		var project *string
+		var value *int64
+		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), legion_project, legion_epoch from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &project, &value); err != nil {
 			return Request{}, false, err
+		}
+		if !sameEpoch(storedEpoch(project, value), epoch) {
+			continue
 		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
 		// lapsed, is passed over for the next candidate, its lines written as a release writes

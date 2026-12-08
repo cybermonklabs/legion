@@ -1,8 +1,8 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_test.go
 //
 // The GitHub stand-in (github.go) does what it says it does, driven through the broker's own
-// GitHub App minter. The other stand-ins' rows, and the service helpers both files use, are in
-// airlocktest_test.go.
+// GitHub App minter. Its rate-limit rows are in github_ratewindows_test.go, and the other
+// stand-ins' rows, and the service helpers these files use, are in airlocktest_test.go.
 package proxyrulestest
 
 import (

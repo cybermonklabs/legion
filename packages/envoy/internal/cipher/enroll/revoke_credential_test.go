@@ -353,7 +353,7 @@ func TestAnExpiredLoginLeavesTheListOnceItsLastSessionEnds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(the laptop's session): %v", err)
 	}
-	if err := svc.Revoke(ctx, devbox, ended.ID.String(), record.LauncherActor(devbox.ID.String())); err != nil {
+	if err := svc.Revoke(ctx, devbox, ended.ID.String(), record.LauncherActor(devbox.ID.String()), nil); err != nil {
 		t.Fatalf("Revoke(the devbox's session) by its launcher: %v", err)
 	}
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 minute' where id = any($1)`, []uuid.UUID{devbox.ID, laptop.ID}); err != nil {

@@ -1,0 +1,2 @@
+# GH_DEBUG=api gh api graphql -f query='mutation { __typename }', run at 2026-12-07T11:56:00Z (UTC) with gh 2.98.0: the next line is the POST /graphql body gh sent, byte for byte, then a newline. legion gh keeps GH_DEBUG from gh, so the body was read where gh sent it, on its http_unix_socket, with no token; the same command through legion gh at 2026-12-07T11:53:50Z was answered {"data":{"__typename":"Mutation"}}, a mutation that changes nothing.
+{"query":"mutation { __typename }"}

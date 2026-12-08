@@ -1358,15 +1358,18 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
 }
 
-// OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
-// client that counts on this client's Counter, which in Dispatch is the whole process's. Both are
-// empty, never nil, for a client built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
+// OwnCounts is installation id's own calls on each of its two counters, REST core and GraphQL,
+// and the content writes among them, by caller kind, since each counter's last reset, in one
+// snapshot (githubrate.Counter.OwnCounts), so neither a reset nor a counted write can separate
+// them: the calls of every client that counts on this client's Counter, which in Dispatch is the
+// whole process's. Every Own and OwnWrites map is empty, never nil, for a client built without a
+// Counter (WithRateCounter).
+func (c *Client) OwnCounts(installationID int64) (core, graphql githubrate.Bucket) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}
+		return githubrate.Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}},
+			githubrate.Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}}
 	}
-	return c.rate.Own(strconv.FormatInt(installationID, 10))
+	return c.rate.OwnCounts(strconv.FormatInt(installationID, 10))
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation

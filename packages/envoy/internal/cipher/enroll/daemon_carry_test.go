@@ -58,7 +58,7 @@ func enrolPod(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest
 // leaves a named session's grant standing on the row for the session's next enrolment.
 func endLeavingDormant(t *testing.T, svc *Service, cred Credential, enr Enrollment) {
 	t.Helper()
-	if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("revoke %s: %v", enr.ID, err)
 	}
 	if left := readCarryState(t, svc, enr.ID); !left.Ended || !left.Dormant || left.LiveGrants != 1 {

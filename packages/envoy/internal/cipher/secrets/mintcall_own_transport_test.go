@@ -4,13 +4,15 @@ import (
 	"crypto/tls"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/ownhttp"
 )
 
-// TestTheMintersOwnTransportInheritsNothingFromTheDefault: newOwnTransport builds a transport of
-// its own rather than cloning http.DefaultTransport, so whatever other code set on the default
-// before this package started - a callback for a negotiated protocol, a TLS configuration - does
-// not reach the transport whose trace mintAttempt reads. The default is configured with both for
-// the call alone and put back after.
+// TestTheMintersOwnTransportInheritsNothingFromTheDefault: ownhttp.NewTransport, which ownTransport
+// is built by, builds a transport of its own rather than cloning http.DefaultTransport, so whatever
+// other code set on the default before this package started - a callback for a negotiated
+// protocol, a TLS configuration - does not reach the transport whose trace mintAttempt reads. The
+// default is configured with both for the call alone and put back after.
 func TestTheMintersOwnTransportInheritsNothingFromTheDefault(t *testing.T) {
 	configured := &http.Transport{
 		TLSClientConfig: &tls.Config{NextProtos: []string{"another-protocol"}},
@@ -20,7 +22,7 @@ func TestTheMintersOwnTransportInheritsNothingFromTheDefault(t *testing.T) {
 	}
 	original := http.DefaultTransport
 	http.DefaultTransport = configured
-	own := newOwnTransport()
+	own := ownhttp.NewTransport()
 	http.DefaultTransport = original
 
 	if own.TLSNextProto != nil || own.TLSClientConfig != nil {

@@ -107,7 +107,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if release, err := m.Values(t.Context(), jwt, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
 		t.Fatalf("Values(APP_JWT) = %+v, %v; want it released behind the github kind", release, err)
 	}
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the organization's keys", "FEDERATION_KEY"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the organization's keys", "FEDERATION_KEY"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(FEDERATION_KEY) = %+v, %v; want a pending request", pending, err)
 	}

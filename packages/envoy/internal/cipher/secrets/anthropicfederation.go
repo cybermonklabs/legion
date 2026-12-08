@@ -144,7 +144,7 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 	}
 	// The token's life is read from before the exchange, so a slow answer never lengthens it.
 	asked := now()
-	payload, err := mintCall(m.Retry.startOnce(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Anthropic", http.StatusOK, mintResponseLimit, false, nil)
+	payload, err := mintCall(m.Retry.startOnce(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Anthropic", http.StatusOK, mintResponseLimit, false, mintHooks{})
 	if err != nil {
 		return Minted{}, err
 	}

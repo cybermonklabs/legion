@@ -175,11 +175,11 @@ func TestRealGitHubAnswerCarriesTheRateHeadersTheCounterReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GitHub core headers: %v", err)
 	}
-	core, _ := counter.Own(installation)
-	if core[caller] != 1 {
-		t.Fatalf("rate counter recorded %v, want one REST request; GitHub core bucket: %+v", core, bucket)
+	core, _ := counter.OwnCounts(installation)
+	if core.Own[caller] != 1 {
+		t.Fatalf("rate counter recorded %v, want one REST request; GitHub core bucket: %+v", core.Own, bucket)
 	}
-	t.Logf("live core bucket: %+v; counter recorded %v", bucket, core)
+	t.Logf("live core bucket: %+v; counter recorded %v", bucket, core.Own)
 }
 
 func realGitHubInstallation(t *testing.T) (string, string, string) {

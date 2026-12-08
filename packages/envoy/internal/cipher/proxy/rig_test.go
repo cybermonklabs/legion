@@ -404,6 +404,18 @@ func (f *fakeGrants) accessMints() int {
 	return f.accessCalls
 }
 
+// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer zero values and no error: no grant
+// of the fake carries a Legion epoch, so the proxy registers none of their writes.
+func (f *fakeGrants) RegisterEpochWrite(context.Context, requests.AirlockConnection) (string, error) {
+	return "", nil
+}
+
+func (f *fakeGrants) RenewEpochWrite(context.Context, string, requests.AirlockConnection) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeGrants) EndEpochWrite(context.Context, string) error { return nil }
+
 // seenRequest is one request the stand-in service received, as the rows read it: the record the
 // stand-in package keeps, since the service behind the bound host is that package's.
 type seenRequest = proxyrulestest.Request

@@ -166,12 +166,11 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 			status:       "502 MINT_FAILED",
 		},
 		{
-			name: "GitHub answers the 422 of a rate limit",
+			name: "GitHub answers the 403 of a rate limit",
 			trouble: func(_ *testing.T, f *profileFixture) {
-				// A 422 carrying GitHub's primary rate-limit header is no verdict on the
-				// scope, though a 422 is what a refused scope reads as (secrets'
-				// mintStatusError.rateLimited).
-				f.stand.answersTokensWith(answerStatus(http.StatusUnprocessableEntity,
+				// A 403 carrying GitHub's primary rate-limit header is no verdict on the
+				// scope (githubrate.ClassifyLimit; a 422 is never a rate limit).
+				f.stand.answersTokensWith(answerStatus(http.StatusForbidden,
 					map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"API rate limit exceeded"}`))
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
@@ -204,7 +203,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 		{
 			// And for a 403 that carries no mark of a rate limit — no X-RateLimit-Remaining of 0
-			// and no rate limit named in its body (secrets' rateLimited) — on the token call:
+			// and no rate limit named in its body (githubrate.ClassifyLimit) — on the token call:
 			// GitHub refused the App's call, not the scope it carried, so it too leaves the
 			// request to its approver and is no refusal of the scope.
 			name: "GitHub answers 403 to the token request",

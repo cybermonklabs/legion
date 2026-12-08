@@ -3149,7 +3149,7 @@ A process that finds it held tries again
     A failed fallback does not fail the reading.
     The line carries `permissions` as named by `GET /app/installations`, including on error lines, and `before_reset`.
     It omits permissions with non-text access and reports `{}` when no permissions were granted.
-    A successful reading also reports `core_used`, `core_limit`, `core_reset`, `core_own`, `graphql_used`, `graphql_limit`, `graphql_reset` and `graphql_own`.
+    A successful reading also reports `core_used`, `core_limit`, `core_reset`, `core_own`, `core_own_writes`, `graphql_used`, `graphql_limit`, `graphql_reset`, `graphql_own` and `graphql_own_writes`.
     A reading that fails carries `error` in place of the counters: a refused token mint (which `github_rate_limits` still holds under the App's scope), a secondary limit that holds the installation, a read GitHub did not answer or answered with no counter, `GET /rate_limit` refused, or a counter that reset before the own-call snapshot.
     The `error` holds at most 1,024 bytes (`githubrate.ErrorLimit`): a longer one is cut at a whole character and ends with the length it was cut from.
     An empty list logs one error without an installation or permissions.
@@ -3162,6 +3162,7 @@ A process that finds it held tries again
     A call under the App's JWT is in no count, since GitHub charges it to no installation: the webhook redelivery sweep's calls, installation lookups and token mints.
     Neither is GitHub's `GET /rate_limit` endpoint, at the API root or at a GitHub Enterprise Server's `/api/v3` root, which costs nothing, nor an answer of `304 Not Modified`, which GitHub charges an authenticated request nothing for; a read of a repository named `rate_limit` is counted like any other.
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
+    `core_own_writes` and `graphql_own_writes` are the content writes among those calls, by the same caller kinds (`githubapp.Client.OwnCounts`, `githubrate.Counter.OwnCounts`): each REST `POST`, `PATCH`, `PUT` and `DELETE`, and each GraphQL `POST` whose operation is a mutation, or whose operation the first 64 KiB of its body do not name (`githubrate.ContentWrite`), so the count is never short.
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 

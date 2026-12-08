@@ -86,7 +86,7 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		now = m.Now
 	}
 	asked := now()
-	payload, err := mintCall(m.Retry.start(req.Type), m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
+	payload, err := mintCall(m.Retry.start(req.Type), m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, mintHooks{})
 	// Google's invalid_grant says the login needs a new sign-in only at a status that is a refusal
 	// (oauthrefusal.Refuses): at a 5xx it is Google's own failure, which mintStatusError reads as
 	// upstream.

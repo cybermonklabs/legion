@@ -144,7 +144,7 @@ func TestAnApprovalOfASecretWhoseProjectTurnedPrivateIsRecordedAsADenial(t *test
 	publicPriv := dispatchRows(publicTeam)
 	publicPriv[privProject] = projectaccesstest.Row{Visibility: "public", Owner: otherPerson}
 	answerFrom(t, m, publicPriv)
-	req, err := m.Create(ctx, enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	req, err := m.Create(ctx, enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "", nil)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) while PRIV is public = %+v, %v; want it pending for anyone to decide", req, err)
 	}

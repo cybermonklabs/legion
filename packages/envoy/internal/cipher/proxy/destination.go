@@ -22,6 +22,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 )
 
@@ -39,11 +40,14 @@ type PrivateUpstream struct {
 	URL *url.URL
 }
 
-// destination is one private destination as the proxy holds it: the setting's entry, and the
-// transport every request to its bound host goes out on and nothing else does.
+// destination is one private destination as the proxy holds it: the setting's entry, and carrier,
+// what serveBound hands every request to its bound host to: the destination's own transport, which
+// nothing else goes out on, or, for one of GitHub's API hosts (gitHubHost), that transport under
+// the meter's count (githubmeter.Meter.Transport), as gitHubUpstream counts the proxy's own
+// transport.
 type destination struct {
-	upstream  PrivateUpstream
-	transport *http.Transport
+	upstream PrivateUpstream
+	carrier  http.RoundTripper
 }
 
 // setPrivateUpstreams gives the proxy each private destination's own transport, keyed by the bound
@@ -52,15 +56,17 @@ type destination struct {
 // destination's host (dialUpstream, upstreamAddresses) and dials those addresses, so one host's
 // requests never reach another host's destination. Each request it carries is sent to the URL's
 // scheme and host, so it speaks TLS exactly when the URL is https, then verified against the roots
-// upstream trusts and the URL's host name; it keeps idle connections as upstream does. An entry
-// with no host or no URL is no destination. New calls it once the upstream transport is built.
-func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream) {
+// upstream trusts and the URL's host name; it keeps idle connections as upstream does. A
+// destination of one of GitHub's API hosts carries its requests under meter's count, which a nil
+// meter leaves out. An entry with no host or no URL is no destination. New calls it once the
+// upstream transport and the GitHub API host are set.
+func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream, meter *githubmeter.Meter) {
 	for _, upstream := range upstreams {
 		if upstream.Host == "" || upstream.URL == nil {
 			continue
 		}
 		d := &destination{upstream: upstream}
-		d.transport = &http.Transport{
+		transport := &http.Transport{
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return s.dialUpstream(ctx, d, network)
 			},
@@ -68,6 +74,10 @@ func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream) {
 			ForceAttemptHTTP2:   true,
 			MaxIdleConnsPerHost: upstreamIdleConns,
 			IdleConnTimeout:     upstreamIdleTimeout,
+		}
+		d.carrier = transport
+		if s.gitHubHost(upstream.Host) {
+			d.carrier = meter.Transport(transport)
 		}
 		if s.destinations == nil {
 			s.destinations = map[string]*destination{}

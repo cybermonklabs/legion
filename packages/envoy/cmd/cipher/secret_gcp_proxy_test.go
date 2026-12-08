@@ -103,6 +103,18 @@ func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 	}
 }
 
+// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer zero values and no error: the one
+// grant above carries no Legion epoch, so the proxy registers none of its writes.
+func (gcpAirlockGrant) RegisterEpochWrite(context.Context, requests.AirlockConnection) (string, error) {
+	return "", nil
+}
+
+func (gcpAirlockGrant) RenewEpochWrite(context.Context, string, requests.AirlockConnection) (bool, error) {
+	return false, nil
+}
+
+func (gcpAirlockGrant) EndEpochWrite(context.Context, string) error { return nil }
+
 // TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC: `agent-secrets secret list`,
 // built from this package and run as its own process, with the grant's placeholder in
 // CLOUDSDK_AUTH_ACCESS_TOKEN and HTTPS_PROXY naming the proxy with that placeholder as its

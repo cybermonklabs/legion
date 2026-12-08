@@ -30,9 +30,9 @@ const (
 	mintAttemptsPerCall = 3
 	mintWaitBudget      = 10 * time.Second
 	mintAttemptTimeout  = 5 * time.Second
-	// rateLimitedWait is the wait a rate-limited answer that names none counts as: GitHub's
-	// documented minimum for a secondary rate limit, and the default of
-	// githubrate.LimitWait. It is past mintWaitBudget, so such an answer ends the mint.
+	// rateLimitedWait is the wait a rate-limited answer of an upstream other than GitHub that
+	// names none counts as (serverWait): one minute, the wait githubrate.LimitWait gives a GitHub
+	// limit that names none. It is past mintWaitBudget, so such an answer ends the mint.
 	rateLimitedWait = time.Minute
 	// retryBudgetSize and retryBudgetRefill are the process-wide budget every mint's retries draw
 	// from (take): a budget of 60 retries that gains one back each second, the server-wide retry
@@ -49,7 +49,7 @@ var backoffCeilings = [mintAttemptsPerCall - 1]time.Duration{2 * time.Second, 4 
 
 // The outcome of one attempt, as broker_mint_attempts_total names it: the answer the call wanted;
 // an upstream failure (a 5xx, a 408, no usable answer, an answer past its cap or of a status no
-// call wants); a rate limit (rateLimited); a refusal, a 4xx that is no 408 and no rate limit
+// call wants); a rate limit (answerLimit); a refusal, a 4xx that is no 408 and no rate limit
 // (mintStatusError.refused); and a call whose caller went away (context.Canceled).
 const (
 	attemptOK          = "ok"

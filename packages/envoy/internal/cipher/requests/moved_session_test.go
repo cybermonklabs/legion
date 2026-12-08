@@ -79,7 +79,7 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -127,7 +127,7 @@ func TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack(t *testing.T) {
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -139,7 +139,7 @@ func TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack(t *testing.T) {
 	second, secondKey := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "DEEL_API_KEY"), "")
+	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "DEEL_API_KEY"), "", nil)
 	if err != nil || again.ID != req.ID || again.GrantID == nil || *again.GrantID != dec.GrantID {
 		t.Fatalf("Create on the box the session moved to = %+v, %v; want request %s and its own grant %s back", again, err, req.ID, dec.GrantID)
 	}
@@ -158,7 +158,7 @@ func TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 	}
@@ -187,7 +187,7 @@ func TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot(t *testing.
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -195,7 +195,7 @@ func TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot(t *testing.
 	second, secondKey := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "DEEL_API_KEY"), "")
+	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "DEEL_API_KEY"), "", nil)
 	if err != nil || again.ID != req.ID || !again.Coalesced {
 		t.Fatalf("Create on the box the session moved to = %+v, %v; want it coalesced onto the pending request %s that moved with it", again, err, req.ID)
 	}
@@ -203,7 +203,7 @@ func TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot(t *testing.
 		t.Fatalf("PendingForApprover(%s) = %+v, %v; want the moved request's one record %s", approver, listed, err, *req.RecordID)
 	}
 
-	third, err := m.Create(ctx, first, signRequest(t, m, key, "the box it left asks too", "DEEL_API_KEY"), "")
+	third, err := m.Create(ctx, first, signRequest(t, m, key, "the box it left asks too", "DEEL_API_KEY"), "", nil)
 	if err != nil || third.State != "pending" || third.ID == req.ID {
 		t.Fatalf("Create on the box the session left = %+v, %v; want a pending request of its own: the moved one is no longer under it", third, err)
 	}
@@ -221,7 +221,7 @@ func TestTheMovedSessionCancelsItsMovedPendingRequestAndTheBoxItLeftCannot(t *te
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "", nil)
 	if err != nil || req.State != "pending" {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
@@ -248,7 +248,7 @@ func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) 
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 	}
@@ -279,7 +279,7 @@ func TestTheApproversRevokeReachesTheMovedGrant(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)
 	ctx := context.Background()
-	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
+	req, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "ALICE_KEY"), "", nil)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, otherPerson)
 	}
@@ -320,7 +320,7 @@ func TestTheOperatorsRevokeAfterTheMoveWithholdsAgainstTheBoxTheGrantHangsOffNow
 	t.Parallel()
 	m, first, key, operator := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 	}
@@ -337,7 +337,7 @@ func TestTheOperatorsRevokeAfterTheMoveWithholdsAgainstTheBoxTheGrantHangsOffNow
 	if names := withheldFrom(t, m, first); len(names) != 0 {
 		t.Fatalf("withheld from the box it left = %v; want nothing: the session is not there", names)
 	}
-	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it again", "AUTO_TOKEN"), "")
+	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it again", "AUTO_TOKEN"), "", nil)
 	if err != nil || again.State != "pending" || again.GrantID != nil {
 		t.Fatalf("Create after the withhold = %+v, %v; want an approval request", again, err)
 	}
@@ -352,7 +352,7 @@ func TestAWithholdMadeBeforeTheMoveStillWithholdsAfterIt(t *testing.T) {
 	t.Parallel()
 	m, first, key, operator := newFixture(t)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, first, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 	}
@@ -372,7 +372,7 @@ func TestAWithholdMadeBeforeTheMoveStillWithholdsAfterIt(t *testing.T) {
 	if names := withheldFrom(t, m, first); len(names) != 0 {
 		t.Fatalf("withheld from the box it left = %v; want nothing: the row moved", names)
 	}
-	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "AUTO_TOKEN"), "")
+	again, err := m.Create(ctx, second, signRequest(t, m, secondKey, "need it on the new box", "AUTO_TOKEN"), "", nil)
 	if err != nil || again.State != "pending" || again.GrantID != nil {
 		t.Fatalf("Create on the box it moved to = %+v, %v; want an approval request: the withhold moved with the session", again, err)
 	}

@@ -45,10 +45,12 @@
 # service login's account as the registrar of its pod's account and of no other
 # (BROKER_POD_REGISTRARS), without which the broker refuses the one registration the script
 # makes, and exits on, 403 POD_REGISTRAR_NOT_LISTED; (k) each instance writes a profiles file
-# that declares the one kind github, api.github.test for GET and HEAD with the token in
-# Authorization by the way mint, and the namespace demo, and names every uppercase github-app
+# that declares the kinds github, api.github.test for GET and HEAD with the token in
+# Authorization by the way mint, and githubwrite, the same host for GET, HEAD and POST under
+# /repos/, and the namespace demo, and names every uppercase github-app
 # secret of its store, the copy of DEMO_GITHUB_APP its store tags proxy=github the source of the
-# two proxied profiles, which are behind that kind by that tag alone, and DEMO_GITHUB_APP itself
+# two proxied profiles, which are behind that kind by that tag alone, the copy it tags
+# proxy=githubwrite the source of DEMO_GITHUB_WRITE, and DEMO_GITHUB_APP itself
 # untagged, so its own profile is released as its value. The file also names the one profile
 # github.demo.app (value: app) of github.demo, a dotted App the service owns, which its store tags
 # proxy=github. The instance tells its broker api.github.test as the GitHub API host, where the
@@ -59,12 +61,15 @@
 # proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
 # DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
 # DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
-# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
-# DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
-# created; and (o) lib/pg-url.sh
+# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback, a
+# DEV_BROKER_BROKER_BIN that is no executable file and a DEV_BROKER_HOLD_STANDS other than 1 are
+# each refused with exit 2 before anything is created; (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
-# prints.
+# prints; and (p) DEV_BROKER_HOLD_STANDS=1 keeps the stands up after a SIGTERM or SIGKILL to the
+# broker's logged pid alone, with the database not yet dropped, until the run writes the release
+# the banner names, after which the script exits with the broker's status and cleans up, and with
+# the setting unset the script exits and cleans up when the broker exits, as before.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -308,6 +313,7 @@ cat <<JSON
  "records_url": "http://127.0.0.1:$$",
  "model_answer_url": "http://127.0.0.1:$$/answers/model",
  "github_answer_url": "http://127.0.0.1:$$/answers/github",
+ "github_windows_url": "http://127.0.0.1:$$/windows/github",
  "github_app_id": "123456",
  "github_app_key_file": "$dir/github-app.pem",
  "github_commit_sha": "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9",
@@ -794,10 +800,11 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s lists %s as the one registrar of %s'"'"'s pods (BROKER_POD_REGISTRARS)\n' "$label" "$registrar" "$pod_account"
-  # The stand-in GitHub and the five github-app secrets it mints, including the service's
-  # github.demo and the uppercase App copy, both tagged proxy=github. The broker mints at the
-  # plain stand and uses the TLS stand's host for the App's own token. The human-tier App is
-  # the only one the approver owns. The other four are owned by the registered service.
+  # The stand-in GitHub and the six github-app secrets it mints, including the service's
+  # github.demo and the uppercase App's two copies, tagged proxy=github and proxy=githubwrite. The
+  # broker mints at the plain stand and uses the TLS stand's host for the App's own token. The
+  # human-tier App is the only one the approver owns. The other five are owned by the registered
+  # service.
   # No secret is tagged proxy-narrowed. The App key is the file the stands reported, so a report
   # that named another file would leave the store holding something else.
   local stands_url stands_owners
@@ -819,16 +826,17 @@ assert_instance_isolated() {
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-case-pair github-app agent legion-daemon ada - - 123456"
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-human github-app human ada@example.com acme-org - - 123456"
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-proxied github-app agent legion-daemon acme-org github - 123456"
+  want_tags="${want_tags}; example/agent-secrets/demo-github-app-write github-app agent legion-daemon acme-org githubwrite - 123456"
   want_tags="${want_tags}; example/agent-secrets/github_demo github-app agent legion-daemon acme-org github - 123456"
   if [[ "$tags" != "$want_tags" ]]; then
-    echo "FAIL: $label's memory store does not hold the five GitHub Apps with the expected tags: ${tags:-none}" >&2
+    echo "FAIL: $label's memory store does not hold the six GitHub Apps with the expected tags: ${tags:-none}" >&2
     exit 1
   fi
   keyed="$(jq -r --arg prefix "example/agent-secrets/" '
-    [.secrets[] | select(.name == ($prefix + "demo-github-app") or .name == ($prefix + "demo-github-app-proxied") or .name == ($prefix + "github_demo"))
+    [.secrets[] | select(.name == ($prefix + "demo-github-app") or .name == ($prefix + "demo-github-app-proxied") or .name == ($prefix + "demo-github-app-write") or .name == ($prefix + "github_demo"))
      | select(.value | fromjson | .private_key | contains("-----BEGIN " + "PRIVATE KEY-----"))] | length' "${workdir}/memory-secrets.json" 2>/dev/null || true)"
-  if [[ "$keyed" != 3 ]]; then
-    echo "FAIL: $label's DEMO_GITHUB_APP, its copy and github.demo must each hold an App key from the stand (${keyed:-none} do)" >&2
+  if [[ "$keyed" != 4 ]]; then
+    echo "FAIL: $label's DEMO_GITHUB_APP, its two copies and github.demo must each hold an App key from the stand (${keyed:-none} do)" >&2
     exit 1
   fi
   # The banner exports the name of each github-app secret, the approver's own beside the two the
@@ -840,13 +848,15 @@ assert_instance_isolated() {
     echo "FAIL: $label's banner does not export the name of each of its three github-app secrets" >&2
     exit 1
   fi
-  printf 'PASS: %s starts a GitHub stand for three installations, points the broker at it and stores five Apps with the expected tags\n' "$label"
+  printf 'PASS: %s starts a GitHub stand for three installations, points the broker at it and stores six Apps with the expected tags\n' "$label"
   # The profiles file the broker is given, each profile read as the broker reads it: the kind its
   # source's proxy tag names in the store (or, for a source with no tag, its own proxy string), and
-  # that kind's hosts, headers, ways and allow. It declares one kind, github, the github-tls
+  # that kind's hosts, headers, ways and allow. It declares two kinds: github, the github-tls
   # stand's name for GET and HEAD alone with the token in Authorization, by the way mint a
-  # github-app source's credential takes. It also declares the demo namespace. DEMO_GITHUB_APP
-  # is released as its value. Its tagged copy supplies two installation-token profiles.
+  # github-app source's credential takes, and githubwrite, that name for GET, HEAD and POST under
+  # /repos/ by the same way. It also declares the demo namespace. DEMO_GITHUB_APP
+  # is released as its value. Its copy tagged github supplies two installation-token profiles, and
+  # its copy tagged githubwrite one, DEMO_GITHUB_WRITE.
   # github.demo supplies an App token profile. Each takes the kind's allow. An uppercase App
   # needs a profile (github-app-by-name). With no DEV_BROKER_PROXIED_GITHUB_IP the github-tls
   # stand keeps a port the system picks and the broker is told of no address for that name, and
@@ -880,24 +890,27 @@ assert_instance_isolated() {
   want_profiles="${want_profiles}; DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_PROXIED token github api.github.test authorization mint GET/,HEAD/ - - -"
   want_profiles="${want_profiles}; DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_CASE_PAIR installations - - - - - - - -"
   want_profiles="${want_profiles}; DEMO_GITHUB_APP_HUMAN DEMO_GITHUB_APP_HUMAN installations - - - - - - - -"
+  want_profiles="${want_profiles}; DEMO_GITHUB_WRITE DEMO_GITHUB_APP_WRITE token githubwrite api.github.test authorization mint GET/repos/,HEAD/repos/,POST/repos/ - - -"
   want_profiles="${want_profiles}; github.demo.app github.demo app github api.github.test authorization mint GET/,HEAD/ - - -"
   unnamed="$(jq -rn --slurpfile store "${workdir}/memory-secrets.json" --slurpfile file "${workdir}/profiles.json" '
     ([$file[0].profiles[] | (.source // .name)]) as $named
     | [$store[0].secrets[] | select(.tags.type == "github-app") | .name | sub("^example/agent-secrets/"; "")
        | select(contains("_") | not) | ascii_upcase | gsub("-"; "_")
        | select(. as $n | $named | index($n) | not)] | join(" ")' 2>/dev/null || echo unread)"
-  if [[ "$kinds" != github || "$namespaces" != demo || "$profiles" != "$want_profiles" || -n "$unnamed" ]] \
+  if [[ "$kinds" != github,githubwrite || "$namespaces" != demo || "$profiles" != "$want_profiles" || -n "$unnamed" ]] \
     || ! grep -qF "fake stands: dir=${workdir}/stands owners=[acme-org=7 ada=8 Ada=9] hosts=[github-tls=api.github.test] addresses=[] held=[]" "$log_file" \
     || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${workdir}/profiles.json" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_READ_PROFILE=DEMO_GITHUB_READ" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_ADMIN_READ_PROFILE=DEMO_GITHUB_ADMIN_READ" "$log_file" \
+    || ! grep -qF "export DEV_BROKER_GITHUB_WRITE_PROFILE=DEMO_GITHUB_WRITE" "$log_file" \
+    || ! grep -qE "^  export DEV_BROKER_GITHUB_WINDOWS_URL=${stands_url//./\\.}/windows/github$" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_PROXIED_URL=https://api.github.test" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_COMMIT=5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9" "$log_file"; then
     cat "$log_file" >&2
-    echo "FAIL: $label's profiles file declares kinds [${kinds:-none}], want [github], and namespaces [${namespaces:-none}], want [demo]. It serves [${profiles:-unread}], want [$want_profiles]. Uppercase Apps with no profile: [${unnamed}]" >&2
+    echo "FAIL: $label's profiles file declares kinds [${kinds:-none}], want [github,githubwrite], and namespaces [${namespaces:-none}], want [demo]. It serves [${profiles:-unread}], want [$want_profiles]. Uppercase Apps with no profile: [${unnamed}]. Or its banner does not export the write profile and the stand's windows route" >&2
     exit 1
   fi
-  printf 'PASS: %s writes a profiles file with kind github, namespace demo, two proxied installation-token profiles and one App token profile\n' "$label"
+  printf 'PASS: %s writes a profiles file with kinds github and githubwrite, namespace demo, three proxied installation-token profiles and one App token profile, and exports the write profile and the windows route\n' "$label"
   # The broker's proxy, which a profiles file that declares a kind needs: the file, a port the
   # kernel picks, the URL of the front this run bound before the broker, the stands' authority to
   # sign with and trust upstream, no address for the proxied GitHub (none was asked for), and
@@ -1248,7 +1261,7 @@ without_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut 
 without_file="${without_workdir}/profiles.json"
 without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
 if ! jq -e 'has("namespaces") | not' "$without_file" >/dev/null 2>&1 \
-  || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
+  || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN DEMO_GITHUB_WRITE" ]] \
   || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${without_file}" "$log1"; then
   cat "$log1" >&2
   echo "FAIL: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES did not write a profiles file without the namespaces list and without github.demo.app (profiles: ${without_names:-unread})" >&2
@@ -1259,9 +1272,11 @@ wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file without the namespaces list and without github.demo.app\n'
 
-# --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
-# executable file, are each refused with exit 2 before anything is created. ---
-for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker"; do
+# --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, a DEV_BROKER_BROKER_BIN that is no
+# executable file, and a DEV_BROKER_HOLD_STANDS of any value but 1, the empty one among them, are
+# each refused with exit 2 before anything is created. ---
+for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${temporary_dir}/no-such-broker" \
+  "DEV_BROKER_HOLD_STANDS=yes" "DEV_BROKER_HOLD_STANDS="; do
   : >"$docker_calls1"
   refused_status=0
   env "$refused" PATH="${fake_bin_dir}:${PATH}" \
@@ -1273,4 +1288,105 @@ for refused in "DEV_BROKER_PROXIED_GITHUB_IP=10.0.0.9" "DEV_BROKER_BROKER_BIN=${
     exit 1
   fi
 done
-printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a DEV_BROKER_BROKER_BIN that is no executable file are refused with exit 2 before anything is created\n'
+printf 'PASS: a DEV_BROKER_PROXIED_GITHUB_IP outside loopback, a DEV_BROKER_BROKER_BIN that is no executable file and a DEV_BROKER_HOLD_STANDS other than 1 are refused with exit 2 before anything is created\n'
+
+# --- DEV_BROKER_HOLD_STANDS=1 keeps the stands up after cipherd exits until the run releases
+# them: the banner names cipherd's pid and the release; after a SIGTERM or a SIGKILL to that pid
+# alone the script logs that cipherd exited, and the broker stub has exited while the stands stub
+# and the script still run and no database is dropped; after the release the script exits with the
+# broker's status, the stands stub is gone and the database is dropped. Its negative control, the
+# old last line (wait "$BROKER_PID" alone), logs no such line and its cleanup stops the stands, so
+# the case fails at its 5 s wait and never blocks on the release. ---
+hold_case() { # <signal> <the broker stub's exit status on it>
+  local signal="$1" want_status="$2" broker_pid="" release="" stands_pid held_db logged=false
+  DEV_BROKER_HOLD_STANDS=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+  if ! wait_for_ready "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: a DEV_BROKER_HOLD_STANDS=1 run never reached ready" >&2
+    exit 1
+  fi
+  # The banner follows the ready line, so its two lines are waited for, a bounded 3 s.
+  for _ in $(seq 1 30); do
+    broker_pid="$(sed -n 's/^  cipherd pid: \{1,\}\([0-9]\{1,\}\) .*$/\1/p' "$log1" | head -n1 || true)"
+    release="$(sed -n 's/^  release: \{1,\}: >\([^ ]\{1,\}\) .*$/\1/p' "$log1" | head -n1 || true)"
+    [[ -n "$broker_pid" && -n "$release" ]] && break
+    sleep 0.1
+  done
+  stands_pid="$(grep -o 'stands listening records=http://127\.0\.0\.1:[0-9]\+' "$log1" | head -n1 | sed -E 's/.*://' || true)"
+  held_db="$(created_database "$docker_calls1")"
+  if [[ -z "$broker_pid" || "$broker_pid" != "$(logged_port "$log1")" || -z "$release" || ! -p "$release" || -z "$stands_pid" || -z "$held_db" ]]; then
+    cat "$log1" >&2
+    echo "FAIL: a DEV_BROKER_HOLD_STANDS=1 run's banner names cipherd pid: ${broker_pid:-nothing} (its broker logged $(logged_port "$log1")) and release: ${release:-nothing}; want the broker's pid and a FIFO" >&2
+    exit 1
+  fi
+  kill -"$signal" "$broker_pid"
+  # At most 5 s for the script's line, and a script that has exited without it fails at once.
+  for _ in $(seq 1 50); do
+    if grep -qF 'dev-broker: cipherd exited (' "$log1"; then
+      logged=true
+      break
+    fi
+    kill -0 "${instance_pid[1]}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ "$logged" != true ]]; then
+    cat "$log1" >&2
+    echo "FAIL: after a SIG${signal} to cipherd's pid ${broker_pid}, a DEV_BROKER_HOLD_STANDS=1 run logged no 'dev-broker: cipherd exited (' line within 5 s" >&2
+    exit 1
+  fi
+  if kill -0 "$broker_pid" 2>/dev/null || ! kill -0 "$stands_pid" 2>/dev/null || ! kill -0 "${instance_pid[1]}" 2>/dev/null \
+    || grep -qF "dropped this instance's database" "$log1" || grep -q 'drop database' "$docker_calls1" \
+    || ! grep -qxF "dev-broker: cipherd exited (${want_status}); the stands stay up until : >${release}" "$log1"; then
+    cat "$log1" >&2
+    echo "FAIL: after a SIG${signal} to cipherd's pid, the broker stub must have exited ${want_status}, and the stands stub (pid ${stands_pid}) and the script must still run with no database dropped" >&2
+    exit 1
+  fi
+  # The release, bounded: a release that no reader opens fails the case instead of hanging it.
+  if ! timeout 5 bash -c ': >"$1"' _ "$release"; then
+    cat "$log1" >&2
+    echo "FAIL: the release ${release} found no reader within 5 s" >&2
+    exit 1
+  fi
+  wait_for_exit 1
+  if [[ "$exited_status" -ne "$want_status" ]] || kill -0 "$stands_pid" 2>/dev/null \
+    || ! grep -qF "dev-broker: dropped this instance's database ${held_db} " "$log1" \
+    || ! grep -qxF "exec dispatch-pg psql -U postgres -v ON_ERROR_STOP=1 -q -c drop database if exists ${held_db};" "$docker_calls1"; then
+    cat "$log1" "$docker_calls1" >&2
+    echo "FAIL: after the release the script exited ${exited_status}, want the broker's ${want_status}, and must have stopped the stands stub (pid ${stands_pid}) and dropped ${held_db}" >&2
+    exit 1
+  fi
+  printf 'PASS: DEV_BROKER_HOLD_STANDS=1 keeps the stands up after a SIG%s to cipherd'"'"'s pid alone until the release, then exits %s and cleans up\n' "$signal" "$want_status"
+}
+hold_case TERM 143
+hold_case KILL 137
+
+# With the setting unset the banner names neither line, no release is made, and the script exits
+# with the broker's status and cleans up as soon as the broker exits, as before.
+run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: a run without DEV_BROKER_HOLD_STANDS never reached ready" >&2
+  exit 1
+fi
+for _ in $(seq 1 30); do
+  grep -qF 'drives both through dispatch api, as its header says.' "$log1" && break
+  sleep 0.1
+done
+unheld_broker="$(logged_port "$log1")"
+unheld_stands="$(grep -o 'stands listening records=http://127\.0\.0\.1:[0-9]\+' "$log1" | head -n1 | sed -E 's/.*://' || true)"
+unheld_db="$(created_database "$docker_calls1")"
+unheld_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+if [[ -z "$unheld_broker" || -z "$unheld_stands" || -z "$unheld_workdir" ]] || grep -qE '^  (cipherd pid|release):' "$log1" || [[ -e "${unheld_workdir}/release" ]]; then
+  cat "$log1" >&2
+  echo "FAIL: a run without DEV_BROKER_HOLD_STANDS printed a hold line in its banner or made a release" >&2
+  exit 1
+fi
+kill -TERM "$unheld_broker"
+wait_for_exit 1
+if [[ "$exited_status" -ne 143 ]] || grep -qF 'dev-broker: cipherd exited (' "$log1" || kill -0 "$unheld_stands" 2>/dev/null \
+  || ! grep -qF "dev-broker: dropped this instance's database ${unheld_db} " "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: without DEV_BROKER_HOLD_STANDS, the script must exit with the broker's 143 when it exits (it exited ${exited_status}), stop the stands stub and drop its database" >&2
+  exit 1
+fi
+printf 'PASS: without DEV_BROKER_HOLD_STANDS the script exits with the broker'"'"'s status and cleans up as soon as the broker exits\n'

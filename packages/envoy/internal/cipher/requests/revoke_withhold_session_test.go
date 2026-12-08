@@ -72,7 +72,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 			if got := withheldCount(t, m, second); got != c.wantWithheld {
 				t.Errorf("names withheld on the second box = %d; want %d", got, c.wantWithheld)
 			}
-			again, err := m.Create(t.Context(), second, signRequest(t, m, secondKey, "deploy again", "AUTO_TOKEN"), "")
+			again, err := m.Create(t.Context(), second, signRequest(t, m, secondKey, "deploy again", "AUTO_TOKEN"), "", nil)
 			if err != nil {
 				t.Fatalf("the second box's AUTO_TOKEN request: %v", err)
 			}
@@ -129,7 +129,7 @@ func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	if got := withheldCount(t, m, n); got != 1 {
 		t.Errorf("names withheld on box N, whose adoption the revoke waited for = %d; want 1", got)
 	}
-	again, err := m.Create(t.Context(), n, signRequest(t, m, nKey, "deploy again", "AUTO_TOKEN"), "")
+	again, err := m.Create(t.Context(), n, signRequest(t, m, nKey, "deploy again", "AUTO_TOKEN"), "", nil)
 	if err != nil || again.GrantID != nil {
 		t.Errorf("box N's AUTO_TOKEN request = %+v, %v; want it waiting for a person", again, err)
 	}

@@ -9,9 +9,10 @@
 # tagged owner=APPROVER_LOGIN tier=agent, so APPROVER_LOGIN's sessions get it without asking,
 # DEMO_API_KEY, tagged tier=human, which APPROVER_LOGIN approves, DEMO_SERVICE_TOKEN, tagged
 # owner=SERVICE tier=agent, which every pod session of that registered service gets without
-# asking and no person's session sees, and the five github-app secrets below). It writes a
-# profiles file with the github kind, the demo namespace and the GitHub profiles, and starts
-# cmd/cipherd against both files. It prints the exports a second shell needs to drive the clients.
+# asking and no person's session sees, and the six github-app secrets below). It writes a
+# profiles file with the github and githubwrite kinds, the demo namespace and the GitHub profiles,
+# and starts cmd/cipherd against both files. It prints the exports a second shell needs to drive
+# the clients.
 #
 # The GitHub a github-app secret is minted against is a stand-in this script starts:
 # cmd/dev-proxy-stands, of whose ten stands this stack uses the two GitHub ones: github, plain
@@ -24,10 +25,14 @@
 # permissions at all - a token wider than the body asked for, and one HTTP 503 before the
 # ordinary mint, which the broker's minter retries. The App is installed on three accounts, each
 # with an installation id of its own, and each installation holds the stand's own map of
-# permissions, or what DEV_BROKER_GITHUB_PERMISSIONS names for its owner (below).
+# permissions, or what DEV_BROKER_GITHUB_PERMISSIONS names for its owner (below). The stand counts
+# GitHub's rate limits as GitHub does: each answer to an installation token carries the five
+# X-RateLimit-* headers, GET /rate_limit answers both counters, and each installation's window,
+# its calls and writes, those of them that reached the plain github stand where the broker mints,
+# and its mints, is read and closed at the windows route the banner names (github windows).
 #
-# Five github-app secrets are written for it, each holding that stand's App id and private key
-# as its stored value. Four are owned by the registered service, as DEMO_SERVICE_TOKEN is, so a
+# Six github-app secrets are written for it, each holding that stand's App id and private key
+# as its stored value. Five are owned by the registered service, as DEMO_SERVICE_TOKEN is, so a
 # pod session of that service gets them without asking. DEMO_GITHUB_APP's github-owners tag names
 # the one account acme-org. DEMO_GITHUB_APP_CASE_PAIR's names ada, on which the App has two
 # installations whose logins differ only in case (ada and Ada): GitHubApp.Mint keys the released
@@ -55,9 +60,10 @@
 #
 # A github-app secret with an uppercase name is served only through a profile: with none, the
 # broker refuses its own name (github-app-by-name). The profiles file (profiles.json in WORK_DIR,
-# BROKER_PROFILES_FILE) names six profiles, declares the namespace demo and declares one kind,
-# github: the one host api.github.test, GET and HEAD alone, the token in Authorization, and the
-# way mint, which is how a github-app secret's credential goes into a call (policy.WayOf).
+# BROKER_PROFILES_FILE) names seven profiles, declares the namespace demo and declares two kinds:
+# github, the one host api.github.test, GET and HEAD alone, the token in Authorization, and the
+# way mint, which is how a github-app secret's credential goes into a call (policy.WayOf); and
+# githubwrite, below.
 # DEMO_GITHUB_APP is a profile of its own name whose release is the JSON of installations
 # (value: installations). DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and
 # DEMO_GITHUB_ADMIN_READ, each the one account's bare token (value: token) behind the github kind,
@@ -76,6 +82,21 @@
 # GitHub for each profile's and each word's permissions cut to what the installation holds, and
 # names what the cut left out in the release and in its log. The stored secrets of no type are
 # named by no profile and carry no proxy tag, and are served by their own names, as before.
+#
+# The sixth, DEMO_GITHUB_APP_WRITE, is another copy of DEMO_GITHUB_APP, tagged proxy=githubwrite,
+# which puts it behind the file's second kind, githubwrite: the same host api.github.test, GET,
+# HEAD and POST under /repos/ alone, the token in Authorization and the way mint. The github kind
+# allows GET and HEAD alone, and github-profile-check.sh's p3 holds a POST through it to a
+# refusal, so no POST through the proxy carried a token in that check. The githubwrite kind
+# carries a token for a check that counts writes against the stand's windows.
+# It is the source of one profile, DEMO_GITHUB_WRITE, the one account's bare token
+# (value: token) with statuses at write and metadata at read, which takes the kind's allow. The
+# broker cuts it to what the installation holds, and the stand's own map holds statuses at read
+# alone, so it is released only where DEV_BROKER_GITHUB_PERMISSIONS gives acme-org statuses at
+# write, as github-profile-check.sh's map does, and refused PROFILE_MINT_REFUSED otherwise. The
+# kind's name is one word, githubwrite and not github-write, because the broker holds a kind's
+# name to one lowercase word of a to z (proxyrules.Validate) and refuses a profiles file whose
+# kind is named otherwise.
 #
 # A profiles file that declares a kind needs the broker's proxy, so the broker binds a proxy port
 # too (BROKER_AIRLOCK_LISTEN_ADDR of 127.0.0.1:0) and signs each bound host's certificate with the
@@ -103,6 +124,21 @@
 # control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
 # any non-empty value, the profiles file is written without the namespaces list and without
 # github.demo.app, the profile of the App's own token.
+#
+# DEV_BROKER_HOLD_STANDS=1 keeps the stands, and their recording server with the GitHub stand's
+# windows, up after cipherd exits, until the run releases them. The script makes the FIFO release
+# in WORK_DIR before it starts the broker, and the banner names cipherd's pid, a SIGTERM or
+# SIGKILL to which stops cipherd and nothing else (a signal to this script or its process group
+# still ends the whole stack), and the release, : >WORK_DIR/release, which a run gives once
+# cipherd has exited and it has read the windows. When cipherd exits the script logs
+# `dev-broker: cipherd exited (<status>); the stands stay up until : >WORK_DIR/release` and opens
+# the FIFO to read, which returns when the release opens it to write, so it waits for the run and
+# for no timer; then it exits with cipherd's status, and only then does its cleanup stop the stands
+# and drop the database. A run that ends its collection with POST /windows/github after
+# cipherd's final lines reads the stand before cleanup stops it. See the GitHub rate readings
+# section of docs/site/src/content/docs/broker/operate.md for how to read a complete collection.
+# Unset, the stack ends when cipherd does; any value but 1 is refused with exit 2 before anything
+# is created.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -267,6 +303,12 @@ if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] ||
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
 fi
+# DEV_BROKER_HOLD_STANDS is checked before anything is created too: a value other than 1 is a
+# setting nobody can tell the meaning of, so it is refused rather than read as on or as off.
+if [ -n "${DEV_BROKER_HOLD_STANDS+set}" ] && [ "$DEV_BROKER_HOLD_STANDS" != 1 ]; then
+  echo "dev-broker: DEV_BROKER_HOLD_STANDS must be unset or 1 (keep the stands up after cipherd exits until : >WORK_DIR/release)" >&2
+  exit 2
+fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
@@ -321,6 +363,10 @@ GITHUB_PROXIED_HOST="api.github.test"
 # The kind's name, which is the value of the proxy tag on the secret those two profiles are
 # served from.
 GITHUB_KIND="github"
+# The second kind, githubwrite, one lowercase word as the broker holds a kind's name to: the same
+# host for GET, HEAD and POST under /repos/, which carries a write's token where github carries
+# none. Its name is the proxy tag of the secret its one profile is served from (the header).
+GITHUB_WRITE_KIND="githubwrite"
 # The three uppercase github-app secrets that are each a profile of its own name, named for the
 # account each one's github-owners tag names. The human one is the approver's own, and the only
 # one whose release a person decides. The fourth is the first one's copy behind the github kind,
@@ -332,6 +378,10 @@ GITHUB_HUMAN_SECRET="DEMO_GITHUB_APP_HUMAN"
 GITHUB_PROXIED_SECRET="DEMO_GITHUB_APP_PROXIED"
 GITHUB_READ_PROFILE="DEMO_GITHUB_READ"
 GITHUB_ADMIN_READ_PROFILE="DEMO_GITHUB_ADMIN_READ"
+# The sixth github-app secret, another copy of the first, tagged proxy=githubwrite, and the one
+# profile it is the source of (the header).
+GITHUB_WRITE_SECRET="DEMO_GITHUB_APP_WRITE"
+GITHUB_WRITE_PROFILE="DEMO_GITHUB_WRITE"
 # The local issuer and what it mints for (above): the audience every enrolment and listed caller's
 # token carries, the exchange's own audience, and the four accounts, as internal/cipher/ciphertest's
 # rig names them, beside the read entry's account below. The exchange entry fixes no session, so
@@ -515,7 +565,7 @@ await() {
   exit 1
 }
 
-# --- The stand-in GitHub the five github-app secrets are minted against. dev-airlock-stands
+# --- The stand-in GitHub the six github-app secrets are minted against. dev-airlock-stands
 # serves ten stands and this stack uses the two GitHub ones; the others cost a loopback port each
 # and nothing points at them. It writes this run's App key and the certificate authority the
 # broker's proxy signs with, and prints one JSON report naming those files, the App id and every
@@ -556,15 +606,17 @@ GITHUB_ANSWER_URL="$(stand .github_answer_url)"
 GITHUB_APP_ID="$(stand .github_app_id)"
 GITHUB_APP_KEY_FILE="$(stand .github_app_key_file)"
 GITHUB_COMMIT_SHA="$(stand .github_commit_sha)"
+GITHUB_WINDOWS_URL="$(stand .github_windows_url)"
 CA_CERT_FILE="$(stand .ca_cert_file)"
 CA_KEY_FILE="$(stand .ca_key_file)"
 
 # --- The memory store's file: one agent-tier secret its owner's sessions get without asking, two
 # human-tier secrets its owner approves, one of them a github-app secret, one agent-tier secret
 # the registered service owns, which every pod session of that service gets without asking and
-# no person's session sees, and the four other github-app secrets, which that same service owns
+# no person's session sees, and the five other github-app secrets, which that same service owns
 # for the same reason, two of them tagged proxy=github, which puts each behind the kind of that
-# name (the header): DEMO_GITHUB_APP's copy, and the dotted github.demo. The service-owned ones
+# name (the header): DEMO_GITHUB_APP's copy, and the dotted github.demo; and DEMO_GITHUB_APP's
+# second copy, tagged proxy=githubwrite, behind the kind of that name. The service-owned ones
 # are what BROKER_SERVICES makes servable: a secret owned by a service the deployment never
 # registered is refused owner-tag-malformed by the policy and reaches nobody. Written with jq, so
 # the App's PEM is escaped once and correctly. Under DEV_BROKER_GCP_* no file is written: the
@@ -575,6 +627,7 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
     --arg approver "$APPROVER_LOGIN" --arg service "$SERVICE" \
     --arg appid "$GITHUB_APP_ID" --rawfile appkey "$GITHUB_APP_KEY_FILE" \
     --arg owner "$GITHUB_OWNER" --arg casepair "$GITHUB_CASE_OWNER" --arg kind "$GITHUB_KIND" \
+    --arg writekind "$GITHUB_WRITE_KIND" \
     '{secrets: [
        {name: ($prefix + "demo-read-token"),
         tags: {owner: $approver, tier: "agent"}, value: "demo-read-token-value"},
@@ -594,6 +647,9 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
        {name: ($prefix + "demo-github-app-case-pair"),
         tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $casepair},
         value: ({app_id: $appid, private_key: $appkey} | tojson)},
+       {name: ($prefix + "demo-github-app-write"),
+        tags: {owner: $service, tier: "agent", type: "github-app", "github-owners": $owner, proxy: $writekind},
+        value: ({app_id: $appid, private_key: $appkey} | tojson)},
        {name: ($prefix + "demo-github-app-human"),
         tags: {owner: $approver, tier: "human", type: "github-app", "github-owners": $owner},
         value: ({app_id: $appid, private_key: $appkey} | tojson)}
@@ -603,9 +659,11 @@ fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 
 # --- The profiles file (the header): the github kind, the github-tls stand's name for GET and
-# HEAD alone, so a request of any other method carries no token; the namespace demo, which the
-# service-owned github.demo needs; each uppercase github-app secret but the tagged copy a profile
-# of its own name; the two proxied profiles, whose source is that copy, and github.demo.app,
+# HEAD alone, so a request of any other method carries no token, and the githubwrite kind, that
+# name for GET, HEAD and POST under /repos/; the namespace demo, which the
+# service-owned github.demo needs; each uppercase github-app secret but the two tagged copies a
+# profile of its own name; the two proxied profiles whose source is the first copy, the one,
+# DEMO_GITHUB_WRITE, whose source is the second, and github.demo.app,
 # whose source is github.demo, which are behind the kind their source's proxy tag names. The rows
 # each would allow are the kind's own, so none carries an allow of its own, and no source carries
 # a proxy-narrowed tag. The permissions are each profile's ask, which the broker cuts to what the
@@ -621,13 +679,17 @@ else
   jq -n --arg without "${DEV_BROKER_PROFILES_WITHOUT_NAMESPACES:-}" \
     --arg app "$GITHUB_SECRET" --arg casepair "$GITHUB_CASE_SECRET" --arg human "$GITHUB_HUMAN_SECRET" \
     --arg proxied "$GITHUB_PROXIED_SECRET" --arg kind "$GITHUB_KIND" \
+    --arg writesecret "$GITHUB_WRITE_SECRET" --arg writekind "$GITHUB_WRITE_KIND" --arg write "$GITHUB_WRITE_PROFILE" \
     --arg read "$GITHUB_READ_PROFILE" --arg adminread "$GITHUB_ADMIN_READ_PROFILE" \
     --arg owner "$GITHUB_OWNER" --arg caseowner "$GITHUB_CASE_OWNER" --arg host "$GITHUB_PROXIED_HOST" \
     '{"actions": "read", "attestations": "read", "checks": "read", "contents": "read",
       "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"} as $reads
      | {kinds: [
          {name: $kind, hosts: [$host], ways: ["mint"],
-          allow: [{"method": "GET", "pathPrefix": "/"}, {"method": "HEAD", "pathPrefix": "/"}]}
+          allow: [{"method": "GET", "pathPrefix": "/"}, {"method": "HEAD", "pathPrefix": "/"}]},
+         {name: $writekind, hosts: [$host], ways: ["mint"],
+          allow: [{"method": "GET", "pathPrefix": "/repos/"}, {"method": "HEAD", "pathPrefix": "/repos/"},
+                  {"method": "POST", "pathPrefix": "/repos/"}]}
        ],
        namespaces: ["demo"],
        profiles: [
@@ -641,6 +703,8 @@ else
             "administration": "read", "members": "read", "organization_administration": "read"})}},
          {name: $casepair, github: {accounts: [$caseowner], permissions: {"contents": "read", "metadata": "read"}}},
          {name: $human, github: {accounts: [$owner], permissions: {"contents": "read", "metadata": "read"}}},
+         {name: $write, source: $writesecret,
+          github: {accounts: [$owner], permissions: {"metadata": "read", "statuses": "write"}, value: "token"}},
          {name: "github.demo.app", source: "github.demo",
           github: {accounts: [$owner], permissions: {"metadata": "read"}, value: "app"}}
        ]}
@@ -758,6 +822,12 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   TEST_CA_FILE=""
   GITHUB_RESOLVE=""
   GITHUB_DIAL_ALLOW=""
+fi
+# With DEV_BROKER_HOLD_STANDS, the release the stack waits for after cipherd exits (the header): a
+# FIFO made before the broker starts, so it is there for a run to release once cipherd has gone.
+RELEASE_FIFO="$WORK_DIR/release"
+if [ "${DEV_BROKER_HOLD_STANDS:-}" = 1 ]; then
+  mkfifo "$RELEASE_FIFO"
 fi
 
 # --- Start the broker: BROKER_LISTEN_ADDR/BROKER_PUBLIC_URL of port 0 (above); its own log names
@@ -929,6 +999,12 @@ GITHUB_HOLDS="the stand's own map for each installation"
 if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
+# The two banner lines DEV_BROKER_HOLD_STANDS adds after the proxy's, each with a leading newline.
+HOLD_LINES=""
+if [ "${DEV_BROKER_HOLD_STANDS:-}" = 1 ]; then
+  HOLD_LINES=$'\n'"  cipherd pid:         $BROKER_PID  (a SIGTERM or SIGKILL to this pid alone stops cipherd and leaves the stands up; a signal to this script or its process group stops the whole stack)"
+  HOLD_LINES="$HOLD_LINES"$'\n'"  release:             : >$RELEASE_FIFO  (run once cipherd has exited and the stand's windows are read: the stack then stops the stands and drops its database)"
+fi
 
 cat <<EOF
 
@@ -950,6 +1026,7 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_URL=$GITHUB_URL
   export DEV_BROKER_GITHUB_RECORDS_URL=$GITHUB_RECORDS_URL
   export DEV_BROKER_GITHUB_ANSWER_URL=$GITHUB_ANSWER_URL
+  export DEV_BROKER_GITHUB_WINDOWS_URL=$GITHUB_WINDOWS_URL
   export DEV_BROKER_GITHUB_SECRET=$GITHUB_SECRET
   export DEV_BROKER_GITHUB_OWNER=$GITHUB_OWNER
   export DEV_BROKER_GITHUB_INSTALLATION=$GITHUB_INSTALLATION
@@ -959,6 +1036,7 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_HUMAN_SECRET=$GITHUB_HUMAN_SECRET
   export DEV_BROKER_GITHUB_READ_PROFILE=$GITHUB_READ_PROFILE
   export DEV_BROKER_GITHUB_ADMIN_READ_PROFILE=$GITHUB_ADMIN_READ_PROFILE
+  export DEV_BROKER_GITHUB_WRITE_PROFILE=$GITHUB_WRITE_PROFILE
   export DEV_BROKER_GITHUB_PROXIED_URL=$GITHUB_PROXIED_URL
   export DEV_BROKER_GITHUB_TLS_RECORDS_URL=$GITHUB_TLS_RECORDS_URL
   export DEV_BROKER_GITHUB_COMMIT=$GITHUB_COMMIT_SHA
@@ -989,35 +1067,41 @@ dev-broker: ready.
   github records:      $GITHUB_RECORDS_URL  (GET: every call that stand was sent, as JSON)
   proxied github:      $GITHUB_PROXIED_URL  (the github-tls stand, the same GitHub over TLS, which a command reaches through the proxy: $PROXIED_GITHUB_WHERE; its calls at $GITHUB_TLS_RECORDS_URL)
   github answers:      $GITHUB_ANSWER_URL  (POST {"mode": "ordinary"|"refuse"|"refuse-repository"|"refuse-permissions"|"widen"|"fail-once", "repository": "<name>"}: what each token request is answered from then on; the repository is refuse-repository's own, and fail-once answers the next one 503, which the broker retries, and the rest as ordinary)
+  github windows:      $GITHUB_WINDOWS_URL  (GET: each installation's rate-limit windows, each with its reset, calls, writes, cipherd_calls and cipherd_writes for those that reached the plain github stand where the broker mints, and mints; POST {"installations": ["<id>", ...]}: ends those windows, every open one for [], and answers each)
   github holds:        $GITHUB_HOLDS  (what the App's installations hold, DEV_BROKER_GITHUB_PERMISSIONS; every commit status is for $GITHUB_COMMIT_SHA)
-  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kind $GITHUB_KIND, the namespace demo, the profile each uppercase github-app secret is served as, the two proxied ones and github.demo.app)
-  proxy:               $PROXY_BANNER
+  profiles file:       $PROFILES_FILE  (BROKER_PROFILES_FILE: the kinds $GITHUB_KIND and $GITHUB_WRITE_KIND, the namespace demo, the profile each uppercase github-app secret is served as, the three proxied ones and github.demo.app)
+  proxy:               $PROXY_BANNER$HOLD_LINES
   stand-in files:      $STANDS_DIR  (this run's GitHub App key and the stands' certificate authority; the whole report in $STANDS_JSON, its log in $STANDS_LOG)
 
   One agent-tier secret (DEMO_READ_TOKEN, granted without asking) and two human-tier secrets
   (DEMO_API_KEY, and the github-app secret $GITHUB_HUMAN_SECRET, whose github-owners tag names
   $GITHUB_OWNER), all three owned by $APPROVER_LOGIN, whose sessions ask for them and who
-  approves each release of the two human-tier ones, and four agent-tier secrets owned by the
+  approves each release of the two human-tier ones, and six agent-tier secrets owned by the
   registered service $SERVICE, which a pod session enrolled under that service gets without
-  asking and a person's session never sees: DEMO_SERVICE_TOKEN, a stored value, and the three
-  github-app secrets $GITHUB_SECRET, whose github-owners tag names $GITHUB_OWNER, its copy
-  $GITHUB_PROXIED_SECRET, which also carries the tag proxy=$GITHUB_KIND, and
-  $GITHUB_CASE_SECRET, whose
-  tag names $GITHUB_CASE_OWNER, on which the App is installed twice under logins that differ
-  only in case ($GITHUB_CASE_OWNER and $GITHUB_CASE_OTHER_OWNER), so a release of it holds two
-  installations. A github-app request reaches a person only through $GITHUB_HUMAN_SECRET: a
+  asking and a person's session never sees: DEMO_SERVICE_TOKEN, a stored value, and the five
+  github-app secrets $GITHUB_SECRET, whose github-owners tag names $GITHUB_OWNER, its copies
+  $GITHUB_PROXIED_SECRET, which also carries the tag proxy=$GITHUB_KIND, and $GITHUB_WRITE_SECRET,
+  which carries proxy=$GITHUB_WRITE_KIND, the dotted App github.demo, tagged proxy=$GITHUB_KIND,
+  and $GITHUB_CASE_SECRET, whose tag names $GITHUB_CASE_OWNER, on which the App is installed twice
+  under logins that differ only in case ($GITHUB_CASE_OWNER and $GITHUB_CASE_OTHER_OWNER), so a
+  release of it holds two installations. A github-app request reaches a person only through
+  $GITHUB_HUMAN_SECRET: a
   secret the service owns is granted to that service's own sessions and denied to every other,
   and put to nobody. A grant lasts for the --ttl its request names, else 15 minutes for
   the human-tier ones and 12 hours for the agent-tier ones.
 
-  Each github-app secret but $GITHUB_PROXIED_SECRET is served as the profile of its own name in
-  the profiles file, whose release is the JSON of its installations, and $GITHUB_PROXIED_SECRET is
-  the source of two more: $GITHUB_READ_PROFILE and $GITHUB_ADMIN_READ_PROFILE, each $GITHUB_OWNER's
-  bare token behind the proxy under the kind $GITHUB_KIND, for GET
-  and HEAD at $GITHUB_PROXIED_URL alone. The broker asks GitHub for each profile's permissions cut
+  Each uppercase github-app secret but $GITHUB_PROXIED_SECRET and $GITHUB_WRITE_SECRET is served
+  as the profile of its own name in the profiles file, whose release is the JSON of its installations;
+  $GITHUB_PROXIED_SECRET is the source of two more: $GITHUB_READ_PROFILE and $GITHUB_ADMIN_READ_PROFILE,
+  each $GITHUB_OWNER's bare token behind the proxy under the kind $GITHUB_KIND, for GET and HEAD
+  at $GITHUB_PROXIED_URL alone; and $GITHUB_WRITE_SECRET of $GITHUB_WRITE_PROFILE, $GITHUB_OWNER's
+  bare token with statuses at write under the kind $GITHUB_WRITE_KIND, for GET, HEAD and POST
+  under /repos/ there. The broker asks GitHub for each profile's permissions cut
   to what the installation holds, names what the cut left out in the release (github_left_out)
   and in its log, and refuses a release whose cut leaves nothing but metadata of a profile that
   asks for more (PROFILE_MINT_REFUSED).
+  The dotted App github.demo serves its five access words and the profile github.demo.app
+  (value: app), whose App token the proxy puts only into a GET or HEAD under /app.
   Drive it with agent-secrets and agent-secrets-helper in another shell;
   press Ctrl-C here to stop the broker, its issuer, its proxy's front and the stand-ins.
 
@@ -1078,4 +1162,13 @@ dev-broker: ready.
   drives both through dispatch api, as its header says.
 EOF
 
-wait "$BROKER_PID"
+# A cipherd that a SIGTERM or SIGKILL to its pid alone ended does not end this script through
+# set -e: its status is kept, and with DEV_BROKER_HOLD_STANDS the stands stay up until the run
+# opens the release to write (the header), which the open below waits for. Only then does the
+# exit run cleanup, which stops the stands and drops the database.
+broker_status=0; wait "$BROKER_PID" || broker_status=$?
+if [ "${DEV_BROKER_HOLD_STANDS:-}" = 1 ]; then
+  echo "dev-broker: cipherd exited ($broker_status); the stands stay up until : >$RELEASE_FIFO" >&2
+  : <"$RELEASE_FIFO"
+fi
+exit "$broker_status"

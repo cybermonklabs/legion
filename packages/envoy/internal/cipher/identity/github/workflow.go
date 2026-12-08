@@ -3,18 +3,22 @@ package github
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// repositoryPattern is a GitHub repository as its token's `repository` claim names it,
-// <owner>/<name>: the owner a letter or digit, then up to 38 letters, digits, hyphens and
-// underscores, since a managed user's login ends in `_<shortcode>` (`mona-cat_octo`); the name up
-// to 100 of letters, digits, hyphens, underscores and dots.
-var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+// validRepository reports whether entry is a GitHub repository as its token's `repository` claim
+// names it, <owner>/<name>, read as githubname reads one: split at its first "/"
+// (githubname.SplitEntry), the owner a login (githubname.ValidLogin), which a managed user's,
+// ending in `_<shortcode>` (`mona-cat_octo`), is too, and the name a repository's own name
+// (githubname.ValidRepositoryName), neither . nor .., which name no repository in a path.
+func validRepository(entry string) bool {
+	owner, name, ok := githubname.SplitEntry(entry)
+	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
+}
 
 // workflowKey is the triple a workflow run is looked up by: every field of an entry is required,
 // so the key is the whole identity and no partial match exists.

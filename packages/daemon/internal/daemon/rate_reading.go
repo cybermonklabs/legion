@@ -25,13 +25,13 @@ import (
 // The rate reading logs, for each installation GitHub lists for each App the daemon holds a key
 // for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
 // installation's REST core counter and of its GraphQL counter, and the daemon's own answered calls
-// on each since that counter's reset, by the code path that made them (githubrate.Counter). A pass
-// runs as the workflow starts, and each next one when githubrate.Next says it is due after the
-// last: an Interval later, or BeforeReset before the earliest reset the reading holds of any
-// installation, which is how the last minute of each counter's hour is read. GitHub budgets each
-// installation, not each program, so every installation an App has is read, whichever project the
-// daemon serves; the own counts are calls, not GitHub's units, so the used count less them is no
-// measure of anyone else's use.
+// on each since that counter's reset and the content writes among them, by the code path that
+// made them (githubrate.Counter). A pass runs as the workflow starts, and each next one when
+// githubrate.Next says it is due after the last: an Interval later, or BeforeReset before the
+// earliest reset the reading holds of any installation, which is how the last minute of each
+// counter's hour is read. GitHub budgets each installation, not each program, so every
+// installation an App has is read, whichever project the daemon serves; the own counts are calls,
+// not GitHub's units, so the used count less them is no measure of anyone else's use.
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
@@ -391,14 +391,14 @@ func (r *rateReader) write(reading githubrate.Reading) {
 
 // readInstallation reads installation's two counters under a read lease of its own, the core
 // counter as rateReader.core reads it and the GraphQL counter from GET /rate_limit, then the
-// daemon's own calls on each (githubrate.Counter.Own), read last so the reading's own calls are
-// among them. It returns the counters, or the failure alone. The line says before_reset when the
-// reading was taken in the last minute before one of the installation's known resets, the ones it
-// read or, where it read none, the ones the reading holds from before: so a failed try in a last
-// minute is a before_reset line carrying its error, which says that minute was tried and read
-// nothing, rather than a line that reads as taken outside it. A counter whose reset passed before
-// the own counts were read is a failure: the counter GitHub answered is the old hour's and the own
-// counts the new one's.
+// daemon's own calls on each and the content writes among them (githubrate.Counter.OwnCounts),
+// read last so the reading's own calls are among them. It returns the counters, or the
+// failure alone. The line says before_reset when the reading was taken in the last minute before
+// one of the installation's known resets, the ones it read or, where it read none, the ones the
+// reading holds from before: so a failed try in a last minute is a before_reset line carrying its
+// error, which says that minute was tried and read nothing, rather than a line that reads as taken
+// outside it. A counter whose reset passed before the own counts were read is a failure: the
+// counter GitHub answered is the old hour's and the own counts the new one's.
 //
 // state is what the reading keeps of the installation: the first repository the core read lists
 // and forgets, and each counter's reset, which a reading that read it replaces, a failed reading
@@ -410,7 +410,10 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, state)
 	if err == nil {
-		core.Own, graphQL.Own = r.counter.Own(installation.ID)
+		// One snapshot keeps calls and writes together across resets and concurrent calls.
+		ownCore, ownGraphQL := r.counter.OwnCounts(installation.ID)
+		core.Own, core.OwnWrites = ownCore.Own, ownCore.OwnWrites
+		graphQL.Own, graphQL.OwnWrites = ownGraphQL.Own, ownGraphQL.OwnWrites
 	}
 	at := r.now()
 	state.core = state.core.readAt(core.Reset, at)

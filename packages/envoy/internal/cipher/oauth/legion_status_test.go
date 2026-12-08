@@ -189,7 +189,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	})
 
 	t.Run("a caller that names a Legion daemon's session for itself", func(t *testing.T) {
-		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, otherProjectAccount, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
+		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, otherProjectAccount, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0, nil); !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the registration of %s's pod for legion-daemon:OTHERP = %v, want exchange.ErrSessionInvalid", otherProjectAccount, err)
 		}
 		// Each trade's subject is minted first: a machine login's subject is itself an access token

@@ -176,7 +176,22 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
+//
+// A Legion daemon's pod sends the epoch its daemon leads at in one Legion-Epoch field line
+// (readEpoch, 400 EPOCH_INPUT for a malformed one, before anything else is read). Under a launcher
+// login that proved a ServiceAccount, the request is fenced by that account's fence for the
+// project (requests.Machine.Create): a lower epoch is 409 STALE_EPOCH, a higher one, or
+// any where the account holds no fence row for the project, 409 EPOCH_NOT_RAISED
+// (writeEpochRefusal). Each is a refusal before any decision, as a malformed request's is: it
+// writes no row, the request object's jti among them, mints no check token and reuses no grant
+// (authentication has already recorded the separate identifier of the call's Proof header), and
+// the broker's refusal line and broker_answers_total record it. A request with no header, and one
+// under a login that proved no ServiceAccount, are served as before.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+	epoch, ok := readEpoch(w, r)
+	if !ok {
+		return
+	}
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -188,14 +203,16 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, epoch)
 	} else {
-		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
+		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), epoch)
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return
 	}
 	switch {
+	case writeEpochRefusal(w, err):
+		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
 		return

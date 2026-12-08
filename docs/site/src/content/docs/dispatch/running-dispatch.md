@@ -685,6 +685,10 @@ before. It holds:
   (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
   else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
   today it calls with the App's own credential alone.
+- `core_own_writes` and `graphql_own_writes`: the content writes among those calls, by the same
+  parts of Dispatch: each REST `POST`, `PATCH`, `PUT` and `DELETE`, and each GraphQL `POST` whose
+  operation is a mutation, or whose operation the first 64 KiB of its body do not name, so the
+  count is never short.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

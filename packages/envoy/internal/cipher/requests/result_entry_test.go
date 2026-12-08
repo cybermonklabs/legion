@@ -169,7 +169,7 @@ func TestARequestForTheResultsCapabilityIsRefusedBeforeAnyGrant(t *testing.T) {
 			if entry := m.AirlockRules().Lookup(oauthwire.AirlockResultsName); entry == nil || entry.Inline == nil || entry.Way != proxyrules.WayDPoP {
 				t.Fatalf("the airlock's entry %s = %+v; want the profile's block, of kind %s", oauthwire.AirlockResultsName, entry, policy.ProxyBlockKindDPoP)
 			}
-			request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "")
+			request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "", nil)
 			if !errors.Is(err, policy.ErrUnknownSecret) || request.GrantID != nil {
 				t.Fatalf("Create(%s) = %+v, %v; want policy.ErrUnknownSecret and no grant", oauthwire.AirlockResultsName, request, err)
 			}

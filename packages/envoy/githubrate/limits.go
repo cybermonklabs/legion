@@ -38,7 +38,7 @@ func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (
 	case ContainsFold(body, secondaryRateLimitPhrase) || ContainsFold(body, secondaryRateLimitHyphen) ||
 		ContainsFold(body, abuseDetectionPhrase):
 		kind = SecondaryLimit
-	case header.Get("X-RateLimit-Remaining") == "0":
+	case header.Get(HeaderRemaining) == "0":
 		kind = PrimaryLimit
 	case status == http.StatusTooManyRequests || len(header.Values("Retry-After")) > 0 ||
 		ContainsFold(body, rateLimitPhrase):
@@ -68,8 +68,8 @@ func LimitWait(header http.Header, now time.Time) time.Duration {
 	if date, err := http.ParseTime(retryAfter); err == nil {
 		return max(date.Sub(now), 0)
 	}
-	if header.Get("X-RateLimit-Remaining") == "0" {
-		if reset, ok := parseLimitSeconds(header.Get("X-RateLimit-Reset")); ok {
+	if header.Get(HeaderRemaining) == "0" {
+		if reset, ok := parseLimitSeconds(header.Get(HeaderReset)); ok {
 			nowSeconds := now.Unix()
 			if reset <= nowSeconds {
 				return 0

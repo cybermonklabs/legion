@@ -1,7 +1,6 @@
 package secrets
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -14,10 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipher/ownhttp"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages
@@ -37,9 +36,9 @@ const mintResponseLimit = 1 << 20
 type mintStatusError struct {
 	what, who string
 	code      int
-	// rateLimited is an answer that says it is a rate limit (rateLimited).
+	// rateLimited is an answer that says it is a rate limit (answerLimit).
 	rateLimited bool
-	// wait is the wait the answer asks for before the next attempt, when waitNamed (serverWait).
+	// wait is the wait the answer asks for before the next attempt, when waitNamed (answerLimit).
 	wait      time.Duration
 	waitNamed bool
 }
@@ -60,13 +59,13 @@ func (e *mintStatusError) Unwrap() error {
 
 // refused reports whether the answer is the upstream refusing the request: a status
 // oauthrefusal.Refuses (any 4xx but 408 and 429, the rule the module reads a token endpoint's
-// refusal by) that is no rate limit, which GitHub can also answer with a 403 (rateLimited).
+// refusal by) that is no rate limit, which GitHub can also answer with a 403 (answerLimit).
 func (e *mintStatusError) refused() bool {
 	return oauthrefusal.Refuses(e.code) && !e.rateLimited
 }
 
 // mintTransportError is an attempt that got no answer it could read: the call failed, or the
-// read of its body did. It is named by its class alone (TransportFailure) and wraps
+// read of its body did. It is named by its class alone (ownhttp.Failure) and wraps
 // ErrMintUpstream.
 type mintTransportError struct {
 	what, who, class string
@@ -125,25 +124,47 @@ func answeredStatus(err error) int {
 	return 0
 }
 
-// rateLimited reports whether response, whose body is body, says it is a rate limit, without
-// quoting either: a 429; GitHub's X-RateLimit-Remaining of 0, which its primary rate limit's 403
-// or 429 carries; or a body naming a rate limit, as GitHub's secondary rate limit does ("rate limit")
-// and Google's usage limits do (the reasons rateLimitExceeded and userRateLimitExceeded,
-// RATE_LIMIT_EXCEEDED). Google sends no X-RateLimit-Remaining, so only the status and the body
-// reach a Google answer.
-func rateLimited(response *http.Response, body []byte) bool {
-	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
-		return true
+// upstreamGitHub is the upstream every GitHub call of a minter names in its errors (mintCall's
+// who), which answerLimit reads GitHub's answers by.
+const upstreamGitHub = "GitHub"
+
+// answerLimit reads an answer of a status the call did not want by who answered it (mintCall's
+// who): whether it is a rate limit, and the wait it names before the next attempt, read against
+// now, and whether it names one. GitHub's answer, to any of the three GitHub calls, is read by
+// githubrate.ClassifyLimit, the one classifier of GitHub's limits that every GitHub client of the
+// module shares: a limit of either kind, primary or secondary, is a rate limit, and its wait is
+// the one ClassifyLimit gives, named, and held to serverwait.MaxWait as every wait the mint reads
+// is. A GitHub answer that is no limit is GitHub refusing the request or failing it, and its wait
+// is serverWait's, such as a 503's Retry-After. Any other upstream's answer, Google's or
+// Anthropic's, is a rate limit by that upstream's own reasons (upstreamRateLimited), and its wait
+// is serverWait's.
+func answerLimit(who string, response *http.Response, body []byte, now time.Time) (limited bool, wait time.Duration, named bool) {
+	if who == upstreamGitHub {
+		kind, limitWait := githubrate.ClassifyLimit(response.StatusCode, response.Header, body, now)
+		if kind != githubrate.NoLimit {
+			return true, min(limitWait, serverwait.MaxWait), true
+		}
+	} else {
+		limited = upstreamRateLimited(response.StatusCode, body)
 	}
-	lower := bytes.ToLower(body)
-	return bytes.Contains(lower, []byte("rate limit")) || bytes.Contains(lower, []byte("ratelimit")) || bytes.Contains(lower, []byte("rate_limit"))
+	wait, named = serverWait(response.Header, limited, now)
+	return limited, wait, named
+}
+
+// upstreamRateLimited reports whether an answer of an upstream other than GitHub, of status with
+// body, says it is a rate limit, without quoting either: a 429, or a body naming a rate limit in
+// any case as Google names its usage limits' reasons (rateLimitExceeded and
+// userRateLimitExceeded, RATE_LIMIT_EXCEEDED). It reads no header: the rate-limit headers and
+// words of GitHub's answers are githubrate.ClassifyLimit's to read (answerLimit).
+func upstreamRateLimited(status int, body []byte) bool {
+	return status == http.StatusTooManyRequests || githubrate.ContainsFold(body, "ratelimit") || githubrate.ContainsFold(body, "rate_limit")
 }
 
 // serverWait is the wait an answer names before the next request, read against now through
-// serverwait.Read, and whether it names one; else, for a rate limit, rateLimitedWait, the one
-// minute GitHub asks for when it names none; and for any other answer no wait at all. A wait of an
-// hour is far past mintWaitBudget, so it ends the call (mintRetry.again) as any wait past the
-// budget does.
+// serverwait.Read, and whether it names one; else, for a rate limit, rateLimitedWait; and for any
+// other answer no wait at all. It reads every answer but a GitHub rate limit, whose wait is
+// githubrate.ClassifyLimit's (answerLimit). A wait of an hour is far past mintWaitBudget, so it
+// ends the call (mintRetry.again) as any wait past the budget does.
 func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Duration, bool) {
 	if wait, named := serverwait.Read(header, now); named {
 		return wait, true
@@ -152,6 +173,21 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 		return rateLimitedWait, true
 	}
 	return 0, false
+}
+
+// mintHooks is what a mintCall tells its caller of its attempts besides its answer; the zero value
+// tells nothing. answered, where it is not nil, is called with each attempt's answer that came
+// with the wanted status but could not be read whole, cut off part of the way or past the call's
+// limit, and that attempt's error, before the call is sent again or answers: the upstream did what
+// was asked, and a call that makes something, as a token request does, gives back what that
+// answer made, which the next attempt's answer would otherwise leave behind
+// (GitHubApp.giveBackHook). attempted, where it is not nil, is called for each attempt that may
+// have reached the upstream, every one but an attempt known to have failed before a connection
+// (mintTransportError.sent), as a token request counts each attempt that may have made GitHub
+// count it (GitHubApp.installationToken).
+type mintHooks struct {
+	answered  func([]byte, error)
+	attempted func()
 }
 
 // mintCall sends request with client (ownClient, the minters' own, when nil) and reads at most
@@ -166,19 +202,15 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // and is sent again as any failed call is. what names the call and who the upstream in its
 // errors. No error quotes the request, the answer or the transport's own text: Go's HTTP client
 // quotes a malformed status line, and a status line or body can echo the credential the request
-// carried, so a failed call is named by its class alone (TransportFailure). A status other than
+// carried, so a failed call is named by its class alone (ownhttp.Failure). A status other than
 // want is a *mintStatusError, returned with the body, so a caller can read the upstream's own
 // reason from it; an answer whose body was read in part, or past limit, is returned with as much
-// of it as was read; every other failure wraps ErrMintUpstream. answered, where it is not nil,
-// is called with each attempt's answer that came with want but could not be read whole, cut off
-// part of the way or past limit, and that attempt's error, before the call is sent again or
-// answers: the upstream did what was asked, and a call that makes something, as a token request
-// does, gives back what that answer made, which the next attempt's answer would otherwise leave
-// behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts). The first attempt is made whatever time the
-// caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
-// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
-func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+// of it as was read; every other failure wraps ErrMintUpstream. hooks tells the caller of its
+// attempts (mintHooks). The error of a failed call is its last attempt's, and carries the number
+// of attempts made (MintAttempts). The first attempt is made whatever time the caller's deadline
+// leaves, and a deadline that ends it fails the call as upstream; a retry is made only when that
+// deadline leaves its wait and a whole attempt after it (retryFits).
+func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, hooks mintHooks) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
@@ -188,14 +220,18 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		body, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
+		var transport *mintTransportError
+		failedBeforeConnection := errors.As(err, &transport) && !transport.sent
+		if hooks.attempted != nil && !failedBeforeConnection {
+			hooks.attempted()
+		}
 		if err == nil {
 			return body, nil
 		}
-		if answered != nil && answeredStatus(err) == want {
-			answered(body, err)
+		if hooks.answered != nil && answeredStatus(err) == want {
+			hooks.answered(body, err)
 		}
-		var transport *mintTransportError
-		served := errors.As(err, &transport) && transport.sent
+		served := transport != nil && transport.sent
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
 			return body, &attemptsError{err: err, attempts: attempt}
 		}
@@ -204,17 +240,17 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 
 // mintAttempt is one attempt of a mintCall, under mintAttemptTimeout within the request's own
 // context. A later attempt reads its body from the request's GetBody. A status other than want
-// carries the wait the answer names, read against now (serverWait). A call that failed says
-// whether its request may have reached the upstream (mintTransportError.sent): it did not where
-// the error says so (beforeConnection), or, for a client whose transport this package owns
-// (tracesConnections), where that transport reported to the attempt's trace that it went to get a
-// connection (GetConn) and never reported one (GotConn). net/http's own path reports both, and
-// GotConn before it writes a byte, on HTTP/1 and HTTP/2, so a call it failed before then - a proxy
-// that refused the tunnel, a handshake that failed - sent nothing, whatever the error's type. Any
-// other transport, of whatever type, owes the trace nothing, and one that forwards some hooks and
-// not others would make that reading wrong, so such a call is read by its error alone. The trace's
-// report of the write is not read: it can call a request the upstream received whole failed, or
-// come after Do has returned.
+// says whether it is a rate limit and carries the wait the answer names, read against now, each by
+// who answered (answerLimit). A call that failed says whether its request may have reached the
+// upstream (mintTransportError.sent): it did not where the error says so (beforeConnection), or,
+// for a client whose transport this package owns (tracesConnections), where that transport
+// reported to the attempt's trace that it went to get a connection (GetConn) and never reported
+// one (GotConn). net/http's own path reports both, and GotConn before it writes a byte, on HTTP/1
+// and HTTP/2, so a call it failed before then - a proxy that refused the tunnel, a handshake that
+// failed - sent nothing, whatever the error's type. Any other transport, of whatever type, owes
+// the trace nothing, and one that forwards some hooks and not others would make that reading
+// wrong, so such a call is read by its error alone. The trace's report of the write is not read:
+// it can call a request the upstream received whole failed, or come after Do has returned.
 func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(request.Context(), mintAttemptTimeout)
 	defer cancel()
@@ -234,51 +270,33 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, &mintTransportError{what: what, who: who, class: ownhttp.Failure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, &mintTransportError{what: what, who: who, class: ownhttp.Failure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
 	if int64(len(body)) > limit {
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
 	}
 	if response.StatusCode != want {
-		limited := rateLimited(response, body)
-		wait, named := serverWait(response.Header, limited, now())
+		limited, wait, named := answerLimit(who, response, body, now())
 		return body, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
 	return body, nil
 }
 
-// ownTransport is the transport a minter sends through when it names no HTTP client, built by
-// this package alone and held here (newOwnTransport), so no code outside it can register a
-// protocol on it (http.Transport.RegisterProtocol), give it a callback for a negotiated protocol
-// (TLSNextProto) or wrap what it does. Its trace is net/http's own: GetConn before it asks for a
-// connection and GotConn before it writes a byte, on HTTP/1 and on the HTTP/2 net/http sets up
-// itself, a connection it already holds included.
-var ownTransport = newOwnTransport()
+// ownTransport is the transport a minter sends through when it names no HTTP client: one
+// ownhttp.NewTransport built for this package alone and held here, so no code outside it can
+// register a protocol on it (http.Transport.RegisterProtocol), give it a callback for a negotiated
+// protocol (TLSNextProto) or wrap what it does. Its trace is net/http's own: GetConn before it
+// asks for a connection and GotConn before it writes a byte, on HTTP/1 and on the HTTP/2 net/http
+// sets up itself, a connection it already holds included.
+var ownTransport = ownhttp.NewTransport()
 
 // ownClient sends through ownTransport.
 var ownClient = &http.Client{Transport: ownTransport}
-
-// newOwnTransport builds a transport with the settings net/http documents for
-// http.DefaultTransport, rather than a clone of it: a clone carries whatever other code set on
-// http.DefaultTransport before this package started, TLSNextProto callbacks among them, and
-// those can send a request in a way no trace reports.
-func newOwnTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-}
 
 // tracedTransports is every transport whose trace mintAttempt reads (tracesConnections):
 // ownTransport, and a transport a test made itself and registers no protocol on
@@ -319,7 +337,7 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		case status.rateLimited:
 			return attemptRateLimited, true
 		case oauthrefusal.Outage(status.code):
-			// Every 429 is rateLimited (rateLimited), so this is a 5xx or a 408.
+			// Every 429 is a rate limit (answerLimit), so this is a 5xx or a 408.
 			return attemptUpstream, true
 		case status.refused():
 			return attemptRefused, false
@@ -354,35 +372,4 @@ func beforeConnection(err error) bool {
 		return op.Op == "dial"
 	}
 	return false
-}
-
-// TransportFailure names the class of a failed call or body read, never its text: the request was
-// cancelled or ran out of time, the upstream's name did not resolve, its TLS handshake failed, it
-// answered with a TLS alert or met one this side sent (tlsalert.In, which reads the *net.OpError
-// crypto/tls returns one as over TCP: its Op is no dial's), it could not be reached, or its answer
-// ended early. Any other failure, such as a status line that is not HTTP, "gave no usable HTTP
-// answer". The minters name their failed calls by it, and so does the group reader
-// (groups.Reader), whose calls carry the reader account's token.
-func TransportFailure(ctx context.Context, err error) string {
-	var dns *net.DNSError
-	var op *net.OpError
-	var certificate *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
-		return "was cancelled before it answered"
-	case nettimeout.InChain(err):
-		return "did not answer in time"
-	case errors.As(err, &dns):
-		return "could not be resolved"
-	case errors.As(err, &certificate) || errors.As(err, &record):
-		return "failed its TLS handshake"
-	case tlsalert.In(err):
-		return "answered, but the TLS exchange failed"
-	case errors.As(err, &op):
-		return "could not be reached"
-	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return "ended its answer early"
-	}
-	return "gave no usable HTTP answer"
 }

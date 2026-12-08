@@ -1,13 +1,26 @@
-// Package githubrate is the GitHub rate reading the Legion daemon and Dispatch both log: one JSON
-// line, github_rate_reading, for each installation of a GitHub App, with the used count, the limit
-// and the reset of the installation's REST core counter and its GraphQL counter, and the count of
-// the program's own calls on each counter since that counter's last reset, by caller kind.
+// Package githubrate is the GitHub rate reading the Legion daemon, Dispatch and the secrets broker
+// (cipherd) each log: one JSON line, github_rate_reading, for each installation of a GitHub App,
+// with the used count, the limit and the reset of the installation's REST core counter and its
+// GraphQL counter, the count of the program's own calls on each counter since that counter's last
+// reset, by caller kind, and the content writes among those calls (ContentWrite): REST POST,
+// PATCH, PUT and DELETE, and GraphQL mutations.
 //
 // GitHub budgets each installation, not each program, and gives no breakdown by caller. Its used
 // counts are REST requests or GraphQL points; the own counts are answered calls (Counter), a 304
 // Not Modified, which GitHub does not charge, aside. A GraphQL call can cost several points, and a
 // refused REST call can cost nothing, so subtracting the own counts does not measure the use of
-// every other holder.
+// every other holder. A GraphQL body whose operation the first GraphQLPeek bytes cannot name
+// counts as a write, so the count of writes is an upper bound.
+//
+// A counter's window ends when the clock passes its reset, at a call or at a reading, so an idle
+// window ends too. cipherd's Counter keeps each window that ended, with its reset and its final own
+// calls and writes, until a line takes it (KeepEndedWindows, Fill), so no call made between the
+// last reading and a reset is lost, also where a reading failed; the daemon's and Dispatch's keep
+// none. cipherd's line has a shape of its own (CipherdReading, WriteCipherd): its incarnation, its
+// seq and whether it is the stop line, the reset of the window its own counts count in, its token
+// requests (mints) and the ended windows it takes, and a failed reading's line carries all of
+// those beside its error, in place of GitHub's quota alone. The daemon's and Dispatch's lines
+// (Write) keep their form, with the two write fields added.
 //
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
@@ -21,14 +34,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 // Interval is how often a program reads each installation. LastMinute is the window in which a
@@ -57,6 +68,18 @@ const Other = "other"
 const (
 	Core    = "core"
 	GraphQL = "graphql"
+)
+
+// The headers each of GitHub's answers to an installation token carries its rate limit in: the
+// limit of the counter the call was counted on, what is left of it, its reset as an epoch second,
+// what it has used, and which counter that is (Core or GraphQL). They are exported so that a
+// stand-in that answers as GitHub writes them by these names rather than spelling them again.
+const (
+	HeaderLimit     = "X-RateLimit-Limit"
+	HeaderRemaining = "X-RateLimit-Remaining"
+	HeaderReset     = "X-RateLimit-Reset"
+	HeaderUsed      = "X-RateLimit-Used"
+	HeaderResource  = "X-RateLimit-Resource"
 )
 
 type callerKey struct{}
@@ -89,16 +112,24 @@ const tokenLife = 2 * time.Hour
 var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": true}
 
 // Counter counts the calls a program makes to GitHub with the installation tokens it registered,
-// by installation, counter and caller kind, since each counter's last reset as GitHub's answers
-// name it, and notes the secondary limits GitHub answers those tokens with (SecondaryUntil). It
-// keeps the SHA-256 of each token it is given, never the token. It is the program's own: a
-// secondary limit another program, or another process of the same program, met is not in it.
+// and the content writes among them (ContentWrite), by installation, counter and caller kind,
+// since each counter's last reset as GitHub's answers name it, and notes the secondary limits
+// GitHub answers those tokens with (SecondaryUntil). It keeps the SHA-256 of each token it is
+// given, never the token. It is the program's own: a secondary limit another program, or another
+// process of the same program, met is not in it.
 type Counter struct {
 	mu        sync.Mutex
 	now       func() time.Time
 	tokens    map[[sha256.Size]byte]registration
 	counts    map[window]*counted
 	secondary map[string]time.Time
+	// keepEnded is whether KeepEndedWindows was called, and ended, by window, each window that
+	// ended since Fill last took them, oldest first, which only such a Counter keeps.
+	keepEnded bool
+	ended     map[window][]EndedWindow
+	// learned has one slot, which observe fills, never waiting, each time it moves a reset later
+	// (ResetLearned).
+	learned chan struct{}
 }
 
 // registration is the installation a token was minted on, and when the Counter was told.
@@ -112,11 +143,14 @@ type window struct {
 	installation, counter string
 }
 
-// counted is one window's first reset, bounded expiry, calls and largest observed used count.
+// counted is one window's first reset, bounded expiry, calls and the content writes among them by
+// caller kind, and largest observed used count, and whether the end of the window, once its reset
+// has passed, is noted (end): a window whose reset passed counts no further call.
 type counted struct {
-	first, reset time.Time
-	used, limit  int
-	byKind       map[string]int
+	first, reset   time.Time
+	used, limit    int
+	byKind, writes map[string]int
+	ended          bool
 }
 
 // NewCounter makes an empty Counter.
@@ -129,8 +163,16 @@ func NewCounter() *Counter {
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
 		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
-		secondary: map[string]time.Time{},
+		secondary: map[string]time.Time{}, ended: map[window][]EndedWindow{}, learned: make(chan struct{}, 1),
 	}
+}
+
+// ResetLearned is a channel of one slot to which the Counter sends, never waiting, each time an
+// answer it reads, a call's or a reading's (Observe), moves a window's reset later, a window's
+// first reset among them: a reader that schedules its readings by the resets the Counter holds
+// (Next) wakes on it to schedule again. Two moves before the reader takes the first are one send.
+func (c *Counter) ResetLearned() <-chan struct{} {
+	return c.learned
 }
 
 // Register says token is an installation token of installation, so the calls made with it are
@@ -155,12 +197,14 @@ func (c *Counter) Register(token, installation string) {
 // Transport is base, or http.DefaultTransport when base is nil, counting each answer to a request
 // whose Authorization header carries a registered token, under the counter the answer's
 // X-RateLimit-Resource names, core or graphql and no other, and the caller kind of the request's
-// context (CallerOf). A different reset starts a new window only after the held window expires;
-// conflicting non-idle answers are ignored. Idle answers count in a live window but move none.
-// A request with no registered token, the App's JWT among them, is never counted; neither is
-// GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not
-// Modified, which GitHub charges an authenticated request nothing for. It also notes each
-// secondary limit GitHub answers a registered token with (SecondaryUntil).
+// context (CallerOf), and counting it as a content write too where the request is one
+// (ContentWrite), which it decides before it sends the request. A different reset starts a new
+// window only after the held window expires; conflicting non-idle answers are ignored. Idle
+// answers count in a live window but move none. A request with no registered token, the App's JWT
+// among them, is never counted; neither is GitHub's GET /rate_limit endpoint (rateLimitPaths),
+// which costs nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated
+// request nothing for. It also notes each secondary limit GitHub answers a registered token with
+// (SecondaryUntil).
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -174,6 +218,7 @@ type countingTransport struct {
 }
 
 func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	request, write := contentWrite(request)
 	response, err := t.base.RoundTrip(request)
 	if err != nil {
 		return response, err
@@ -182,7 +227,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		t.counter.noteSecondary(request, response)
 	}
 	if response.StatusCode != http.StatusNotModified && !rateLimitPaths[request.URL.Path] {
-		t.counter.count(request, response.Header)
+		t.counter.count(request, response.Header, write)
 	}
 	return response, nil
 }
@@ -228,15 +273,20 @@ func peekBody(response *http.Response) []byte {
 	if response.Body == nil {
 		return nil
 	}
-	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	head, body, err := peek(response.Body, limitPeek)
+	response.Body = body
 	if err != nil {
 		return nil
 	}
 	return head
+}
+
+func peek(body io.ReadCloser, limit int64) (head []byte, rebuilt io.ReadCloser, err error) {
+	head, err = io.ReadAll(io.LimitReader(body, limit))
+	return head, struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), body), body}, err
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation's
@@ -250,23 +300,22 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-// count counts one answer, headers, to request (Transport).
-func (c *Counter) count(request *http.Request, headers http.Header) {
+func (c *Counter) count(request *http.Request, headers http.Header, write bool) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
 		return
 	}
-	resource := headers.Get("X-RateLimit-Resource")
+	resource := headers.Get(HeaderResource)
 	if resource != Core && resource != GraphQL {
 		return
 	}
 	// Zero when the answer names no reset, which starts no window and keeps the one held.
-	reset, _ := epoch(headers.Get("X-RateLimit-Reset"))
-	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	reset, _ := epoch(headers.Get(HeaderReset))
+	used, err := strconv.Atoi(headers.Get(HeaderUsed))
 	if err != nil {
 		used = -1 // An absent used header does not identify GitHub's explicit idle answer.
 	}
-	limit, _ := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
+	limit, _ := strconv.Atoi(headers.Get(HeaderLimit))
 	kind := CallerOf(request.Context())
 	// Hashed before the lock, so a count holds it for the map reads alone.
 	hash := sha256.Sum256([]byte(token))
@@ -282,13 +331,19 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 		return
 	}
 	counts.byKind[kind]++
+	if write {
+		counts.writes[kind]++
+	}
 }
 
 // observe holds one installation's counter to its established hour until that hour ends.
-// The caller holds c.mu. Missing resets retain the held window, as headers without one do.
+// The caller holds c.mu. Missing resets retain the held window, as headers without one do. A
+// window whose reset has passed by now ends here (end) whatever the answer, so its calls go to the
+// ended windows a line takes before any answer replaces it.
 func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
 	key := window{installation: installation, counter: resource}
 	counts := c.counts[key]
+	c.end(key, counts, now)
 	if bucket.Used == 0 {
 		if counts != nil && now.Before(counts.reset) {
 			return counts, true
@@ -308,7 +363,7 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		}
 	}
 	if counts == nil {
-		counts = &counted{byKind: map[string]int{}}
+		counts = &counted{byKind: map[string]int{}, writes: map[string]int{}}
 		c.counts[key] = counts
 	}
 	if counts.first.IsZero() {
@@ -316,6 +371,10 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	}
 	if bucket.Reset.After(counts.reset) {
 		counts.reset = bucket.Reset
+		select {
+		case c.learned <- struct{}{}:
+		default:
+		}
 	}
 	counts.used = max(counts.used, bucket.Used)
 	if bucket.Limit > 0 {
@@ -346,25 +405,6 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	return held, nil
 }
 
-// WriteConflict logs the reading's conflicting answer and identity, without marking the normal
-// reading as failed. The raw counter values remain evidence even when the held window is lower.
-func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
-	if conflict == nil {
-		return
-	}
-	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
-		slog.String("program", reading.Program),
-		slog.String("process", reading.Process),
-		slog.String("app_id", reading.AppID),
-		slog.String("owner", reading.Owner),
-		slog.String("installation_id", reading.InstallationID),
-		slog.String("counter", resource),
-		slog.Int(resource+"_used", answer.Used),
-		slog.Int(resource+"_limit", answer.Limit),
-		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
-		slog.String("conflict", conflict.Error()))
-}
-
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an
 // installation token from, "Bearer" and "token".
 func bearer(authorization string) (string, bool) {
@@ -384,29 +424,71 @@ func epoch(value string) (time.Time, bool) {
 	return time.Unix(seconds, 0).UTC(), true
 }
 
-// Own is installation's own counts on each counter by caller kind in its established window:
-// empty, never nil, for a counter with no call counted, and for one whose reset has passed with
-// no call counted since.
-func (c *Counter) Own(installation string) (core, graphql map[string]int) {
+// OwnCounts is one snapshot of installation's calls and content writes, by caller kind, on core
+// and GraphQL: all four maps are read under one lock at one moment, so a reset or a counted write
+// cannot put the writes in a different window from the calls. Every map is empty, never nil,
+// where that counter has no live counts. It fills Own, OwnWrites and OwnReset alone.
+func (c *Counter) OwnCounts(installation string) (core, graphql Bucket) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.own(installation, Core), c.own(installation, GraphQL)
+	now := c.now()
+	return ownCounts(c.live(window{installation: installation, counter: Core}, now)),
+		ownCounts(c.live(window{installation: installation, counter: GraphQL}, now))
 }
 
-func (c *Counter) own(installation, counter string) map[string]int {
-	counts := c.counts[window{installation: installation, counter: counter}]
-	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
-		return map[string]int{}
+// ownCounts copies counts, which the caller reads under c.mu.
+func ownCounts(counts *counted) Bucket {
+	if counts == nil {
+		return Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}}
 	}
-	return maps.Clone(counts.byKind)
+	b := Bucket{Own: maps.Clone(counts.byKind), OwnWrites: maps.Clone(counts.writes)}
+	if len(b.Own) > 0 {
+		b.OwnReset = counts.reset
+	}
+	return b
+}
+
+// Resets is the reset of installation's core and GraphQL windows the Counter holds, as GitHub's
+// answers to the counted calls and the readings it observed (Observe) named them, and the zero
+// time for a counter whose window it holds none of or whose reset has passed. A reader that
+// schedules a reading in the last minute before each reset (Next) reads them again at each
+// ResetLearned, since an answer to a call it did not make can teach the Counter one.
+func (c *Counter) Resets(installation string) (core, graphql time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	return c.heldReset(window{installation: installation, counter: Core}, now),
+		c.heldReset(window{installation: installation, counter: GraphQL}, now)
+}
+
+func (c *Counter) heldReset(key window, now time.Time) time.Time {
+	if counts := c.live(key, now); counts != nil {
+		return counts.reset
+	}
+	return time.Time{}
+}
+
+// live is called with c.mu held.
+func (c *Counter) live(key window, now time.Time) *counted {
+	counts := c.counts[key]
+	if counts == nil || (!counts.reset.IsZero() && !now.Before(counts.reset)) {
+		return nil
+	}
+	return counts
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (Counter.Own).
+// reset, and the program's own calls on it and the content writes among them by caller kind
+// (Counter.OwnCounts). Counter.Fill sets the rest, which cipherd's line alone logs
+// (WriteCipherd): the reset of the window the own counts count in, and the windows that ended
+// since the last line.
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time
 	Own         map[string]int
+	OwnWrites   map[string]int
+	OwnReset    time.Time
+	Ended       []EndedWindow
 }
 
 // CoreBucket is the REST core counter as the headers of a REST answer name it, the answer a
@@ -414,127 +496,72 @@ type Bucket struct {
 // X-RateLimit-Resource is not core, or that lacks the used count, the limit or the reset, is
 // refused, so no reading carries a counter GitHub did not answer.
 func CoreBucket(headers http.Header) (Bucket, error) {
-	if resource := headers.Get("X-RateLimit-Resource"); resource != Core {
+	if resource := headers.Get(HeaderResource); resource != Core {
 		return Bucket{}, fmt.Errorf("GitHub's answer names the %q counter, not core", resource)
 	}
-	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	used, err := strconv.Atoi(headers.Get(HeaderUsed))
 	if err != nil || used < 0 {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no non-negative X-RateLimit-Used count: %q", headers.Get("X-RateLimit-Used"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no non-negative %s count: %q", HeaderUsed, headers.Get(HeaderUsed))
 	}
-	limit, err := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
+	limit, err := strconv.Atoi(headers.Get(HeaderLimit))
 	if err != nil || limit <= 0 {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no X-RateLimit-Limit: %q", headers.Get("X-RateLimit-Limit"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no %s: %q", HeaderLimit, headers.Get(HeaderLimit))
 	}
-	reset, ok := epoch(headers.Get("X-RateLimit-Reset"))
+	reset, ok := epoch(headers.Get(HeaderReset))
 	if !ok {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no X-RateLimit-Reset epoch second: %q", headers.Get("X-RateLimit-Reset"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no %s epoch second: %q", HeaderReset, headers.Get(HeaderReset))
 	}
 	return Bucket{Used: used, Limit: limit, Reset: reset}, nil
+}
+
+// rateLimitCounter is one counter of GET /rate_limit's answer, as resources.<name> holds it.
+type rateLimitCounter struct {
+	Limit int   `json:"limit"`
+	Used  *int  `json:"used"`
+	Reset int64 `json:"reset"`
+}
+
+func (counter *rateLimitCounter) bucket(name string) (Bucket, error) {
+	if counter == nil || counter.Limit <= 0 || counter.Used == nil || *counter.Used < 0 || counter.Reset <= 0 {
+		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.%s counter", name)
+	}
+	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
 }
 
 // GraphQLBucket is the GraphQL counter GET /rate_limit's answer, body, names as resources.graphql.
 func GraphQLBucket(body []byte) (Bucket, error) {
 	var answer struct {
 		Resources struct {
-			GraphQL *struct {
-				Limit int   `json:"limit"`
-				Used  *int  `json:"used"`
-				Reset int64 `json:"reset"`
-			} `json:"graphql"`
+			GraphQL *rateLimitCounter `json:"graphql"`
 		} `json:"resources"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
 	}
-	counter := answer.Resources.GraphQL
-	if counter == nil || counter.Limit <= 0 || counter.Used == nil || *counter.Used < 0 || counter.Reset <= 0 {
-		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.graphql counter")
-	}
-	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
+	return answer.Resources.GraphQL.bucket(GraphQL)
 }
 
-// Reading is one installation's reading, the line Write logs.
-type Reading struct {
-	Program, Process, Project string // "daemon" or "dispatch"; os.Hostname(); the daemon's project key, "" for Dispatch
-	AppID, AppSlug            string
-	Owner, InstallationID     string
-	Installations             int               // how many installations GET /app/installations listed for the App
-	Permissions               map[string]string // the installation's permissions as GET /app/installations answered them to the App's JWT
-	BeforeReset               bool              // the reading in the last minute before a reset
-	Core, GraphQL             Bucket
-	Error                     string // set on a failed reading, which then carries no Bucket
-}
-
-// Write logs r as one record at info, Msg its message: the program, the process, the project, the
-// App's id and slug, the installation's owner and id, how many installations the App's list held,
-// the installation's permissions as the list named them, whether it is the reading before a reset,
-// and each counter's used count, limit, reset (RFC 3339) and own counts by caller kind. A failed
-// reading carries its error instead of the counters, held to ErrorLimit bytes (errorText), so a
-// pass still writes one line for each installation listed; it names the installation's
-// permissions all the same, since the list named them whatever the reading did after it. A line
-// that names no installation, a failed or empty list's, names no permissions; one that does names
-// them as an object, {} where the list named none.
-func Write(log *slog.Logger, r Reading) {
-	attrs := []slog.Attr{
-		slog.String("program", r.Program),
-		slog.String("process", r.Process),
-		slog.String("project", r.Project),
-		slog.String("app_id", r.AppID),
-		slog.String("app_slug", r.AppSlug),
-		slog.String("owner", r.Owner),
-		slog.String("installation_id", r.InstallationID),
-		slog.Int("installations", r.Installations),
+// RateLimitBuckets is the REST core and the GraphQL counters GET /rate_limit's answer, body, names
+// as resources.core and resources.graphql, the one read of both, so that a reader of both names no
+// field of GitHub's answer itself. An answer that lacks either is refused, as GraphQLBucket refuses
+// one that lacks resources.graphql.
+func RateLimitBuckets(body []byte) (core, graphql Bucket, err error) {
+	var answer struct {
+		Resources struct {
+			Core    *rateLimitCounter `json:"core"`
+			GraphQL *rateLimitCounter `json:"graphql"`
+		} `json:"resources"`
 	}
-	if r.InstallationID != "" {
-		permissions := r.Permissions
-		if permissions == nil {
-			permissions = map[string]string{}
-		}
-		attrs = append(attrs, slog.Any("permissions", permissions))
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
 	}
-	attrs = append(attrs, slog.Bool("before_reset", r.BeforeReset))
-	if r.Error != "" {
-		attrs = append(attrs, slog.String("error", errorText(r.Error)))
-	} else {
-		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
-		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
+	if core, err = answer.Resources.Core.bucket(Core); err != nil {
+		return Bucket{}, Bucket{}, err
 	}
-	log.LogAttrs(context.Background(), slog.LevelInfo, Msg, attrs...)
-}
-
-// ErrorLimit is the most bytes a line's error holds, as a recorded GitHub read's cause does
-// (Dispatch's github_read_attempts). A refusal's error carries GitHub's whole body, up to a
-// megabyte, and a log store cuts a line that long short or drops it (Cloud Logging at 256 KiB).
-const ErrorLimit = 1024
-
-// errorText is value as valid UTF-8, each invalid byte U+FFFD, and where that is longer than
-// ErrorLimit bytes, its head cut at a whole character and ended with " … (cut from <n> bytes)", n
-// being the valid text's length, the whole inside the limit, so a reader sees that it was cut and
-// by how much.
-func errorText(value string) string {
-	value = strings.ToValidUTF8(value, "\uFFFD")
-	if len(value) <= ErrorLimit {
-		return value
+	if graphql, err = answer.Resources.GraphQL.bucket(GraphQL); err != nil {
+		return Bucket{}, Bucket{}, err
 	}
-	marker := " … (cut from " + strconv.Itoa(len(value)) + " bytes)"
-	cut := ErrorLimit - len(marker)
-	for cut > 0 && !utf8.RuneStart(value[cut]) {
-		cut--
-	}
-	return value[:cut] + marker
-}
-
-func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	own := b.Own
-	if own == nil {
-		own = map[string]int{}
-	}
-	return []slog.Attr{
-		slog.Int(counter+"_used", b.Used),
-		slog.Int(counter+"_limit", b.Limit),
-		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
-		slog.Any(counter+"_own", own),
-	}
+	return core, graphql, nil
 }
 
 // Next is NextWithin with the default BeforeReset lead.

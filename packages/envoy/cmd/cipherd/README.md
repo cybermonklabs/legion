@@ -261,6 +261,68 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## Legion epoch fence
+
+A Legion daemon may send the epoch it leads a project at with each of five writes, in one
+`Legion-Epoch: <project>/<epoch>` field line (`internal/cipher/epochfence`): a credential request
+(`POST /v1/requests`), an enrollment and its revoke (`POST /v1/enrollments`,
+`DELETE /v1/enrollments/{id}`), and a pod-session registration and release
+(`POST /v1/oauth/exchange/pod-sessions` and `POST /v1/oauth/exchange/pod-sessions/release`). The
+broker keeps one fence row for each account and project (`legion_epoch_fences`, migration `0058`):
+the highest epoch the account raised for that project, where the account is the
+`<namespace>/<name>` of the Kubernetes ServiceAccount the caller's login proved. Each of the five
+reads that row `FOR SHARE` in the transaction that makes the write, and refuses an epoch below it
+`409 STALE_EPOCH`, and one above it, or any epoch where the account holds no row,
+`409 EPOCH_NOT_RAISED`. A refusal leaves every row the handler writes unchanged, a credential
+request's request-object `jti` among them; authentication has already recorded the identifier of
+the call's own `Proof` header, which stays recorded. A header that is not one field line of a
+project key, a slash and a decimal epoch from 1 to 2^63-1 (an empty value, two field lines, a
+comma list, a sign, a leading zero, a larger number) is `400 EPOCH_INPUT`, the rule Dispatch's
+fence keeps for the same header. A write with no header, and one whose login proved no
+ServiceAccount, are served as before, so the fence is off until a daemon raises.
+
+`POST /v1/legion-epoch/raise`, under the daemon's own service login and its `Legion-Epoch` header,
+moves the row up to that epoch and, in the same transaction, revokes each live grant and ends each
+pending request of a lower epoch of that account and project; a lower epoch is `409 STALE_EPOCH`,
+and the epoch the row holds is a retry, which revokes nothing. Then, a retry too, it waits until
+each airlock write of a lower epoch of that account and project, which any broker process
+registered, is answered by its service or 10 seconds past its cut, and answers `200` with
+`project`, `epoch`, `grants_revoked`, `requests_ended` and `waited_for`. It works for at most 25
+seconds: a wait still open then is `503 EPOCH_DRAIN_INCOMPLETE`, with the row already moved, and a
+raise to the same epoch waits again.
+
+The airlock registers each call of a grant made at an epoch whose method is not `GET`, `HEAD` or
+`OPTIONS` (`legion_epoch_writes`) before a byte of it goes upstream, and refuses an epoch below the
+fence `409 STALE_EPOCH`, sending nothing. It cuts the write 10 seconds after its registration, by
+its own clock, and while it still sends the request it renews the cut every 3 seconds, to 10
+seconds past the renewal, only while the fence holds the write's epoch; after the request's last
+byte the cut stays. The service's status line ends the cut. A write still unanswered at its cut is
+answered `504 EPOCH_WRITE_CUT` with `Cipher-Proxy-Forwarded: unknown`: it may have reached the
+service, and the broker never calls it fenced. The operate page's "The Legion epoch fence" says the
+rest, with the lines each step writes.
+
+## GitHub rate reading
+
+Each broker process meters its own GitHub calls (`internal/cipher/githubmeter`, on
+`githubrate.Counter`) and logs one INFO `github_rate_reading` line, `program` `cipherd`, for each
+GitHub installation its `github-app` secrets' Apps list, its `github-installations` secrets store,
+or it minted or read a token of: every 10 minutes, in the last minute before each counter reset it
+knows, and once more as it stops. A line carries GitHub's core and GraphQL quota, or `error` in
+its place, and on every line the process's own calls and content writes by consumer
+(`airlock:<name>:<runner>` or `cipherd`), its token requests since its last line (`mints`), the
+windows that ended since then, and the `incarnation`, `seq` and `final` that show a missing line.
+The stop line, `final` true, is written once every port has drained, so a call the airlock
+answered during its drain is on it. For installations known when the stop reads start, quota
+reads run beside the ports' drains under one bound of 10 seconds.
+An installation that a source names is among those reads from the start, so it keeps its quota
+read even when the process first uses it during the drain.
+An installation that no source names and that the process first minted for or served after those
+reads started gets a final line with its local counts and `error` in place of quota, without a
+quota read.
+That line can still complete the installation's collection when its `seq` runs from 1 without
+a gap, and it does not extend the stop-read bound.
+The operate page's "GitHub rate readings" lists every field.
+
 ## Test
 
 ```sh

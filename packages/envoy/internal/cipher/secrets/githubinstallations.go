@@ -8,9 +8,11 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
@@ -384,12 +386,15 @@ func installationToken(token string) bool {
 
 // GitHubInstallations hands over the installation tokens a github-installations secret stores,
 // which a minter outside the broker minted ahead of any request: it asks GitHub nothing and holds
-// no App key. Now lets a test replace the clock.
+// no App key. Now lets a test replace the clock. Meter, where it is not nil, is the process's meter
+// of its GitHub calls: each stored token a release serves is registered on it (Register) with its
+// installation and account, so the calls made with it are counted under that installation.
 //
 // It has no give-back (requests.Machine.GiveBacks): the token it hands over is the one stored, which
 // every other release of the secret hands over too, and revoking it would end every one of them.
 type GitHubInstallations struct {
-	Now func() time.Time
+	Now   func() time.Time
+	Meter *githubmeter.Meter
 }
 
 // Mint answers the release of the stored tokens in req.Value that the profile's scope (req.GitHub)
@@ -493,6 +498,9 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	if req.Check {
 		return Minted{}, nil
+	}
+	for _, stored := range served {
+		m.Meter.Register(stored.Token, strconv.FormatInt(stored.InstallationID, 10), "", stored.Account)
 	}
 	slices.Sort(accounts)
 	accounts = slices.Compact(accounts)

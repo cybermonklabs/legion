@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -554,6 +555,24 @@ type AirlockConnection struct {
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
 	Operator string
+	// Runner is what runs the commands of the grant's session, which the proxy names each GitHub
+	// call it carries for the grant by (githubrate.WithCaller's airlock:<name>:<runner>): the name
+	// of a pod's Kubernetes ServiceAccount, the <name> of its subject
+	// system:serviceaccount:<namespace>:<name>, a person's pod login among them (airlockRunner);
+	// RunnerMachine for a session, a person's machine or a machine's own; and RunnerMinted for a
+	// minted grant (mintedConnection), which belongs to no enrollment. It costs nothing either:
+	// the read below joins the enrollment row already.
+	Runner string
+	// Account and Epoch are what fence the grant's writes through the airlock: the fence's
+	// account of the launcher login that enrolled the grant's session (epochfence.Account of its
+	// subject), "" for a login that proved no ServiceAccount, and the Legion epoch the grant's
+	// request was made at (requests.legion_project and legion_epoch), nil for none. The proxy
+	// registers every call of a grant with an epoch whose method is not GET, HEAD or OPTIONS
+	// before a byte of it leaves (Machine.RegisterEpochWrite, proxy's serveBound), so a raise
+	// waits for it. A minted grant has neither (mintedConnection). They cost nothing either: the
+	// read below joins the request and the launcher login already.
+	Account string
+	Epoch   *epochfence.Epoch
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
@@ -610,10 +629,12 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	var reason, decidedBy string
 	var live bool
 	var enr enrollmentRow
+	var project *string
+	var epoch *int64
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.projects, c.service
+		e.kind, e.operator, e.subject, e.projects, c.service, c.subject, r.legion_project, r.legion_epoch
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -621,7 +642,8 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service)
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service,
+			&enr.LoginSubject, &project, &epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -639,7 +661,8 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if restricted {
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
 	}
-	conn.Issue = record.IssueKeyInReason(reason)
+	conn.Issue, conn.Runner = record.IssueKeyInReason(reason), airlockRunner(enr)
+	conn.Account, conn.Epoch = epochfence.Account(deref(enr.LoginSubject)), storedEpoch(project, epoch)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -693,7 +716,8 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 // rows tie, and the statement answers its rows in one order on every plan.
 var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service,
+		c.subject, r.legion_project, r.legion_epoch
 		from grants g
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
@@ -751,11 +775,15 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 	for rows.Next() {
 		var row liveGrant
 		var name, slot, placeholder string
+		var project *string
+		var epoch *int64
 		if err := rows.Scan(&row.conn.GrantID, &row.conn.RequestID, &row.conn.Expires, &row.reason, &row.decidedBy,
 			&name, &slot, &placeholder,
-			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service); err != nil {
+			&row.conn.RuntimeID, &row.conn.SessionID, &row.conn.Operator, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Projects, &enr.Service,
+			&enr.LoginSubject, &project, &epoch); err != nil {
 			return nil, err
 		}
+		row.conn.Epoch = storedEpoch(project, epoch)
 		if len(grants) == 0 || grants[len(grants)-1].conn.GrantID != row.conn.GrantID {
 			row.conn.EnrollmentID = enrollmentID
 			row.held = map[string]map[string]string{}
@@ -787,8 +815,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, err
 	}
 	var answered []AirlockConnection
+	runner, account := airlockRunner(enr), epochfence.Account(deref(enr.LoginSubject))
 	for _, g := range grants {
-		g.conn.Issue = record.IssueKeyInReason(g.reason)
+		g.conn.Issue, g.conn.Runner, g.conn.Account = record.IssueKeyInReason(g.reason), runner, account
 		g.conn.Names, err = m.proxyNamesOf(ctx, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue

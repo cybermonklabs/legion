@@ -2324,6 +2324,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/requestseed$
             - pkg: github.com/sjawhar/envoy/internal/cipher/enroll/enrolltest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/groups/groupstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/identity/identitytest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/policy/policytest$

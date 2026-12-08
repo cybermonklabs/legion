@@ -11,6 +11,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
@@ -607,7 +608,15 @@ type PodSessionRegistration struct {
 // (SQLSTATE 40001) once the write it waited on commits, as the one statement's update of a row
 // committed after its snapshot does. So a ctx already carrying a transaction, whose level and
 // lifetime the write would not choose, is refused; no caller passes one.
-func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+//
+// epoch is the Legion epoch the registrar sent (its Legion-Epoch header), nil for none. The
+// transaction's first statement is its fence, under the account registrar names
+// (epochfence.Check, epochfence.Account): a lower epoch than the fence's is an
+// *epochfence.Refusal of STALE_EPOCH, a higher one, or any where the account holds no fence row
+// for the project, one of EPOCH_NOT_RAISED, and either writes nothing, so no registration of a
+// lower epoch commits after a raise commits. Nil, and a registrar that is no ServiceAccount,
+// register as before.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64, epoch *epochfence.Epoch) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -620,7 +629,10 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, sessi
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := WithTx(ctx, tx)
-	err = s.bindPodSessionName(txCtx, registrar, session)
+	err = epochfence.Check(txCtx, s.db(txCtx), epochfence.Account(registrar), epoch)
+	if err == nil {
+		err = s.bindPodSessionName(txCtx, registrar, session)
+	}
 	var stored PodSessionRegistration
 	if err == nil {
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
@@ -848,7 +860,7 @@ func (s *Store) credentialAccount(ctx context.Context, query string, args ...any
 // is dropped as matching nothing rather than refused, and a name given twice matches the same
 // rows. (A row a build before ValidSession refused '*' and '>' wrote under such a name is not
 // released here; its registrar's next renewal of it is refused, and it ends at its expiry.) With
-// no name left it reads nothing and answers 0. The filter is also what keeps a NUL
+// no name left and no epoch it reads nothing and answers 0. The filter is also what keeps a NUL
 // byte out of the query: JSON's \u0000 decodes to one, ValidSession refuses it as unprintable,
 // and Postgres refuses it in text (invalid byte sequence for encoding "UTF8": 0x00), so without
 // the filter a release naming it would fail, and the route would answer 500.
@@ -862,7 +874,14 @@ func (s *Store) credentialAccount(ctx context.Context, query string, args ...any
 // them released and leaves them, and its count, a statement of its own, reads them as the first
 // committed them; under repeatable read that update would fail to serialize instead (SQLSTATE
 // 40001). So a ctx already carrying a transaction is refused; no caller passes one.
-func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (released int, err error) {
+//
+// epoch is the Legion epoch the registrar sent (its Legion-Epoch header), nil for none. The
+// transaction's first statement is its fence, under the account registrar names
+// (epochfence.Check, epochfence.Account), as RegisterPodSession's is, and a refusal releases
+// nothing. A release with an epoch opens its transaction and checks it even when no name is left,
+// so a stale epoch is refused whatever names it sends. Nil, and a registrar that is no
+// ServiceAccount, release as before.
+func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessions []string, epoch *epochfence.Epoch) (released int, err error) {
 	if _, joined := TxFrom(ctx); joined {
 		return 0, errors.New("release the pod session names: the release opens a read-committed transaction of its own, and the context already carries one")
 	}
@@ -874,7 +893,7 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 			names = append(names, session)
 		}
 	}
-	if len(names) == 0 {
+	if len(names) == 0 && epoch == nil {
 		return 0, nil
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -882,11 +901,14 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
-		where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
-	if err == nil {
-		err = tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions
-			where registrar = $1 and session = any($2) and expires_at > now() and released_at is not null`, registrar, names).Scan(&released)
+	err = epochfence.Check(ctx, tx, epochfence.Account(registrar), epoch)
+	if err == nil && len(names) > 0 {
+		_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
+			where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
+		if err == nil {
+			err = tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions
+				where registrar = $1 and session = any($2) and expires_at > now() and released_at is not null`, registrar, names).Scan(&released)
+		}
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

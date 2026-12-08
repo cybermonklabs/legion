@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -171,12 +172,23 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql := client.OwnCalls(7)
-	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
-		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
+	core, graphql := client.OwnCounts(7)
+	if fmt.Sprint(core.Own) != "map[api:2]" || fmt.Sprint(graphql.Own) != "map[other:1]" {
+		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core.Own, graphql.Own)
 	}
-	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
-		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
+	if core.OwnWrites == nil || graphql.OwnWrites == nil {
+		t.Errorf("OwnCounts = core %+v GraphQL %+v, want non-nil write maps", core, graphql)
+	}
+	if counterCore, counterGraphQL := counter.OwnCounts("7"); !maps.Equal(counterCore.Own, core.Own) || !maps.Equal(counterGraphQL.Own, graphql.Own) {
+		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what the client's OwnCounts answers", counterCore.Own, counterGraphQL.Own)
+	}
+	for _, noCounter := range []*Client{nil, {}} {
+		core, graphQL := noCounter.OwnCounts(7)
+		for _, bucket := range []githubrate.Bucket{core, graphQL} {
+			if bucket.Own == nil || bucket.OwnWrites == nil || len(bucket.Own) != 0 || len(bucket.OwnWrites) != 0 {
+				t.Errorf("OwnCounts without a Counter = %+v, want empty, non-nil call and write maps", bucket)
+			}
+		}
 	}
 }
 
@@ -206,8 +218,8 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
-				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
+			if core, graphql := client.OwnCounts(7); fmt.Sprint(core.Own) != "map[api:1]" || len(graphql.Own) != 0 {
+				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core.Own, graphql.Own)
 			}
 			if given.Transport != nil {
 				t.Errorf("the given HTTP client's transport is a %T after New, want the nil it was passed with: the counter wraps a copy of it", given.Transport)
@@ -216,8 +228,8 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers two
-// empty maps, never nil, as does a nil client's.
+// A client built without a Counter reads as before and counts nothing: its OwnCounts answers empty
+// call and write maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
 	ctx := context.Background()
@@ -230,9 +242,11 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql := own.OwnCalls(7)
-		if core == nil || graphql == nil || len(core) != 0 || len(graphql) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, want two empty maps, never nil", name, core, graphql)
+		core, graphql := own.OwnCounts(7)
+		for _, counts := range []map[string]int{core.Own, core.OwnWrites, graphql.Own, graphql.OwnWrites} {
+			if counts == nil || len(counts) != 0 {
+				t.Errorf("%s's own counts are core %#v and GraphQL %#v, want empty maps, never nil", name, core, graphql)
+			}
 		}
 	}
 }

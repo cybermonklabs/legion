@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  The broker fences a former Legion daemon leader. Five daemon writes to the broker, a credential
+  request, an enrollment, its revoke, and the registration and release of a pod session, may carry
+  one `Legion-Epoch: <project>/<epoch>` field line. The broker keeps one fence row for each
+  Kubernetes ServiceAccount and project (migration `0058`), reads it `FOR SHARE` in the write's own
+  transaction, and refuses an epoch below it with 409 `STALE_EPOCH` and an epoch above it, or any
+  epoch where no raise set a row, with 409 `EPOCH_NOT_RAISED`; a malformed or doubled header is 400
+  `EPOCH_INPUT`. `POST /v1/legion-epoch/raise` moves the row up, and in the same transaction
+  revokes the live grants and ends the pending requests of a lower epoch of that account and
+  project. It then waits until each airlock write of a lower epoch of that account and project is
+  answered by its service or 10 seconds past its cut, and answers `project`, `epoch`,
+  `grants_revoked`, `requests_ended` and `waited_for`, or 503 `EPOCH_DRAIN_INCOMPLETE` once 25
+  seconds have passed. The airlock registers each call of such a grant whose method is not `GET`,
+  `HEAD` or `OPTIONS` before a byte of it leaves, refuses an older epoch with 409 `STALE_EPOCH`,
+  cuts the write 10 seconds after its registration or its last renewal (every 3 seconds while the
+  request is still being sent and the fence still holds its epoch), and answers a cut write 504
+  `EPOCH_WRITE_CUT` with `Cipher-Proxy-Forwarded: unknown`. A write with no header is served as
+  before, so the fence is off until a daemon raises.
+  Each broker process now logs a `github_rate_reading` line, program `cipherd`, for each GitHub
+  installation of its `github-app` and `github-installations` secrets and each other one whose token
+  it minted or read: every 10 minutes, in the last minute before each reset, and once more, `final`,
+  after the airlock drains as it stops. The line carries GitHub's core and GraphQL counters, the
+  process's own calls and content writes by consumer (`airlock:<name>:<runner>` or `cipherd`), its
+  token requests (`mints`), the windows that ended since its last line, and the incarnation and
+  sequence number that show a missing line. Dispatch's line carries its content writes too
+  (`core_own_writes`, `graphql_own_writes`). The broker's mint reads a GitHub rate limit through the
+  shared classifier (`githubrate.ClassifyLimit`), so a 422 is no rate limit, and the token exchange
+  checks a workflow or result entry's repository with `githubname`'s rules, so `acme/.` and
+  `acme/..` are refused.
+time: 2026-12-07T17:05:55Z
+custom:
+    Issue: pr7780

@@ -110,7 +110,20 @@ type selfResponse struct {
 // verified proof's launcher id. A machine's own credential enrols a session that carries no
 // operator and acts for its fleet's service, as a pod's enrolment does for the service its
 // token proves.
+//
+// A Legion daemon sends the epoch it leads at in one Legion-Epoch field line (readEpoch, 400
+// EPOCH_INPUT for a malformed one, before anything else is read). Under a launcher login that
+// proved a ServiceAccount the enrolment is fenced by that account's fence for the project, in the
+// transaction that writes it, a new enrollment's or one that meets a live one
+// (enroll.Enrollment.Epoch): a lower epoch is 409 STALE_EPOCH, a higher one, or any where the
+// account holds no fence row for the project, 409 EPOCH_NOT_RAISED (writeEpochRefusal), and either
+// enrols nothing. An enrolment with no header, and one under a login that proved no ServiceAccount,
+// are served as before.
 func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	epoch, ok := readEpoch(w, r)
+	if !ok {
+		return
+	}
 	var body createEnrollmentBody
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
 		return
@@ -131,8 +144,11 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		PodToken:   derefOr(body.PodToken, ""),
 		Projects:   body.Projects,
 		Claim:      body.Claim,
+		Epoch:      epoch,
 	})
 	switch {
+	case writeEpochRefusal(w, err):
+		return
 	case errors.Is(err, enroll.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return
@@ -232,13 +248,27 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 // says why, and what that leaves a restarted Legion daemon). So a mismatch is always 403
 // (OPERATOR_MISMATCH, or NOT_ENROLLING_CREDENTIAL for a pod enrollment that another credential or
 // another pod made), never a no-op 204, regardless of whether the target enrollment is live.
+//
+// A Legion daemon sends the epoch it leads at in one Legion-Epoch field line (readEpoch, 400
+// EPOCH_INPUT for a malformed one, before anything else is read). Under a launcher login that
+// proved a ServiceAccount the revoke is fenced by that account's fence for the project, first in
+// its transaction (enroll.Service.Revoke): a lower epoch is 409 STALE_EPOCH, a higher
+// one, or any where the account holds no fence row for the project, 409 EPOCH_NOT_RAISED
+// (writeEpochRefusal), and either ends nothing. A revoke with no header, and one under a login
+// that proved no ServiceAccount, are served as before.
 func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	epoch, ok := readEpoch(w, r)
+	if !ok {
+		return
+	}
 	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
 	if !ok {
 		return
 	}
-	err := s.deps.Enroll.Revoke(r.Context(), cred, id, record.LauncherActor(cred.ID.String()))
+	err := s.deps.Enroll.Revoke(r.Context(), cred, id, record.LauncherActor(cred.ID.String()), epoch)
 	switch {
+	case writeEpochRefusal(w, err):
+		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return
@@ -512,16 +542,16 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 		LeaseExpiresAt: enr.LeaseExpires,
 		Operator:       enr.Operator,
 		Slot:           strPtr(enr.Slot),
-		Projects:       nonNilProjects(enr.Projects),
+		Projects:       nonNil(enr.Projects),
 	})
 }
 
-// nonNilProjects is projects, or an empty list for none, so the answer always carries an array.
-func nonNilProjects(projects []string) []string {
-	if projects == nil {
+// nonNil is values, or an empty list for none, so the answer always carries an array.
+func nonNil(values []string) []string {
+	if values == nil {
 		return []string{}
 	}
-	return projects
+	return values
 }
 
 func derefOr(s *string, def string) string {

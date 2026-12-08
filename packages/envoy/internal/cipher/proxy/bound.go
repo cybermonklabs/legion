@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -258,12 +259,22 @@ type boundResult struct {
 type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
+	// write is the call's write of a grant made at a Legion epoch, nil for every other call: its
+	// service's status line ends the write's cut and its renewal, and records it answered
+	// (epochWrite.answer), here, before the answer reaches the command.
+	write *epochWrite
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
+		if t.write != nil && !t.write.answer(r.Context()) {
+			// The write's cut came before its status line: nothing of this answer is carried,
+			// and the cut answers the call (serveBound's ErrorHandler).
+			_ = answer.Body.Close()
+			return nil, t.write.why
+		}
 	}
 	return answer, err
 }
@@ -288,6 +299,14 @@ func removeConnectionHeaders(header http.Header) {
 	for _, name := range connectionHeaders {
 		header.Del(name)
 	}
+}
+
+// gitHubHost reports whether host, a CONNECT host ASCII lower-cased, is one of GitHub's API hosts:
+// the one the App's JSON Web Token and the conditional store read as GitHub's (gitHubAPIHost) and
+// gitHubUploadsHost, whose calls GitHub counts on an installation's core counter, so the meter
+// counts them (gitHubUpstream).
+func (s *Server) gitHubHost(host string) bool {
+	return host == s.gitHubAPIHost || host == gitHubUploadsHost
 }
 
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
@@ -657,8 +676,25 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
 		return
 	}
+	// A write of a grant made at a Legion epoch - a call whose method is not GET, HEAD or OPTIONS,
+	// on any host the grant binds - registers now, once every refusal of it has passed and before
+	// a byte of it goes upstream, so that a raise of a later epoch, on any broker process, waits
+	// for it (registerEpochWrite); the registration refuses it if a raise came first. Every other
+	// call registers nothing, and write stays nil.
+	write, registered := s.registerEpochWrite(w, r, info, chosen)
+	if !registered {
+		return
+	}
 
 	id := answerOf(w).ID()
+	// A call to one of GitHub's API hosts goes out on the meter's transport (gitHubUpstream, below),
+	// which counts it under the consumer its context carries: the airlock, the name it is carried
+	// under and its grant's runner (requests.AirlockConnection.Runner).
+	gitHub := s.gitHubHost(info.host)
+	callCtx := r.Context()
+	if gitHub {
+		callCtx = githubrate.WithCaller(callCtx, "airlock:"+chosen.name+":"+info.grant.Runner)
+	}
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
 	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
@@ -666,7 +702,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// watch interval (watchCarried) and ends it once the grant stops carrying it. carried is
 	// the call's own context: the watcher cancels it with why, which ends the call at the
 	// service, and ServeHTTP's return cancels it too, which stops the watcher.
-	carried, cut := context.WithCancelCause(r.Context())
+	carried, cut := context.WithCancelCause(callCtx)
 	defer cut(nil)
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
 	// trace that marks the moment it may leave for the service (leaving), which is what the
@@ -692,6 +728,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
 	}
 	go s.watchCarried(carried, info, r, chosen, id, message, end)
+	if write != nil {
+		// The write's cut, at its deadline on this proxy's clock, ends it through the watcher's
+		// own end; its renewal runs on carried, which this call's end cancels. Both stop here,
+		// however the call ends.
+		write.begin(carried, end)
+		defer write.finish()
+	}
 
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
 	// refusedByCut is whether the watcher ended the call before its service answered, which
@@ -701,14 +744,25 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// checks and dials the target's addresses (dialChecked); or, for a private destination's
 	// bound host, that destination URL's scheme and host on that destination's own transport,
 	// which checks and dials its addresses (dialUpstream). Every other host keeps the proxy's own
-	// transport, so each destination takes the requests of its one host and no other.
+	// transport, so each destination takes the requests of its one host and no other. A request
+	// to one of GitHub's API hosts goes out on either under the meter's count (gitHubUpstream, a
+	// destination's carrier).
 	var transport http.RoundTripper = s.upstream
+	if gitHub {
+		transport = s.gitHubUpstream
+	}
 	scheme, upstreamHost := "https", info.target
 	if d := s.destinationOf(info.host); d != nil {
-		transport, scheme, upstreamHost = d.transport, d.upstream.URL.Scheme, d.upstream.URL.Host
+		transport, scheme, upstreamHost = d.carrier, d.upstream.URL.Scheme, d.upstream.URL.Host
 		// A call the destination did not answer is answered without the transport's error,
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
+	}
+	if write != nil {
+		// The write's deadline check, at the bottom of the chain and above the meter's transport
+		// to GitHub's API hosts: the last thing a byte of the write passes before it leaves
+		// (epochWriteTransport).
+		transport = &epochWriteTransport{base: transport, write: write}
 	}
 	if way == proxyrules.WayDPoP {
 		// The swap put the grant's token in; mintedTransport signs its proof with the pod's key,
@@ -717,7 +771,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result}
+	transport = &boundStatusTransport{base: transport, result: result, write: write}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
@@ -794,8 +848,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// every refusal's is. The call may have reached the service before the cut - it can
 			// hold a whole write and not have answered, or have answered on the way back - so the
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
-			// (leaving, ownAnswer).
+			// (leaving, ownAnswer). A write its cut ended (epochWrite) is answered unknown whatever
+			// its transport had reached, a write cut before it held a connection included: every
+			// cut write is unknown, and none is called fenced.
 			refusedByCut = true
+			if why.code == codeEpochWriteCut {
+				answerOf(w).mayHaveSent()
+			}
 			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
 		},
 	}
@@ -1153,13 +1212,19 @@ func (info connInfo) callFor(chosen pair) call {
 // one line, written in place of callMessage's. Any other status is one its callers pass here as
 // well - an exchange the token endpoint could not make, a grant read that did not happen, an
 // endpoint's own status that is no refusal, a 429 among them - which keeps callMessage's line at
-// INFO and writes no refusal line, as the API port writes none for a 429.
+// INFO and writes no refusal line, as the API port writes none for a 429. Such a line of an answer
+// that says Cipher-Proxy-Forwarded: unknown names it, forwarded unknown: a write cut at its
+// deadline (EPOCH_WRITE_CUT) is logged as one that may have reached its service.
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status int, code, reason string) {
 	rec := answerOf(w)
 	rec.note(code)
 	ownAnswer(w, code)
 	if !answer.Refused(status, code) {
-		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
+		fields := s.callFields(rec.ID(), c, r, status, reason)
+		if rec.mayHaveLeft() {
+			fields = append(fields, "forwarded", "unknown")
+		}
+		s.log.Info(callMessage, fields...)
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}

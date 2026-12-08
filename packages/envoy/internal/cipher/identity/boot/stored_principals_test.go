@@ -354,7 +354,7 @@ func carryStaysValid(t *testing.T, row recordedRow) {
 	}
 	enrolltest.SetCarryPrincipal(t, svc, first.ID, row.Value)
 	grant := enrolltest.InsertLiveGrant(t, svc, first.ID)
-	if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("end the first enrollment: %v", err)
 	}
 	next := in

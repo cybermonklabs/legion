@@ -222,7 +222,7 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 	m, enr, key := newAirlockFixture(t, kindFile(baseKind, "SHARED_KEY"))
 	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -244,7 +244,7 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
-	again, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key again", "SHARED_KEY"), "")
+	again, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key again", "SHARED_KEY"), "", nil)
 	if err != nil || again.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) again = %+v, %v; want pending", again, err)
 	}
@@ -253,7 +253,7 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", wide, err)
 	}
 	rollProfiles(t, m, kindFile(lostHostKind, "SHARED_KEY"))
-	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key once more", "SHARED_KEY"), "")
+	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key once more", "SHARED_KEY"), "", nil)
 	if err != nil || asked.GrantID != nil {
 		t.Fatalf("Create(SHARED_KEY) once the kind lost a host = %+v, %v; want no reused grant", asked, err)
 	}

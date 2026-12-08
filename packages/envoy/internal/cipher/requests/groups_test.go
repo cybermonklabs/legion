@@ -100,7 +100,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 // ask is Create of names on enr, signed with key.
 func (f *groupFixture) ask(t *testing.T, enr string, key *ecdsa.PrivateKey, names ...string) Request {
 	t.Helper()
-	req, err := f.m.Create(context.Background(), enr, signRequest(t, f.m, key, "team work", names...), "")
+	req, err := f.m.Create(context.Background(), enr, signRequest(t, f.m, key, "team work", names...), "", nil)
 	if err != nil {
 		t.Fatalf("Create(%v): %v", names, err)
 	}

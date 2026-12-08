@@ -327,6 +327,10 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/repos/"+installation.repository+"/pulls/1":
 		counter(githubrate.Core, installation.coreUsed, installation.coreLimit, coreReset)
 		_, _ = fmt.Fprint(w, `{"number":1}`)
+	case r.Method == http.MethodPost && path == "/repos/"+installation.repository+"/issues/1/comments":
+		counter(githubrate.Core, installation.coreUsed, installation.coreLimit, coreReset)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"id":1,"body":"Merged."}`)
 	case r.Method == http.MethodPost && path == "/graphql":
 		counter(githubrate.GraphQL, installation.graphQLUsed, installation.graphQLLimit, graphQLReset)
 		_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"example-app[bot]"}}}`)
@@ -449,17 +453,18 @@ func installationsOf(lines []map[string]any) []string {
 // line names the App by GitHub's GET /app, the installation and its owner, how many installations
 // the list held, the installation's permissions as the list named them (one the client reads none
 // of among them), both counters' used count, limit and RFC 3339 reset, and this process's own
-// calls on each counter by caller kind: a call another client of the process made with a token it
-// minted and tagged api, an untagged GraphQL query counted as other, and the reading's own calls
-// as rate_reading, while GET /rate_limit, which costs nothing, counts as none. The second
-// installation's token is minted by the reading alone, and the third's mint is refused, so its
-// line carries the refusal, its listed permissions and no counter. The core reset GitHub answers
-// is 70 s after the reading's first pass, on the reading's own clock, so the second pass is due
-// 25 s later by Next's before-reset branch: it runs in the last minute before that reset, and the
-// two installations whose counters were read say before_reset. Each pass lists the installations
-// afresh, and each installation's repository is listed once and remembered. A last case reads one
-// pass over two installations whose resets differ: only the line of the one in the last minute
-// before a reset of its own says before_reset.
+// calls on each counter by caller kind, with the content writes among them: a read and a comment,
+// the one write, that another client of the process made with a token it minted and tagged api,
+// an untagged GraphQL query counted as other, and the reading's own calls as rate_reading, while
+// GET /rate_limit, which costs nothing, counts as none. No line carries mints, which only cipherd
+// counts. The second installation's token is minted by the reading alone, and the third's mint is
+// refused, so its line carries the refusal, its listed permissions and no counter. The core reset
+// GitHub answers is 70 s after the reading's first pass, on the reading's own clock, so the second
+// pass is due 25 s later by Next's before-reset branch: it runs in the last minute before that
+// reset, and the two installations whose counters were read say before_reset. Each pass lists the
+// installations afresh, and each installation's repository is listed once and remembered. A last
+// case reads one pass over two installations whose resets differ: only the line of the one in the
+// last minute before a reset of its own says before_reset.
 func TestRateReadingIsOneJSONLine(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	start := time.Now().Truncate(time.Second)
@@ -482,6 +487,9 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 	if _, status, _, err := other.Read(githubrate.WithCaller(t.Context(), "api"), token, "/repos/acme/widgets/pulls/1"); err != nil || status != http.StatusOK {
 		t.Fatalf("read a pull request as the API: status %d, %v", status, err)
+	}
+	if _, err := other.CreateIssueComment(githubrate.WithCaller(t.Context(), "api"), token, "acme", "widgets", 1, "Merged."); err != nil {
+		t.Fatalf("comment on a pull request as the API: %v", err)
 	}
 	if _, status, _, err := other.GraphQL(t.Context(), token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
@@ -507,12 +515,16 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	coreReset := time.Unix(github.coreReset, 0).UTC().Format(time.RFC3339)
 	graphQLReset := time.Unix(github.graphQLReset, 0).UTC().Format(time.RFC3339)
 	wantOwn := []map[int64][2]map[string]int{
-		{101: {{"api": 1, rateReadingCaller: 2}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 2}, {}}},
-		{101: {{"api": 1, rateReadingCaller: 3}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 3}, {}}},
+		{101: {{"api": 2, rateReadingCaller: 2}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 2}, {}}},
+		{101: {{"api": 2, rateReadingCaller: 3}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 3}, {}}},
 	}
+	wantWrites := map[int64][2]map[string]int{101: {{"api": 1}, {}}, 102: {{}, {}}}
 	for index, line := range lines {
 		pass, installation := index/3, github.installations[index%3]
 		where := fmt.Sprintf("pass %d, installation %d: %v", pass+1, installation.id, line)
+		if _, present := line["mints"]; present {
+			t.Errorf("%s: a Dispatch line carries mints, which only a cipherd line does", where)
+		}
 		for field, want := range map[string]any{
 			"level": "INFO", "msg": githubrate.Msg, "program": "dispatch", "process": process, "project": "",
 			"app_id": "4242", "app_slug": "example-app", "owner": installation.owner,
@@ -530,19 +542,22 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 			if cause, _ := line["error"].(string); !strings.Contains(cause, "installation 103") || !strings.Contains(cause, "403") {
 				t.Errorf("%s: error is %q, want the refused mint of installation 103", where, cause)
 			}
-			if _, present := line["core_used"]; present {
-				t.Errorf("%s: a failed reading carries a counter", where)
+			for _, field := range []string{"core_used", "core_own", "core_own_writes"} {
+				if _, present := line[field]; present {
+					t.Errorf("%s: a failed reading carries %s", where, field)
+				}
 			}
 			continue
 		}
 		if _, present := line["error"]; present {
 			t.Errorf("%s: a reading GitHub answered carries an error", where)
 		}
-		own := wantOwn[pass][installation.id]
+		own, writes := wantOwn[pass][installation.id], wantWrites[installation.id]
 		for field, want := range map[string]any{
 			"core_used": float64(installation.coreUsed), "core_limit": float64(installation.coreLimit), "core_reset": coreReset,
 			"graphql_used": float64(installation.graphQLUsed), "graphql_limit": float64(installation.graphQLLimit), "graphql_reset": graphQLReset,
 			"core_own": counts(own[0]), "graphql_own": counts(own[1]),
+			"core_own_writes": counts(writes[0]), "graphql_own_writes": counts(writes[1]),
 		} {
 			if got := fmt.Sprint(line[field]); got != fmt.Sprint(want) {
 				t.Errorf("%s: %s is %s, want %s", where, field, got, fmt.Sprint(want))

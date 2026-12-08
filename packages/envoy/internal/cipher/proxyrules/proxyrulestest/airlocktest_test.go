@@ -6,7 +6,8 @@
 // agentloop, the Dispatch one through the judge's own reader, and the metadata one through
 // internal/googleidentity. A stand-in that quietly stopped answering as the service it stands
 // in for would leave every check that uses it passing against nothing, which is what these rows
-// are here to catch. The GitHub stand-in's rows are in github_test.go.
+// are here to catch. The GitHub stand-in's rows are in github_test.go, and its rate-limit and
+// window rows in github_ratewindows_test.go.
 package proxyrulestest
 
 import (

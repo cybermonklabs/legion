@@ -180,9 +180,9 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 	if len(validators) != 3 || validators[0] != "" || validators[1] != `W/"pull-1"` || validators[2] != `W/"pull-1"` {
 		t.Fatalf("revalidation headers = %q, want empty, W/\"pull-1\", W/\"pull-1\"", validators)
 	}
-	core, _ := counter.Own("11")
-	if core["api"] != 1 {
-		t.Fatalf("a 200 and two 304s counted %d calls, want 1", core["api"])
+	core, _ := counter.OwnCounts("11")
+	if core.Own["api"] != 1 {
+		t.Fatalf("a 200 and two 304s counted %d calls, want 1", core.Own["api"])
 	}
 }
 

@@ -253,7 +253,7 @@ func TestAirlockConnectionCarriesAWithheldNameAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	withholdAsItsOperator(t, m, enr, key, "AUTO_TOKEN")
-	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "asked again once withheld", "AUTO_TOKEN"), "")
+	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "asked again once withheld", "AUTO_TOKEN"), "", nil)
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN) once withheld: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved(t *tes
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
 	withholdAsItsOperator(t, m, enr, key, "AUTO_TOKEN")
-	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the profile, once its source is withheld", "AUTO_TOKEN_PROXY"), "")
+	asked, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the profile, once its source is withheld", "AUTO_TOKEN_PROXY"), "", nil)
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN_PROXY) once its source is withheld: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved(t *tes
 func TestAirlockConnectionCarriesAWithheldNameARequestGotWithoutAskingThatAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
-	mixed, err := m.Create(t.Context(), enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN_PROXY", "DEEL_API_KEY"), "")
+	mixed, err := m.Create(t.Context(), enr, signRequest(t, m, key, "deploy", "AUTO_TOKEN_PROXY", "DEEL_API_KEY"), "", nil)
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN_PROXY, DEEL_API_KEY): %v", err)
 	}

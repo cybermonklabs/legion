@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -14,7 +15,7 @@ import (
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all seven sweeps, the sweep field saying which, so one text finds
+// message names the recovery of all eight sweeps, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -24,7 +25,7 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the seven sweeps Tick runs, in Tick's order: an index into sweeps and into
+// sweep is one of the eight sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -36,6 +37,7 @@ const (
 	sweepSpentOAuthState
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
+	sweepEndedEpochWrites
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
@@ -48,6 +50,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepSpentOAuthState:        {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepEndedEpochWrites:       {"ended-epoch-writes", "broker sweeper: delete the airlock's ended Legion epoch writes"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
@@ -56,8 +59,9 @@ var sweeps = [...]struct{ name, failed string }{
 // pending agent_secret requests (waking each one's owner), denies on a broker with
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves
 // (Machine.denyUndecidable), expires overdue pending machine logins,
-// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended — all
+// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions,
+// deletes the airlock placeholders of grants that have ended, and deletes the airlock's writes of
+// a Legion epoch that have ended (epochfence.Sweep) — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -94,7 +98,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then expired browser sessions, then the airlock placeholders of grants that
-// have ended. Each
+// have ended, then the airlock's ended Legion epoch writes. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -153,6 +157,15 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	s.settle(ctx, sweepEndedGrantPlaceholders, err)
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
+	}
+	// The airlock's writes of a Legion epoch that no raise waits for any more: each one GitHub
+	// answered, and each one 10 s or more past its cut_by, which its airlock cut by then. A raise
+	// deletes the writes it waited for (epochfence.Drain); this deletes the rest, so between raises
+	// the table holds the writes still open alone, a few hundred an hour at most.
+	deleted, err = epochfence.Sweep(ctx, s.Machine.Store.Pool)
+	s.settle(ctx, sweepEndedEpochWrites, err)
+	if err == nil && deleted > 0 {
+		s.logger().Info("broker sweeper: deleted the airlock's ended Legion epoch writes", "count", deleted)
 	}
 }
 

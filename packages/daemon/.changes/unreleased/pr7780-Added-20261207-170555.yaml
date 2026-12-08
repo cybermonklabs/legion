@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The daemon's `github_rate_reading` line carries the content writes among its own calls on each
+  counter, by the same code paths as `core_own` and `graphql_own`: `core_own_writes` and
+  `graphql_own_writes`. A content write is a REST `POST`, `PATCH`, `PUT` or `DELETE`, or a GraphQL
+  `POST` whose operation is a mutation, or whose operation the first 64 KiB of its body do not name,
+  so the count is never short.
+time: 2026-12-07T17:05:55Z
+custom:
+    Issue: pr7780

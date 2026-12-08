@@ -7,7 +7,7 @@ sidebar:
 
 `packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own, builds the broker,
 its clients, `dev-oidc-issuer` and `dev-airlock-stands`, and writes a memory secrets file and a
-profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
+profiles file with the `github` and `githubwrite` kinds, the `demo` namespace and the stack's declared profiles.
 It starts `dev-airlock-stands` to serve GitHub locally for installation-token mints and proxied calls.
 It starts `dev-oidc-issuer` as the cluster's ServiceAccount token issuer and the broker's sign-in provider.
 The broker runs on a free port, trusts that issuer for both uses, and serves its proxy behind a TCP
@@ -179,10 +179,10 @@ asking, and `DEMO_API_KEY` and `DEMO_GITHUB_APP_HUMAN`, tagged `tier=human`, whi
 The last of those is a `github-app` secret whose `github-owners` tag names `acme-org`, and it is
 the one GitHub App secret of this stack a request for reaches a person: a secret the registered
 service owns is granted to that service's own sessions and denied to every other, and put to
-nobody. The registered service also owns `DEMO_SERVICE_TOKEN`, a stored value, and four
-`github-app` secrets. A pod session enrolled under `legion-daemon` gets their profiles or access
-words without asking. `DEMO_GITHUB_APP` and its tagged copy `DEMO_GITHUB_APP_PROXIED` name
-`acme-org` in `github-owners`, as does the dotted App `github.demo`.
+nobody.
+The registered service also owns `DEMO_SERVICE_TOKEN`, a stored value, and five `github-app` secrets.
+A pod session enrolled under `legion-daemon` gets their profiles or access words without asking.
+`DEMO_GITHUB_APP` and its tagged copies `DEMO_GITHUB_APP_PROXIED` and `DEMO_GITHUB_APP_WRITE` name `acme-org` in `github-owners`, as does the dotted App `github.demo`.
 `DEMO_GITHUB_APP_CASE_PAIR` names `ada`, on which the stand's App is installed twice under
 logins that differ only in case (`ada` and `Ada`). A release of its profile holds two
 installation tokens. The exports name the three Apps that have profiles of their own name,
@@ -204,6 +204,12 @@ The tagged copy `DEMO_GITHUB_APP_PROXIED` supplies two profiles, `DEMO_GITHUB_RE
 `DEMO_GITHUB_ADMIN_READ`: each is `acme-org`'s bare token behind the broker's proxy, bound to
 `api.github.test` for `GET` and `HEAD` alone, the first with GitHub's eight reads and the second
 with those and `administration`, `members` and `organization_administration`.
+These two profiles use the `github` kind, which allows only `GET` and `HEAD`.
+The other tagged copy, `DEMO_GITHUB_APP_WRITE`, has `proxy=githubwrite` and supplies the profile `DEMO_GITHUB_WRITE`.
+It releases `acme-org`'s bare token with `statuses` at write and `metadata` at read behind the `githubwrite` kind.
+That kind allows only `GET`, `HEAD` and `POST` under `/repos/` on `api.github.test`.
+The stand's default permissions hold `statuses` at read, so this profile is refused `PROFILE_MINT_REFUSED` unless `DEV_BROKER_GITHUB_PERMISSIONS` gives `acme-org` `statuses:write`.
+
 The broker asks GitHub for each profile's permissions cut to what the App's installation holds,
 and names what the cut left out in each release's `github_left_out`. Its log names each entry
 once, when a release starts leaving it out, `broker: a profile's permission was left out, since
@@ -231,6 +237,19 @@ sets what each installation holds in place of the stand's own map. `DEV_BROKER_B
 names a broker binary the script starts in place of the one it builds.
 `packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
 installation-token profiles, dotted access words and App token on a stack of its own.
+
+The banner exports `DEV_BROKER_GITHUB_WINDOWS_URL`, the stand's `/windows/github` route.
+`GET` reads each installation's rate-limit windows, with their resets, calls, writes and mints.
+The fields `cipherd_calls` and `cipherd_writes` count the calls and writes that reached the plain stand where the broker mints.
+`POST` with `{"installations":["<id>"]}` closes the named installations' windows and answers them.
+An empty list closes every open window.
+
+Set `DEV_BROKER_HOLD_STANDS=1` before starting the stack to keep the stands and their recording server running after `cipherd` exits.
+The banner then names `cipherd`'s PID and the release command, `: >$DEV_BROKER_DIR/release`.
+Signal that PID alone to stop `cipherd`, read or close the stand's windows, then run the release command.
+The script then stops the stands, drops its database and exits with `cipherd`'s status.
+A signal to the script or its process group still stops the whole stack.
+See [GitHub rate readings](/legion/broker/operate/#github-rate-readings) for reading a complete collection.
 
 ## Run a helper and log it in
 
