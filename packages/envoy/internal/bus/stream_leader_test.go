@@ -7,11 +7,14 @@
 package bus
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -387,6 +390,78 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	}
 	if !hasLeader(t, cluster.JetStream(t), Stream) {
 		t.Fatal("the start answered while the stream it created had no leader")
+	}
+}
+
+// scriptedCreate is the start's JetStream context in the row below, with no server behind it. The
+// first read finds no stream; the first create's answer is lost (context.DeadlineExceeded, as a
+// send whose wait ran out); the second create is answered with a three-copy stream with no leader,
+// as a server answers an equal create while the stream's first election runs
+// (jetstream_cluster.go:6957-6979); and the reads after that answer find no leader once and then
+// a leader that takes writes, one whose read carries LeaderSince (servingStreamInfo), since a
+// start's wait for the leader ends only on that (leaderNotServing). Every other call panics on the
+// nil JetStreamContext, so the start makes no call the script does not name. It records each
+// create's configuration as JSON taken the moment it is sent, so a map or slice the start changes
+// between two sends shows in the bytes, and the reads made after the creates.
+type scriptedCreate struct {
+	nats.JetStreamContext
+	mu      sync.Mutex
+	creates [][]byte
+	// config is the last create's configuration, which the reads after the creates answer.
+	config nats.StreamConfig
+	after  int
+}
+
+func (s *scriptedCreate) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.creates) < 2 {
+		return nil, nats.ErrStreamNotFound
+	}
+	s.after++
+	info := servingStreamInfo(stream)
+	info.Config = s.config
+	if s.after == 1 {
+		info.Cluster.Leader, info.Cluster.LeaderSince = "", nil
+	}
+	return info, nil
+}
+
+func (s *scriptedCreate) AddStream(cfg *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sent, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.creates = append(s.creates, sent)
+	s.config = *cfg
+	if len(s.creates) == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return &nats.StreamInfo{Config: *cfg, Cluster: &nats.ClusterInfo{}}, nil
+}
+
+// A start whose create of the stream at three copies is answered with no leader reads the stream
+// until it has a leader that takes writes before it answers, in the order a slow first election
+// makes, forced on any machine (scriptedCreate): the start sends the create again after the first
+// answer is lost, the resend is answered with no leader, and the start answers only after the read
+// that names a leader that takes writes. A start that took the create's answer as the stream's made
+// none of those reads.
+func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *testing.T) {
+	t.Parallel()
+	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
+	script := &scriptedCreate{}
+	if _, err := ensureStreamWithConfig(forgedWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+		t.Fatalf("a start whose create was answered with no leader: %v", err)
+	}
+	script.mu.Lock()
+	defer script.mu.Unlock()
+	if len(script.creates) != 2 || !bytes.Equal(script.creates[0], script.creates[1]) {
+		t.Fatalf("the start sent %d creates, %q; want the lost one and an equal one again", len(script.creates), script.creates)
+	}
+	if script.after < 2 {
+		t.Fatalf("the start read the stream %d times after the create was answered with no leader, want at least 2: the read that found no leader and the one that found it", script.after)
 	}
 }
 
