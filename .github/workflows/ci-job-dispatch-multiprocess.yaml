@@ -29,9 +29,10 @@ on:
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. Empty for the temporary
+          proof-only manual caller, which has no changes job and reports no check.
         type: string
-        required: true
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -243,6 +244,22 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-migration-locks.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 30m -v ./cmd/dispatch-migration-locks
         working-directory: packages/envoy
+      # Temporary proof only; never merge this instrumentation. After the permanent tests above,
+      # complete control, hold and replay baselines surround thirteen isolated program mutations,
+      # M1, M3-M11 and R1-R3. Each must fail its original assertions and restore every source byte.
+      - name: Prove the remaining and replay migration lock negative controls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 ../../.github/scripts/dispatch-migration-locks-negative-controls.py --binary "$RUNNER_TEMP/dispatch-migration-locks"
+        working-directory: packages/envoy
+
+      - name: Upload the temporary negative-control proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dispatch-migration-locks-negative-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-migration-locks-negative-controls/
+          if-no-files-found: error
+          retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
@@ -253,7 +270,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-migration-locks

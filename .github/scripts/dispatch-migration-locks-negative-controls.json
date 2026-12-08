@@ -1,0 +1,202 @@
+{
+  "implementation_commit": "d515bddb4cb416e5025822bae81d0055381938ba",
+  "mutations": [
+    {
+      "id": "M1",
+      "behavior": "Judge only waited-for locks",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "\t\t\tif shareOrStronger(lock.Mode) {\n\t\t\t\tstrong[lock.Relation]",
+          "new": "\t\t\tif shareOrStronger(lock.Mode) && !lock.Granted {\n\t\t\t\tstrong[lock.Relation]"
+        }
+      ],
+      "failures": {
+        "TestTheControls/question_map_original": ["one-table passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheControls/held_while_waiting": ["one-table passed true \\(judged true, failures \\[\\]\\), want F"]
+      }
+    },
+    {
+      "id": "M3",
+      "behavior": "Empty the every-page list",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func (j judgement) everyPageList() verdict {\n\tv := verdict{Judged: true}\n",
+          "new": "func (j judgement) everyPageList() verdict {\n\tv := verdict{Judged: true}\n\tj.List = nil\n"
+        }
+      ],
+      "failures": {
+        "TestTheControls/send_key_original": ["every-page-list passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheControls/messages_500": ["every-page-list passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheControls/messages_index": ["every-page-list passed true \\(judged true, failures \\[\\]\\), want F"]
+      }
+    },
+    {
+      "id": "M4",
+      "behavior": "Stop reader probes after grant",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/scenario.go",
+          "old": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n",
+          "new": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n\t\tif kind == holdRead {\n\t\t\tcontinue\n\t\t}\n"
+        }
+      ],
+      "failures": {
+        "TestTheControls/read_sleep_2": ["read-probe passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheControls/wait_400_hold_200": ["no reader probe ran while the granted lock was held"]
+      }
+    },
+    {
+      "id": "M5",
+      "behavior": "Give readers the writer timeout",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/scenario.go",
+          "old": "func (p *probes) timeout(kind string) time.Duration {\n\tif kind == holdRead {\n\t\treturn p.reader\n\t}\n\treturn writeBound\n}",
+          "new": "func (p *probes) timeout(kind string) time.Duration {\n\treturn writeBound\n}"
+        }
+      ],
+      "failures": {
+        "TestTheControls/read_sleep_2": ["read-probe passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheControls/wait_400_hold_200": ["the queued reader probes .*own lock_timeout of 2 s"]
+      }
+    },
+    {
+      "id": "M6",
+      "behavior": "Omit the hold timer",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func (j judgement) holdTimer() verdict {\n\tv := verdict{Judged: true}\n",
+          "new": "func (j judgement) holdTimer() verdict {\n\tv := verdict{Judged: true}\n\tif true {\n\t\treturn v\n\t}\n"
+        }
+      ],
+      "whole_hold_suite": true,
+      "failures": {
+        "TestTheControls/trigger_sleep_1": ["hold-timer passed true \\(judged true, failures \\[\\]\\), want F"],
+        "TestTheHoldBracket/granted_rollback": ["a 701 ms hold that ended in a rollback passed the hold timer"],
+        "TestTheHoldBracket/waiting_then_granted_and_committed_between_sparse_polls": ["a 591 ms hold granted between two sparse observations passed the hold timer"],
+        "TestTheHoldBracket/505ms_first_granted_8ms_late": ["a 505 ms hold whose first granted observation came 8 ms late passed the hold timer"]
+      }
+    },
+    {
+      "id": "M7",
+      "behavior": "Count acquisition wait as hold",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/observe.go",
+          "old": "\t\t\t\t\treduced.Hold = r.End.Sub(reduced.GrantAfter)\n\t\t\t\t} else if",
+          "new": "\t\t\t\t\treduced.Hold = r.End.Sub(reduced.GrantAfter)\n\t\t\t\t\tif reduced.WaitStart != nil {\n\t\t\t\t\t\treduced.Hold = r.End.Sub(*reduced.WaitStart)\n\t\t\t\t\t}\n\t\t\t\t} else if"
+        }
+      ],
+      "whole_hold_suite": true,
+      "failures": {
+        "TestTheControls/wait_400_hold_200": ["hold-timer passed false \\(judged true, failures .*\\), want P"],
+        "TestTheHoldBracket/waiting_then_granted": ["not the request's start, held 21 ms"],
+        "TestTheHoldBracket/400ms_wait_200ms_hold": ["hold timer passed false, reader probe true, write bound false"],
+        "TestTheHoldBracket/captured_waiting_granted_released": ["want the waiting observation's start, the granted one's end and the released one's end"]
+      }
+    },
+    {
+      "id": "M8",
+      "behavior": "Start the hold at the first granted poll",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/observe.go",
+          "old": "\t\t\t\t\treduced.GrantAfter = lowerBefore(l.firstGranted, reduced.GrantBy)\n",
+          "new": "\t\t\t\t\treduced.GrantAfter = polls[l.firstGranted].Start\n"
+        }
+      ],
+      "failures": {
+        "TestTheHoldBracket/505ms_first_granted_8ms_late": ["hold 499ms; want the upper bound from -2 ms to 507 ms, 509 ms, past 500ms", "a 505 ms hold whose first granted observation came 8 ms late passed the hold timer"]
+      }
+    },
+    {
+      "id": "M9",
+      "behavior": "Stop writer probes at grant",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/scenario.go",
+          "old": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n",
+          "new": "func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {\n\tfor _, kind := range p.kinds() {\n\t\tif kind == holdWrite {\n\t\t\tcontinue\n\t\t}\n"
+        }
+      ],
+      "failures": {
+        "TestTheControls/trigger_sleep_1": ["write-bound passed true \\(judged true, failures \\[\\]\\), want F"]
+      }
+    },
+    {
+      "id": "M10",
+      "behavior": "Use only observed writer wait, not the effective bound",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "\t\t\tdefault:\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tv.fail(d, \"\")",
+          "new": "\t\t\tdefault:\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\t_ = d\n\t\t\tcontinue"
+        }
+      ],
+      "failures": {
+        "TestTheControls/own_600_late_probe": ["write-bound passed true \\(judged true, failures \\[\\]\\), want F", "no write-bound failure names control_late, SHARE and \\[\"600ms\"\\]"]
+      }
+    },
+    {
+      "id": "M11",
+      "behavior": "Ignore the migration's SET lock_timeout",
+      "edits": [
+        {
+          "path": "packages/envoy/internal/pgmigrate/statement_locks.go",
+          "old": "\tduration, err := parseLockDuration(value)\n\tif err != nil {\n\t\treturn unknownLockTimeout(firstLine(s.text) + \": \" + err.Error()), true\n\t}\n\treturn EffectiveLockTimeout{Known: true, Duration: duration}, true",
+          "new": "\t_ = value\n\treturn EffectiveLockTimeout{}, false"
+        }
+      ],
+      "failures": {
+        "TestTheControls/role_grammar_500": ["write-bound passed false \\(judged true, failures .*Relation:check_results Mode:ACCESS EXCLUSIVE Detail:the effective lock_timeout 5s is above 500ms.*\\), want P", "want the migration's 500 ms"],
+        "TestTheControls/messages_500": ["write-bound passed false \\(judged true, failures .*Relation:messages Mode:ACCESS EXCLUSIVE Detail:the effective lock_timeout 5s is above 500ms.*\\), want P"]
+      }
+    },
+    {
+      "id": "R1",
+      "behavior": "Apply added migrations as setup instead of judging them",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/check.go",
+          "old": "\ttemplate, err := c.buildBase(ctx, ch.Base, baseSet, baseMigrations)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tpassed := true",
+          "new": "\tfor _, added := range ch.Added {\n\t\tbaseSet[\"migrations/\"+added.Name] = &fstest.MapFile{Data: []byte(added.SQL)}\n\t}\n\tbaseMigrations = append(baseMigrations, ch.Added...)\n\ttemplate, err := c.buildBase(ctx, ch.Base, baseSet, baseMigrations)\n\tif err != nil {\n\t\treturn false, err\n\t}\n\tch.Added = nil\n\tpassed := true"
+        }
+      ],
+      "failures": {
+        "TestEachAddedForwardMigrationIsJudgedOnceInVersionOrder": ["the judged migrations are \\[\\], want each added one once, 20261207110000_gadgets then 20261207120000_gadget_widgets", "setup 20261207110000_gadgets\\.up\\.sql", "setup 20261207120000_gadget_widgets\\.up\\.sql", "setup applied the base's 6 migrations from empty"]
+      }
+    },
+    {
+      "id": "R2",
+      "behavior": "Resolve the newest release from HEAD rather than the merge base",
+      "edits": [
+        {
+          "path": "packages/envoy/scripts/build-dispatch-build.sh",
+          "old": "  base=$(git -C \"$root\" merge-base HEAD origin/main) || fail \"HEAD and origin/main have no merge base.\"",
+          "new": "  base=$(git -C \"$root\" rev-parse HEAD) || fail \"HEAD is not a commit.\""
+        }
+      ],
+      "failures": {
+        "TestTheNewestReleaseIsTheTagTheBuildScriptResolves": ["the release is [0-9a-f]{40}, want [0-9a-f]{40}, the commit of legion-envoy-v30\\.12\\.0, the newest tag below the base", "the script's note .*legion-envoy-v30\\.13\\.0.*does not name the tag it chose"]
+      }
+    },
+    {
+      "id": "R3",
+      "behavior": "Read base migrations from HEAD, which deleted a base file",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/change.go",
+          "old": "\tfiles, err := repository{root}.readTree(ctx, base, migrationsDir)",
+          "new": "\tfiles, err := repository{root}.readTree(ctx, \"HEAD\", migrationsDir)"
+        }
+      ],
+      "failures": {
+        "TestTheBaseSchemaIsEveryBaseFileFromTheBaseCommitInVersionOrder": ["the base's set holds \\[(?![^\\]]*10_widgets\\.up\\.sql)[^\\]]*\\], want every file of the base commit's directory \\[[^\\]]*10_widgets\\.up\\.sql", "the base's set holds the head's added files", "the base's migrations in the runner's order are"]
+      },
+      "expected_schema_error": "relation \\\"widgets\\\" does not exist|SQLSTATE 42P01"
+    }
+  ]
+}
