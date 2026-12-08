@@ -1,6 +1,7 @@
 package testwait
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,13 +60,16 @@ type tracebackRole struct {
 const thisPackage = "github.com/sjawhar/envoy/testwait."
 
 var tracebackRoles = map[string]tracebackRole{
-	"plain":     {"chan receive", thisPackage + "parkedOnAChannel()", ""},
-	"wait":      {"select", thisPackage + "parkedInASelect()", ""},
-	"running":   {"running", "github.com/sjawhar/envoy/internal/goroutinetest.Traces()", ""},
-	"locked":    {"chan receive, locked to thread", thisPackage + "parkedLockedToAThread()", ""},
-	"created":   {"chan receive", thisPackage + "parkedByAnotherGoroutine()", "startsAParkedGoroutine"},
-	"elided":    {"chan receive", thisPackage + "recursesThenParks()", ""},
-	"panicking": {"running", thisPackage + "panicsWithTheStacks()", ""},
+	"plain":           {"chan receive", thisPackage + "parkedOnAChannel()", ""},
+	"wait":            {"select", thisPackage + "parkedInASelect()", ""},
+	"running":         {"running", "github.com/sjawhar/envoy/internal/goroutinetest.Traces()", ""},
+	"locked":          {"chan receive, locked to thread", thisPackage + "parkedLockedToAThread()", ""},
+	"created":         {"chan receive", thisPackage + "parkedByAnotherGoroutine()", "startsAParkedGoroutine"},
+	"elided":          {"chan receive", thisPackage + "recursesThenParks()", ""},
+	"panicking":       {"running", thisPackage + "panicsWithTheStacks()", ""},
+	"labelled":        {"chan receive", thisPackage + "parkedUnderLabels()", ""},
+	"labelled-pairs":  {"chan receive", thisPackage + "parkedUnderLabels()", ""},
+	"labelled-quoted": {"chan receive", thisPackage + "parkedUnderLabels()", ""},
 }
 
 // tracebackShape is one shape of a trace the runtime writes: the fixture that holds it, whether it
@@ -85,6 +90,7 @@ var (
 	runningState = regexp.MustCompile(`\Agoroutine \d+ \[running\]:\n`)
 	lockedState  = regexp.MustCompile(`\Agoroutine \d+ \[chan receive, locked to thread\]:\n`)
 	systemHeader = regexp.MustCompile(`\Agoroutine \d+ gp=0x[0-9a-f]+ m=(?:nil|\d+ mp=0x[0-9a-f]+) \[[^\n]*\]:\n`)
+	labelHeader  = regexp.MustCompile(`\Agoroutine \d+ \[chan receive\] \{[^\n]+\}:\n`)
 	elidedFrames = regexp.MustCompile(`(?m)^\.\.\.\d+ frames elided\.\.\.$`)
 	firstLine    = regexp.MustCompile(`^captured by ` + regexp.QuoteMeta("`"+tracebackCommand+"`") + ` from go\d+\.\d+(?:\.\d+)? \w+/\w+, `)
 )
@@ -106,17 +112,21 @@ var tracebackShapes = []tracebackShape{
 		func(trace string, _ int) bool { return elidedFrames.MatchString(trace) }},
 	{"system-header.txt", true, []string{"system"}, []string{"plain", "panicking"}, "a header naming gp and m before the state",
 		func(trace string, _ int) bool { return systemHeader.MatchString(trace) }},
+	{"labelled.txt", false, stackLevels, []string{"labelled", "labelled-pairs", "labelled-quoted"}, "a header with the goroutine's labels after its state",
+		func(trace string, _ int) bool { return labelHeader.MatchString(trace) }},
 }
 
 // The goroutine dump parser reads each shape of trace Go's runtime writes, as captured from it in
 // one fixture per shape: a header of an id and a state alone, one with the minutes waited, one of
 // the running goroutine, one locked to its thread, a creator line, the line that counts elided
-// frames, and the header that names gp and m. Each fixture holds, for each GOTRACEBACK level it was
-// captured under, the trace of a goroutine whose id, creator, state and frames the capture knew;
-// readTrace must read each the same, with the frames keyed free of arguments, offsets and frame
-// pointers. With -update, the test first captures the fixtures again: it runs a child under each
-// level but none, which parks a goroutine in each shape and dumps them all with runtime.Stack, and
-// one under GOTRACEBACK=system that ends in a panic, whose dump names gp and m.
+// frames, the header that names gp and m, and one with the goroutine's labels after its state (one
+// pair, several pairs, and a quoted value that holds ] and }). Each fixture holds, for each
+// GOTRACEBACK level it was captured under, the trace of a goroutine whose id, creator, state and
+// frames the capture knew; readTrace must read each the same, with the frames keyed free of
+// arguments, offsets and frame pointers. With -update, the test first captures the fixtures again:
+// it runs a child under each level but none, which parks a goroutine in each shape and dumps them
+// all with runtime.Stack, and one under GOTRACEBACK=system that ends in a panic, whose dump names
+// gp and m.
 func TestTracebackFixtures(t *testing.T) {
 	if *update {
 		captureTracebacks(t)
@@ -381,6 +391,12 @@ func dumpTheShapes(t *testing.T, file string) {
 	ids := <-pair
 	waitParked(ids[0], "chan receive")
 	captured["created"] = capturedGoroutine{ID: int(ids[0]), Creator: int(ids[1])}
+	go parkedUnderLabels(started, release, "role", "probe")
+	park("labelled", "chan receive")
+	go parkedUnderLabels(started, release, "type", "consumer", "account", "envoy", "stream", "ENVOY_NOTIFICATIONS", "consumer", "session_1")
+	park("labelled-pairs", "chan receive")
+	go parkedUnderLabels(started, release, "role", "held ]} by [{ brackets")
+	park("labelled-quoted", "chan receive")
 
 	dumped := make(chan []string)
 	go dumpsTheStacks(started, dumped)
@@ -476,6 +492,15 @@ func startsAParkedGoroutine(started chan<- [2]uint64, release <-chan struct{}) {
 func parkedByAnotherGoroutine(started chan<- uint64, release <-chan struct{}) {
 	started <- goroutinetest.ID()
 	<-release
+}
+
+// parkedUnderLabels runs with labels, key and value pairs, as its goroutine's labels (pprof.Do),
+// tells started its id and waits on release.
+func parkedUnderLabels(started chan<- uint64, release <-chan struct{}, labels ...string) {
+	pprof.Do(context.Background(), pprof.Labels(labels...), func(context.Context) {
+		started <- goroutinetest.ID()
+		<-release
+	})
 }
 
 // recursesThenParks calls itself depth times, then tells started its id and waits on release.

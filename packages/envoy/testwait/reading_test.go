@@ -3,6 +3,7 @@ package testwait
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -51,14 +52,15 @@ type pair struct {
 }
 
 // A reading prints as %+v prints it at its top level: a pointer to a struct as & and its fields,
-// a map as its entries in %+v's order, a string, an int and an error as %+v prints them. Below
-// the top, an exported field's pointer to a time prints the time, one to a string the string, a
-// nil one <nil>, and one to a struct its address, as %+v prints it, so a give-up reads nothing
-// behind it. An unexported field prints as %+v prints it: a pointer there prints its address, and
-// a value with a String method prints by no method. A slice or map met again inside its own
-// printing prints <cycle>, a value only at the same address does not, and the text stops at 4 KiB
-// with a mark that says so. Where a row's reading prints otherwise under %+v, its control says so,
-// so the row proves Describe, not the reading, made the difference.
+// a map as its entries in %+v's order, a string, an int and an error as %+v prints them, a pointer
+// to a basic value as its address, and a nil pointer by a String, Format or Error method it can
+// call. Below the top, an exported field's pointer to a time prints the time, one to a string the
+// string, a nil one <nil>, and one to a struct its address, as %+v prints it, so a give-up reads
+// nothing behind it. An unexported field prints as %+v prints it: a pointer there prints its
+// address, and a value with a String method prints by no method. A slice or map met again inside
+// its own printing prints <cycle>, a value only at the same address does not, and the text stops at
+// 4 KiB with a mark that says so. Where a row's reading prints otherwise under %+v, its control
+// says so, so the row proves Describe, not the reading, made the difference.
 func TestAReadingPrintsWhatItsPointersHoldNotTheirAddresses(t *testing.T) {
 	at := time.Date(2026, 11, 25, 10, 18, 6, 0, time.UTC)
 	failed := "the listener's read failed"
@@ -165,6 +167,39 @@ func TestAReadingPrintsWhatItsPointersHoldNotTheirAddresses(t *testing.T) {
 		}
 	})
 
+	t.Run("a pointer to a basic value at the top prints as %+v prints it, its address", func(t *testing.T) {
+		readings := []any{new(bool), new(int), new(int8), new(int16), new(int32), new(int64), new(uint), new(uint8), new(uint16), new(uint32),
+			new(uint64), new(uintptr), new(float32), new(float64), new(complex64), new(complex128), new(string)}
+		pointsTo := map[reflect.Kind]bool{}
+		for _, reading := range readings {
+			pointsTo[reflect.TypeOf(reading).Elem().Kind()] = true
+			want := fmt.Sprintf("%+v", reading)
+			if !address.MatchString(want) {
+				t.Fatalf("the control %%+v printed %s for a %T, not its address: this row tests nothing", want, reading)
+			}
+			if got := Describe(reading); got != want {
+				t.Errorf("a %T printed %s, want what %%+v prints, its address: %s", reading, got, want)
+			}
+		}
+		for kind := reflect.Invalid; kind <= reflect.UnsafePointer; kind++ {
+			if basic(kind) && !pointsTo[kind] {
+				t.Errorf("no reading points to a %s, which basic names", kind)
+			}
+		}
+	})
+
+	t.Run("a nil pointer at the top prints by a String, Format or Error method it can call, as %+v prints it", func(t *testing.T) {
+		for _, reading := range []any{(*nilSafeStringer)(nil), (*nilSafeFormatter)(nil), (*nilSafeError)(nil)} {
+			want := fmt.Sprintf("%+v", reading)
+			if !strings.HasPrefix(want, "nil, by ") {
+				t.Fatalf("the control %%+v printed %s for a nil %T, not by its method: this row tests nothing", want, reading)
+			}
+			if got := Describe(reading); got != want {
+				t.Errorf("a nil %T printed %s, want what %%+v prints, by its method: %s", reading, got, want)
+			}
+		}
+	})
+
 	t.Run("the text stops at 4 KiB with a mark that says so", func(t *testing.T) {
 		for _, row := range []struct {
 			why     string
@@ -182,4 +217,59 @@ func TestAReadingPrintsWhatItsPointersHoldNotTheirAddresses(t *testing.T) {
 			}
 		}
 	})
+}
+
+// nilSafeStringer, nilSafeFormatter and nilSafeError each print by a method whose pointer receiver
+// may be nil, and say whether it is.
+type (
+	nilSafeStringer  struct{}
+	nilSafeFormatter struct{}
+	nilSafeError     struct{}
+)
+
+func (s *nilSafeStringer) String() string {
+	if s == nil {
+		return "nil, by String"
+	}
+	return "by String"
+}
+
+func (f *nilSafeFormatter) Format(state fmt.State, _ rune) {
+	if f == nil {
+		_, _ = fmt.Fprint(state, "nil, by Format")
+		return
+	}
+	_, _ = fmt.Fprint(state, "by Format")
+}
+
+func (e *nilSafeError) Error() string {
+	if e == nil {
+		return "nil, by Error"
+	}
+	return "by Error"
+}
+
+// An exported field of an interface type prints by the Format, String or Error method of the value
+// it holds, as %+v prints it, a nil pointer's method among them. An unexported one prints by none:
+// a reading's unexported field calls no method of what it holds, and holds a nil pointer as <nil>.
+func TestAnInterfaceFieldPrintsByItsDynamicMethod(t *testing.T) {
+	for _, held := range []any{&nilSafeFormatter{}, &nilSafeStringer{}, &nilSafeError{}, (*nilSafeFormatter)(nil), (*nilSafeStringer)(nil), (*nilSafeError)(nil)} {
+		reading := struct{ Held any }{held}
+		want := fmt.Sprintf("%+v", reading)
+		if !strings.Contains(want, "by ") {
+			t.Fatalf("the control %%+v printed %s for a field holding a %T, not by its method: this row tests nothing", want, held)
+		}
+		if got := Describe(reading); got != want {
+			t.Errorf("an exported field holding a %T printed %s, want what %%+v prints, by its method: %s", held, got, want)
+		}
+	}
+	calls := 0
+	quiet := struct{ held any }{recorder{&calls}}
+	want := fmt.Sprintf("%+v", quiet)
+	if got := Describe(quiet); got != want || calls != 0 {
+		t.Errorf("an unexported field holding a value with a String method printed %s and called it %d time(s), want what %%+v prints, by no method, and no call: %s", got, calls, want)
+	}
+	if got := Describe(struct{ held any }{(*nilSafeStringer)(nil)}); got != "{held:<nil>}" {
+		t.Errorf("an unexported field holding a nil pointer with a String method printed %s, want {held:<nil>}", got)
+	}
 }

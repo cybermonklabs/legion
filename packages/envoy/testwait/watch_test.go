@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -273,4 +274,226 @@ func TestLateBoundChild(t *testing.T) {
 		Fail(t, "testwait: "+t.Name()+": gave up a wait that began a second after its end",
 			Wait{What: "a fact after its end", Began: now, End: now.Add(-time.Second), Spent: true, EndDescription: "the planted end"})
 	})
+}
+
+// dumpHeaders is each line of out that opens a dump of the goroutine stacks of the test named name,
+// a give-up's or a watch's.
+func dumpHeaders(out, name string) []string {
+	var headers []string
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "testwait: "+name+": the goroutine stacks ") {
+			headers = append(headers, strings.TrimSpace(line))
+		}
+	}
+	return headers
+}
+
+// spanAfterBodyChildEnv marks the child run of TestASpanAfterItsTestsBodyIsNotWatched.
+const spanAfterBodyChildEnv = "TESTWAIT_SPAN_AFTER_BODY_CHILD"
+
+// A span that a cleanup takes once its test's body has ended is not watched, though a deadline
+// bound it takes is: testing has canceled the test's Context by then, and only the test's own
+// goroutine may ask Failed whether the test had failed before the span began. The child's cleanup,
+// registered before the body's first bound, so run after the watch's own, takes a span and then a
+// deadline bound that ends before it, waits for both to end and fails the test; its one dump names
+// the deadline bound, not the span that ended later.
+func TestASpanAfterItsTestsBodyIsNotWatched(t *testing.T) {
+	stdout, stderr := runChild(t, "TestSpanAfterBodyChild", spanAfterBodyChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: the cleanup's span and deadline bound have ended") {
+		t.Fatal("the child logged no line that its forcing fired")
+	}
+	headers := dumpHeaders(stdout, "TestSpanAfterBodyChild")
+	if len(headers) != 1 {
+		t.Fatalf("the child printed %d dumps of the goroutine stacks, want one, under its cleanup's deadline bound:\n%s", len(headers), strings.Join(headers, "\n"))
+	}
+	if !strings.Contains(headers[0], "testwait.CleanupsDeadline gave at ") || strings.Contains(headers[0], "CleanupsSpan") {
+		t.Errorf("the dump's header names the cleanup's span, or not its deadline bound; want the deadline bound alone: %s", headers[0])
+	}
+}
+
+// TestSpanAfterBodyChild is the child of TestASpanAfterItsTestsBodyIsNotWatched. It registers a
+// cleanup, then takes a deadline bound that ends an hour on, its body's first bound. The cleanup,
+// which runs after the watch's own, takes a span of 5 ms and a deadline bound of 1 ms, waits for
+// both to end, and fails the test. It runs only when the parent re-executes this binary.
+func TestSpanAfterBodyChild(t *testing.T) {
+	if os.Getenv(spanAfterBodyChildEnv) == "" {
+		t.Skip(spanAfterBodyChildEnv + " is not set: this test is the child of TestASpanAfterItsTestsBodyIsNotWatched")
+	}
+	t.Cleanup(func() {
+		began := time.Now()
+		spanEnd, deadlineEnd := began.Add(5*time.Millisecond), began.Add(time.Millisecond)
+		Watch(t, Bound{Function: "CleanupsSpan", Began: began, End: spanEnd, Span: true, EndDescription: "the cleanup's span"})
+		Watch(t, Bound{Function: "CleanupsDeadline", Began: began, End: deadlineEnd, EndDescription: "the cleanup's deadline"})
+		// A span of real time is this row's subject: both bounds must have ended when the test
+		// fails, the span last, so a watch that kept the span would name it.
+		<-time.After(time.Until(spanEnd) + time.Millisecond)
+		t.Log("forcing fired: the cleanup's span and deadline bound have ended")
+		t.Error("the test fails in its cleanup once its span and deadline bound have ended")
+	})
+	Watch(t, Bound{Function: "BodysDeadline", End: time.Now().Add(time.Hour), EndDescription: "the body's deadline"})
+}
+
+// wrapperChildEnv marks the child run of TestAWrapperOfATestSharesItsWatch.
+const wrapperChildEnv = "TESTWAIT_WRAPPER_CHILD"
+
+// A test and each wrapper that embeds it are one test to its watch, which prints one dump of the
+// goroutine stacks for them: where the test takes a bound and a wrapper's give-up then fails it,
+// where two wrappers of different types each take a bound and the test fails, and where two
+// wrappers that differ only in the deadline they name each take the same bound and the test fails.
+// A synctest inner test, which has its parent's name, is a test of its own: the child's synctest
+// test and the inner test it runs each take a bound that has ended and fail, and each prints one
+// dump, under its own bound.
+func TestAWrapperOfATestSharesItsWatch(t *testing.T) {
+	stdout, stderr := runChild(t, "TestWrapperChild", wrapperChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	for _, row := range []string{"explicit", "two_wrappers", "deadlines"} {
+		name := "TestWrapperChild/" + row
+		if !strings.Contains(stdout, "--- FAIL: "+name+" (") {
+			t.Errorf("the %s test did not fail", row)
+		}
+		if headers := dumpHeaders(stdout, name); len(headers) != 1 {
+			t.Errorf("the %s test printed %d dumps of the goroutine stacks, want one for the test and its wrappers:\n%s", row, len(headers), strings.Join(headers, "\n"))
+		}
+	}
+	headers := dumpHeaders(stdout, "TestWrapperChild/synctest")
+	outer := slices.IndexFunc(headers, func(header string) bool { return strings.Contains(header, "testwait.OuterBound gave at ") })
+	inner := slices.IndexFunc(headers, func(header string) bool { return strings.Contains(header, "testwait.InnerBound gave at ") })
+	if len(headers) != 2 || outer < 0 || inner < 0 {
+		t.Errorf("the synctest test and its inner test printed %d dumps of the goroutine stacks, want two, one under each test's own bound (testwait.OuterBound and testwait.InnerBound):\n%s", len(headers), strings.Join(headers, "\n"))
+	}
+}
+
+// TestWrapperChild is the child of TestAWrapperOfATestSharesItsWatch. Each of its tests takes
+// deadline bounds that ended a second before and fails: "explicit" takes its bound itself and gives
+// up through a wrapper (Fail); "two_wrappers" takes one bound through a wrapper and one through a
+// wrapper of another type, then fails; "deadlines" takes one bound through two wrappers that name
+// different deadlines, then fails; "synctest" takes a bound, then runs an inner test in a
+// testing/synctest bubble, which takes a bound on the bubble's clock and fails, so its parent fails
+// too. It runs only when the parent re-executes this binary.
+func TestWrapperChild(t *testing.T) {
+	if os.Getenv(wrapperChildEnv) == "" {
+		t.Skip(wrapperChildEnv + " is not set: this test is the child of TestAWrapperOfATestSharesItsWatch")
+	}
+	t.Run("explicit", func(t *testing.T) {
+		now := time.Now()
+		Watch(t, endedDeadline("TestsBound", now))
+		Fail(wrapper{T: t, at: now}, "testwait: "+t.Name()+": the wrapper's wait gave up",
+			Wait{What: "a fact the wrapper's test never sees", Began: now.Add(-2 * time.Second), End: now.Add(-time.Second), GaveUp: now, EndDescription: "the planted end"})
+	})
+	t.Run("two_wrappers", func(t *testing.T) {
+		now := time.Now()
+		Watch(wrapper{T: t, at: now}, endedDeadline("WrappersBound", now))
+		Watch(secondWrapper{T: t}, endedDeadline("SecondWrappersBound", now))
+		t.Error("the test fails after two wrappers of different types each took a bound that ended")
+	})
+	t.Run("deadlines", func(t *testing.T) {
+		now := time.Now()
+		bound := endedDeadline("WrappersBound", now)
+		Watch(wrapper{T: t, at: now}, bound)
+		Watch(wrapper{T: t, at: now.Add(time.Hour)}, bound)
+		t.Error("the test fails after two wrappers that name different deadlines took one bound that ended")
+	})
+	t.Run("synctest", func(t *testing.T) {
+		Watch(t, endedDeadline("OuterBound", time.Now()))
+		synctest.Test(t, func(t *testing.T) {
+			Watch(t, endedDeadline("InnerBound", time.Now()))
+			t.Error("the inner test fails after its bound ended on its bubble's clock")
+		})
+	})
+}
+
+// endedDeadline is a deadline bound of function's that began two seconds before now and ended a
+// second before it.
+func endedDeadline(function string, now time.Time) Bound {
+	return Bound{Function: function, Began: now.Add(-2 * time.Second), End: now.Add(-time.Second), EndDescription: "the planted end"}
+}
+
+// secondWrapper embeds a *testing.T and keeps every method of it: a wrapper of another type than
+// wrapper, which names a deadline of its own.
+type secondWrapper struct {
+	*testing.T
+}
+
+// lateCleanupChildEnv marks the child run of TestALateCleanupBoundPrintsNoSecondDump.
+const lateCleanupChildEnv = "TESTWAIT_LATE_CLEANUP_CHILD"
+
+// A test whose give-up printed its dump prints no second one for a deadline bound that a cleanup
+// registered before the body's first bound takes and sees end: cleanups run last in, first out, so
+// the watch's own cleanup runs before that cleanup does. The child's body takes a bound and gives up
+// through Fail; its earlier cleanup then takes a deadline bound of 1 ms, waits for it to end and
+// fails the test.
+func TestALateCleanupBoundPrintsNoSecondDump(t *testing.T) {
+	stdout, stderr := runChild(t, "TestLateCleanupBoundChild", lateCleanupChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: the cleanup's deadline bound has ended") {
+		t.Fatal("the child logged no line that its forcing fired")
+	}
+	if headers := dumpHeaders(stdout, "TestLateCleanupBoundChild"); len(headers) != 1 {
+		t.Errorf("the child printed %d dumps of the goroutine stacks, want one, its give-up's:\n%s", len(headers), strings.Join(headers, "\n"))
+	}
+}
+
+// TestLateCleanupBoundChild is the child of TestALateCleanupBoundPrintsNoSecondDump. It registers a
+// cleanup, takes a deadline bound that has just ended, and gives up a wait through Fail. The
+// cleanup, which runs after the watch's own, takes a deadline bound of 1 ms, waits for it to end,
+// and fails the test. It runs only when the parent re-executes this binary.
+func TestLateCleanupBoundChild(t *testing.T) {
+	if os.Getenv(lateCleanupChildEnv) == "" {
+		t.Skip(lateCleanupChildEnv + " is not set: this test is the child of TestALateCleanupBoundPrintsNoSecondDump")
+	}
+	t.Cleanup(func() {
+		began := time.Now()
+		end := began.Add(time.Millisecond)
+		Watch(t, Bound{Function: "CleanupsDeadline", Began: began, End: end, EndDescription: "the cleanup's deadline"})
+		// A span of real time is this row's subject: the cleanup's deadline bound must have ended
+		// when the test fails, so a watch that kept it would print a dump under it.
+		<-time.After(time.Until(end) + time.Millisecond)
+		t.Log("forcing fired: the cleanup's deadline bound has ended")
+		t.Error("the test fails in its cleanup once its deadline bound has ended")
+	})
+	now := time.Now()
+	Watch(t, Bound{Function: "BodysDeadline", Began: now.Add(-time.Millisecond), End: now, EndDescription: "the body's deadline"})
+	Fail(t, "testwait: "+t.Name()+": the body's wait gave up",
+		Wait{What: "a fact the body never sees", Began: now.Add(-time.Millisecond), End: now, GaveUp: now, EndDescription: "the planted end"})
+}
+
+// earlierCleanupChildEnv marks the child run of TestAFailureAfterTheWatchsCleanupIsOutsideIt.
+const earlierCleanupChildEnv = "TESTWAIT_EARLIER_CLEANUP_CHILD"
+
+// A failure that a cleanup makes after the watch's own cleanup has run is outside the watch:
+// cleanups run last in, first out, so a cleanup registered before the body's first bound runs after
+// the watch's, and Go's testing has no hook that runs after every cleanup. The child's body takes a
+// deadline bound that has ended and passes, and its earlier cleanup then fails the test. The child
+// prints no dump of the goroutine stacks and no line of the watch's: nothing in its output claims
+// the watch saw that failure.
+func TestAFailureAfterTheWatchsCleanupIsOutsideIt(t *testing.T) {
+	stdout, stderr := runChild(t, "TestEarlierCleanupFailsChild", earlierCleanupChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: a cleanup registered before the body's first bound fails the test") {
+		t.Fatal("the child logged no line that its forcing fired")
+	}
+	if !strings.Contains(stdout, "--- FAIL: TestEarlierCleanupFailsChild (") {
+		t.Error("the child's test did not fail")
+	}
+	for line := range strings.Lines(stdout + stderr) {
+		if strings.Contains(line, "testwait: TestEarlierCleanupFailsChild") || strings.Contains(line, "testwait.BodysDeadline") {
+			t.Errorf("the child's output holds a line of the watch, which a failure after the watch's cleanup is outside of; want none: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
+// TestEarlierCleanupFailsChild is the child of TestAFailureAfterTheWatchsCleanupIsOutsideIt. It
+// registers a cleanup that fails the test, then takes a deadline bound that has just ended. It runs
+// only when the parent re-executes this binary.
+func TestEarlierCleanupFailsChild(t *testing.T) {
+	if os.Getenv(earlierCleanupChildEnv) == "" {
+		t.Skip(earlierCleanupChildEnv + " is not set: this test is the child of TestAFailureAfterTheWatchsCleanupIsOutsideIt")
+	}
+	t.Cleanup(func() {
+		t.Log("forcing fired: a cleanup registered before the body's first bound fails the test")
+		t.Error("the test fails in a cleanup registered before the body's first bound, after the watch's own cleanup")
+	})
+	now := time.Now()
+	Watch(t, Bound{Function: "BodysDeadline", Began: now.Add(-time.Millisecond), End: now, EndDescription: "the body's deadline"})
 }

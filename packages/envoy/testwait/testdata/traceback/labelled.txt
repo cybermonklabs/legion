@@ -1,0 +1,133 @@
+captured by `go test -run '^TestTracebackFixtures$' ./testwait/ -update` from go1.27.3 linux/amd64, from the goroutines runtime.Stack dumped; file paths are written as -trimpath writes them
+
+=== GOTRACEBACK=single goroutine=labelled id=13 creator=7
+goroutine 13 [chan receive] {role: probe}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xae45c418330?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xae45c46e000?, 0x0?, 0x0?}}, 0xae45c44c760)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xae45c436460, 0xae45c4363f0, {0xae45c44c7b0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:394 +0x689
+
+=== GOTRACEBACK=single goroutine=labelled-pairs id=20 creator=7
+goroutine 20 [chan receive] {account: envoy, consumer: session_1, stream: ENVOY_NOTIFICATIONS, type: consumer}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xae45c4183c0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xae45c4a6180?, 0x0?, 0x0?}}, 0xae45c617f00)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xae45c436460, 0xae45c4363f0, {0xae45c617f50?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:396 +0x789
+
+=== GOTRACEBACK=single goroutine=labelled-quoted id=21 creator=7
+goroutine 21 [chan receive] {role: "held ]} by [{ brackets"}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xae45c418450?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xae45c46e0e0?, 0x0?, 0x5fb2bc?}}, 0xae45c617f60)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xae45c436460, 0xae45c4363f0, {0xae45c617fb0?, 0x5ffc16?, 0x13?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:398 +0x889
+
+=== GOTRACEBACK=all goroutine=labelled id=10 creator=19
+goroutine 10 [chan receive] {role: probe}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5068cece030?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5068cfa40e0?, 0x0?, 0x0?}}, 0x5068cf02f60)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5068cf86380, 0x5068cf86310, {0x5068cf02fb0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:394 +0x689
+
+=== GOTRACEBACK=all goroutine=labelled-pairs id=23 creator=19
+goroutine 23 [chan receive] {account: envoy, consumer: session_1, stream: ENVOY_NOTIFICATIONS, type: consumer}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5068cece060?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5068cfbc180?, 0x0?, 0x0?}}, 0x5068d02af00)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5068cf86380, 0x5068cf86310, {0x5068d02af50?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:396 +0x789
+
+=== GOTRACEBACK=all goroutine=labelled-quoted id=24 creator=19
+goroutine 24 [chan receive] {role: "held ]} by [{ brackets"}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5068cece090?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5068cfa4100?, 0x0?, 0x0?}}, 0x5068d02b760)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5068cf86380, 0x5068cf86310, {0x5068d02b7b0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:398 +0x889
+
+=== GOTRACEBACK=system goroutine=labelled id=26 creator=19
+goroutine 26 [chan receive] {role: probe}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5c665130030?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5c6652240e0?, 0x0?, 0x0?}}, 0x5c6652aa760)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5c665206380, 0x5c665206310, {0x5c6652aa7b0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:394 +0x689
+
+=== GOTRACEBACK=system goroutine=labelled-pairs id=27 creator=19
+goroutine 27 [chan receive] {account: envoy, consumer: session_1, stream: ENVOY_NOTIFICATIONS, type: consumer}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5c665130060?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5c66523c180?, 0x0?, 0x0?}}, 0x5c665169700)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5c665206380, 0x5c665206310, {0x5c665169750?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:396 +0x789
+
+=== GOTRACEBACK=system goroutine=labelled-quoted id=28 creator=19
+goroutine 28 [chan receive] {role: "held ]} by [{ brackets"}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0x5c665130090?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0x5c665224100?, 0x0?, 0x0?}}, 0x5c665169f60)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0x5c665206380, 0x5c665206310, {0x5c665169fb0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:398 +0x889
+
+=== GOTRACEBACK=crash goroutine=labelled id=26 creator=19
+goroutine 26 [chan receive] {role: probe}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xb3fef296300?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xb3fef2a40e0?, 0x0?, 0x0?}}, 0xb3fef218f60)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xb3fef286380, 0xb3fef286310, {0xb3fef3287b0?, 0x0?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:394 +0x689
+
+=== GOTRACEBACK=crash goroutine=labelled-pairs id=27 creator=19
+goroutine 27 [chan receive] {account: envoy, consumer: session_1, stream: ENVOY_NOTIFICATIONS, type: consumer}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xb3fef1bc030?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xb3fef2bc180?, 0x5ba50385dd89?, 0xfa?}}, 0xb3fef35df00)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xb3fef286380, 0xb3fef286310, {0xb3fef1eff50?, 0x5ba503857f83?, 0x0?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:396 +0x789
+
+=== GOTRACEBACK=crash goroutine=labelled-quoted id=28 creator=19
+goroutine 28 [chan receive] {role: "held ]} by [{ brackets"}:
+github.com/sjawhar/envoy/testwait.parkedUnderLabels.func1({0x809f50?, 0xb3fef1bc060?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:502 +0x45
+runtime/pprof.Do({0x809ee0?, 0x851d60?}, {{0xb3fef370000?, 0x0?, 0x5fb2bc?}}, 0xb3fef1eff60)
+	runtime/pprof/runtime.go:57 +0x8c
+github.com/sjawhar/envoy/testwait.parkedUnderLabels(0xb3fef286380, 0xb3fef286310, {0xb3fef1effb0?, 0x5ffc16?, 0x13?})
+	github.com/sjawhar/envoy/testwait/traceback_test.go:500 +0x6c
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:398 +0x889
