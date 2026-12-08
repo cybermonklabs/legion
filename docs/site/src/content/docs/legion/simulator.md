@@ -762,6 +762,8 @@ These are the measures of the spec's R4, each over the window, in a run's output
   Slotless waiting work enters the pairs unless its rule and known state prove that no slot is required.
   This includes genuine bound work past review and a link-blocked issue whose slot was released for its wait, but not proven slot-exempt work.
   Under a known recorded rule, work in a tree whose root has stopped is slot-exempt until a real entry readmits that root.
+  Under `main`, a started parent stopped for its actual children wait is slot-exempt in `awaiting_children`.
+  A parent still at `admitted` gets no exemption from its children wait alone.
   This changes neither flight nor `startedWithoutSlot` nor the past-review occupancy counts.
   Tree ownership and root rank follow their recorded changes, including changes in the fallback ancestor chain.
   An issue whose slot was released for a wait is returned work from that release.

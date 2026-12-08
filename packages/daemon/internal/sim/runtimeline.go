@@ -498,8 +498,14 @@ func (r *run) waitVisit(iss *issueRun) waitVisit {
 		visit.piece = min(visit.piece, len(stage.pieces)-1)
 		if iss.standsAtAdmitted() {
 			visit.piece, visit.phase = -1, phase.Admitted
-		} else if r.holdsStarted && !iss.running && iss.ran > 0 {
-			visit.phase = phase.AwaitingChildren
+		} else if r.holdsStarted && !iss.running {
+			// The admitted check reads all started pieces, including a completed worker
+			// piece when the next piece has run no work yet. Only a children wait adds
+			// that completed-piece state to awaiting_children.
+			kind, _ := r.heldOf(iss)
+			if iss.ran > 0 || kind == WaitChildren {
+				visit.phase = phase.AwaitingChildren
+			}
 		}
 	}
 	if !iss.inStage(r.now) && !r.unworkedAdmission(iss).IsZero() {

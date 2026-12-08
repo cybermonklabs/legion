@@ -40,6 +40,8 @@ That end comes after the work and the queue stays of the stage end, and after th
 `startedWithoutSlot` still counts every started issue before its review that holds no slot.
 `waitingPods.hours` counts the pod-hours of slotless waiting work only where its rule does not prove an exemption; a wait on another issue alone is not an exemption.
 Under `main`, merging work with no simulated approval binding needs no slot.
+Under `main`, a started parent stopped for its actual children wait is slot-exempt in `awaiting_children`.
+A parent still at `admitted` gets no exemption from its children wait alone.
 The record does not hold binding or owed-start state, so a slotless past-review waiter recorded under `main` remains conservatively counted unless another recorded fact proves an exemption, with its unknown-binding issue-hours given as R3 metadata (assumption 33).
 Under a known recorded rule, a stopped tree exempts its members from slot demand until a real entry readmits the root.
 Ownership and root rank follow their recorded changes; flight, `startedWithoutSlot` and past-review occupancy keep their own definitions.
@@ -118,10 +120,10 @@ ACME-1 comes back when its last child closes at 11:00 and runs its remaining hal
 Two issues reach done; ACME-1 is in flight for an hour and a half and ACME-2 for half an hour, so `inFlight.hours` is 2 and the average is 0.5, and both stand in flight from 10:30 to 11:00, so the maximum is 2.
 Slots are held in a turn for half an hour by ACME-1 before the cut, half an hour by ACME-2 and half an hour by ACME-1 after it, 1.5 in all.
 ACME-1 holds no slot from 10:30 to 11:00, so `startedWithoutSlot.hours` is 0.5.
-Its turn ended at the cut, so its pod stands to 10:40 and `waitingPods.hours` is 10/60 = 0.16666666666666666; it was 0.5 while a run gave every issue in flight a pod.
+Its turn ended at the cut, so its pod stands to 10:40, but `awaiting_children` needs no slot and `waitingPods.hours` is 0.
 Its children wait ran from 10:30 to 11:00 and the child's close ended it, so `waits[children_closed]` is one wait of half an hour.
 Its second start waited from 10:30 to 11:00, so `lineWait.return` is 30 minutes.
-From 10:30 to 11:00 the child holds the slot and the parent waits for one; the parent's work came back to the line, which stands first in every order, so the one pair is inverted for half an hour and `priorityTaken` is 0.5/4 = 0.125 in all three orders.
+From 10:30 to 11:00 the child holds the slot, but the stopped parent needs none, so no holder/waiter pair stands and `priorityTaken` is 0 in all three orders.
 The record is the run under the rule its part names, `legion-v20.42.5`.
 Under that rule an open child holds only the first worker phase of a parent standing at admitted (`record.ChildrenFirstCandidates` at that tag).
 So the child holds nothing of ACME-1, which plans already.
@@ -174,8 +176,8 @@ ACME-2 comes back when its child closes and runs its last quarter of an hour to 
 Three issues reach done; the hours in flight are 1 for ACME-1, 1.5 for ACME-2 and 1 for ACME-3, so `inFlight.hours` is 3.5 and the average is 0.875, and two stand in flight from 11:15 to 12:15, so the maximum is 2.
 Slots are held in a turn for one hour by ACME-1, a quarter and a quarter by ACME-2 and one hour by ACME-3, 2.5 in all.
 ACME-2 holds no slot from 11:15 to 12:15, so `startedWithoutSlot.hours` is 1, and its children wait of that hour ends when the child closes.
-Its turn ended at 11:15 when its phase stopped, so its pod stands to 11:25 and `waitingPods.hours` is 10/60 = 0.16666666666666666; it was 1 while a run gave every issue in flight a pod.
-Through that hour the child holds the slot and the parent waits for one, and the parent's returned work stands first in every order, so `priorityTaken` is 1/4 = 0.25 in all three orders.
+Its turn ended at 11:15 when its phase stopped, so its pod stands to 11:25, but `awaiting_children` needs no slot and `waitingPods.hours` is 0.
+Through that hour the child holds the slot, but the stopped parent needs none, so `priorityTaken` is 0 in all three orders.
 The first starts waited 0, 60 and 0 minutes, whose median is 0 and whose 90th percentile is 60, and the one return waited the hour from 11:15 to 12:15.
 In the record all three ran under the cap of two: the hours in flight are the same 3.5, but all three stand in flight from 10:15 to 11:00, so the record's maximum is 3, and its one return, the parent's second planning at 11:15 after its first ended at 10:15, waited 60 minutes.
 

@@ -34,15 +34,19 @@ type DemandDiagnostic struct {
 
 const unknownBindingWarning = "Assumption 33: recorded binding and owed-start state are unavailable; slotless waiting work past review is counted conservatively, so slot demand, priority-taken pairs and waiting-pod hours can run high."
 
-// slotDemand uses the run's actual rule and binding. WaitKind is deliberately absent: a slot
-// given back for a link wait is still demanded, even while that link blocks reading (a).
+// slotDemand uses the run's actual rule and binding. WaitKind is deliberately absent from the
+// rule state: a slot given back for a link wait is still demanded, even while it blocks reading (a).
 func (r *run) slotDemand(iss *issueRun) SlotDemand {
 	if !r.shaped {
 		return SlotUnknown
 	}
+	inPhase := iss.standsAt()
+	if kind, _ := r.heldOf(iss); kind == WaitChildren && r.waitVisit(iss).phase == phase.AwaitingChildren {
+		inPhase = phase.AwaitingChildren
+	}
 	_, held := r.retroHold(iss)
 	state := IssueState{
-		Phase: iss.standsAt(), Bound: iss.bound, HeldForChildren: held,
+		Phase: inPhase, Bound: iss.bound, HeldForChildren: held,
 		Ready: iss.ready, TreeStopped: r.treeStopped(r.treeOf(iss)),
 	}
 	if r.rule.givesBack(state) {

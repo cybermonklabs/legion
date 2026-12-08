@@ -44,6 +44,9 @@ body: |-
     real re-entries, without treating Dispatch-only active writes or linger expiry as readmission.
     Ownership changes through fallback ancestors and changes of root rank keep their recorded
     moments. Stopped work remains in flight and in the separate slotless and past-review counts.
+    A started parent stopped for its actual children wait is slot-exempt in `awaiting_children`,
+    without changing its flight or started-without-slot counts. Admitted parents and released
+    link waiters gain no exemption from their wait kind alone.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

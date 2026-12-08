@@ -171,6 +171,92 @@ func TestAStoppedTreesIdlePodIsNotWaitingForAdmission(t *testing.T) {
 	}
 }
 
+// A started parent stopped for children needs no slot while its child works, whether the
+// child stops a piece midway or holds the next piece after a worker piece ends. Its idle pod
+// remains present for ten minutes, and reading (b) and flight retain the whole half-hour.
+func TestAStartedParentStoppedForChildrenDemandsNoSlot(t *testing.T) {
+	t.Parallel()
+	for _, boundary := range []bool{false, true} {
+		name := "mid-piece"
+		if boundary {
+			name = "completed-piece"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := startedParentFixture(t)
+			parent := ranked(t, w.Issues["ACME-1"], "a")
+			if boundary {
+				next := parent.Timeline.Segments[1]
+				next.Start = at(t, "11:30")
+				parent.Timeline.Segments[1].End = next.Start
+				parent.Timeline.Segments = slices.Insert(parent.Timeline.Segments, 2, next)
+			}
+			parent.Timeline.Turns = turns(t, "implementer", "11:00", "11:30")
+			ranked(t, w.Issues["ACME-2"], "z")
+			tl := runTimeline(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+			tl.From, tl.To = at(t, "11:30"), at(t, "12:00")
+			card := Measure(tl)
+			if card.PriorityTaken != (PriorityTaken{}) {
+				t.Errorf("a parent stopped for children enters the priority pairs: %+v", card.PriorityTaken)
+			}
+			if card.WaitingPodHours == nil || math.Abs(*card.WaitingPodHours) > 1e-9 {
+				t.Errorf("a parent stopped for children has waiting-pod hours: %v", card.WaitingPodHours)
+			}
+			if card.WaitOnlyForSlot != (Occupancy{}) ||
+				card.StartedWithoutSlot != (Occupancy{Average: 1, Max: 1, Hours: 0.5}) ||
+				card.InFlight != (Occupancy{Average: 2, Max: 2, Hours: 1}) {
+				t.Errorf("readings (a), (b) and flight = %+v, %+v, %+v; want no slot-only wait, 0.5 and 1 issue-hours",
+					card.WaitOnlyForSlot, card.StartedWithoutSlot, card.InFlight)
+			}
+		})
+	}
+}
+
+// Neither an admitted parent's children wait nor a link wait after a worker phase ends proves
+// awaiting_children. Both keep their admission demand, but blocked work stays out of reading (a).
+func TestAdmittedParentsAndLinkWaitersStillDemandSlots(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		fixture func(*testing.T) window.Window
+		from    string
+	}{
+		{"admitted parent", admittedParentFixture, "11:00"},
+		{"link waiter", linkWaitFixture, "11:30"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := row.fixture(t)
+			parent := ranked(t, w.Issues["ACME-1"], "a")
+			parent.Timeline.Turns = turns(t, "worker", "10:00", row.from)
+			if row.name == "link waiter" {
+				parent.Timeline.Segments = []window.WorkSegment{
+					work(t, phase.Planning, "10:00", "11:30"),
+					work(t, phase.Implementing, "11:30", "12:30"),
+				}
+				parent.Timeline.Leaves[0].At = at(t, "12:30")
+				ranked(t, w.Issues["ACME-3"], "z")
+			} else {
+				ranked(t, w.Issues["ACME-2"], "z")
+			}
+			tl := runTimeline(t, w, Options{Admission: "main", Merge: "recorded", Priority: "rank", Seed: 1})
+			tl.From = at(t, row.from)
+			tl.To = tl.From.Add(30 * time.Minute)
+			card := Measure(tl)
+			if card.PriorityTaken != (PriorityTaken{Rule: 1, Rank: 1, PriorityFirst: 1}) ||
+				card.WaitingPodHours == nil || math.Abs(*card.WaitingPodHours-10.0/60) > 1e-9 {
+				t.Errorf("a demanded wait lost its priority pairs or idle pod: %+v, %v", card.PriorityTaken, card.WaitingPodHours)
+			}
+			if card.WaitOnlyForSlot != (Occupancy{}) ||
+				card.StartedWithoutSlot != (Occupancy{Average: 1, Max: 1, Hours: 0.5}) ||
+				card.InFlight != (Occupancy{Average: 2, Max: 2, Hours: 1}) {
+				t.Errorf("a blocked wait changed readings (a), (b) or flight: %+v, %+v, %+v",
+					card.WaitOnlyForSlot, card.StartedWithoutSlot, card.InFlight)
+			}
+		})
+	}
+}
+
 // Opaque callers retain the conservative reading even where the built-in main would prove
 // the same work unbound. The assumption must be named, not silently lost at the type boundary.
 func TestAnOpaqueCallersSlotDemandStaysConservative(t *testing.T) {
