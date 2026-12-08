@@ -50,6 +50,7 @@ go_test(
         "intake_starting_point_test.go",
         "intake_test.go",
         "issue_test.go",
+        "lock_waits_test.go",
         "observations_lock_test.go",
         "phase_work_test.go",
         "read_rule_model_test.go",

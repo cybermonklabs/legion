@@ -424,12 +424,13 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 	return store.Owner{}, false
 }
 
-// lockEventOwner queues e's owner lock (store.QueueLockOwner), which returns at once when the
-// transaction took it in its read phase, as every writer does, and then its owner's row `for no
-// key update`, whose callback records the owner's project on e. The row lock is a write-phase lock:
-// every Dispatch writer of an owner row takes the owner lock first, so the row is never contended
-// among them. The two stay two statements: the row's read takes its snapshot once the lock is
-// granted.
+// lockEventOwner queues e's owner lock (store.QueueLockOwner), which returns at once where the
+// transaction took it in its read phase and otherwise waits past the role's default while keeping
+// any bound the transaction set of its own, as every lock-only statement does, and then its owner's
+// row `for no key update`, whose callback records the owner's project on e. The row lock is a
+// write-phase lock: every Dispatch writer of an owner row takes the owner lock first, so the row is
+// never contended among them. The two stay two statements: the row's read takes its snapshot once
+// the lock is granted.
 //
 // Every branch also takes the transaction's id (pg_current_xact_id, scanned and discarded) in a
 // statement queued before the insert draws an event id: the writer invariant Append documents.

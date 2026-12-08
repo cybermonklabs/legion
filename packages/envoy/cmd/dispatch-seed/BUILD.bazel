@@ -60,6 +60,7 @@ go_test(
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "keyword_fill_test.go",
+        "lock_waits_test.go",
         "refusal_test.go",
         "seed_shapes_test.go",
         "seed_test.go",

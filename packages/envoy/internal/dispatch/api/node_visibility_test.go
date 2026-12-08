@@ -41,9 +41,9 @@ const privateNodePhrase = "wolfram tangerine"
 type privateNodeFixture struct {
 	handler  http.Handler
 	database *store.Store
-	// recorder keeps the statements of a read made on a recording context (recordingKey): the
-	// fixture's store is traced through it, so a route's statements are read as the route
-	// issued them.
+	// recorder keeps the statements of a read made on a recording context (recordingKey), a
+	// pipeline's one by one: the fixture's store is traced through it, so a route's statements
+	// are read as the route issued them.
 	recorder *statementRecorder
 	issue    string
 	specID   string

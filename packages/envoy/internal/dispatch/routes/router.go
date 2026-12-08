@@ -249,6 +249,10 @@ type AppContextOptions struct {
 	OutboxPublishes bool
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (cmd/dispatch builds one on
+	// Metrics), which every access line the router and the API write charges; nil charges
+	// nothing. See api.Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
 	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See
 	// api.Deps.AnswersLatency.
@@ -366,6 +370,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached: opts.ListenerRosterUncached,
 		OutboxPublishes:        opts.OutboxPublishes,
 		Metrics:                opts.Metrics,
+		Shares:                 opts.Shares,
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
@@ -550,17 +555,18 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// row of the table does, so each is observed once as its line is written. The sign-in flow
 	// (/auth/start, /auth/callback and /auth/_dev/signin) and the CSP report intake
 	// (cspReportsRoute) resolve no caller and are not timed.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", background.TimeAuth(accesslog.HandlerFunc("/auth/logout", r.authLogout)))
-	mux.HandleFunc("GET /auth/whoami", background.TimeAuth(accesslog.HandlerFunc("/auth/whoami", r.authWhoami)))
-	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
-	mux.HandleFunc("POST "+rumForwardPath, background.TimeAuth(accesslog.HandlerFunc(rumForwardPath, r.forwardRUM)))
+	shares := ctx.apiDeps.Shares
+	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart), shares))
+	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback), shares))
+	mux.HandleFunc("POST /auth/logout", background.TimeAuth(accesslog.HandlerFunc("/auth/logout", r.authLogout, shares)))
+	mux.HandleFunc("GET /auth/whoami", background.TimeAuth(accesslog.HandlerFunc("/auth/whoami", r.authWhoami, shares)))
+	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports, shares))
+	mux.HandleFunc("POST "+rumForwardPath, background.TimeAuth(accesslog.HandlerFunc(rumForwardPath, r.forwardRUM, shares)))
 	// The proxy's calls to GitHub count under their own kind, and its credential resolution is timed.
-	mux.HandleFunc(githubapi.Prefix, background.TimeAuth(accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
+	mux.HandleFunc(githubapi.Prefix, background.TimeAuth(accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
 	mux.HandleFunc("/", r.staticHandler)
 	if ctx.devSignInHost != "" {
-		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
+		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn, shares))
 	}
 	return r, background
 }
@@ -861,7 +867,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	if isReservedPath(normalized, serverRoots) {
 		// An unknown API path writes its access-log line too, so a client calling a route that
 		// does not exist is visible beside the callers of the routes that do (writeNoRoute).
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	// No path of the static handler answers a source map, to any caller: a map is read at GET
@@ -1574,7 +1580,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Link", apiV1Index)
 		if !end.IsZero() {
 			if !r.now().Before(end) {
-				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded)(w, req)
+				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded, r.ctx.apiDeps.Shares)(w, req)
 				return
 			}
 			header.Set("Sunset", sunset)

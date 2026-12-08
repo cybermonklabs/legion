@@ -813,12 +813,17 @@ REPOSITORY_WALKS = [
     "TestNoProjectionRowIsWrittenWithoutTheStore",
 ]
 
-# The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
-# packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
-# api_test and its race legs do not carry //packages/envoy:tree.
+# The module-wide source scans (moduleSources in module_source_test.go), including the !race
+# lock-wait guards, run in api_source_guards_test. api_test and its race legs skip these names,
+# so their module-wide data does not reach the database lanes.
 MODULE_SOURCE_GUARDS = [
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
+    "TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
+    "TestTheLockWaitGuardSeesAPlantedLock",
+    "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable",
+    "TestTheLockWaitGuardSeesATableLockWithARuntimeNameASemicolonOrAStatementBeforeIt",
+    "TestTheLockWaitInventoryReadsEachSpellingOfATableLock",
 ]
 
 go_test(
@@ -971,6 +976,7 @@ go_test(
         "broker_token_test.go",
         "browser_peer_test.go",
         "caller_kind_checks_test.go",
+        "caller_share_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
         "ci_reconcile_passes_test.go",
@@ -1271,6 +1277,11 @@ go_test(
         "live_write_lock_order_test.go",
         "live_write_test.go",
         "lock_level_test.go",
+        "lock_wait_functions_test.go",
+        "lock_wait_guard_test.go",
+        "lock_wait_scan_test.go",
+        "lock_wait_spelling_test.go",
+        "lock_waits_test.go",
         "login_check_test.go",
         "lostedit_test.go",
         "maintenance_test.go",
@@ -1637,6 +1648,7 @@ go_test(
         "spec_writer_route_guard_test.go",
         "spec_writer_test.go",
         "standing_review_advice_test.go",
+        "statement_bounds_test.go",
         "statement_timing_test.go",
         "status_change_test.go",
         "steps_commits_test.go",

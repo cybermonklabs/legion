@@ -36,6 +36,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -760,9 +762,10 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 // prioritySummaryWalkQuery), as priorityMembersFilled and priorityMembersFieldsFilled answer; a
 // process's first read, and the first read a second after one that found a fill not done, reads
 // that fill's record before them. The three answer the same, so a read answers the same whichever
-// it sends. A summary reads no issue of a priority that has no fault under it beyond the member
-// issues, and fills no priority's row. A deployment that has written no priority sends an empty
-// list of ids, so the statement reads no member issue and every open issue in flight is work under
+// it sends. The full form's statement runs in one bounded pipeline (priorityReadBatch).
+// A summary reads no issue of a priority that has no fault under it beyond the member issues,
+// and fills no priority's row. A deployment that has written no priority sends an empty list of
+// ids, so the statement reads no member issue and every open issue in flight is work under
 // no priority.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
@@ -797,7 +800,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	// Each priority is placed by its index in the answer's own slice rather than by a pointer
@@ -812,6 +815,26 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 	answer.fill(&body, at)
 	return body, len(nodes), nil
+}
+
+// priorityReadStatementTimeout is the statement_timeout of the full read's statement, past the
+// role's default. It covers priorityReadQuery, priorityReadIssuesQuery while the fields fill is
+// incomplete, and priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+const priorityReadStatementTimeout = 70 * time.Second // twice 32.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+
+// priorityReadBatch is the pipeline of the full read's statement, read (priorityReadQuery,
+// priorityReadIssuesQuery or priorityReadWalkQuery) for ids and projects scanned into answer,
+// behind the statements that run it read-only under priorityReadStatementTimeout
+// (store.QueueBoundedRead): sent on the pool, the pipeline runs in one implicit transaction, which
+// ends with it, so the bound holds that statement alone, the pooled connection carries neither
+// setting further, and the read costs the round trip it costs alone.
+func priorityReadBatch(read string, ids, projects []string, answer *priorityReadAnswer) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, priorityReadStatementTimeout)
+	batch.Queue(read, ids, projects).QueryRow(func(row pgx.Row) error {
+		return row.Scan(answer.targets()...)
+	})
+	return batch
 }
 
 // zeroPriorityStatusCounts is a priority's status counts before any row is read: every status of

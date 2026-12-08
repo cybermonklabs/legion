@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -206,6 +207,12 @@ func (startup *startupState) configureRuntime() {
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
 	// counter sees before its recorder is set is in no series.
 	api.RegisterGitHubCalls(met, gitHubCalls)
+	// The process's one ledger of each caller's database time: every access line the router and
+	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
+	// its share loop (accesslog.Shares.Run, which prepareServer starts) logs each caller above a
+	// tenth of each minute.
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -214,6 +221,7 @@ func (startup *startupState) configureRuntime() {
 	startup.answersLatency = answersLatency
 	startup.built = built
 	startup.met = met
+	startup.shares = shares
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

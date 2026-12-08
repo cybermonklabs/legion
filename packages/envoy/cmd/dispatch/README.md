@@ -1783,6 +1783,8 @@ So `events_issue_state` holds entries above the move that `events_backlog_moves`
 The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
+The bulk vacuum runs with `statement_timeout` off on a dedicated connection that closes after it.
+The command's context still cancels the vacuum, and pooled connections keep their own timeouts.
 
 That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
 a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;
@@ -2260,7 +2262,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`):
+  The cost is up to five Postgres connections per process outside the shared pool (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -2466,12 +2468,22 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
-| Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+| Listeners (`ListenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
 Two processes at their ceiling hold 248, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+
+**The connection budget** (`DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES`, `cmd/dispatch/connection_budget.go`) checks that sum before the process opens any connection.
+`DISPATCH_CONNECTION_BUDGET` is the most connections every server process of the deployment may hold together, and `DISPATCH_CONNECTION_PROCESSES` the most of those processes that hold connections at one time: the new replicas, the surge pods and the old pods still in their grace period while a release rolls.
+The server multiplies the processes by the connections of one process at its ceiling (`store.ConnectionsPerProcess`, the sum of the table above) and refuses to start when the product is above the budget, naming the budget, the processes, the connections of one process and the product, and how to fix it.
+It checks the configured worst case rather than the connections open now, because the worst case is what reaches the database's `max_connections` while a release rolls.
+At or below the budget it starts and logs one INFO line, `msg="dispatch: connection budget"`, with `budget`, `processes`, `connections_per_process` and `connections`, the product.
+The two are set together: either alone, or a value that is not a positive integer, refuses startup, naming the setting.
+With neither set nothing is checked, and the server logs `msg="dispatch: no connection budget is set"` once.
+Under `envoy-infra`'s `gcp:Dispatch` the component's `connectionBudget` input sets both, counting the processes from the Deployment's update rule (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+The pools' use is on `/metrics` as the `dispatch_db_pool_*` series (Routes, below).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -3479,6 +3491,86 @@ A migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these
 The secrets broker's runner applies every migration in one transaction, so it does not try again:
 rolling one attempt back would roll back the migrations before it too.
 On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
+
+**Every session of the server's role starts at a 30-second `statement_timeout`** (`store.RoleStatementTimeout`), the default migration `20261207133635_role_statement_timeout` gives the role it runs as in the database it runs in (`alter role … in database … set`).
+It reaches every session of that role there, of every process (the server, its subcommands, the census), that starts after the migration: a statement that runs or waits past it is ended with SQLSTATE 57014 and fails its caller.
+The boot that applies it keeps serving on the connections it opened before, with no bound, until pgx closes them at the end of their lifetime.
+The way back is the `.down.sql` beside it, run by hand as the same role in the same database; a rollback of the image alone leaves the setting.
+A copy of a database keeps none of its role settings, so `storetest` gives each database it makes the same default, and each test that takes its store there runs under it.
+
+A transactional migration runs under that default unless it declares a bound of its own, on a line of its own before its first statement: `-- pgmigrate:statement-timeout <Go duration>`, such as `-- pgmigrate:statement-timeout 20m` (`pgmigrate.Migration.StatementTimeout`).
+`pgmigrate.Exec` sets it transaction-local for the migration's own statements alone, after its first lock, and gives the transaction the session's own `statement_timeout` back before the runner's statements after them, its insert of the version among them.
+The loader refuses the whole set, naming the file and the line, for a comment that reads as a declaration but is not written alone on its line with one Go duration, a duration that is not a whole number of milliseconds from 1 ms to 2147483647 ms (500us would be 0, which turns the bound off), and a second declaration.
+A non-transactional migration's concurrent build, and the drop of its leftover, run under the bound the migration declares, else `pgmigrate.IndexBuildStatementTimeout`, twice the build's lock bound, ten minutes, set session-local beside the build's `lock_timeout` and restored on return.
+A build that outlasts it fails with SQLSTATE 57014, prefixed with the migration's file name.
+
+Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work is to take a lock (below), keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only that band is known:
+
+| Path (under `internal/dispatch`) | Constant | Bound |
+| --- | --- | --- |
+| The object pass's reads, `graphcensus/projects_backfill.go` `objectRead` | `objectReadStatementTimeout` | 340 s |
+| The backlink counts, `refs/backlink_counts.go` `BacklinkCounts` and `QueueBacklinkCounts` | `backlinkCountStatementTimeout` | 170 s |
+| The block windows' write, `refs/blocks.go` `writeWindows` | `windowsStatementTimeout` | 150 s |
+| A document version's insert, `docs/mutation.go` `versionInsert` | `versionInsertStatementTimeout` | 150 s |
+| The graph tuple append, each of its statements, `graphstore/append.go` `queueAppend` | `appendStatementTimeout` | 140 s |
+| The suggestion outcomes sweep's page, `api/suggestion_outcomes.go` | `suggestionPageStatementTimeout` | 140 s |
+| The search terms refresh, `api/related_terms.go` | `searchTermRefreshStatementTimeout` | 140 s |
+| An issue's read at a cut (`?as_of=`), `api/issue_queries.go` `readIssueParts` | `issueReadAtCutStatementTimeout` | 140 s |
+| The version's event read, `docs/block_index.go` `versionEventID` | `versionEventStatementTimeout` | 140 s |
+| The whole-text owners read, `docs/block_index.go` `ownersRead` | `ownersStatementTimeout` | 140 s |
+| The embedding queue's scan, `embedqueue/queue.go` `scanPending` | `scanStatementTimeout` | 140 s |
+| The references' edge read, `refs/graph.go` `readEdgeRows` | `edgesStatementTimeout` | 120 s |
+| The embedding queue's commit, `embedqueue/queue.go` `commitEmbeddings` | `commitStatementTimeout` | 110 s |
+| The full priorities read, `api/priority_queries.go`: `priorityReadQuery`, `priorityReadIssuesQuery` while the fields fill is incomplete, and `priorityReadWalkQuery` while the membership fill is incomplete or at a cut | `priorityReadStatementTimeout` | 70 s |
+
+Not every statement production measured past 20 s keeps a bound of its own.
+Twelve rows of production's `pg_stat_statements` measured at 30 to 64 s, and its row of 4,809,105 calls with a longest of 141 s and a mean of 8 ms, are statements that no Query Insights row names, and they run under the role's 30 s default.
+
+Each statement whose only work is to take a lock, a row lock and a table lock as much as an advisory lock, lifts only the session's default `statement_timeout`, for that statement alone, and keeps a bound its transaction set of its own, giving the bound in force before back after it (`store.LiftDefaultStatementTimeout`, `store.QueueLiftDefaultStatementTimeout`, `store.ExecLockWait`, `store.ExecLockWaitTag`, `store.QueueLockWait`, `store.WriteBatch.QueueLockWait`): its holder may rightly hold the lock past the default, a block-index pass over a large document holds its owner's lock for tens of seconds, and a wait spends no database time.
+Each connection a Dispatch pool or `store.ConnConfig` opens records its session's default `statement_timeout` once in `dispatch.default_statement_timeout` when it connects, and the lift compares `current_setting('statement_timeout')` against that recorded value in the same statement without reading `pg_settings`, falling back to `pg_settings` (`setting = reset_val`) only where the recorded value is absent (such as after `discard all` or `reset all`): a transaction that set a bound of its own — such as the Inbox's mark-all, dismissal and marks transactions, which bound every statement at 10 s (`boundInboxStatements`) because they hold owners' locks in shared mode — keeps that bound on its lock waits too.
+The wait still ends when the request's context ends, and under any `lock_timeout` in force; the statements after it run under the bound in force before it.
+Each helper waits so for every caller, a request writer, a background pass and a boot path alike:
+
+- The owner lock (`store.LockOwner`, `LockOwners`, `LockOwnersShared`, `LockOwnerAndRead`, `LockOwnersAndRead`, `QueueLockOwner`, and the owners' rows beside an earlier build), and so `docs`' `lockArtifactOwner` and `api`'s `lockIssueOwners`; a try (`TryLockOwners`) waits for nothing.
+
+- The decision step's boot lock (`docs/decision_step.go`), a room's append lock (`docs/room_appends.go`) and `lockRoom`'s waiting room lock (`docs/persistence.go`, for `withRoomLock` writers and a failed room's eviction through `passRoomLock` or `writeCompaction`), all session-level.
+
+- A document's room (`lockDocumentRoom`), a project's documents (`LockProjectArtifacts`), a project's copied asks (`lockProjectCopies`), a document's conditional edit queue (`lockConditionalEditQueue`) and a settlement's take of the document's revision fence row (`lockSettlementFence`), in `docs`.
+
+- A conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms, a person's marks, the row of the message a delivery is accepted on (`lockDeliveredMessage`), the rows of the messages a stop withdraws (`lockWithdrawnMessages`), the row of the parent a reply names a block of (`queueReplyParentMessageLock`) and the root of the Agent thread a person's own reply dismisses (`queueOwnAgentDismissalRootLock`), and the Inbox's rows under its own 10 s: the Agent threads' roots (`lockInboxAgentRoots`), the caller's dismissals of them (`lockInboxAgentThreads`) and the caller's threads (`lockInboxThreads`), in `api`.
+
+- A group's name, the Slack channels and an owner's groups, in `access`; a person's machine-login approvals (`store.LockMachineLoginApprovals`) and the per-person session-owner locks of `store.RecordReachedProjects`.
+
+- A program's deploys, the session groups and the change log's lock, in `delivery`; the priority order's rank allocation, in `prioritystore`.
+
+- The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), the search items lock of the worker and the fill (`lockSearchItems`), and the lock the `priority_members` and `issue_resolved` boot fills' batches take (`lockPriorityMembers`), in `store`.
+
+- An item's block state row (`ItemIndexing.queueStateLock`) and a document's mention rows that an owe of its excerpts takes (`ClearExcerpts`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), a run's interaction node (`LockInteraction`), the node whose pointer a retarget moves (`planRetarget`), the lenses whose kind a write states (`lockLenses`) and a lens kind's id (`AddLensKind`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
+
+- The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; the keyword restore's cursor row lock, under the restore transaction's own 10 s `statement_timeout` and 1 s `lock_timeout` (`lockCursorRow`), in `textversions`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
+
+A statement that takes a row lock and also does other work stays under the default: a `for update` read whose answer its caller reads, and a lock inside a larger statement, such as a `with … for no key update` ahead of the update or the delete it guards.
+A try (`pg_try_advisory_lock`, `for update skip locked`) waits for nothing, the shutdown settlement's room lock keeps its own 100 ms `lock_timeout`, and a migration's lock waits run under `pgmigrate.LockTimeout`.
+The write phase's owner lock (`store.QueueLockOwner`) waits past the default like every lock-only statement, returning at once where the read phase holds it.
+Tests hold each: `TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack` and its kind read each bound inside its statement's transaction, `TestTheOwnerLocksWaitPastTheRolesDefault` and its kind hold each lock wait past a role default of 200 ms, and `TestALockWaitKeepsATransactionsOwnBound` and `TestTheInboxsLockWaitsKeepItsOwnBound` hold that a transaction's own bound still ends its lock waits.
+`TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers` (`internal/dispatch/api/lock_wait_guard_test.go`) holds the server's source to this: a statement that it reads as taking a lock that waits either reaches Postgres through one of the helpers above, which it checks at the calls that carry the lock, or stands on its named list of exemptions under an entry that names that statement, with its reason, such as those this paragraph gives, and a new lock that does neither fails it, in an exempt function as anywhere else.
+It reads a lock spelled in a literal, in a chain of literals and constants, in a `fmt.Sprintf`, or in a chain that concatenates a local its function declares once and sets only from literals or constants, once for each value the local can take, and a statement whose only work is to call a function of the server's migrations whose body does nothing but take a lock that waits, such as `public.priority_members_lock()`.
+These forms of a lock are beyond it.
+A bare `lock` and a name, with no mode, no `table` and no `;` (or after another statement, with no mode and no `table`), is missed because `lock issues` reads the same as English such as `lock owners`.
+`"lock table " + name` with no mode renders as `lock table` and a gap, which reads the same as `internal/pgmigrate`'s own statement-kind text `lock table`.
+A lock clause held in a variable the scan cannot fold (such as one set from a call, a parameter, a range variable, or `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or `strings.Join` rather than `+`, renders as a gap or separate literals because its text is known only at run time.
+An advisory or row lock written without `select` or `perform` (such as `values (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is missed because the Go scan requires `select` or `perform` beside those clauses, matches only literal `owner_lock` modes, and does not strip SQL comments from Go strings.
+A lock-only function in a schema other than `public` or none, or with a double-quoted name or a `$` in its name, is missed because the migration scan reads only unquoted names in schema `public` or with no schema.
+A lock-only function whose body is not dollar-quoted (such as a single-quoted body, a `begin atomic` body, or a `return` body) or whose language is neither `plpgsql` nor `sql` is missed because the scan reads only a dollar-quoted body in `plpgsql` or `sql`.
+A `plpgsql` or `sql` lock-only body with anything beside `begin`, `end`, table locks, and bare `select` or `perform` calls of waiting advisory locks or known lock functions (such as a `declare` section, a trailing `return;`, control flow, a row lock, or an advisory lock with a `from` clause) is missed because the body check admits only those statements and cannot prove that a `declare` or other statement does no work.
+A lock-only function whose name a later migration defines again with different argument types (such as lock-only `f(int)` followed by non-lock-only `f(text)`) is missed because the scan keys functions by name alone and deletes the name on the later definition.
+A lock-only function renamed or moved with `alter function` (such as `alter function … rename to`) is missed because the scan reads only `create` or `create or replace function` statements.
+A procedure (`create procedure` and `call`) is missed because the scan reads only `create function` and `select` or `perform`.
+A lock-only function whose body calls another lock function defined in a later statement or migration is missed because the scan reads migrations in one forward pass in version order.
+A lock-only function defined anywhere outside `internal/dispatch/store/migrations/*.up.sql` (or dynamically inside a `do` block) is missed because the scan reads only top-level `create function` statements in those forward migrations.
+A call to a lock function in any form other than one bare `select f(…)` or `perform f(…)` in schema `public` or none (such as `select * from f()`, `select f(); select 1`, `select f(), g()`, `select pg_catalog.f()`, a quoted name, or a call inside `with` or `do`) is missed because the scan checks only a single bare `select` or `perform` of an unquoted name in schema `public` or none.
+The server's migrations hold one of these forms: `priority_members_lock_shared()` (`20261206010100_priority_members_fields.up.sql`) has a lock-only body with control flow (`if … else`), and only trigger functions call it, directly or through `priority_members_trigger_lock`, so no statement the server's Go code sends takes its lock past the helpers.
+The server's code holds none of these forms; review, not this test, holds a new one to the rule.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
@@ -5815,6 +5907,7 @@ An argument `envoy-dispatch` does not know is refused with exit 2, never served,
 `envoy-dispatch census --store` is the other census: the node and tuple store (`store/migrations/20261109013400_graph_store.up.sql`) held against the tables that project it (`20261109022248_graph_projections.up.sql`), rather than the pending migrations held against the database.
 It reads `DATABASE_URL` like every other subcommand, migrates nothing, writes nothing, and keeps the same exit convention: 0 when nothing refuses, 1 when the report refuses, 2 when the census could not be taken.
 It is one `repeatable read, read only` transaction on a connection of its own, so everything it reports is one snapshot.
+The transaction runs with no `statement_timeout` (`set local statement_timeout = 0`), as the census did before the role's 30 s default, while `envoy-dispatch census` alone keeps its one-minute bound.
 It records the read sequence that snapshot saw, the highest `graph_tuples.seq` it holds, or 0 for a store that holds no tuple, as R29 of the parent change has a query, a census and an approval each record the read sequence they read.
 It reads that sequence inside its own transaction, so the sequence names the commit every count it prints answers, and not the end of the log when the census finishes.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
@@ -6628,7 +6721,7 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 The request log holds no query text (Access log, below), so the record is what says, for 90 days, what a search asked, where it came from, why it fell back to keywords and how long each of its steps took.
 Every search `runSearch` handles stores exactly one: each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
 A route search's id is made at its handler's entry, before the search runs, and each of the three routes' answers carries it as `search_id`, a member a client built before it ignores and an answer of a build before it does not carry.
-A record names its caller as the request's access-log line names it (`caller_kind` and `caller_id`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
+A record names its caller as `accesslog.Caller` gives it (`caller_kind` and `caller_id`), which is the request's access-log line's caller except where `accesslog.NoteBrokerToken` noted a broker token that proves a session and no later note replaced it: the line then names the session, with `credential=broker-token:<writer>`, and the record `broker-token` and the writer; a record holds its `client`, the request's `User-Agent`, and each is cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
 an answerer search names the caller and the client of the request that asked the question (`searchorigin.ForAnswerRun`).
 It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
 It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.
@@ -7031,11 +7124,11 @@ Each item below names a field of the line, then what it holds.
 
 - `caller_kind`
 
-  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued, on a line no session was named on), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, an `unmatched` path, or a `refused` request).
+  How the caller authenticated: `user` (a signed-in person), `session` (the session a bearer named in its `actor`, or the one a broker-issued token proved, on every route the token reaches, a read included), `token` (a personal agent token with no session named), `service` (a verified service-account token), `broker-token` (an access token the secrets broker issued that proved no session), `shared-token` (`DISPATCH_AGENT_TOKEN` with no session named), or `anonymous` (a public route, a request whose credential was refused, an `unmatched` path, or a `refused` request).
 
 - `caller`
 
-  Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or the person a broker-issued token acts for.
+  Who that is: the person's lowercase email, the session id, the personal token's owner, the service-account subject, or, on a `broker-token` line, the person the token acts for (`service:<service>` for a token that names no person).
   `shared-token` and `anonymous` name nobody.
 
 - `host`
@@ -7196,6 +7289,22 @@ the `410 API_V1_ENDED` a path under `/api/v1` gets once `DISPATCH_API_V1_END` ha
 Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
 Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
+
+**Each line's `db_ms` is charged to its caller** (`accesslog.Shares`), as the line is written: the time is counted by caller kind on `/metrics` and logged, once a minute, for each caller that held more than a tenth of it.
+The caller is, in this order: a signed-in person, by the login the line names (`person`); else a session, by the id the line names, whether the request named it or a broker-issued token proved it (`session`); else a personal token or a service-account token, by the token's own id (`agent_tokens.id` or `agent_read_tokens.id`, or the verified `jti`, else the bound pod's uid), never its owner or subject (`token`); else the line's `address` (`address`), which takes the shared token with no session, a request with no credential, and a broker-issued token that proved no session.
+The key is cut to 256 bytes as the line cuts its text.
+A charge sends no statement and refuses no request.
+At each UTC minute boundary the server logs, at INFO, one line for each caller whose time in the minute that ended is more than a tenth of the time it charged in that minute, largest first:
+
+```text
+time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
+```
+
+`minute` is the minute's start, `caller_kind` and `caller` the caller as charged, `db_ms` the caller's time in that minute, `share` that time over `process_db_ms`, the process's, to three places.
+A caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
+The ledger holds the current minute and the one before: a boundary that passed while the process could not run logs each held minute that has ended once, oldest first.
+A stopping process logs no more lines; the counter holds the time of the minute it did not report.
+Each process keeps its own ledger, so a caller's share is of the process that served it.
 
 ## Reads at a past time
 
@@ -7866,6 +7975,8 @@ Each item below names a path with its method and identity, then its purpose.
   `envoy_dispatch_document_replacements_unguarded_total`, with no label, counts the whole-document uploads that replaced a document naming no token for the version they replace, which Dispatch takes unchecked until every deployed `dispatch` client sends one (INFRA-4980); each also logs one INFO line naming the artifact and the document (`api.noteUnguardedReplacement`), and no caller: the access log's line for the same upload names the caller and its User-Agent, so the two are joined on the upload's path and time.
   `envoy_dispatch_file_replacements_unguarded_total`, with no label, counts the same for files and pictures: the uploads that replaced one naming no token for the version they replace, which Dispatch takes unchecked until every client, the dashboard's upload included, sends one; each also logs one INFO line naming the artifact and the file (`api.noteUnguardedFileReplacement`), and no caller.
   `envoy_dispatch_search_record_failures_total`, with no label, counts the search records that could not be stored, each of whose searches answered as it would have; each also logs one WARN line naming the record's id and its source (`api.storeSearchRecord`), and never its words, caller or client ([Search](#search)).
+  `envoy_dispatch_caller_database_seconds_total{caller_kind}` is the requests' `db_ms` charged by caller kind (`person`, `session`, `token`, `address`; Access log, above), with no series for a caller.
+  `dispatch_db_pool_in_use_conns`, `dispatch_db_pool_open_conns` and `dispatch_db_pool_max_conns`, by `pool`, are each opened pool's acquired, open and maximum connections (`store.Pool.Stats`), so a scrape opens no pool.
   `envoy_dispatch_csp_reports_total{directive, format}` counts the CSP reports `POST /api/csp-reports` took, `directive` being the directive each names, lowercased, or `other` for a name CSP Level 3 does not have, and `format` `csp-report` or `reports+json`, so the labels' values are bounded though anyone who reaches the route writes them;
   `envoy_dispatch_csp_reports_refused_total{reason}` counts the requests it took no report of, `reason` being `too_large`, `not_a_report`, `content_type` or `rate`.
   `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes`, with no label, are the process's cache of parsed question blocks: the document versions it holds and an estimate of their bytes (`refs.QuestionBlocksCache.Stats`, read at each scrape).

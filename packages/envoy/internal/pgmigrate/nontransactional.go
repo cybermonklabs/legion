@@ -1,10 +1,12 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -148,18 +150,24 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // and with max_parallel_maintenance_workers at 0 (indexBuildMemory), which
 // IndexBuildMaintenanceWorkMem says why; a drop builds nothing and leaves both as the session has
 // them. Each takes its value whatever the session, a connection option or a database default set.
-// Each setting it sets, nine for a build and seven for a drop, is read first and given its value
+// Beside lock_timeout, it sets statement_timeout to the migration’s declared bound or
+// IndexBuildStatementTimeout (buildStatementTimeout), bounding the statement and a leftover’s drop.
+// Each setting it sets, ten for a build and eight for a drop, is read first and given its value
 // back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session
 // before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among
 // them, whatever code the statement ran set. The same lock watch diagnoses failures, the
 // leftover's drop's as well as the statement's, reading every watchInterval of l's
 // IndexBuildTimeout, and a timed-out wait of either comes back as a *LockTimeoutError naming that
 // bound, which RetryLockTimeouts finds and tries again. signIn has Exec's meaning.
-// A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
-// before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
+// A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal), or a
+// Migration.StatementTimeout that Postgres cannot take (statementTimeoutRefusal), is refused before
+// the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if err := migration.statementTimeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if !migration.NonTransactional {
@@ -173,10 +181,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	// The settings are set before the leftover check so the drop below is bounded by l's
-	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
-	// server's default is none at all), and resolves the index's names as the build does.
+	// IndexBuildTimeout and the build's statement bound for every caller, whatever bound the
+	// caller's session carries (the broker's role has none, and Dispatch's role's default is
+	// shorter than a build), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+len(resetSettings)+2)
+	names := make([]string, 0, len(pinned)+len(resetSettings)+3)
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
@@ -187,7 +196,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
 	// The restore is deferred before the session is pinned, so a pin that fails after one of its
 	// statements has run leaves the session as it found it too.
-	previous, err := currentSettings(ctx, conn, append(names, resetSettings...))
+	previous, err := currentSettings(ctx, conn, append(append(names, "statement_timeout"), resetSettings...))
 	if err != nil {
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
@@ -221,9 +230,12 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
 	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
 	// caller's values back.
-	bound, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
-	if _, err := conn.Exec(ctx, bound, args...); err != nil {
-		return fmt.Errorf("migration %s: set the statement's lock_timeout: %w", migration.Name, err)
+	build, args := setConfig(false, []setting{
+		{"lock_timeout", l.indexBuildTimeoutSetting()},
+		{"statement_timeout", millisecondsSetting(migration.buildStatementTimeout())},
+	})
+	if _, err := conn.Exec(ctx, build, args...); err != nil {
+		return fmt.Errorf("migration %s: set the statement's lock_timeout and statement_timeout: %w", migration.Name, err)
 	}
 	if !statement.Drop {
 		if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
@@ -241,6 +253,12 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		timedOut.Drop = true
 	}
 	return execErr
+}
+
+// buildStatementTimeout is the statement_timeout ExecNonTransactional runs m's build under: the
+// bound m declares (Migration.StatementTimeout), else IndexBuildStatementTimeout.
+func (m Migration) buildStatementTimeout() time.Duration {
+	return cmp.Or(m.StatementTimeout, IndexBuildStatementTimeout)
 }
 
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and

@@ -193,26 +193,32 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC), carries sessionSettings, and records its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout). A pool of a size or shape of its
+// own, such as a test's pool of one connection, starts from it, or from Pool.Config, never from
+// the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
-// databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+// databaseURL names, carrying sessionSettings and recording its session's default
+// statement_timeout as it opens (recordDefaultStatementTimeout), as every connection of a
+// PoolConfig pool does: for a connection that is not opened from a Store's Pool.Config, as
+// Census's and CheckVersions' are.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
 }

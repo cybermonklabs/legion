@@ -22,6 +22,7 @@ go_test(
         "counts_in_documents_test.go",
         "excerpt_registration_test.go",
         "keyword_registration_test.go",
+        "lock_waits_test.go",
         "parallel_rule_test.go",
         "processes_test.go",
         "register_stop_mid_statement_test.go",

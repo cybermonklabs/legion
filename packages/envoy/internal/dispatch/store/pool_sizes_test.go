@@ -8,11 +8,11 @@ import (
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
 // the same size, the health probe's and the registry's pools of one connection each and the
-// listener connections (listenerConnections): a pool added to the sum and not here would open at
+// listener connections (ListenerConnections): a pool added to the sum and not here would open at
 // production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + ListenerConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
