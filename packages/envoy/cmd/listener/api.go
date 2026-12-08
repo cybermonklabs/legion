@@ -2621,14 +2621,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// moment ago, in the bucket and not yet in this listener's cache, is found. The read is
 		// the leader's because it decides the claim's write: on a replicated bucket a copy that
 		// has not applied the registration would refuse the claim as unregistered, or hand the
-		// predecessor rule below an instance id the session has replaced. RefreshFromLeader
-		// offers what it read to the cache and answers by the rules its own comment gives
-		// (session.SessionRegistry.RefreshFromLeader): a read the cache takes is answered by
-		// Get, and a read it does not take is answered uncached, with the record's age judged
-		// at the current time. So nats.ErrKeyNotFound is the answer for a claimant the bucket
-		// holds no record of, for one whose stored record session.DecodeEntry refuses
-		// (ErrEntryUnbound, or a decode error) and for one whose record that answer judges past
-		// that age.
+		// predecessor rule below an instance id the session has replaced.
+		// session.SessionRegistry.RefreshFromLeader answers nats.ErrKeyNotFound for a claimant
+		// the bucket holds no record of, for one whose stored record session.DecodeEntry refuses
+		// (ErrEntryUnbound, or a decode error) and for one whose record it judges past the
+		// bucket's maximum age.
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			readCtx, cancelRead := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
