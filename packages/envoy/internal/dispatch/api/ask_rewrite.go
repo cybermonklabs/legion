@@ -29,8 +29,11 @@ import (
 //
 //   - One rewrite of an ask runs at a time (ask_rewrites): a request while a fresh run is
 //     rewriting starts none and is answered that run's state, so a second press gets the first's
-//     result. Each request is a writing_check_events row, rewrite_requested, with the person as
-//     its reader, unless all its attempts end in their own transaction conflicts (rewriteAsk).
+//     result. Once an attempt has read the ask and its project, it records the request as a
+//     writing_check_events row, rewrite_requested, with the person as its reader, after its
+//     transaction ends, even on error, unless it ended in its own recorded 40001 or 40P01
+//     conflict. If all attempts conflict, the request answers 503 WRITE_CONFLICT, starts no
+//     Rewrite and records no audit row (rewriteAsk).
 //   - When a session opened the ask and the listener reads it running or unresponsive with a host
 //     that advertises btw, Dispatch sends it one side question as its own system actor: a message
 //     to that session, on its own conversation and not on the issue, whose text names the ask
@@ -81,9 +84,9 @@ var (
 	rewriteApprovalRefusal = apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed}
 )
 
-// rewriteAsk is POST /asks/{id}/rewrites. Every request for an ask that exists is recorded once
-// its transaction has ended, except an attempt that ends in its own recorded 40001 or 40P01
-// conflict. Every other error is recorded. If all attempts conflict, the request answers 503
+// rewriteAsk is POST /asks/{id}/rewrites. Once an attempt has read the ask and its project,
+// it records the request after its transaction ends, even on error, unless it ended in its own
+// recorded 40001 or 40P01 conflict. If all attempts conflict, the request answers 503
 // WRITE_CONFLICT and records no audit row: it started no Rewrite.
 func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)

@@ -7062,7 +7062,9 @@ The Rewrite and Define routes need the `person` scope; the reader's words route 
   A rewrite that breaks what a rewrite keeps (`reviewer.Preserve`: a third of the text's words, no tag of the record's own markup that the text lacks, no run of more than 100 of the record's words, each typed block's `:::` line, the options' labels, number and order, the choice, a short first line, a `Ref: ` line, a picture line, a link, a decision block's option line) is not applied, and neither is one of a question its agent changed, answered or closed meanwhile.
   An applied rewrite keeps each option's id and goes through the edit route's own path (a decision block's through `rewriteDecisionBlock`, which writes a new version of its document) as a quiet `ask.edited` from Dispatch, whose `rewrite` holds who asked, why and whether the agent's answer was read, and whose `previous` holds the original wording.
   The run emits `ask.rewriting` when it starts, then `ask.edited` or `ask.rewrite_failed` with its reason; all three are quiet, so no session gets them as a card, and the live socket carries them to an open page.
-  Each request is a `writing_check_events` row, `rewrite_requested`, with the person as its reader.
+  An attempt that has read the ask and its project records the request as `rewrite_requested` after its transaction ends, even on error, unless it ends in its own transaction conflict.
+  The `writing_check_events` row names the person as its reader.
+  A request whose attempts all conflict answers `503 WRITE_CONFLICT`, starts no rewrite and records no row.
   A run a stopped process left reads as failed once its time bound has passed (`askRewriteBound`), and the next request starts a new one.
   A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, and an id no ask has `404 NOT_FOUND`.
 

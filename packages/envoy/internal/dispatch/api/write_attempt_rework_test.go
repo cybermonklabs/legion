@@ -45,7 +45,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.revokeSignInV2"}:                "The broker alone ends the identified sign-in, and the handler runs no transaction after the answer.",
 	{"api", "server.publishQueuedMessage"}:          "Publishes the already committed message using its stable event deduplication key.",
 	{"api", "server.logAgentStop"}:                  "Reads the session's plugin and version for the stop's log line; the read changes nothing at the listener, and the stop request's launch is recorded before it.",
-	{"api", "server.settleIssueBeforeClose"}:        "Settles the issue's documents aside from the attempt before the close's transaction; a second attempt settles nothing, because the first committed the settlement, and a room the settlement failed holds the next attempt until it has recovered.",
+	{"api", "server.settleIssueBeforeClose"}:        "Settles the issue's documents aside from the attempt before the close's transaction; a second attempt settles only what is still owed, and a room the settlement failed holds the next attempt until it has recovered.",
 	{"api", "detachedFrom"}:                         "Derives the context of work the request hands off, and each caller records that work's launch on the attempt before the work starts (goDetached, goReadWorker, the agent stop request), so no second attempt starts it.",
 	{"agentstream", "NATS.requestControl"}:          "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",

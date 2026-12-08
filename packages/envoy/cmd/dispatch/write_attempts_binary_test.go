@@ -43,12 +43,6 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 
 	const editBody = `{"ops":[{"op":"insert","after":"end","markdown":"Made by the API."}]}`
 	const edited = "Before the edit.\n\nMade by the API.\n"
-	const roomRecoveryHold = 2 * time.Second
-	setRecoveryHold := func(t *testing.T, artifact string, delay time.Duration) {
-		t.Helper()
-		process.call(t, http.MethodPost, "/_test/room-recovery-holds",
-			encodedBody(t, map[string]any{"artifact_id": artifact, "delay_ms": delay.Milliseconds()}), http.StatusNoContent)
-	}
 
 	t.Run("a_edit_before_first_write", func(t *testing.T) {
 		_, artifact := issue(t, "Edit refused before the first write")
@@ -73,8 +67,8 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		path := "/api/v1/artifacts/" + artifact + "/edits"
 		before := readAttemptDocument(t, database, artifact)
 		browser := process.openEditor(t, artifact, "Before the edit.\n")
-		setRecoveryHold(t, artifact, roomRecoveryHold)
-		defer setRecoveryHold(t, artifact, 0)
+		holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
+		defer holdFailedRoomRecovery(t, process, artifact, 0)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
 		answer := process.send(t, http.MethodPost, path, editBody, asKeyed(dispatchTestLogin, "commit-edit"))
 		requireBinaryAnswer(t, answer, http.StatusOK)
@@ -290,8 +284,8 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 				path := "/api/v1/artifacts/" + artifact + "/edits"
 				before := readAttemptDocument(t, database, artifact)
 				browser := process.openEditor(t, artifact, "Before the edit.\n")
-				setRecoveryHold(t, artifact, roomRecoveryHold)
-				defer setRecoveryHold(t, artifact, 0)
+				holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
+				defer holdFailedRoomRecovery(t, process, artifact, 0)
 				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
 				headers := asUser(dispatchTestLogin)
 				if edit.requestKey != "" {
@@ -345,8 +339,8 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 					headers = asKeyed(dispatchTestLogin, edit.requestKey)
 					// If COMMIT fails before the server reads EOF, the retry waits for room
 					// recovery outside the transaction, where it still watches for EOF.
-					setRecoveryHold(t, artifact, roomRecoveryHold)
-					defer setRecoveryHold(t, artifact, 0)
+					holdFailedRoomRecovery(t, process, artifact, roomRecoveryHold)
+					defer holdFailedRoomRecovery(t, process, artifact, 0)
 				}
 				userAgent := "write-attempts-half-close-" + edit.name
 				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)

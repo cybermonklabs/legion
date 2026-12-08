@@ -53,9 +53,9 @@ func WithdrawnReason(issueKey string) string {
 // The settlement runs aside from the request's write attempt (store.AsideFromAttempt), as it is
 // not the request's write: its commit marks no Idempotency-Key and does not make the attempt
 // durable, so a close whose own transaction then meets a serialization failure or a deadlock runs
-// again. The second attempt settles nothing new, because the first committed the settlement. A
-// document room the settlement fails is still recorded on the attempt, so the next attempt waits,
-// outside every transaction, until that room has recovered.
+// again. The second attempt settles only what is still owed. A document room the settlement fails
+// is still recorded on the attempt, so the next attempt waits, outside every transaction, until
+// that room has recovered.
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

@@ -10,10 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,10 +23,11 @@ import (
 // transaction of its own before it writes (settleIssueBeforeClose), and that transaction is no
 // write of the request's: its commit marks no Idempotency-Key and makes nothing durable. So when the
 // close's own transaction meets a serialization failure at its first write, the request runs a
-// second attempt, which settles nothing new and closes the issue once, the key is marked by the
-// close's own commit, and a repeat under the key is answered the first answer. A document room the
-// settlement fails is still the request's to wait for: the second attempt starts only once that
-// room has recovered. Each case runs through the plain PATCH and through the marked status write.
+// second attempt, which settles only what is still owed and closes the issue once, the key is
+// marked by the close's own commit, and a repeat under the key is answered the first answer. A
+// document room the settlement fails is still the request's to wait for: the second attempt starts
+// only once that room has recovered. Each case runs through the plain PATCH and through the marked
+// status write.
 //
 // The conflict is armed at the attempt's first writing transaction, which is the close's own only
 // because the settlement's transaction is no writing transaction of the attempt: where the
@@ -79,9 +78,6 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 			},
 		},
 	}
-	// How long the failed room's eviction is held, so its recovery comes at least that long after
-	// its failure, and a second attempt that did not wait for it would start before it.
-	const roomRecoveryHold = 2 * time.Second
 	const spec = "A spec the close settles."
 	for _, failsRoom := range []bool{false, true} {
 		for _, route := range routes {
@@ -100,7 +96,15 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 					// The editor stays connected until then, as a departure would settle the spec.
 					editor := process.openEditor(t, artifact, spec+"\n")
 					before := storedDocumentHead(t, database, artifact)
-					dropTheBlockID(t, editor)
+					if err := rewriteDocument(editor, func(tree *pmdoc.Node) error {
+						if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" || tree.Children[0].ID() == "" {
+							return errors.New("the document is not one paragraph with a block id")
+						}
+						tree.Children[0] = &pmdoc.Node{Type: "paragraph", Children: tree.Children[0].Children}
+						return nil
+					}); err != nil {
+						t.Fatalf("the editor's edit: %v", err)
+					}
 					testwait.Until(t, "the editor's update to be stored", func() (int64, bool) {
 						head := storedDocumentHead(t, database, artifact)
 						return head, head > before
@@ -175,30 +179,6 @@ func storedDocumentHead(t *testing.T, database *store.Store, artifactID string) 
 	return head
 }
 
-// dropTheBlockID takes the block id off the editor's one paragraph, in one transaction, and sends
-// the room the update it made, as a browser that wrote the paragraph again without its id would.
-// The paragraph's text stays as it was.
-func dropTheBlockID(t *testing.T, editor *docstest.Peer) {
-	t.Helper()
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	var changeErr error
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		tree, err := pmdoc.ReadInTransaction(txn, fragment)
-		if err != nil {
-			changeErr = err
-			return
-		}
-		if len(tree.Children) != 1 || tree.Children[0].Type != "paragraph" || tree.Children[0].ID() == "" {
-			changeErr = errors.New("the document is not one paragraph with a block id")
-			return
-		}
-		tree.Children[0] = &pmdoc.Node{Type: "paragraph", Children: tree.Children[0].Children}
-		changeErr = pmdoc.Update(txn, fragment, tree)
-	}); err != nil || changeErr != nil {
-		t.Fatalf("the editor's edit: %v %v", err, changeErr)
-	}
-}
-
 // failFirstSettlementCommit makes the first commit of a settlement that stores an update of
 // artifactID's document fail at that commit, in the form of failDocumentUpdateCommits: a constraint
 // trigger on doc_updates deferred to the commit, for a row of the document that a settlement's
@@ -230,6 +210,10 @@ func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, 
 		}
 	}
 }
+
+// roomRecoveryHold is how long the failed room's eviction is held, so its recovery comes at least
+// that long after its failure, and a second attempt that did not wait for it would start before it.
+const roomRecoveryHold = 2 * time.Second
 
 // holdFailedRoomRecovery holds the next failed eviction of the document's room on the process for
 // hold, which delays the room's recovery by as much (POST /_test/room-recovery-holds); zero clears

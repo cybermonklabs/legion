@@ -1618,10 +1618,12 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 //
 // running ends when the handler returns: a delivery the handler detached commits after its
 // answer, and is no write of the request's. A transaction that carries no write attempt is none
-// either, even while running holds: every transaction a handler run opens carries its attempt
-// (writeAttempts), and work the handler hands off runs on detachedFrom's context, which carries
-// none. So the step returns at once for such a transaction: the stop route's late withdrawals,
-// which commit while the handler may still run, do not mark its key.
+// either, even while running holds: a handler run's own transactions carry its attempt
+// (writeAttempts), except those of work it runs aside from the attempt (store.AsideFromAttempt)
+// or without it (store.WithoutAttempt), and work the handler hands off runs on detachedFrom's
+// context, which carries none. So the step returns at once for such a transaction: neither the
+// settlement a close runs before its own transaction (settleIssueBeforeClose) nor the stop
+// route's late withdrawals, which commit while the handler may still run, mark its key.
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
