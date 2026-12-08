@@ -1,3 +1,4 @@
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -46,14 +47,15 @@ import {
   type Plan,
   planOf,
   renderPlanValue,
+  type Role,
   type StepDef,
   shape,
   type TaskDef,
   writeFiles,
 } from "./plans";
-import { expectCommitted, scratchDirectories } from "./testing";
+import { expectCommitted } from "./testing";
 
-const scratch = scratchDirectories("plan-families-");
+const scratch = temporaryDirectories("plan-families-");
 
 let ciShape1232: Plan[] | undefined;
 
@@ -350,7 +352,7 @@ test("keys=patterns generates fresh plus each single-rule key sharing pattern", 
 });
 
 test("write refuses families exceeding 2,000 plans with their exact count", async () => {
-  const out = await scratch();
+  const out = scratch();
   expect(countFamily(FAMILIES.ci_small).familyCount).toBe(100_321n);
   expect(countFamily(FAMILIES.ci_struct).familyCount).toBe(4_398_490n);
   expect(countFamily(FAMILIES.ci_shape_1232).familyCount).toBe(16_377n);
@@ -425,7 +427,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
   expect(() => parseArgs([...args, "--shapes", "shapes.json"])).toThrow(
     'unknown option "--shapes"'
   );
-  const out = await scratch();
+  const out = scratch();
   await writeFiles(
     out,
     renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
@@ -460,14 +462,14 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with i
       `the shard must be an integer in 0..15, got "${shard}"`
     );
   }
-  const refused = await scratch();
+  const refused = scratch();
   await expect(
     writeShard("ci_shape_1232", FAMILIES.ci_shape_1232, 8, 0, refused, "test")
   ).rejects.toThrow(
     "refusing to write shard 0 of 8 of ci_shape_1232: 2,048 plans exceeds limit of 2,000"
   );
   expect(await readdir(refused)).toEqual([]);
-}, 60_000);
+});
 
 /** The plan `id` of the shape `s`, with a blank id for each task and a blank label for each step. */
 function planOfShape(id: string, s: PlanShape): Plan {
@@ -479,8 +481,9 @@ function planOfShape(id: string, s: PlanShape): Plan {
   };
 }
 
-// The plans of the breaks over ci_shape_1232 that the deep run measured (README.md, "The deep run's parts" and
-// "Findings"), each under the approved text, and the shard of 16 that holds it and its place there.
+// The plans of ci_shape_1232 whose breaks earlier deep runs measured (README.md, "Findings" and "Historical deep
+// results"), which `plan` writes for a control or an investigation (README.md, "Run it"), each under the approved
+// text, and the shard of 16 that holds it and its place there.
 const FAMILY_PLANS = [
   { id: "p662", text: "approved", shard: 6, local: 41 },
   { id: "p6406", text: "approved", shard: 6, local: 400 },
@@ -506,7 +509,7 @@ test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its te
       shapesFile: SHAPES_FILE,
     });
     const committed = await committedShape(SHAPES_FILE, "ci_shape_1232", id);
-    const out = await scratch();
+    const out = scratch();
     await writeFiles(
       out,
       renderFamilyPlan("ci_shape_1232", spec, 16, plans, id, text, committed, writeCommand(args))
@@ -541,7 +544,7 @@ test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its te
     const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
     expect(declared).toEqual([...SHARD_HOLDS, ...VERSION_HOLDS, ...VIOLATES]);
   }
-}, 60_000);
+});
 
 test("plan refuses a plan that differs from its committed shape in one field, naming the plan and both shapes, and writes nothing", async () => {
   const plans = ciShape1232Plans();
@@ -596,7 +599,7 @@ test("plan refuses a plan that differs from its committed shape in one field, na
   fewer.steps.pop();
   expectRefused(fewer, "steps[4]");
   // The command checks before it writes: a scratch copy of the committed shapes with one field changed.
-  const dir = await scratch();
+  const dir = scratch();
   const shapes = JSON.parse(await readFile(SHAPES_FILE, "utf8"));
   shapes.ci_shape_1232.p6031.steps[4].role = "Impl";
   const file = join(dir, "plan-shapes.json");
@@ -607,7 +610,7 @@ test("plan refuses a plan that differs from its committed shape in one field, na
     `plan p6031 of ci_shape_1232 differs from its committed shape in ${file}: at steps[4].role, the committed shape has "Impl" and the generator's plan "Other"`
   );
   expect(await readdir(dir)).toEqual(["plan-shapes.json"]);
-}, 60_000);
+});
 
 test("plan refuses a plan id that is not p<n> or has no committed shape, a text that is none of the model's, and a shard of more than 2,000 plans", async () => {
   const spec = FAMILIES.ci_shape_1232;
@@ -652,7 +655,7 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
     "missing value for --shapes"
   );
 
-  const out = await scratch();
+  const out = scratch();
   await expect(
     writeFamilyPlan("ci_shape_1232", spec, 16, "p1", "approved", out, "test")
   ).rejects.toThrow(
@@ -682,7 +685,7 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
       "test"
     )
   ).toThrow("no plan p16377 in ci_shape_1232, whose 16,377 plans are p0 to p16376");
-}, 60_000);
+});
 
 test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of parts (depth 4)", () => {
   const plans = samplePlans(FAMILIES.sim12);
@@ -763,7 +766,7 @@ test("CLI parseArgs accepts named families and every flag", () => {
 test("every committed plans/*.qnt equals the writer's output", async () => {
   const committed = (await readdir(PLANS_DIR)).filter((f) => f.endsWith(".qnt")).sort();
   expect(committed).toEqual(["ci_shape_1232_sample.qnt", "sim12.qnt"]);
-  const out = await scratch();
+  const out = scratch();
   const families: Readonly<Record<string, FamilySpec>> = FAMILIES;
   for (const file of committed) {
     const familyName = file.slice(0, -".qnt".length);
@@ -772,4 +775,120 @@ test("every committed plans/*.qnt equals the writer's output", async () => {
     await writeFamily(familyName, spec, out, command);
     await expectCommitted(out, PLANS_DIR, [file], command);
   }
-}, 60_000);
+});
+
+test("prototype names are not named families in any command", () => {
+  for (const name of ["constructor", "toString", "__proto__"]) {
+    for (const args of [
+      ["count", name],
+      ["write", name],
+      ["shards", name, "1", "0"],
+      ["plan", name, "1", "p0", "approved"],
+    ]) {
+      expect(() => parseArgs(args)).toThrow(`unknown family "${name}"`);
+    }
+  }
+});
+
+test("role alphabets reject repeated normalized roles and keep either alias for Other", () => {
+  const spec = { ...FAMILIES.ci_small, tasks: 1, steps: 1, canonical: false };
+  const other = enumeratePlans({ ...spec, roles: "O" });
+  expect(enumeratePlans({ ...spec, roles: "A" })).toEqual(other);
+  expect(countFamily({ ...spec, roles: "O" }).familyCount).toBe(4n);
+  for (const roles of ["OO", "AA", "OA", "AO", "ITROA", "II"]) {
+    expect(() => countFamily({ ...spec, roles })).toThrow("duplicate role");
+    expect(() => parseArgs(["count", "--roles", roles])).toThrow("duplicate role");
+  }
+});
+
+test("numeric CLI flags refuse non-integers and negative counts", () => {
+  for (const flag of ["--tasks", "--steps", "--subowners", "--levels", "--sample", "--seed"]) {
+    for (const value of ["bogus", "NaN", "Infinity", "-Infinity", "1.5", "", " ", "--roles"]) {
+      expect(() => parseArgs(["count", flag, value])).toThrow(`${flag} must be`);
+    }
+    expect(() => parseArgs(["count", flag])).toThrow(`missing value for ${flag}`);
+    if (flag !== "--seed") {
+      expect(() => parseArgs(["count", flag, "-1"])).toThrow(`${flag} must be a non-negative integer`);
+    }
+  }
+});
+
+test("numeric CLI flags preserve zero bounds, an empty sample and signed integer seeds", () => {
+  const zero = parseArgs([
+    "count", "--tasks", "0", "--steps", "0", "--subowners", "0", "--levels", "0", "--sample", "0",
+  ]).spec;
+  expect(zero).toMatchObject({ tasks: 0, steps: 0, subowners: 0, levels: 0, sample: 0 });
+  expect(countFamily(zero).familyCount).toBe(0n);
+  const spec: FamilySpec = {
+    ...FAMILIES.ci_small, tasks: 1, steps: 1, roles: "ITRO", keys: "fresh", canonical: false, sample: 3,
+  };
+  for (const seed of [0, -1, 42]) {
+    const parsed = parseArgs([
+      "count", "--tasks", "1", "--steps", "1", "--keys", "fresh", "--sample", "3", "--seed", `${seed}`,
+    ]).spec;
+    expect(parsed.seed).toBe(seed);
+    expect(samplePlans(parsed)).toEqual(samplePlans({ ...spec, seed }));
+  }
+  expect(parseArgs(["count", "--seed", "0x2a"]).spec.seed).toBe(42);
+});
+
+test("numeric shapes require all seven fields and shard counts must be finite integers", () => {
+  for (const shape of ["1,,1,1,0,1,1", "1, ,1,1,0,1,1", "1,0,1.5,1,0,1,1", "1,0,-1,1,0,1,1"]) {
+    expect(() => parseArgs(["count", "--shape", shape])).toThrow("--shape must be 7 non-negative integers");
+  }
+  expect(parseArgs(["count", "--shape", "0,0,0,0,0,0,0"]).spec.shape).toEqual({
+    tasks: 0, parts: 0, depth: 0, steps: 0, sharedKeys: 0, separateMerges: 0, longestChain: 0,
+  });
+  const overflow = "9".repeat(309);
+  for (const args of [
+    ["shards", "ci_small", overflow, "0"],
+    ["plan", "ci_small", overflow, "p0", "approved"],
+  ]) {
+    expect(() => parseArgs(args)).toThrow("the count of shards must be an integer of at least 1");
+  }
+});
+
+/**
+ * The error of `allowedGroupMasks(roles, mode)`, which must refuse before it lists one mask. An
+ * unrefused request would list 2^32 masks, so the first push of a mask throws, and the row fails
+ * at once rather than run out of memory.
+ */
+function refusalBeforeAnyMask(roles: Role[], mode: "any" | "tr"): unknown {
+  const push = Array.prototype.push;
+  let pushed = 0;
+  Array.prototype.push = function () {
+    pushed++;
+    throw new Error("allowedGroupMasks started to list masks");
+  };
+  try {
+    allowedGroupMasks(roles, mode);
+    return undefined;
+  } catch (error) {
+    return error;
+  } finally {
+    Array.prototype.push = push;
+    expect({ mode, pushed }).toEqual({ mode, pushed: 0 });
+  }
+}
+
+test("join masks preserve their 32 bits and refuse a sequence or array beyond their representation", () => {
+  expect(allowedGroupMasks([...Array(30).fill("Impl"), "Test", "Review"], "tr")).toEqual([0, 2 ** 30]);
+  expect(allowedGroupMasks([...Array(31).fill("Impl"), "Test", "Review"], "tr")).toEqual([0, -(2 ** 31)]);
+  const tooMany = (mode: string) =>
+    `groups=${mode} for 33 steps requires 4294967296 masks, more than the 4294967295 entries of a JavaScript array`;
+  expect(refusalBeforeAnyMask(Array(33).fill("Impl"), "any")).toEqual(new Error(tooMany("any")));
+  const free: Role[][] = [
+    Array(33).fill("Test"),
+    Array(33).fill("Review"),
+    Array.from({ length: 33 }, (_, i) => (i % 2 === 0 ? "Test" : "Review")),
+    [...Array(32).fill("Review"), "Other"],
+  ];
+  for (const roles of free) {
+    expect(refusalBeforeAnyMask(roles, "tr")).toEqual(new Error(tooMany("tr")));
+  }
+  for (const mode of ["any", "tr"] as const) {
+    expect(() => allowedGroupMasks(Array(34).fill("Impl"), mode)).toThrow(
+      "the joins of 34 steps take 33 bits, more than the 32 of a join mask"
+    );
+  }
+});

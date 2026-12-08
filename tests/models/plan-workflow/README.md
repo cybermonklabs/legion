@@ -62,7 +62,7 @@ Test calls use one sample.
 
 ```text
 # leg gen: the generators' tests and their types
-bun test tests/models/plan-workflow/gen
+bun test --preload @legion/test-fixtures/row-deadline --timeout 60000 tests/models/plan-workflow/gen
 bunx tsc --noEmit -p tests/models/plan-workflow
 # the Quint legs: the rest in the model's directory
 cd tests/models/plan-workflow
@@ -86,8 +86,10 @@ cd tests/models/plan-workflow
 ```
 
 The `gen` leg runs the test command through
-`.github/scripts/bun_test_run.py plan-workflow-gen bun test tests/models/plan-workflow/gen` to retain its reports.
+`.github/scripts/bun_test_run.py plan-workflow-gen bun test --preload @legion/test-fixtures/row-deadline --timeout 60000 tests/models/plan-workflow/gen` to retain its reports.
 The checker commands above are unchanged by that wrapper.
+The command loads the shared deadline preload and sets one 60-second guard for each test.
+The tests use the shared temporary-directory and wait fixtures, without private per-row timeouts.
 
 The non-witness fast check ids are:
 

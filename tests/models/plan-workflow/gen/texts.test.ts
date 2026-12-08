@@ -1,15 +1,16 @@
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { TEXTS } from "./families";
 import { MODEL_DIR } from "./faults";
 import { writeFiles } from "./plans";
-import { expectCommitted, scratchDirectories } from "./testing";
+import { expectCommitted } from "./testing";
 import { CORPUS_PARTS, renderTextModules } from "./texts";
 
-const scratch = scratchDirectories("plan-texts-");
+const scratch = temporaryDirectories("plan-texts-");
 
 test("every committed per-text module is the output of gen/texts.ts", async () => {
-  const out = await scratch();
+  const out = scratch();
   const written = (await writeFiles(out, renderTextModules())).sort();
   expect(written.length).toBe(TEXTS.length * (1 + CORPUS_PARTS.length));
   // Any text's module of a kind that a text ever had: a committed module that gen/texts.ts no longer writes fails.

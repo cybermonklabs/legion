@@ -1,28 +1,7 @@
-/** What the tests of the generators share: scratch directories and the check of a committed file. */
-import { afterEach } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+/** What the generator tests share: the check of a committed file. */
+import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { firstDifference } from "./plans";
-
-/**
- * A function that makes a scratch directory under the temporary directory, its name starting with
- * `prefix`. Called at the top level of a test file, it removes after each test the directories
- * that the test made.
- */
-export function scratchDirectories(prefix: string): () => Promise<string> {
-  const made: string[] = [];
-  afterEach(async () => {
-    await Promise.all(
-      made.splice(0).map((directory) => rm(directory, { recursive: true, force: true }))
-    );
-  });
-  return async () => {
-    const directory = await mkdtemp(join(tmpdir(), prefix));
-    made.push(directory);
-    return directory;
-  };
-}
 
 /**
  * Throws at the first line where a committed file of `committedDir` differs from the file of one

@@ -1,3 +1,4 @@
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,14 +12,14 @@ import {
   shape,
   writeCorpus,
 } from "./plans";
-import { expectCommitted, scratchDirectories } from "./testing";
+import { expectCommitted } from "./testing";
 
-const scratch = scratchDirectories("plan-corpus-");
+const scratch = temporaryDirectories("plan-corpus-");
 
 const ref = (id: string) => `dispatch://ACME-1/artifact/plan-md#b-${id}`;
 
 test("every committed corpus/*.qnt is the output of gen/plans.ts", async () => {
-  const out = await scratch();
+  const out = scratch();
   const written = (await writeCorpus(CORPUS_DIR, out)).sort();
   const committed = (await readdir(CORPUS_DIR)).filter((f) => f.endsWith(".qnt")).sort();
   expect(committed).toEqual(written);
@@ -85,6 +86,21 @@ test("a task block with neither steps nor owner gets R5's default steps", () => 
     { role: "Review", agent: 4, pos: 2, label: "reviewer" },
     { role: "Other", agent: 0, pos: 3, label: "acceptance:owner" },
   ]);
+});
+
+test("unknown deployment roles, including prototype names, are Other", () => {
+  const roles = ["implementer", "tester", "reviewer", "constructor", "toString", "__proto__", "planner"];
+  const p = planOf("roles", `:::plan_task{#a steps="${roles.join(" ")}"}`);
+  expect(p.steps.map((s) => s.role)).toEqual([
+    "Impl",
+    "Test",
+    "Review",
+    "Other",
+    "Other",
+    "Other",
+    "Other",
+  ]);
+  expect(p.steps.map((s) => s.label)).toEqual(roles);
 });
 
 test("agents: owner keys, keys shared across the plan, and the added part of a sub-owner task", () => {
@@ -294,7 +310,7 @@ test("extract --check names each plan file that differs from the document, and w
     "```",
     "",
   ].join("\n");
-  const corpus = await scratch();
+  const corpus = scratch();
   const match = ':::plan_task{#a steps="implementer reviewer"}\n:::\n';
   const differs = ':::plan_task{#b steps="implementer"}\n:::\n';
   await writeFile(join(corpus, "INFRA-1-normal.md"), match);
@@ -309,7 +325,7 @@ test("extract --check names each plan file that differs from the document, and w
   expect(await readFile(join(corpus, "INFRA-1-normal.md"), "utf8")).toBe(match);
   expect(await readFile(join(corpus, "INFRA-2-speed.md"), "utf8")).toBe(differs);
   expect((await readdir(corpus)).sort()).toEqual(["INFRA-1-normal.md", "INFRA-2-speed.md"]);
-  const other = await scratch();
+  const other = scratch();
   await writeFile(join(other, "INFRA-3-normal.md"), match);
   expect(await checkPlans(doc, other)).toEqual({
     compared: 0,

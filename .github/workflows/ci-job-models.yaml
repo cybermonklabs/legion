@@ -543,7 +543,7 @@ jobs:
         name: Test the generators
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}
         working-directory: .
-        run: .github/scripts/bun_test_run.py plan-workflow-gen bun test tests/models/plan-workflow/gen
+        run: .github/scripts/bun_test_run.py plan-workflow-gen bun test --preload @legion/test-fixtures/row-deadline --timeout 60000 tests/models/plan-workflow/gen
       - id: check-plan-workflow-gen-typecheck
         name: Typecheck the generators
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}

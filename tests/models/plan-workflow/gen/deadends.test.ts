@@ -1,3 +1,6 @@
+import { processRunning } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,9 +16,8 @@ import {
 import { TEXTS } from "./families";
 import { MODEL_DIR } from "./faults";
 import { CORPUS_DIR } from "./plans";
-import { scratchDirectories } from "./testing";
 
-const scratch = scratchDirectories("plan-deadends-");
+const scratch = temporaryDirectories("plan-deadends-");
 
 /**
  * Recorded runs: tlc-counterexample.txt and tlc-timeout.txt are the output of two `quint verify
@@ -95,6 +97,10 @@ test("each of the 8 modules has its own name, its text and its mode's DROP and W
 
 test("the command line accepts --budget and refuses anything else", () => {
   expect(parseArgs(["--budget", "60"])).toBe(60);
+  expect(parseArgs(["--budget", "0"])).toBe(0);
+  expect(() => parseArgs(["--budget", "9".repeat(309)])).toThrow(
+    "usage: deadends.ts [--budget SECONDS]"
+  );
   for (const bad of [["x"], ["--budget"], ["--budget", "x"], ["--budget=60"]]) {
     expect(() => parseArgs(bad)).toThrow();
   }
@@ -150,17 +156,37 @@ test("TLC holds when it says that it completed and found a state", () => {
   expect(tlcVerdict(`${completed}0 distinct states found\n`, 0).verdict).toBe("no result (exit 0)");
 });
 
-/** Whether the process `pid` runs: it is there and is no zombie. */
-async function running(pid: number): Promise<boolean> {
-  try {
-    return !/^\d+ \(.*\) Z /s.test(await readFile(`/proc/${pid}/stat`, "utf8"));
-  } catch {
-    return false;
+test("TLC completion text cannot pass a failed, interrupted or timed-out process", () => {
+  const out = "Model checking completed. No error has been found.\n619 distinct states found\n";
+  for (const code of [1, -9, null, "timeout"] as const) {
+    expect(tlcVerdict(out, code)).toEqual({
+      verdict: code === "timeout" ? "does not fit the budget" : `no result (exit ${code})`,
+      states: "619",
+    });
   }
-}
+  expect(tlcVerdict("619 distinct states found\n", 0)).toEqual({
+    verdict: "no result (exit 0)",
+    states: "619",
+  });
+});
+
+test("TLC retains a reported counterexample even when its process does not complete", () => {
+  for (const error of [
+    "Error: Invariant noLostWork is violated.",
+    "Error: Temporal property completion was violated.",
+    "Error: Temporal properties were violated.",
+  ]) {
+    for (const code of [1, null, "timeout"] as const) {
+      expect(tlcVerdict(`${error}\n619 distinct states found\n`, code)).toEqual({
+        verdict: "counterexample",
+        states: "619",
+      });
+    }
+  }
+});
 
 test("a Quint call runs in a group of its own, which its timeout kills", async () => {
-  const dir = await scratch();
+  const dir = scratch();
   const quint = join(dir, "quint");
   const pid = join(dir, "pid");
   // A stand-in for Quint: `verify` starts a process that outlives the budget, as TLC does.
@@ -186,11 +212,10 @@ test("a Quint call runs in a group of its own, which its timeout kills", async (
   try {
     const run = await runner.tlc("none", []);
     expect([run.verdict, run.states]).toEqual(["does not fit the budget", "3,648"]);
-    // SIGKILL reaches each process of the group at once, but nothing signals the end of the one
-    // that Quint's stand-in started: so this waits for it, at most a second.
+    // SIGKILL reaches the whole group, but its child can remain a zombie until its adopter reaps it.
     const sleeper = Number(await readFile(pid, "utf8"));
-    for (let i = 0; i < 50 && (await running(sleeper)); i++) await Bun.sleep(20);
-    expect(await running(sleeper)).toBe(false);
+    await until(`Quint's child ${sleeper} has ended`, () => !processRunning(sleeper));
+    expect(processRunning(sleeper)).toBe(false);
   } finally {
     await runner.close();
   }

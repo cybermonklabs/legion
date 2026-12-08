@@ -263,7 +263,13 @@ export function planOf(name: string, text: string): Plan {
           if (known === undefined) keys.set(key, next);
           agent = known ?? next++;
         }
-        steps.push({ task: t, role: ROLE_TYPES[role] ?? "Other", agent, pos, label });
+        steps.push({
+          task: t,
+          role: Object.hasOwn(ROLE_TYPES, role) ? get(ROLE_TYPES, role) : "Other",
+          agent,
+          pos,
+          label,
+        });
       }
     });
   });

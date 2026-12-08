@@ -161,6 +161,7 @@ export function tlcVerdict(out: string, code: number | null | "timeout") {
   ) {
     verdict = "counterexample";
   } else if (
+    code === 0 &&
     /^Model checking completed\. No error has been found\./m.test(out) &&
     Number(states.replaceAll(",", "")) > 0
   ) {
@@ -301,7 +302,13 @@ export class Runner {
 export function parseArgs(args: string[]): number {
   if (args.length === 0) return DEFAULT_BUDGET;
   const [flag, value, ...more] = args;
-  if (flag === "--budget" && value !== undefined && more.length === 0 && /^\d+$/.test(value)) {
+  if (
+    flag === "--budget" &&
+    value !== undefined &&
+    more.length === 0 &&
+    /^\d+$/.test(value) &&
+    Number.isInteger(Number(value))
+  ) {
     return Number(value);
   }
   throw new Error("usage: deadends.ts [--budget SECONDS]");

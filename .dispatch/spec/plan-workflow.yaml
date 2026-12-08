@@ -147,7 +147,8 @@ claim: Every test of the plan workflow generators passes, with the tests that ho
 procedure_text:
   - Install Bun as the setup action for Bun does.
   - From the repository root, install the packages from the frozen lock file.
-  - From the repository root, run the Bun tests of the plan workflow generators under the shared Bun report wrapper, as the step does.
+  - Configure the Bun command with the shared deadline preload and one 60-second guard for each test.
+  - From the repository root, run the generator tests under the shared Bun report wrapper, as the step does.
   - The check passes only when every test passes.
 failing_example:
   - A committed Quint value of a corpus plan that differs from the output of the script that writes it.

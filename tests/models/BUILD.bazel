@@ -39,8 +39,17 @@ filegroup(
 bun_test(
     name = "bun_test_plan_workflow_gen",
     srcs = glob(["plan-workflow/gen/**/*.test.ts"]),
-    bun_args = ["tests/models/plan-workflow/gen"],
-    data = [":plan-workflow"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "--timeout",
+        "60000",
+        "tests/models/plan-workflow/gen",
+    ],
+    data = [
+        ":plan-workflow",
+        "//packages/test-fixtures:srcs",
+    ],
     directory = "",
     script = None,
 )
@@ -56,7 +65,10 @@ bun_script_test(
         "-p",
         "tests/models/plan-workflow",
     ],
-    data = [":plan-workflow"],
+    data = [
+        ":plan-workflow",
+        "//packages/test-fixtures:srcs",
+    ],
     directory = "",
 )
 
