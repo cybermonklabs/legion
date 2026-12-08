@@ -117,7 +117,9 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the upload's transaction: %v", err)
 			}
-			defer tx.Rollback(ctx)
+			// The commit and the explicit rollback below report their errors; this one only ends a
+			// transaction a failure left open.
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			if _, err := service.ReplaceText(joined, artifactID, uploadedReadBackText, model.Actor{Kind: "user", ID: "alice"}, liveDocumentToken(t, service, artifactID)); err != nil {
 				t.Fatalf("upload the document: %v", err)
