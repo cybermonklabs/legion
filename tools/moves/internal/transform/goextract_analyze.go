@@ -53,14 +53,17 @@ func (e *extraction) analyze(ctx context.Context) error {
 	}
 	var external *types.Package
 	var externalUses map[*ast.Ident]types.Object
+	var unbound []unboundName
 	pass := func(standard types.Importer) {
 		conf := e.typeConfig(ctx, standard)
 		e.info = &types.Info{
-			Defs:  map[*ast.Ident]types.Object{},
-			Uses:  map[*ast.Ident]types.Object{},
-			Types: map[ast.Expr]types.TypeAndValue{},
+			Defs:   map[*ast.Ident]types.Object{},
+			Uses:   map[*ast.Ident]types.Object{},
+			Scopes: map[ast.Node]*types.Scope{},
+			Types:  map[ast.Expr]types.TypeAndValue{},
 		}
 		e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
+		unbound = e.recoverUses()
 		external, externalUses = e.externalTypeUses(conf)
 	}
 	pass(nil)
@@ -84,6 +87,16 @@ func (e *extraction) analyze(ctx context.Context) error {
 				e.fwdIDs[obj.Name()] = true
 			}
 		}
+	}
+	// A name that may refer to a declaration the move takes from its file's package, where no
+	// forwarder keeps the name, is a reference the move may break and no rewrite can settle.
+	for _, u := range unbound {
+		if !e.moved(u.obj.Pos()) || e.moved(u.id.Pos()) || e.x.Aliases && e.fwd[u.obj] {
+			continue
+		}
+		g := e.files[e.fset.File(u.id.Pos())]
+		e.findings = append(e.findings, g.finding("unresolved-reference", u.id.Pos(), fmt.Sprintf("%s uses %s %s rather than the declaration map %s moves to %s",
+			declName(g, u.id.Pos()), u.id.Name, u.why, e.x.ID, e.x.DestPackage)))
 	}
 	e.refs, e.inner, e.local = map[*goFile][]*ast.Ident{}, map[*goFile]map[string]bool{}, map[*goFile]map[string]string{}
 	for id, obj := range e.info.Uses {
@@ -111,6 +124,108 @@ func (e *extraction) analyze(ctx context.Context) error {
 		return e.x.refuse(e.findings)
 	}
 	return nil
+}
+
+// recoverUses adds to e.info.Uses each reference of the source package's files that the check
+// did not record. The check types an imported package as one with no members, and go/types does
+// not visit what an invalid operand or type makes moot: the type an invalid value is asserted
+// to, the type arguments of an invalid generic type, the keys of a literal of an invalid type.
+// Each such identifier is bound as go/types binds a name, in the innermost scope the check
+// recorded around it and at its own position, so a local declaration of the same name still
+// hides a package-level one. It returns, unbound, each such identifier that may yet name a
+// top-level declaration of the package: a bare literal key, which names a field where the
+// literal's type is a struct, and a name inside a function literal the check did not reach,
+// whose own declarations it does not know.
+func (e *extraction) recoverUses() []unboundName {
+	var unbound []unboundName
+	top := e.pkg.Scope()
+	for _, g := range e.pkgFiles {
+		ast.PreorderStack(g.f, nil, func(n ast.Node, ancestors []ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok || e.info.Uses[id] != nil {
+				return true
+			}
+			if _, ok := e.info.Defs[id]; ok {
+				return true
+			}
+			parent := ancestors[len(ancestors)-1]
+			kv, _ := parent.(*ast.KeyValueExpr)
+			key := kv != nil && kv.Key == id
+			if !key && !mayRefer(id, parent) {
+				return true
+			}
+			obj, reached := e.binding(id, ancestors)
+			switch {
+			case !reached:
+				if obj := top.Lookup(id.Name); obj != nil {
+					unbound = append(unbound, unboundName{id, obj, "inside a function literal the type check did not reach, so it may name a local declaration"})
+				}
+			case key:
+				if obj != nil && obj.Parent() == top {
+					unbound = append(unbound, unboundName{id, obj, "as the key of a literal whose type the type check could not read, so it may name a field"})
+				}
+			case obj != nil:
+				e.info.Uses[id] = obj
+			}
+			return true
+		})
+	}
+	return unbound
+}
+
+// An unboundName is an identifier the check left unrecorded that may name obj, a top-level
+// declaration of the source package, and may be what why says instead.
+type unboundName struct {
+	id  *ast.Ident
+	obj types.Object
+	why string
+}
+
+// mayRefer reports whether id, a child of parent, can stand for an object a scope holds: not
+// where it declares a name, selects a field or method, or labels a statement.
+func mayRefer(id *ast.Ident, parent ast.Node) bool {
+	switch p := parent.(type) {
+	case *ast.File, *ast.ImportSpec, *ast.LabeledStmt, *ast.BranchStmt:
+		return false
+	case *ast.FuncDecl:
+		return p.Name != id
+	case *ast.TypeSpec:
+		return p.Name != id
+	case *ast.ValueSpec:
+		return !slices.Contains(p.Names, id)
+	case *ast.Field:
+		return !slices.Contains(p.Names, id)
+	case *ast.SelectorExpr:
+		return p.Sel != id
+	case *ast.AssignStmt:
+		return p.Tok != token.DEFINE || !slices.Contains(p.Lhs, ast.Expr(id))
+	case *ast.RangeStmt:
+		return p.Tok != token.DEFINE || p.Key != id && p.Value != id
+	}
+	return true
+}
+
+// binding is the object id names in the innermost scope the check recorded among its ancestors,
+// looked up at id's position, or nil where no scope holds the name. It reports false inside a
+// function the check did not reach, whose own declarations it does not know.
+func (e *extraction) binding(id *ast.Ident, ancestors []ast.Node) (types.Object, bool) {
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		node, function := ancestors[i], false
+		switch n := node.(type) {
+		case *ast.FuncDecl:
+			node, function = n.Type, true
+		case *ast.FuncLit:
+			node, function = n.Type, true
+		}
+		if scope := e.info.Scopes[node]; scope != nil {
+			_, obj := scope.LookupParent(id.Name, id.Pos())
+			return obj, true
+		}
+		if function {
+			return nil, false
+		}
+	}
+	return nil, true
 }
 
 func (e *extraction) standardTypes(ctx context.Context) types.Importer {

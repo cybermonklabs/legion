@@ -129,7 +129,8 @@ type finding struct {
 var findingKinds = []string{
 	"unparsable", "declaration-kind", "grouped-declaration", "build-constrained", "cgo", "dot-import",
 	"occupied-destination", "import-cycle", "unmoved-dependency", "destination-import", "unknown-import",
-	"import-conflict", "private-method", "unresolved-member", "unkeyed-literal", "moved-test-dependency", "test-method",
+	"import-conflict", "private-method", "unresolved-member", "unresolved-reference", "unkeyed-literal",
+	"moved-test-dependency", "test-method",
 }
 
 // next is the author's next step for a kind of finding.
@@ -165,6 +166,9 @@ func (x *declMap) next(kind string) string {
 			x.SourcePackage, x.DestPackage, x.SourcePackage)
 	case "unresolved-member":
 		return "give each receiver above an explicit Go type, then commit and run legion-carry again, or merge the target by hand (`git merge`)"
+	case "unresolved-reference":
+		return fmt.Sprintf("merge the target by hand (`git merge`), and qualify each name above with %s where it refers to the declaration map %s moves, or move the code that holds it: legion-carry rewrites only a reference it can resolve",
+			x.DestPackage, x.ID)
 	case "unkeyed-literal":
 		return "name each field in the struct literals above, then commit and run legion-carry again"
 	case "moved-test-dependency":

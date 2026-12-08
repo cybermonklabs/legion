@@ -471,6 +471,7 @@ Common refusals include:
 
 - The old package uses a private member of a moved type (`private-method`).
   An unresolved selector whose name matches such a member also stops the carry (`unresolved-member`).
+  A moved name the type check cannot bind for certain, such as a key of a literal whose type it cannot read, or a name in a function literal it does not reach, stops the carry too (`unresolved-reference`): qualify the reference or move it by hand.
 
 - The old package constructs a moved struct with positional values (`unkeyed-literal`).
 
