@@ -51,6 +51,10 @@ module workflow_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0,
     VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as c2 from "./workflow"
+  // Failed replay and external return at the family bounds: K=1, every other count zero, no CI-pass choice.
+  import workflow(PLANS = [replayForward, replayForwardImpl], TEXTS = Set("approved"), SETUPS = [], DROP = "",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rf from "./workflow"
   // Fixtures of examples.qnt that the tests of version 40's rules start from (`initSetup`), each with its own plan,
   // text and bounds. stale-twice and add-cycle run with every interleaving here, so that no CI pass comes by
   // reduction R1 at a choice of the simulator's.
@@ -172,7 +176,7 @@ module workflow_test {
     }
   }
   pure val factsTest = assert(and {
-    examplePlans.concat([returnsTogether]).foldl(true, (ok, p) => ok and factsAgree(p)),
+    examplePlans.concat([returnsTogether, replayForward, replayForwardImpl]).foldl(true, (ok, p) => ok and factsAgree(p)),
     w::facts(w::planSetup(defaultPlan, "approved")).defaultShape == Set(0),
     w::facts(w::planSetup(independent, "approved")).defaultShape == Set(),
     w::facts(w::planSetup(nestedRepair, "approved")).addBranch.get(3) == Set(3),
@@ -522,6 +526,63 @@ module workflow_test {
     .then(wt::settle(0)).then(wt::settle(1)).then(wt::tellAttested(1)).then(wt::ciReport(1, "pass"))
     .then(wt::lastDone(1)).then(wt::ciReport(0, "pass")).then(wt::lastDone(0)).then(wt::merge(0))
     .expect(wt::didMerge and wt::viol == Set())
+
+  // R24: on p7056, the failed replay names its next step (pos 1), before the external return's last implementer
+  // (pos 2). These are the 21 acts before the observed settle(0), with no synthetic reports or CI passes.
+  action replayForwardFailures = rf::startTask(0).then(rf::confirm(1, 0)).then(rf::acquire(0)).then(rf::acquire(1))
+    .then(rf::reportFailure(0, Set(1), -1)).then(rf::reportFailure(1, Set(1), -1))
+    .expect(rf::canSettle(rf::state, 0) and rf::canSettle(rf::state, 1) and
+      rf::state.probe.get(1) == Set(1) and rf::state.pos.get(1) == 0 and
+      rf::state.rep.get(1) == rf::noRep.with("ok", true).with("failed", Set(1)).with("rd", rf::state.head.get(1)) and
+      rf::state.passes == Set() and rf::state.repairing == Set() and rf::viol == Set())
+  action replayForwardPrefix = rf::initPlan(replayForward).then(rf::startTask(2)).then(rf::startTask(1))
+    .then(rf::acquire(1)).then(rf::acquire(4)).then(rf::pass(1, false)).then(rf::settle(1))
+    .then(rf::pass(4, false)).then(rf::settle(2)).then(rf::acquire(2)).then(rf::pass(2, false)).then(rf::settle(1))
+    .then(rf::acquire(3)).then(rf::pass(3, true)).then(rf::settle(1))
+    .expect(rf::state.head.get(1) == Set(31) and rf::state.phase.get(1) == rf::Last and rf::viol == Set())
+    .then(replayForwardFailures)
+  // p6621's actual prefix: the intermediate step is Impl, so its initial pass pushes commit 21.
+  action replayForwardImplPrefix = rf::initPlan(replayForwardImpl).then(rf::startTask(1)).then(rf::startTask(2))
+    .then(rf::acquire(1)).then(rf::acquire(4)).then(rf::pass(1, false)).then(rf::settle(1))
+    .then(rf::acquire(2)).then(rf::pass(2, true)).then(rf::settle(1)).then(rf::pass(4, false)).then(rf::settle(2))
+    .then(rf::acquire(3)).then(rf::pass(3, true)).then(rf::settle(1))
+    .expect(rf::state.head.get(1) == Set(21, 31) and rf::state.phase.get(1) == rf::Last and rf::viol == Set())
+    .then(replayForwardFailures)
+  val replayForwardSafe = and {
+    rf::onlyAllowedStarts, rf::state.pos.get(1) == 1, rf::state.phase.get(1) == rf::Run,
+    rf::state.sst.get(2) == rf::Ready, rf::state.sst.get(3) == rf::Idle,
+    rf::state.rep.get(2) == rf::noRep, rf::state.rep.get(3) == rf::noRep,
+    rf::state.rep.get(1).ok, rf::state.rep.get(1).failed == Set(1), rf::state.probe.get(1) == Set(),
+    rf::state.repairing == Set(1), rf::state.paused == Set(0), rf::state.waitOn.get(0) == Set(1),
+    rf::state.notices == Set((1, "attestation-failed")),
+    rf::canAcquire(rf::state, 2), not(rf::canAcquire(rf::state, 3)), not(rf::canRejoin(rf::state, 0)),
+    rf::viol == Set()
+  }
+  // The intermediate step must report before the last implementer starts. Both attesters then reread the repair,
+  // all three tasks finish, task 0 merges their work and the issue closes.
+  action finishReplayForward(pushes) = rf::acquire(2).then(rf::pass(2, pushes))
+    .expect(rf::state.sst.get(3) == rf::Idle and not(rf::canAcquire(rf::state, 3)) and rf::viol == Set())
+    .then(rf::settle(1))
+    .expect(rf::state.pos.get(1) == 2 and rf::state.sst.get(3) == rf::Ready and
+      rf::state.rep.get(2).ok and not(rf::canRejoin(rf::state, 0)) and rf::viol == Set())
+    .then(rf::acquire(3)).then(rf::pass(3, true)).then(rf::settle(1))
+    .expect(not(rf::state.repairing.contains(1)) and rf::staleSteps(rf::state, 1) == Set(1) and
+      rf::canRejoin(rf::state, 0) and rf::viol == Set())
+    .then(rf::confirm(1, 0)).then(rf::rejoin(0)).then(rf::acquire(0)).then(rf::acquire(1))
+    .then(rf::pass(0, false)).then(rf::pass(1, false)).then(rf::settle(0)).then(rf::settle(1))
+    .then(rf::tellAttested(1)).then(rf::ciReport(1, "pass")).then(rf::lastDone(1))
+    .then(rf::ciReport(2, "pass")).then(rf::lastDone(2))
+    .then(rf::ciReport(0, "pass")).then(rf::lastDone(0)).then(rf::merge(0)).then(rf::close)
+    .expect(rf::state.closed and rf::allDone(rf::state) and rf::completion and rf::viol == Set())
+  run replayForwardTogetherTest = replayForwardPrefix.then(rf::settle(0)).expect(replayForwardSafe)
+    .then(finishReplayForward(false)).expect(rf::state.mainSet == Set(31, 32))
+  // Settling the own replay first must choose the same safe destination; the external return shares its rework.
+  run replayForwardOwnFirstTest = replayForwardPrefix.then(rf::settle(1)).then(rf::settle(0))
+    .expect(replayForwardSafe).then(finishReplayForward(false)).expect(rf::state.mainSet == Set(31, 32))
+  run replayForwardImplTogetherTest = replayForwardImplPrefix.then(rf::settle(0)).expect(replayForwardSafe)
+    .then(finishReplayForward(true)).expect(rf::state.mainSet == Set(21, 22, 31, 32))
+  run replayForwardImplOwnFirstTest = replayForwardImplPrefix.then(rf::settle(1)).then(rf::settle(0))
+    .expect(replayForwardSafe).then(finishReplayForward(true)).expect(rf::state.mainSet == Set(21, 22, 31, 32))
   // v4-return-ends-replay (finding 9, README.md, "Findings"): the acts of TLC's counterexample of completion on plan
   // p6031 without the rule, with the CI passes that reduction R1 gave there as CI's reports. Task 0's tester fails
   // task 1 while a replay of task 1's tester is open (`confirm`), and the settle that returns task 1 to its last

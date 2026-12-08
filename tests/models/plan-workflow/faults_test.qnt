@@ -89,6 +89,16 @@ module faults_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v3-return-together",
     FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrtr from "./workflow"
+  // Additional v3-return-together regressions on replay-forward (p7056). The catalog's primary fixture remains
+  // returns-together (p6031), and these check the same underlying onlyAllowedStarts property.
+  import workflow(PLANS = [replayForward], TEXTS = Set("approved"), SETUPS = [], DROP = "v3-return-together",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as v3rf from "./workflow"
+  // As with vrt/vrtr, the `all` reduction acquires each ready step before another report. CI_FAILS=1 avoids R1's
+  // nondeterministic CI pass when a task reaches Last; no CI failure occurs in the test.
+  import workflow(PLANS = [replayForward], TEXTS = Set("approved"), SETUPS = [], DROP = "v3-return-together",
+    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as v3rfr from "./workflow"
   // v4-return-ends-replay runs plan p6031 too: workflow.qnt bound as fault_basis binds it, on that plan, unreduced,
   // and reduced under the scope `chains+uncoded`, the deeper run's, in which TLC found the break (finding 9). Under
   // `all`, where `acquire` runs to quiescence, the replayed tester starts as soon as its replay opens, before task 0's
@@ -482,6 +492,24 @@ module faults_test {
     .then(vrtr::startTask(0)).then(vrtr::confirm(1, 1)).then(vrtr::acquire(0)).then(vrtr::acquire(2))
     .then(vrtr::reportFailure(0, Set(1), -1)).then(vrtr::reportFailure(2, Set(1), -1)).then(vrtr::settle(0))
     .expect(vrtr::viol.contains("onlyAllowedStarts"))
+
+  // The same fault on a tester before every implementation step. This is p7056's observed prefix; dropping
+  // v3-return-together makes its own failure name the last implementer instead of going on to the next step.
+  // The final settle makes that implementer Ready before the earlier test passed again.
+  run returnTogetherReplayTest = v3rf::initPlan(replayForward).then(v3rf::startTask(2)).then(v3rf::startTask(1))
+    .then(v3rf::acquire(1)).then(v3rf::acquire(4)).then(v3rf::pass(1, false)).then(v3rf::settle(1))
+    .then(v3rf::pass(4, false)).then(v3rf::settle(2)).then(v3rf::acquire(2)).then(v3rf::pass(2, false))
+    .then(v3rf::settle(1)).then(v3rf::acquire(3)).then(v3rf::pass(3, true)).then(v3rf::settle(1))
+    .then(v3rf::startTask(0)).then(v3rf::confirm(1, 0)).then(v3rf::acquire(0)).then(v3rf::acquire(1))
+    .then(v3rf::reportFailure(0, Set(1), -1)).then(v3rf::reportFailure(1, Set(1), -1)).then(v3rf::settle(0))
+    .expect(v3rf::viol.contains("onlyAllowedStarts"))
+  run returnTogetherReplayReducedTest = v3rfr::initPlan(replayForward).then(v3rfr::startTask(2)).then(v3rfr::startTask(1))
+    .then(v3rfr::acquire(1)).then(v3rfr::acquire(4)).then(v3rfr::pass(1, false)).then(v3rfr::settle(1))
+    .then(v3rfr::acquire(2)).then(v3rfr::pass(4, false)).then(v3rfr::settle(2)).then(v3rfr::pass(2, false))
+    .then(v3rfr::settle(1)).then(v3rfr::acquire(3)).then(v3rfr::pass(3, true)).then(v3rfr::settle(1))
+    .then(v3rfr::startTask(0)).then(v3rfr::confirm(1, 0)).then(v3rfr::acquire(0)).then(v3rfr::acquire(1))
+    .then(v3rfr::reportFailure(0, Set(1), -1)).then(v3rfr::reportFailure(1, Set(1), -1)).then(v3rfr::settle(0))
+    .expect(v3rfr::viol.contains("onlyAllowedStarts"))
 
   // Finding 9 (README.md, "Findings"): its break of completion over the family, on plan p6031, by the acts of TLC's
   // counterexample, with the CI passes that reduction R1 gave there as CI's reports, and the owner's stop and later

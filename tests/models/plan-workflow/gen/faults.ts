@@ -27,8 +27,9 @@ interface Fault {
   /** Why no property breaks, for a fault without `breaks`. */
   why?: string;
   /**
-   * The fixture (examples.qnt `FIXTURES`, by name) of the fault's tests: its test in
-   * faults_deep_test.qnt starts there (`FIXTURE`), and its tests in faults_test.qnt run its plan.
+   * The primary fixture (examples.qnt `FIXTURES`, by name) of the fault's tests: its test in
+   * faults_deep_test.qnt starts there (`FIXTURE`). Tests in faults_test.qnt also cover regression plans,
+   * checking the same property (the underlying property for a twin).
    * None for a fault whose tests start from plan `early`.
    */
   fixture?: string;
@@ -320,6 +321,8 @@ export const FAULTS: Fault[] = [
     rule: "returns that land on one task are decided together: a failed attestation names the last implementation step at or before the failed step, the task goes back to the earliest step that any of them names, and every later step of the task is reset",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "returns-together",
+    // The fixture and its twin remain p6031's. returnTogetherReplayTest and its reduced test also break the
+    // underlying onlyAllowedStarts on p7056, whose own failed replay has no earlier implementation step.
   },
   {
     name: "v4-return-ends-replay",

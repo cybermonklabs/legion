@@ -138,6 +138,16 @@ module examples {
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
     Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
         4 -> sd(2, 0, Other, 0)))
+  // A tester before any implementation, then an intermediate step and the last implementer: the replayed
+  // tester's failure advances to the intermediate step while an external failure returns to the last implementer.
+  // One settle must choose the earlier destination. These are ci_shape_1232's p7056 and p6621 by hand; in the
+  // latter the intermediate step is Impl and its first pass pushes commit 21. Neither joins examplePlans.
+  pure val replayForward = example("replay-forward",
+    Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
+    Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Test, 2), 2 -> sd(1, 1, Other, 3), 3 -> sd(1, 2, Impl, 4),
+        4 -> sd(2, 0, Other, 5)))
+  pure val replayForwardImpl = replayForward.with("name", "replay-forward-impl")
+    .with("steps", replayForward.steps.setBy(2, s => s.with("role", Impl)))
   // R14, "Waits in a circle" of the root's Design, and the rule add-wait-cycle: a sub-owner (task 0) with one part at
   // its start (task 1) and a part that it adds only after a return (task 2), itself a sub-owner whose parts (tasks 3
   // to 6) are mergeCycle's tasks, whose waits form a cycle. The plan runs until its sub-owner adds task 2: Legion reads

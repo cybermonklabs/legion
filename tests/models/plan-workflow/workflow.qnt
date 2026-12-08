@@ -643,18 +643,27 @@ module workflow {
   // R7, R7a, R24, R25: act on all reports once, at the group barrier.
   pure def canSettle(w, t) = w.phase.get(t) == Run and not(isSub(w, t)) and
     not(w.paused.contains(t)) and (not(openFix(w, t)) or not(w.fix.get(t).gotRep)) and batchSettles(w, t)
-  // The step that task t's own group returns t to when the group settles (`settleGroup`): the earliest step that its
-  // failed reports name, and after a drained fix that pushed or got a report the step after the first implementation
-  // step, and the step that a return held by that fix names (the rule return-waits-fix); -1 where it returns t
-  // nowhere, or where a fix that waits or runs takes the group's failures.
-  pure def groupReturn(before: WorkflowState, t: int): int = {
+  // R7, R24, rerun-failure-goes-on: a failed replay with no earlier implementation step counts as a return to
+  // the step after the replay's group. The report goes with it; the failed step runs again after the last step
+  // passed again (`staleStep`). -1 where no replay failure advances the task.
+  pure def replayOnward(before: WorkflowState, t: int): int =
+    if (before.probe.get(t) != Set() and v40Rule(before, "rerun-failure-goes-on") and
+        current(before, t).exists(s => before.rep.get(s).failed.contains(t))) before.pos.get(t) + 1
+    else -1
+  // The destination of t's own group: `settleGroup` applies it and `settle` combines it with external returns.
+  // Failed reports and drained fixes keep priority. Only when none names a step, no unhandled failure remains
+  // and no external return pauses t does a failed replay advance it (`replayOnward`). -1 for no destination,
+  // including a group whose failures an open fix takes.
+  pure def groupReturn(before: WorkflowState, t: int, returned: Set[int]): int = {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
     val resume = implPos(before, firstOf(before, t)) + 1
     val drained = f.st == "drain"
-    if (failed != Set() and openFix(before, t)) -1
-    else earliest(failed.map(s => localReturn(before, s)).union(addIf(drained and (f.pushed or f.gotRep), resume))
+    val named = earliest(failed.map(s => localReturn(before, s)).union(addIf(drained and (f.pushed or f.gotRep), resume))
       .union(addIf(drained, f.held)))
+    if (failed != Set() and openFix(before, t)) -1
+    else if (named >= 0 or failed != Set() or externalFailures(before, t).intersect(returned) != Set()) named
+    else replayOnward(before, t)
   }
   // R7a, R24, the approved text's rule return-shares-rework: each return of task t, to step `dest`, marks t as under
   // rework until it passes its last implementation step again, so that a later return shares it: a return by a
@@ -668,7 +677,7 @@ module workflow {
     val failed = failedIn(before, t).filter(s => not(before.rep.get(s).toFix))
     val f = before.fix.get(t)
     val drained = f.st == "drain"
-    val dest = groupReturn(before, t)
+    val dest = groupReturn(before, t, returned)
     val cleared = if (drained) after.with("fix", after.fix.set(t, noFix)) else after
     val unhandled = failed.exists(s => {
       val r = before.rep.get(s)
@@ -687,20 +696,11 @@ module workflow {
     else if (waiting != Set()) cleared.with("paused", cleared.paused.union(Set(t)))
       .with("waitOn", cleared.waitOn.setBy(t, js => js.union(waiting))).with("probe", cleared.probe.set(t, Set()))
     else if (before.probe.get(t) != Set()) {
-      // R7, R24, the approved text's rule rerun-failure-goes-on: a failure of a replayed step that has no earlier
-      // implementation step (`ownReturn`, -1) counts as one return of its task, and the report goes with the task to
-      // its next step: the task goes on from the replay's group, under rework (`rework`), and the step runs again
-      // once the task's last step passed again (`staleStep`). Without the rule, the task goes back to where the replay
-      // found it, and the same step runs again at the same head.
-      val onward = before.pos.get(t) + 1
-      if (v40Rule(before, "rerun-failure-goes-on") and
-          current(before, t).exists(s => before.rep.get(s).failed.contains(t)))
-        rework(enter(cleared, t, onward), t, onward)
-      else {
-        val back = before.probeBack.get(t)
-        cleared.with("phase", cleared.phase.set(t, back.phase)).with("pos", cleared.pos.set(t, back.pos))
-          .with("base", cleared.base.set(t, back.base)).with("probe", cleared.probe.set(t, Set()))
-      }
+      // No return from this replay: restore where it found t. With rerun-failure-goes-on dropped, a failed replay
+      // comes here too, and the same step can run again at the same head.
+      val back = before.probeBack.get(t)
+      cleared.with("phase", cleared.phase.set(t, back.phase)).with("pos", cleared.pos.set(t, back.pos))
+        .with("base", cleared.base.set(t, back.base)).with("probe", cleared.probe.set(t, Set()))
     } else {
       val updated = enter(cleared, t, before.pos.get(t) + 1)
       if (current(before, t).contains(lastOf(before, t)))
@@ -718,11 +718,10 @@ module workflow {
       val advanced = batch.fold(w, (x, u) => settleGroup(w, x, u, returned))
       val reset = returned.fold(advanced, (x, j) => {
         val first = firstOf(w, j)
-        // R7, R24, the approved text's rule v3-return-together (finding 8): returns that land on one task are decided
-        // together. The return that j's own group of this batch made (`groupReturn`, which `settleGroup` applied above
-        // and no step has taken yet) and this one send j to the earlier step of the two, and `enter` (`resetTarget`)
-        // resets every step of j from there on, so that none is Ready before its earlier steps pass.
-        val own = if (v40Rule(w, "v3-return-together") and batch.contains(j)) groupReturn(w, j) else -1
+        // R7, R24, v3-return-together: combine this external return with the destination that j's own group
+        // applied above, including a failed replay's next step. No step has run there yet. Reset the whole suffix
+        // from the earliest destination, so that none is Ready before its earlier steps pass again.
+        val own = if (v40Rule(w, "v3-return-together") and batch.contains(j)) groupReturn(w, j, returned) else -1
         // An already queued return shares its rework; a fix at the destination gets the report.
         val updated = if (w.repairing.contains(j)) x
           else if (first >= 0 and first == lastOf(w, j) and openFix(w, j))
