@@ -10,4 +10,4 @@ body: |-
   The run-permit migration includes a project-specific rollback procedure in docs/rollbacks/20261208082032_run_permit.md.
 time: 2026-12-08T12:11:27Z
 custom:
-    Issue: INFRA-8575
+    Issue: pr8005

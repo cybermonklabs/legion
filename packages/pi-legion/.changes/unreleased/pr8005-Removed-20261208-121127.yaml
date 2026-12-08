@@ -5,4 +5,4 @@ body: |-
   Every runnable holder counts toward that ceiling; started runs can continue above it.
 time: 2026-12-08T12:11:27Z
 custom:
-    Issue: INFRA-8575
+    Issue: pr8005

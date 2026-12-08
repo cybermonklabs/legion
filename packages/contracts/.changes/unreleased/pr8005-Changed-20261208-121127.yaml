@@ -5,4 +5,4 @@ body: |-
   Add the daemon contract entry for the retired routes and state fields without changing historical contract records.
 time: 2026-12-08T12:11:27Z
 custom:
-    Issue: INFRA-8575
+    Issue: pr8005
