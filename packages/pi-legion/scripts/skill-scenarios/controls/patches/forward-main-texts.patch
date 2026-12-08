@@ -420,11 +420,11 @@ index 43d634f89..fccc1ef35 100644
  - a squash into a base other than the default branch:
    tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
    Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
-diff --git a/skills/legion-architect/references/plan.md b/skills/legion-architect/references/plan.md
-index 753daf5eb..afe221dde 100644
---- a/skills/legion-architect/references/plan.md
-+++ b/skills/legion-architect/references/plan.md
-@@ -47,10 +47,12 @@ The table lists the steps in the order of the default steps:
+diff --git a/skills/legion-architect/references/plan-steps.md b/skills/legion-architect/references/plan-steps.md
+index 034da58d0309771e402d60aa5444c5dfe5d81f0a..9e66c57200e3fa828b70f7b40cf81c00cfa9afde 100644
+--- a/skills/legion-architect/references/plan-steps.md
++++ b/skills/legion-architect/references/plan-steps.md
+@@ -17,10 +17,12 @@ The table lists the steps in the order of the default steps:
  | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
  | `acceptance:owner` | review | `accepting` | Your step: without it the last step's pass starts the merger and the retro together, or holds a parent before its merge and its retro while issues beneath it are in the workflow and not in `verifying`, and nothing waits for you to read the evidence. |
  

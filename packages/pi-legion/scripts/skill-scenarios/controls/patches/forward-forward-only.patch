@@ -359,11 +359,11 @@ index 39a63f39d..920491f06 100755
  #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
  #      ends failed, no rating), then closed done -> no retro after close.
  #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
-diff --git a/skills/legion-architect/references/plan.md b/skills/legion-architect/references/plan.md
-index 753daf5eb..afe221dde 100644
---- a/skills/legion-architect/references/plan.md
-+++ b/skills/legion-architect/references/plan.md
-@@ -47,10 +47,12 @@ The table lists the steps in the order of the default steps:
+diff --git a/skills/legion-architect/references/plan-steps.md b/skills/legion-architect/references/plan-steps.md
+index 034da58d0309771e402d60aa5444c5dfe5d81f0a..9e66c57200e3fa828b70f7b40cf81c00cfa9afde 100644
+--- a/skills/legion-architect/references/plan-steps.md
++++ b/skills/legion-architect/references/plan-steps.md
+@@ -17,10 +17,12 @@ The table lists the steps in the order of the default steps:
  | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
  | `acceptance:owner` | review | `accepting` | Your step: without it the last step's pass starts the merger and the retro together, or holds a parent before its merge and its retro while issues beneath it are in the workflow and not in `verifying`, and nothing waits for you to read the evidence. |
  
