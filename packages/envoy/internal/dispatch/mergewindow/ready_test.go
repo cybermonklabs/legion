@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -178,10 +177,9 @@ func TestReadyPullRequest(t *testing.T) {
 		t.Parallel()
 		pull := func(n int, change ...func(*PullRequest)) PullRequest {
 			h := fmt.Sprintf("h%d", n)
-			own := deliveryrank.Base{Issue: fmt.Sprintf("ACME-%d", n), Project: "ACME", Board: fmt.Sprint(n)}
 			p := PullRequest{Number: n, Head: h, FactsHead: h, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main", ChecksHead: h, PassedChecks: []string{"ci-ok"},
 				Approvals: []Approval{{Reviewer: "alice", Commit: h, Proof: Readiness{Ready: true}}},
-				Rank:      DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue, Project: own.Project, Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+				Rank:      ownRank(fmt.Sprintf("ACME-%d", n), fmt.Sprint(n), time.Time{})}
 			for _, c := range change {
 				c(&p)
 			}
