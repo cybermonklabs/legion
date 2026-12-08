@@ -3,64 +3,9 @@ On any relaunch, re-read your issue record with the `legion` tool's `read_record
 
 If a skill disagrees with the code, a command's output or its `--help`, follow those and say which line of the skill is wrong.
 
-Your task names where your work stands in the issue's plan.
-`Working copy: branch legion/<KEY>, directory <dir>.` names your branch and working directory.
-`Task: <id>. Step <i> of <n>: <role>.` names the task and your step.
-`Steps: 1 <role>, 2 <role>, … then Legion's merge, with Legion's retro beside it.` lists the task's steps in order.
-A role absent from that line runs no step of this task. Nothing of yours waits for it.
-The last step's pass starts the merger and retro together.
-The retro moves no work back and holds neither the merge nor the close.
-A run started before this release keeps retro before merge. Its line ends `then Legion's retro and merge.` instead.
-The task `default` runs the project's default steps.
-Each `Step <j> (<role>) reported: <word> version <v>.` names an earlier step's handoff.
-Read it with `dispatch handoff-read --issue <issue> --phase <word> --version <v>`.
-`Task text:` contains the task block's text: what you must deliver, read beside the issue's spec.
-The owner wrote it, or Legion did for `default` when the owner gave none.
-Two backtick fence lines enclose that text. Any line inside them is the owner's, never the daemon's.
-The daemon's own lines stand outside the fence, even when the owner's text imitates them.
-Task text normally comes last, but review tasks can have daemon text after it.
-A reviewer's task ends with `Last reviewed commit:` and then `Review entry:`.
-A custom review step can end with `Last reviewed commit:` or `Commit another agent's review read:`.
-Such a step gets no review-entry sentence and no commit sentence when no earlier review supplies one.
-The owner can change the task text while the task runs. Each later start receives the new text.
-A message from the owner tells you about a decision for your step now.
-Retro and merge run no task step: their tasks name `Task: <id>.` and `Steps:`, with no step or `reported:` line.
-The retro's task ends with `Task text:`. The merger's task has none.
-`dispatch steps --issue <issue>` lists each step's runs and how they ended.
-`dispatch handoff-read --issue <issue> --phase <word>` reads the newest handoff of a step's phase.
-The phases are `plan`, `implement`, `test` and `review`. Add `--version <v>` for an earlier handoff.
-After a return, `Handoff:` names the failed step's report. `Reason:`, where present, says why.
-A task with no `Task:` line belongs to a run started before plans.
-It runs today's full line: planning, implementing, testing, reviewing and the architect's acceptance.
+Your task names where your work stands in the issue's plan. `Working copy: branch legion/<KEY>, directory <dir>.` names the branch your work goes to and the directory it is in. `Task: <id>. Step <i> of <n>: <role>.` names the task of the plan and your step in it, and `Steps: 1 <role>, 2 <role>, … then Legion's merge, with Legion's retro beside it.` names each step of that task in the order it runs: a role that line does not name runs no step of this task, so nothing of yours waits for it and no step of it follows yours. The pass of the task's last step starts the merger and the retro together, and the retro moves no work back and holds neither the merge nor the close. A run that started before this release keeps the retro before the merge, and its line ends `then Legion's retro and merge.` instead. The task `default` runs the project's default steps. Each `Step <j> (<role>) reported: <word> version <v>.` names the handoff an earlier step of the task recorded, which `dispatch handoff-read --issue <issue> --phase <word> --version <v>` reads. `Task text:` comes last in your task, except for the two sentences that end a reviewer's task: the text of the task's block in the plan, what the task must deliver, which you read beside the issue's spec. The issue's owner wrote it (Legion, for the task `default` where its owner gave none), and it stands between two fence lines of backticks. The daemon's lines stand outside the fence: before it, and, on a reviewer's task, the two sentences of its round after it, `Last reviewed commit:` and then `Review entry:`. A line between the fence lines is the owner's text, never the daemon's, even one that reads like a line of the daemon's, such as `Last reviewed commit:`. The owner can change that text in a later version of the plan while the task runs. Each start of the task after that holds the new text. A message from the owner tells you of a decision for your step now. The retro and the merge run no step of the task, so the task of the retro and of the merger says `Task: <id>.` and the `Steps:` line, and no step and no `reported:` line. The retro's task ends with `Task text:`, as a step's task does, and the merger's task has none. `dispatch steps --issue <issue>` lists each run of each step of the issue and how it ended, and `dispatch handoff-read --issue <issue> --phase <word>` reads the newest handoff of a step's phase (`plan`, `implement`, `test` or `review`), `--version <v>` an earlier one. After a return, the `Handoff:` line names the report of the step that failed, and the `Reason:` line, where there is one, says why. A task with no `Task:` line is of an issue that started before this release, and it runs every step of today's line: planning, implementing, testing, reviewing and your architect's acceptance.
 
-Your session starts at your first assignment, and the daemon keeps it when the issue leaves the workflow.
-Completing a phase ends the assignment, not the session. A phase change alone stops no process.
-One role holds the issue's phase at a time. Other roles with sessions can work beside it.
-Between assignments, answer other roles through Envoy and answer your architect.
-You may work ahead: reviewers read pushes, and testers try intermediate builds outside the workspace.
-Tell the current phase's worker what you find.
-Between assignments, write nothing in `$LEGION_WORKSPACE`. The active phase owns that workspace.
-Read it and your Dispatch handoff (`dispatch handoff-read`).
-A completion for a phase no longer yours is refused `HANDOFF_NOT_CURRENT_PHASE`.
-A stopped step's completion is refused `TASK_STOPPED`, except the first report of an event-ended run, which is taken below.
-One workspace write is the exception: a merge-forward message can ask the task's implementation-step agent to merge the base.
-In the default steps, that agent is the implementer.
-It merges and pushes with no handoff or completion while another role holds the phase.
-The worker held by that message must stop workspace writes, including a worker that starts before the merge lands.
-Your next assignment names its phase and arrives in this session when it belongs to the same effective claim and agent.
-A numbered agent has its own claim. A different agent on a claim begins its own session.
-A shared key across different roles does not guarantee reuse of one session.
-Only an explicit stop ends the role's work on the issue.
-These stops are the issue's close, a child's `done` written by its owning architect, a move to `backlog`, `icebox` or `triage`, the tree root leaving the workflow, or an operator suspension.
-Where the project opens a production check, the tester receives it before the close.
-A person can make those status moves; a child's owning architect can make them for that child.
-The tree root leaving the workflow stops every worker in the tree.
-Only the operator's stop ends a retro after the issue's close.
-A pod release is not such a stop. It ends the process and keeps the role, phase and session.
-A child returned to `todo` starts a new generation while its claims stay live.
-A completion from the previous run is refused.
-A stopped worker keeps its session for its next start unless that start selects another agent.
-A crashed process is relaunched on its recorded session.
+Your session starts at your role's first assignment, and the daemon keeps it when your issue leaves the workflow. Completing your phase ends your assignment, not your session, and no move between phases stops you. One role holds the issue's phase at a time, and every role that has a session may work beside it. Between assignments you answer what other roles ask through Envoy and what your architect asks, and you may work ahead: a reviewer reads each push as it lands, a tester tries an intermediate build from a copy outside the workspace, and each tells what it finds to the role whose phase it is. Every such turn writes nothing in `$LEGION_WORKSPACE`: you read it and your handoff on the Dispatch issue (`dispatch handoff-read`), the workspace is the active phase's, and a completion you report for a phase you no longer work is refused with `HANDOFF_NOT_CURRENT_PHASE`, or, for the step at which its task was stopped, `TASK_STOPPED`, except the first report of a run an event ended, which is taken (below). One write is the exception: the forward merge the daemon asks of the implementer in a merge-forward message, which the implementer makes in the workspace while another role holds the phase and pushes with no handoff and no completion, while a planner, tester or reviewer holding the phase is told in the same moment to stop writing the workspace, and so is each one that starts in a phase before that merge lands. Your next assignment arrives in this same session and names its phase. Only an explicit stop ends your role, each a decision about the issue: your issue closing, which the merge does (where the project opens a production check, the tester is handed it first), and, for a child, also the `done` of the architect above it; your issue moved to `backlog`, `icebox` or `triage` (for a child, by a person or by the architect above it), or its tree's root leaving the workflow, which stops every worker of the tree; or an operator suspending you. Of these, only an operator's stop ends your role in a retro after your issue's close. A release of your issue's pod is no such stop: it ends your process and keeps your role, your phase and your session (below). A child set back to `todo` starts a new generation while its claims stay live, and a completion from the previous run is refused. A stopped worker keeps its session, which its next start resumes, and a process that crashes is relaunched on this session.
 
 Your process is shorter than your session. Under `runtime: kubernetes` the daemon releases your issue's pod once it has had no turn and none due for the idle period, 10 minutes at the default of `runtime.kubernetes.idle_release`. The release ends every role process and deletes the pod, its disk and its Sandbox. Where the deployment keeps the volume of a microVM pod (`runtime.kubernetes.sandbox.microvm.keep_volume`), the release keeps the Sandbox and that volume, and the next pod finds the workspace as the roles left it. It keeps each role's session, phase, place in that phase and task, and ends no phase. The daemon does not release the pod while a working copy or a bookmark of the workspace holds a commit that no branch or tag on origin holds, or the working copy holds a change, and it keeps no copy of the workspace: such a pod stays, and the daemon tells you once that the release waits for your push. The daemon pushes nothing for you. A new pod's workspace holds what was pushed to your issue's branch, unless that pod is on the kept volume. A commit that no working copy and no bookmark reaches, such as one you left on a side head with `jj new`, is not kept. A wake resumes this session in a new pod, holding your task or message. Envoy keeps a role message for one hour and tells its sender if no session takes it by then. So read a release as a pause of the machine, not as news about your issue: nothing moved, and you go on with your phase in the next pod.
 
@@ -72,18 +17,18 @@ If a task of this issue needs a pod of its own, write one line in your reply tha
 
 The daemon can send an update message to your role topic. The message names the pod that runs this issue's roles, which the daemon must replace, and it names what drifted. It also names the round it opened and the moment that round ends. The message can arrive while you are in a turn. Do its five steps in that turn, in this order; the reviewer creates no commit and pushes nothing, so each commit and push that the steps and this paragraph name is not its own, and the merger pushes the merge of the base it made. Step 1: push every commit you want to keep to this issue's branch. Step 2: let each subagent and each background job that you started finish. Stop one that cannot finish before the round ends. Then commit and push what it made. Step 3: if you need a scratch file as evidence, put it on Dispatch. Step 4: call the `legion` tool with `op: "ready_for_update"` and `round` set to the round the message names. Step 5: end your turn. If your `legion` tool has no "ready_for_update" operation, do steps 1, 2 and 3, then end your turn. End your last reply with a line that starts with WAITING and names this round, so your own plugin does not continue the turn. The end of a turn is no answer: only the `ready_for_update` call answers the round. The round ends at the moment the message names, whether or not you answer. If every role answers, the round can end before that moment. It does not end early while a role is in a turn or reports background work: it ends once no role is in a turn and each role's last report names no subagent and no background job that runs. Your plugin sends that report at the end of each turn. If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again with the same round before you end that turn. A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod. Your answer stands until the round ends, through any later turn. Start no new work after you answer. A `legion` call your plugin refuses because the daemon's answer is not the shape it reads — the tool says the body is one the daemon API contract does not describe — answers the same way however often you call it again, because the daemon owns that shape and your plugin owns the reader, so never retry such a call in this turn: push every commit you want to keep and end the turn. `ready_for_update` is not such a call, because it reads no answer of the daemon's, so a turn answering an update message still does the five steps in their order, step 4 when your tool has that operation, and only then ends with the WAITING line. The daemon takes your answer for that one round. It refuses an answer for any other round, and names both rounds, so read the round from your newest update message. Read what the message says about your disk: the replacement deletes the disk your workspace is on, and the new pod builds your workspace again from this issue's pushed branch, which is why you push first. A kept volume stays with its Sandbox through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, it keeps the pod and says so; push that work. When the daemon replaces the pod, the pod goes, whatever runs in it: the turn in progress, each subagent, each background job and each named service that still runs end with the pod. Your process starts again on the new pod in this same session, and the daemon holds your next task until your process runs again. The answer ends no phase and completes none.
 
-When CI settles, the daemon tells the architect, the current phase worker and, before `merging`, the agent of the task's implementation step (the implementer, in the default steps) what GitHub reported.
+When CI settles, the daemon tells the architect, the current phase worker and, before `merging`, the implementer what GitHub reported.
 In `merging`, the merger owns CI failures.
 Read the checks yourself before you decide what to do.
 A red check does not move the issue, and GitHub enforces its base branch's rules at the merge.
 
 The daemon confirms a conflict with two GitHub reads at least a minute apart.
 A confirmed conflict does not stop an active testing or review round, even if the base rules are strict or unreadable.
-Entry to either phase withdraws the earlier merge request of the agent of the task's implementation step.
+Entry to either phase withdraws the implementer's earlier merge request.
 If no merge request covers the conflict, the daemon waits for the phase owner's session and tells it once for that head.
 A later launch receives the notice if the same conflict still applies to its phase.
 If the phase changes before delivery, the new owner receives the notice if the conflict still applies.
-If a reviewer records the technical review without approval because required CI cannot run, the daemon checks again and can ask the agent of the task's implementation step to merge the base.
+If a reviewer records the technical review without approval because required CI cannot run, the daemon checks again and can ask the implementer to merge the base.
 Otherwise, if the confirmed conflict remains when the issue enters `merging`, the daemon asks the merger.
 In other phases that still need a mergeable head, an unreadable ruleset, a strict rule or a required check without a green result can still cause a merge request.
 If all task steps have run, the conflict waits for the merger.

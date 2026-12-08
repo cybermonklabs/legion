@@ -4,8 +4,8 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 
 ## Reintegrating the base
 
-The agent of the task's implementation step (the implementer, in the default steps) merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
-Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so that agent merges then only when the daemon's merge-forward message or the merger asks it.
+The implementer merges the base into the issue branch only when GitHub reports it `CONFLICTING`, the daemon's merge-forward message asks it (*The daemon's ask*, below), its own architect asks because of a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
+Past the review the merger merges the base forward when it merges, for a conflict or for a check the base's newer code breaks (its role prompt, "A head that conflicts with its base"), so the implementer merges then only when the daemon's merge-forward message or the merger asks it.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
@@ -56,9 +56,9 @@ The base requires a pull request to be current with it.
 The daemon could not read the base's rules.
 Where every step of the task has run, in `accepting` with no step of its task after it, or in `retro` on a run that started before this release, which keeps the retro before the merge, the conflict waits for the merger.
 
-- Before `merging` the agent of the task's implementation step (the implementer, in the default steps) gets a merge-forward message on its role topic, and in `merging` the merger does.
+- Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
   Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
-  At that agent's own step (`implementing`, in the default steps) its assignment and its completion stand.
+  In `implementing` the phase is the implementer's, and its assignment and its completion stand.
 
 - In `testing` and `reviewing`, the phase's worker is told to stop:
   the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone of the issue, stops its review.
