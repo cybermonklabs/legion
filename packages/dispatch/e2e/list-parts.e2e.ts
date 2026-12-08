@@ -336,26 +336,16 @@ async function expectStatusPill(scope: Locator, words: string): Promise<void> {
 }
 
 /** The ask card of `side` inside `scope`: the urgency accent on the card's own article, named by
- *  its urgency and drawn in high's accent, and its notch, hidden, where `notched`. */
-async function expectAskCard(
-  scope: Locator,
-  seeded: Seeded,
-  side: Side,
-  notched: boolean
-): Promise<Locator> {
+ *  its urgency and drawn in high's accent. An open card draws no notch: its coloured edge and its
+ *  name are its whole urgency mark (`AskCard`); only a record draws the notch. */
+async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {
   const card = listForm(scope, "urgency", "accent").and(
     scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`)
   );
   await expect(card).toHaveRole("article");
   await expect(card).toHaveAccessibleName("Urgency: High");
   await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
-  const notch = listForm(card, "urgency", "notch");
-  if (notched) {
-    await expect(notch).toHaveText("HIGH");
-    await expectDecorative(notch);
-  } else {
-    await expect(notch).toHaveCount(0);
-  }
+  await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   return card;
 }
 
@@ -556,7 +546,7 @@ test("Inbox short thread rows draw the priority tag and one relative native time
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then opens the Inbox drawer.
-test("Inbox drawer ask cards draw the priority control, the urgency badge, accent and notch, and the ask header's age @phone", async ({
+test("Inbox drawer ask cards draw the priority control, the urgency badge and accent, and the ask header's age @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -568,7 +558,7 @@ test("Inbox drawer ask cards draw the priority control, the urgency badge, accen
       const row = rowFrame(inboxListFrame(inbox), seeded.asks[side].id);
       await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
       await expectPriorityControl(row, seeded, side);
-      const card = await expectAskCard(row, seeded, side, true);
+      const card = await expectAskCard(row, seeded, side);
       // The drawer's ask body is under 32rem at both widths, so its header says the short form.
       await expectAskHeaderAge(card, seeded, side, "short");
       await expect(row.locator("time")).toHaveCount(1);
@@ -617,17 +607,14 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      // Beside the list from 1280 px the notch hangs over the card and the header says the long
-      // form; below it the reading view draws the notch in its strip
-      // (`components/list/urgency.tsx`'s `UrgencyNotch`) and its body under 32rem says the short
-      // form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
+      // Beside the list from 1280 px the header says the long form; below it the reading view's
+      // body under 32rem says the short form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
+      // The reading view's strip holds no urgency notch for an open card either.
       const wide = hasReadingPane(page);
-      const card = await expectAskCard(inboxPane(page), seeded, side, wide);
+      const card = await expectAskCard(inboxPane(page), seeded, side);
       await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
       if (!wide) {
-        const strip = listForm(readingView(page), "urgency", "notch");
-        await expect(strip).toHaveText("HIGH");
-        await expectDecorative(strip);
+        await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
       // The head holds the priority control: the pane's own header, or on a phone the reading
       // view's More panel.

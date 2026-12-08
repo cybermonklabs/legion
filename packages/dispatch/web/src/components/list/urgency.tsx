@@ -98,10 +98,11 @@ export function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): bo
   return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
 }
 
-/** The urgency mark a card's frame wears (`hasUrgencyNotch`): the open card's (`AskCard`) and
- *  each record's (`AskCompletionCard`), drawn as a child of the positioned frame it hangs over.
- *  In a phone's reading view it stands in the view's strip beside the title instead
- *  (`StripMark`), so the question starts under the strip whatever the urgency. */
+/** The urgency mark a record's frame wears (`hasUrgencyNotch`), each record's
+ *  (`AskCompletionCard`, through the record's header), drawn as a child of the positioned frame
+ *  it hangs over; an open card draws none (`AskCard`). In a phone's reading view it stands in the
+ *  view's strip beside the title instead (`StripMark`), so the question starts under the strip
+ *  whatever the urgency. */
 export function UrgencyNotch({
   ask,
   inBlock,

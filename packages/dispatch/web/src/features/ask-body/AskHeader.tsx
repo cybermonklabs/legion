@@ -111,9 +111,9 @@ const ON_PAGE = {
   state: pageLabelChip,
 } as const;
 
-/** Whether a card's frame leaves the row of room above it that its urgency notch hangs into: the
- *  open card's (`AskCard`) and each record's (`AskCompletionCard`). In a phone's reading view the
- *  mark stands in the view's strip instead (`UrgencyNotch`), so the frame there leaves none. */
+/** Whether a record's frame (`AskCompletionCard`) leaves the row of room above it that its
+ *  urgency notch hangs into. An open card draws no notch (`AskCard`). In a phone's reading view
+ *  the mark stands in the view's strip instead (`UrgencyNotch`), so the frame there leaves none. */
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   return hasUrgencyNotch(ask, inBlock) && !inReadingView;
