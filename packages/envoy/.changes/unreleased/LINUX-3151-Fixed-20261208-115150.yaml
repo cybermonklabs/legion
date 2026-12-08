@@ -10,7 +10,9 @@ body: |-
   as CommonMark reads it. The work of these decisions has a fixed bound in each render: past it, in
   a document with code spans of thousands of lines, Dispatch writes a space before each later line
   that does not begin with a letter, the code still reads back whole, and the server logs that the
-  bound was reached. Stored display trees are read again (display tree version 8).
+  bound was reached. Long code spans inside typed blocks reuse continuation storage instead of
+  retaining a summary for each joined line. Stored display trees are read again (display tree
+  version 8).
 time: 2026-12-08T11:51:50Z
 custom:
   Issue: LINUX-3151
