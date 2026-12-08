@@ -1042,9 +1042,23 @@ reaches a target's key. Their time is part of the lint job, which `ci-ok` needs,
 pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
 these limits. The report and its tools are INFRA-6473's.
 
+The report's `golangciInstall` builds the pinned linter from its module-cache tree with the recipe of `//.github/scripts:dispatch_envoy_boundary`.
+It locates that exact module version, downloads it when the tree is absent, then runs `go build ./cmd/golangci-lint` there.
+The build uses `GOWORK=off`, `GOFLAGS=-mod=readonly` and the same version/date linker stamps.
+Both builds inherit the job's Go SDK, GOCACHE and GOMODCACHE, so Go can reuse matching compile actions.
+The report keeps its own versioned binary cache and verifies the binary's version on each side.
+It never reads the boundary target's disposable `TEST_TMPDIR` binary.
+
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
+
+Within one report, tsc's adapter keeps successful `--showConfig` results from selection for the following run with the same compiler, root and program paths.
+Each root's run consumes those results before its first clean or build changes that tree.
+It reads any selected programs that selection did not inspect on that side.
+A new plan discards previous snapshots.
+Failed reads and run-time reads are not cached.
+Both cleans, reference traversal, strict flags and selected checks remain unchanged.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every
