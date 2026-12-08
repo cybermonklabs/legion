@@ -1,7 +1,7 @@
 ---
 title: Dispatch sign-in
 parent: dispatch-identity
-depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
+depends_on: [envoy-listener]
 paths: [packages/envoy/internal/dispatch/auth]
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`).
