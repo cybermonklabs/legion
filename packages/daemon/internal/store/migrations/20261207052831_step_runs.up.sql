@@ -71,7 +71,9 @@
 -- it and the issue key in lower case. A row whose claim none of these gives, one of no issue or of
 -- no step, stops the migration at the column's not-null rule, which names the row, rather than take
 -- a claim it cannot tell. A run of the issue's current generation takes the entry of the phases
--- row of its step (the role that works it, at its task and place), and every other run 0. Its plan
+-- row that stands for its step: the row of its step (the role that works it, at its task and
+-- place), else that role's row of no step, from which the release before read the step's entry
+-- until the step's own row stood (record.StepRowOf); every other run takes 0. Its plan
 -- is the version in force at its generation, its branch the task's or the issue's, and a run of
 -- the issue's current generation names the pull request of its branch where one is stored.
 --
@@ -198,7 +200,8 @@
 -- 20261117064152_step_starts_roll_forward, which a later rollback's way back re-arms, then reads
 -- the table it was written for. What the fold costs is the earlier runs of each place, which the
 -- release before keeps no row of: Dispatch keeps their step records, and the roll forward writes
--- one row for each place again, taking each run's entry from the phases row of its step again.
+-- one row for each place again, taking each run's entry from the phases row that stands for its
+-- step again.
 -- What the role costs is the role a run ran as where a later version
 -- of the plan changed it: the release before reads the role of a run from the plan rows in force,
 -- and the roll forward fills it from those again. What the columns of plan_tasks cost is the
@@ -443,8 +446,13 @@ update step_starts s set generation = w.generation, role = w.role,
   plan_artifact = coalesce(given.artifact_id, ''), plan_version = coalesce(given.version, 0),
   branch = w.branch, pr_repo = opened.repo, pr_number = opened.number
 from worked w
+-- The row that stands for the step: the row of the step, else the role's row of no step, which the
+-- release before read the step's entry from until the step's own row stood (record.StepRowOf;
+-- record's legacyRowEntry reads by the same rule for a place with no run).
 left join lateral (select p.entry, p.entry_task, p.entry_given_task, p.entry_from, p.entry_moved_back from phases p
-    where w.generation = w.current and p.issue = w.issue and p.role = w.role and p.step_task = w.task and p.step_place = w.place) entered
+    where w.generation = w.current and p.issue = w.issue and p.role = w.role
+      and (p.step_task = w.task and p.step_place = w.place or p.step_task = '' and p.step_place = 0)
+    order by p.step_task = '' limit 1) entered
   on true
 left join lateral (select plan.artifact_id, plan.version from issue_plans plan
     where plan.issue = w.issue and plan.generation = w.generation order by plan.version desc limit 1) given on true

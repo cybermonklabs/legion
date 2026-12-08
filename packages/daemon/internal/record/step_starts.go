@@ -767,10 +767,10 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, boo
 // count after the latest run's where that run reads RunUncounted, a step an earlier release started
 // after a rollback, which it marks ended first, so the record of the run that row counted keeps its
 // own id. The run it opens stands for that one, so it keeps the entry that run holds, which the
-// store's upgrade filled from the phases row of its step (store migration 20261207052831), where
-// start names none: the entry the earlier release raised is the one its worker stands on. A place
-// with no run has no run to keep it from, so there the run takes the entry facts of the phases row
-// of its step, as that upgrade's fill takes them for a run it finds (legacyRowEntry): the release
+// store's upgrade filled from the phases row that stands for its step (store migration
+// 20261207052831), where start names none: the entry the earlier release raised is the one its
+// worker stands on. A place with no run has no run to keep it from, so there the run takes the
+// entry facts of that row, as that upgrade's fill takes them for a run it finds (legacyRowEntry): the release
 // before raised its worker's entry on that row, and every reader of this release reads it from the
 // run. No start read the run's agent, so the run keeps no start totals, and no owner-step of it has
 // reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
@@ -833,7 +833,7 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 // that role's row of no step, which stood for the step's row until the step's entry moved it there
 // (RoleRowAt's rule at that release, Store.MovePhaseToStep); the zero RunEntry where that row holds
 // no entry or there is no such row. It reads the columns store migration 20261207052831's fill
-// copies onto each run it finds, the same ones, so a run the boot opens for a place with no run
+// copies onto each run it finds, from the same row by the same rule, so a run the boot opens for a place with no run
 // (OpenUncountedStep) holds what the release before's worker stood on. No write of this release
 // changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
 func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {

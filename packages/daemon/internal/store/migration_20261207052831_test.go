@@ -442,6 +442,47 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 	}
 }
 
+// A run whose role holds no row of its step takes its entry from that role's row of no step: the
+// release before read the step's entry there (record.StepRowOf) until the step's own row stood, as
+// a planned issue's role does whose row a release before the plan rows wrote. A role that holds
+// both takes the row of its step. The way back puts the entry back on that same row, so a roll
+// forward after a rollback fills the run from it again, and a late report of the run still finds
+// the entry its start raised. LEGION-208's planner holds only a row of no step, on entry 1;
+// LEGION-201's planner holds the row of its step 1 on entry 2 and a row of no step on entry 1.
+//
+// The faults it catches, each with its control in the migration's fill: a fill that reads only the
+// row of the step (`and (p.step_task = w.task and p.step_place = w.place or p.step_task = ” and
+// p.step_place = 0)` read as `and p.step_task = w.task and p.step_place = w.place`, under which
+// LEGION-208's run holds entry 0); and one that prefers the row of no step (`order by p.step_task =
+// ” limit 1` read as `order by p.step_task = ” desc limit 1`, under which LEGION-201's run holds
+// entry 1, 'an earlier start').
+func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, stepRunsVersion-1)
+	execAll(t, store, stepRunsBefore...)
+	execAll(t, store, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told,
+		entry, entry_task, entry_given_task, entry_given_entry, entry_given_generation, entry_from, entry_moved_back, step_task, step_place) values
+		('LEGION-208', 'planner', '', '', 0, '', 0, 0, '{}', 0, 1, 'plan it', 'the plan''s task', 1, 1, 'admitted', false, '', 0),
+		('LEGION-201', 'planner', '', '', 0, '', 0, 0, '{}', 0, 1, 'an earlier start', '', 0, 0, null, false, '', 0)`)
+	if applied, err := store.Migrate(context.Background()); err != nil || applied != 1 {
+		t.Fatalf("migrate through the step runs = %d migrations, %v; want this one", applied, err)
+	}
+	const runs = `select concat_ws(' ', issue, task, kind, place, starts, role, entry, quote_literal(entry_task), quote_literal(given_task),
+		quote_literal(entry_from)) from step_starts where issue in ('LEGION-201', 'LEGION-208') and kind = 'step' and place = 1 order by issue`
+	want := []string{"LEGION-201 a step 1 2 planner 2 'plan it' '' ''", "LEGION-208 a step 1 1 planner 1 'plan it' 'the plan''s task' 'admitted'"}
+	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the planners' runs after the migration = %q, want each run's entry from the row of its step, else its role's row of no step: %q", got, want)
+	}
+	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	if applied, err := store.Migrate(context.Background()); err != nil || applied != 1 {
+		t.Fatalf("the roll forward after the way back = %d migrations, %v; want this one again", applied, err)
+	}
+	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the planners' runs after the way back and the roll forward = %q, want the entries their starts raised: %q", got, want)
+	}
+}
+
 // The table itself refuses a run of no claim (step_starts_claim_check): every run names the claim
 // that runs it, so a writer that left the claim empty, by any route, is refused at its insert. The
 // same row with a full claim is taken.
