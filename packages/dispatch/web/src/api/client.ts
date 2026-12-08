@@ -1,10 +1,12 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  IdempotencyLandedCode,
-  InboxThreadKind,
-  MessageThreadPage,
+import {
+  type AgentInterruptNoAnswerCause,
+  AgentInterruptNoAnswerResponseSchema,
+  type AskThreadPage,
+  type AskThreadRow,
+  type CommentThreadPage,
+  type IdempotencyLandedCode,
+  type InboxThreadKind,
+  type MessageThreadPage,
 } from "@legion/contracts";
 import {
   AUTH_NO_IDENTITY,
@@ -144,6 +146,7 @@ export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
 interface ErrorPayload {
   code?: string;
   error?: string;
+  cause?: unknown;
   state?: UserIssueState;
   candidates?: readonly ErrorCandidate[];
   changes_reason?: string;
@@ -179,6 +182,9 @@ export class ApiError extends Error {
    *  apart (`next_step`): a page that names a next step of its own shows it after these words.
    *  The message is the whole refusal, as Dispatch wrote it. Undefined on every other refusal. */
   readonly refusal: string | undefined;
+  /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
+   *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
+  readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
 
   constructor(status: number, payload: ErrorPayload, retryAfterMs?: number) {
     super(payload.error ?? `Dispatch request failed (${status})`);
@@ -192,6 +198,8 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
+    const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
+    this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }
 }
 
@@ -604,6 +612,12 @@ export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a
 // It is transient, so the shared retry policy keeps retrying it like any other 5xx.
 export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
+}
+
+export function isAgentHistoryNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
+  );
 }
 
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
@@ -1867,6 +1881,15 @@ export class DispatchApiClient {
     );
   }
 
+  getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
+    return this.read(
+      "/api/v1/agents/{session_id}/stream/history",
+      { session_id: sessionID },
+      { before },
+      { signal }
+    );
+  }
+
   /** A person's message to many sessions. */
   createBroadcast(input: Body<"/api/v1/broadcasts", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/broadcasts", {}, input, bounds);
@@ -2091,7 +2114,11 @@ export class DispatchApiClient {
   }
 
   /** One version's bytes. A large file on a slow line can take longer than any read deadline, so
-   *  this GET carries none. */
+   *  this GET carries none. A document version answers as JSON, its text; a stored file's
+   *  version answers its bytes under `Content-Disposition: attachment` whatever their type
+   *  (`serveFileVersion`), and so does each version a document keeps from the file it was before
+   *  a Markdown upload made it one. The header, never the body, tells the two apart, since a file
+   *  saved as JSON can spell a document version that holds "": an attachment stays its bytes. */
   async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
@@ -2099,8 +2126,9 @@ export class DispatchApiClient {
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+    const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (mime.includes("application/json")) {
+    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
       return (await response.json()) as ArtifactVersionText;
     }
 

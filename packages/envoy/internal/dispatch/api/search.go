@@ -102,9 +102,11 @@ const (
 	// per request or per corpus; a corpus whose true matches cluster lower would need a new floor
 	// chosen the same way.
 	searchMeaningFloor = 0.25
-	markStart          = "\uE000" // private-use sentinels: ts_headline writes them, markSnippet turns them into <mark>
-	markEnd            = "\uE001"
-	headlineOptions    = "StartSel=" + markStart + ", StopSel=" + markEnd + ", MaxWords=24, MinWords=12, MaxFragments=1"
+	// headlineOptions is ts_headline's options after the row's StartSel and StopSel
+	// (searchHeadlineSelectSQL). A headline that a comment here or in pmdoc says was measured with
+	// headlineOptions was cut with them after StartSel U+E000 and StopSel U+E001, the first pair
+	// of searchSentinelLateralSQL, as the tests' headlineOptionsFor writes them.
+	headlineOptions = "MaxWords=24, MinWords=12, MaxFragments=1"
 	// searchWindowCandidates is how many nearest windows one window arm takes before its
 	// `distinct on (id)` keeps the nearest window of each item. Every arm is held to
 	// contracts.SearchKindDepth items afterwards (ranked), but a window is not an item: one
@@ -302,15 +304,30 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // (updated_since), and /api/v2 its start and its end (from, to); the end is read under
 // searchUntil alone, so a statement that binds none is the text it was measured as.
 func searchRowFilters(status, author, written string, window searchWindow) string {
-	filters := `
-     and (q.status_filter = '' or ` + status + ` = q.status_filter)
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)
+	return searchStatusFilter(status) + searchAuthorFilter(author) + searchWrittenFilter(written, window)
+}
+
+// searchStatusFilter, searchAuthorFilter and searchWrittenFilter are searchRowFilters' three
+// filters; the status and author filters are also made alone. Each opens with its own test that
+// the search does not narrow by it, so with that value empty it reads none of its expressions.
+func searchStatusFilter(status string) string {
+	return `
+     and (q.status_filter = '' or ` + status + ` = q.status_filter)`
+}
+
+func searchAuthorFilter(author string) string {
+	return `
+     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+}
+
+func searchWrittenFilter(written string, window searchWindow) string {
+	filter := `
      and (q.updated_since is null or ` + written + ` >= q.updated_since)`
 	if window == searchUntil {
-		filters += `
+		filter += `
      and (q.updated_to is null or ` + written + ` < q.updated_to)`
 	}
-	return filters
+	return filter
 }
 
 // searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
@@ -419,8 +436,13 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 // answering SQLSTATE 22P02 for the whole search.
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
+	windowItemUUID  = windowItemUUIDOf("e")
 )
+
+// windowItemUUIDOf renders the guarded post id for a window-row alias.
+func windowItemUUIDOf(alias string) string {
+	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
+}
 
 // searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
 // by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:
@@ -485,6 +507,30 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   ) txt on true
 `
 
+// searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
+// private-use characters its headline is cut and read with, selected beside the headline and
+// src.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and U+E00F,
+// of which src.text, the text ts_headline reads, holds neither character (is_free), so no
+// character of that text is read as a match. Where src.text holds a character of every pair, or
+// is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
+// alone.
+const (
+	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
+	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
+  left join lateral (
+    select p.start_sel, p.stop_sel,
+           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
+      from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
+                   (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
+                   (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
+     order by is_free desc, p.ord
+     limit 1
+  ) sel on true
+`
+)
+
 // searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
 // searchAsOfTexts. texts, like legsSource, is always this package's own text, never a request's.
@@ -492,7 +538,7 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
-// read for the page's own rows. An empty shown leaves the text as it was before the hook existed.
+// read for the page's own rows. An empty shown adds nothing to the text.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
@@ -511,7 +557,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       %[6]s
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
 %[2]s  -- The window of the text the headline is cut from: the 4000 characters from 1500 before the
@@ -523,7 +569,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+%[7]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -552,7 +598,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL)
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -990,15 +1036,15 @@ const searchTimeoutFallbackBudget = time.Second
 // (endSearchStatementsAt says why).
 var searchKeywordBudgetAtACut = 6 * time.Second
 
-// searchBoundsAtACut splits searchStatementBound, read at the call since tests shorten it, between
-// a search at a cut's meaning statement and the keyword statement its timeout falls back to: the
-// keyword statement keeps searchKeywordBudgetAtACut and the meaning statement has the rest, so a
-// search whose meaning statement runs out answers its keyword hits with its two statements
-// together within the bound. A bound no longer than the budget, which only a test sets, is split
-// in half, which keeps both statements inside it: the budget would give the keyword statement
-// more than the whole bound and leave the meaning statement none.
-func searchBoundsAtACut() (meaning, keyword time.Duration) {
-	bound := searchStatementBound
+// searchBoundsAtACut splits bound, which its caller passes (searchBounds), between a search at a
+// cut's meaning statement and the keyword statement its timeout falls back to: the keyword
+// statement keeps searchKeywordBudgetAtACut, read at the call since tests shorten it, and the
+// meaning statement has the rest, so a search whose meaning statement runs out answers its
+// keyword hits with its two statements together within the bound. A bound no longer than the
+// budget, which only a test sets, is split in half, which keeps both statements inside it: the
+// budget would give the keyword statement more than the whole bound and leave the meaning
+// statement none.
+func searchBoundsAtACut(bound time.Duration) (meaning, keyword time.Duration) {
 	keyword = searchKeywordBudgetAtACut
 	if keyword >= bound {
 		keyword = bound / 2
@@ -1008,11 +1054,12 @@ func searchBoundsAtACut() (meaning, keyword time.Duration) {
 
 // searchBounds is the bound of a search's meaning statement and the budget of the keyword
 // statement its timeout falls back to, both read at the call since tests shorten them: at a cut
-// the two shares of searchStatementBound (searchBoundsAtACut), and at the present the whole
-// bound and the server's fallback allowance (searchFallbackAllowance).
+// the two shares of searchStatementBound (searchBoundsAtACut), unless this test server overrides
+// the whole bound, and at the present the whole bound and the server's fallback allowance
+// (searchFallbackAllowance).
 func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return searchBoundsAtACut()
+		return searchBoundsAtACut(cmp.Or(s.cutStatementBound, searchStatementBound))
 	}
 	return searchStatementBound, s.searchFallbackAllowance()
 }
@@ -2698,8 +2745,11 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
 // limit. No arm at a cut does that: in both statements each walk's test applies the project and
 // the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
-// walk's project predicate leaves out only windows that test refuses. So the scoped statement
-// keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
+// walk's project predicate leaves out only windows that test refuses, but for one shape of ask
+// that cmd/dispatch-seed writes and no route does, which searchAsOfMeaningQuery keeps and the
+// scoped walk does not read (searchAsOfAskWindowProject). For every other window the scoped
+// statement keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered
+// search too.
 //
 // A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
 // search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
@@ -2720,7 +2770,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
-// cmd/dispatch/main.go), and the process that skipped it has no way of its own to learn that
+// cmd/dispatch/startup_store_loops.go), and the process that skipped it has no way of its own to learn that
 // the other has finished: an in-memory flag would leave half the deployment searching the
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
@@ -2742,7 +2792,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
-// (cmd/dispatch/main.go), so a process that serves a search has applied every migration it
+// (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
 // carries. What does reach that state is a database somebody repaired by hand, one restored
 // from a dump taken before the migration, or one somebody is in the middle of moving - and each
 // of them is a fact about the deployment, which is why the read says so and answers the
@@ -2808,13 +2858,16 @@ const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
 
 // scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
-// through the headline and the text it was cut from - into a SearchResponse. q is the original
-// query text, for each result's href (searchHref's own query-string echo).
+// through the headline, the text it was cut from and the row's sentinel pair - into a
+// SearchResponse. q is the original query text, for each result's href (searchHref's own
+// query-string echo).
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (model.SearchResponse, error) {
 	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var result model.SearchResult
 		var kind, ownerKind, id, headline, source *string
+		var start, stop string
+		var pairFree bool
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2841,6 +2894,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			&rank,
 			&headline,
 			&source,
+			&start,
+			&stop,
+			&pairFree,
 		); err != nil {
 			return model.SearchResponse{}, err
 		}
@@ -2850,8 +2906,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
-			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
-			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: *ownerTitle, Status: *ownerStatus}
+			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
+			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
+			// as cmd/dispatch-seed writes. The ask, comment and document arms keep such a hit with
+			// a null title and status, and the hit answers them empty.
+			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
+			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 		} else {
 			result.Owner = model.SearchOwner{
 				Kind:       *ownerKind,
@@ -2878,16 +2938,25 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		headlineText := deref(headline)
 		// The snippet is the headline set back into the text ts_headline read and widened to the
 		// constructs it cut into (pmdoc.SearchSnippet), read once for both the HTML snippet and its
-		// tree, so the two show the same text.
-		snippet := pmdoc.SearchSnippet(headlineText, deref(source), markStart, markEnd)
-		result.Snippet = markSnippet(snippet)
+		// tree, so the two show the same text, with the row's own sentinel pair. Where no pair was
+		// free (pairFree is false, searchSentinelLateralSQL), the text holds a character of every
+		// pair, or there is no text, so the headline is read alone, with no text to set it back
+		// into. The hit is read in the mode of the text it was cut from (texttrees.ModeOfKind), by
+		// the snippet's check of where it draws code as by its tree, so the check reads the tree
+		// the reader is shown.
+		mode := texttrees.ModeOfKind(result.Kind)
+		setBackInto := deref(source)
+		if !pairFree {
+			setBackInto = ""
+		}
+		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		result.Snippet = markSnippet(snippet, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
 		// headline is the empty snippet here too, for the reason above: the tree of no text.
 		if trees {
-			mode := texttrees.ModeOfKind(result.Kind)
-			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, mode))
+			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, start, stop, mode))
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
@@ -2934,8 +3003,8 @@ func firstTerm(query string) string {
 	return readSearchQuery(query).firstTerm()
 }
 
-func markSnippet(headline string) string {
-	return strings.NewReplacer(markStart, "<mark>", markEnd, "</mark>").Replace(html.EscapeString(headline))
+func markSnippet(headline, start, stop string) string {
+	return strings.NewReplacer(start, "<mark>", stop, "</mark>").Replace(html.EscapeString(headline))
 }
 
 // issueDocumentHref is the SPA route for one of an issue's documents: the primary document is

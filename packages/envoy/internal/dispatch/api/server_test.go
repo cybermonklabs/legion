@@ -311,6 +311,10 @@ type testServerOptions struct {
 	// the keyword fallback's deadline run on: nil is clock.Real(), and a test that orders the
 	// fallback beside a held meaning statement passes a fake it moves once the statement waits.
 	searchFallbackClock clock.Clock
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// Only a test sets it.
+	cutStatementBound time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -623,6 +627,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
+	served.cutStatementBound = options.cutStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
