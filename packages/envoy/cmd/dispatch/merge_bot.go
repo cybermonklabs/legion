@@ -32,8 +32,9 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			return attributor.LoadWindowSnapshot(ctx, pool, repo, now)
 		},
-		OnEvaluation: bot.OnEvaluation,
-		OnPass:       bot.OnPass,
+		OnEvaluation:   bot.OnEvaluation,
+		OnPass:         bot.OnPass,
+		WantsJudgement: bot.WantsJudgement,
 	}
 }
 

@@ -88,6 +88,10 @@ type Evaluator struct {
 	// GitHub delays every post of the pass. It is the merge bot's seam (package mergebot, which
 	// imports this one); this package imports nothing of the bot.
 	OnEvaluation func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	// WantsJudgement requests bot metadata only for repositories in print mode.
+	// Nil requests none. Allocation failure still delivers the evaluation with
+	// zero metadata and never suppresses the window's own publication.
+	WantsJudgement func(repo string) bool
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
 	OnPass func(ctx context.Context, repo string)
@@ -685,21 +689,22 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	// Neither merge_window_passes nor the unperiodic lease has an increasing id.
-	// Allocate one on the lease connection in a short transaction; the lease
-	// orders these allocations across pods, independently of their clocks.
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		log.Error("dispatch: merge window: begin the judgement identity", "error", err)
-		return nil, settle(time.Time{})
-	}
-	if err = tx.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
-		_ = tx.Rollback(ctx)
-		log.Error("dispatch: merge window: allocate the judgement identity", "error", err)
-		return nil, settle(time.Time{})
+	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+		// Bot metadata is optional to the window. Use its lease connection, but
+		// roll back a failed allocation before planning the window's posts.
+		tx, err := lease.Begin(ctx)
+		if err == nil {
+			if err = tx.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err == nil {
+				err = tx.Commit(ctx)
+			}
+			if err != nil {
+				_ = tx.Rollback(ctx)
+			}
+		}
+		if err != nil {
+			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
+			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
+		}
 	}
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)
