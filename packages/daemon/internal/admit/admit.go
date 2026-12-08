@@ -463,6 +463,7 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
 		return err
 	}
+	before := a.last
 	judged, err := a.finalJudgement(ctx, tx)
 	if err != nil {
 		return err
@@ -470,6 +471,13 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	var moves passMoves
 	if _, err := a.restoreContinuations(ctx, tx, judged.issues, judged.slots, judged.judgedFacts, &moves); err != nil {
 		return err
+	}
+	// The cached final judgement stays identical only when settlement changed no input.
+	// Otherwise replace the ordinary pass's ask, even when no row needed restoration.
+	if judged != before || len(moves.given) != 0 {
+		if err := a.needFinalRank(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if len(moves.given) == 0 {
 		return nil
@@ -3093,7 +3101,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	read.slots = slots
-	judgement := a.judged(read, rows, facts, line, dropped)
+	a.judged(read, rows, facts, line, dropped)
 	// The issues this judgement finds waiting give their rows back before the line is promoted,
 	// so this pass's own line and its own slots (record.OwnSlots) read the state after the
 	// release: an issue that waits holds none of the cap's slots, and the slot it gives back is
@@ -3117,7 +3125,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// A re-admitted tree that runs before its root's promotion from the waiting line — its architect
 	// registered a design a person had already approved, so the gate opened and the root stopped
@@ -3137,7 +3145,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// Restore all runnable permitted rows before counting the ceiling for new runs. A legacy
 	// post-review issue may owe no start, so the line alone is not a complete holder inventory.
@@ -3153,7 +3161,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return 0, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
+		a.judged(read, rows, facts, line, dropped)
 	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
@@ -3187,17 +3195,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
-	// A line no current delivery rank decision orders starts no new run, whatever order it held
-	// before that decision: the pass asks for one, and the runs that continue go on without it
-	// (promotable). So does a ceiling that admits nothing, which still lets every run continue.
-	if !facts.RankCurrent {
-		if err := a.needRank(ctx, tx, judgement); err != nil {
-			return 0, released, err
-		}
-	}
+	// A line no current delivery rank decision orders starts no new run. Continuations
+	// still go on; ask only after their promotions leave the final transaction's line.
 	line, heldNew := promotable(line, facts.RankCurrent && a.cap > 0)
 	if len(line) == 0 && a.cap <= 0 {
-		return 0, released, nil
+		return 0, released, a.needFinalRank(ctx, tx)
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
@@ -3515,12 +3517,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
 			return admitted, released, err
 		}
-		judgement = a.judged(read, rows, facts, line, dropped)
-		if !facts.RankCurrent {
-			if err := a.needRank(ctx, tx, judgement); err != nil {
-				return admitted, released, err
-			}
-		}
+		a.judged(read, rows, facts, line, dropped)
 		line, heldNew = promotable(line, facts.RankCurrent && a.cap > 0)
 		waits.stop(heldNew)
 	}
@@ -3534,7 +3531,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	return admitted, released, nil
+	return admitted, released, a.needFinalRank(ctx, tx)
 }
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
