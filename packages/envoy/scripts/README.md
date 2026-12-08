@@ -1032,6 +1032,41 @@ without its exports, the vanished control, writes that change nothing, writes th
 while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
 machine without setsid.
 
+## AWS read stand for process checks
+
+`internal/cipher/secretstore/aws/awstest.NewReadStand(local)` serves an `awstest.Local` through a real loopback HTTP listener on an OS-selected port.
+It answers the AWS SDK's `ListSecrets`, `DescribeSecret` and `GetSecretValue` JSON requests; it contains no broker policy or production test route.
+A Go process driver owns the stand, mutates the provider with `Local.Put` and `Local.Delete`, and calls `stand.Close()` on every exit.
+Two stands can share one `Local` while keeping separate gates and event sequences, so each broker has an attributable endpoint.
+
+Set the child broker's `AWS_ENDPOINT_URL_SECRETS_MANAGER` to `stand.URL()` (the underscore between `SECRETS` and `MANAGER` is required).
+Use an isolated process environment, synthetic `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_REGION=us-east-1`, empty AWS config/credentials files, and disabled instance metadata.
+The existing production store settings are `BROKER_SECRETS_STORE=aws-secrets-manager`, `BROKER_SECRETS_PREFIX=example/agent-secrets/`, and `BROKER_SECRETS_KMS_KEY_ARN=awstest.KeyARN` (the constant's value, not its Go name).
+Seed each fixture with that same key ARN to avoid a KMS alias lookup; this stand does not serve KMS or STS.
+`awstest.SignInOnly` and `awstest/stand_test.go::standRig` show the SDK-test environment isolation and actual `Backend.ParseConfig`/`OpenStore` wiring.
+
+`stand.Arm(awstest.ListSecrets, "example/agent-secrets/")` holds the next list with exactly that name-filter prefix.
+`stand.Arm(awstest.DescribeSecret, name)` holds the next describe with exactly that `SecretId`; `stand.Arm(awstest.GetSecretValue, awstest.ARN(name))` holds that ARN's next value read.
+Names and ARNs are distinct gate targets, and an empty list target means an unfiltered list.
+Each arm returns a one-shot `ReadGate`; gates for the same operation and target are claimed in arm order.
+After starting the operation, `gate.WaitEntered(ctx)` returns its sequence and acknowledges that its complete success or error response bytes were captured before the wait.
+Mutate `Local` only through its methods, not through maps or date pointers already given to it.
+Later requests can overtake the gate and see the new provider state; `gate.Release()` sends the frozen answer without another provider read.
+Release is idempotent and disarms a gate that has not been claimed.
+`gate.Done()` closes after the handler finishes, or when an unused gate is disarmed.
+Cancellation and stand shutdown end a gate wait, and `Close` waits for admitted handlers.
+
+`stand.Events()` returns an ordered copy of arrival, frozen-entry, release and handler-completion records with operation, target and request sequence, but no values, headers or complete request bodies.
+A handler's written completion does not prove that its SDK client or broker consumed the answer.
+For a process proof, require the real authenticated reread's complete HTTP 200 before releasing the obsolete answer; an unsigned 202 is only acceptance.
+The four named `TestReadStand…` tests in `awstest/stand_test.go` drive the real SDK and store adapter over this listener.
+They prove neither cipherd process reachability nor its five-minute ticker, authenticated HTTP completion, publication controls or any other process-proof result.
+
+The stand is for synthetic development/test data only: no IAM or signature verification, writes, explicit versions, pagination, filters other than one name prefix, binary values, KMS or STS.
+Provider versions and deletion behavior are Local's; value responses carry Local's name, ARN and string, not additional version/timestamp fields.
+The reused loopback service privately retains read request bodies until the stand is discarded; its saved headers are cleared, and that recorder is not exposed.
+Events are retained without truncation for the stand's lifetime.
+
 ## aws-moto-check.sh
 
 Runs the built `agent-secrets` against moto's AWS, with no AWS account:
