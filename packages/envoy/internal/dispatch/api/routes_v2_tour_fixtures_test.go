@@ -79,6 +79,9 @@ func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (
 
 func (tourAgentStream) Watch(string) error { return nil }
 
+// Disconnected answers as a source with no connection to lose does, as agentstream.Memory does.
+func (tourAgentStream) Disconnected() <-chan struct{} { return nil }
+
 // routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
 // tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
 // among them), on a database of its own, with the services Dispatch calls faked as the package's

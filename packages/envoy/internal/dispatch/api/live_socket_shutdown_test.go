@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	gws "github.com/gorilla/websocket"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -189,4 +191,17 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 			return fmt.Errorf("a socket opened as Dispatch shut down ended with %v, want 1012", err)
 		}
 	}
+}
+
+// dialShutdownAgentStream takes the same options as cmd/dispatch's agent-stream connection.
+func dialShutdownAgentStream(t *testing.T, url string) *natsgo.Conn {
+	t.Helper()
+	emptyEnv := func(string) (string, bool) { return "", false }
+	conn, err := bus.Dial("dispatch-agent-stream", []string{url}, emptyEnv, bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	if err != nil {
+		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
+	return conn
 }

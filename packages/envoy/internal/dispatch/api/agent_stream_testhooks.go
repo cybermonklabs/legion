@@ -62,9 +62,9 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 		}
 		call.As, call.Before, call.Frame = as, before, string(frame)
 	case "drop":
-		// Ends every agent view of this session as dropped, as a lost connection does. The page
-		// subscribes again, which asks the session for its replay again and rebuilds the whole
-		// transcript from whatever `as=replay` set by then.
+		// Ends every agent view of this session as dropped, as a connection lost on the way to the
+		// page does. The page subscribes again, which asks the session for its replay again and
+		// rebuilds the whole transcript from whatever `as=replay` set by then.
 		call.As = as
 	case "responder":
 		// Whether anyone is on the session's control subject, with no history behind it: a live
