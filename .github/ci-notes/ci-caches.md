@@ -601,7 +601,7 @@ Bazel touches each disk cache file it reads and the file of each repository cach
 so each file older than a stamp the fill takes after its restores is one this head's build does
 not read, and is deleted before the save. refill-superseded then deletes the entries the new ones
 replaced (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
-Bazel 8.9.0 keeps the repository contents cache off unless `--repo_contents_cache` is given ([RepositoryOptions, `repo_contents_cache`](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java#L53-L67)); this setup gives no such option, so the prune sees only the download cache's `content_addressable/` entries.
+Bazel 8.9.0 keeps the repository contents cache off unless `--repo_contents_cache` is given, since that option's default is empty ([RepositoryOptions.java](https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java#L53-L67)); this setup gives no such option, so the prune sees only the download cache's `content_addressable/` entries.
 
 The path is /tmp/legion-bazel, one fixed path outside the runner's work directory: the runner
 gives a container job's steps $RUNNER_TEMP as /__w/_temp, and actions/cache hashes the path into the

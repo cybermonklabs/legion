@@ -254,6 +254,8 @@ filegroup(
         "//.github/scripts:ci_images.py",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         "//.github/scripts:mirror-ci-images.sh",
+        "//:tools/quality/internal/tools/shellcheck.go",
+        "//:tools/quality/internal/tools/sqruff.go",
         "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/testnats:nats.go",
@@ -285,8 +287,6 @@ filegroup(
         "//scripts:e2e/tar-pin.sh",
         "//scripts/e2e/lib:kind-sandbox.sh",
         "//scripts/e2e/lib:nats-image.sh",
-        "//:tools/quality/internal/tools/shellcheck.go",
-        "//:tools/quality/internal/tools/sqruff.go",
     ],
 )
 
