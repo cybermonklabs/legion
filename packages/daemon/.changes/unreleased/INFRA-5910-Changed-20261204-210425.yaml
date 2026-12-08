@@ -81,8 +81,12 @@ body: |-
     nothing; the close of the last one that holds the close first reads the task's branch on GitHub
     again, judges the close again where another pull request merged, and sends `pr-closed-unmerged`
     only where that read finds no other open pull request that holds the close and nothing merged
-    closes the issue (INFRA-4091). A link to a fork's pull request, or to a pull request another
-    issue holds, is refused (`pr-link-refused`). The reviewer reviews each open pull request of the
+    closes the issue (INFRA-4091). A merged issue whose close waits only for the boot census stays
+    in `verifying` without a false `pr-closed-unmerged` notice or an empty non-closed wait
+    publication. It keeps the last stored wait and pending withdrawals, including new withdrawals,
+    until the census applies and normal judgment and publication resume. A link to a fork's pull
+    request, or to a pull request another issue holds, is refused (`pr-link-refused`).
+    The reviewer reviews each open pull request of the
     issue at its own head, and the merger merges each one its review and its checks allow.
     `read_record` and `GET /legion/v1/state` serve `pullRequests` beside `pullRequest`, which stays
     the task's own pull request, open or merged, and is the newest open pull request of the issue

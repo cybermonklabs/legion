@@ -862,8 +862,8 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 // merged issue reaches it, and so does every event that changes an input of the predicate. It
 // acts on issue as the store holds it in verifying, and on no other issue. Where the close waits
 // for nothing and this process's boot has taken the running issues' links (judgeCloseNoting), it
-// closes the issue (closeOnChecks). Otherwise it writes the stored wait where an
-// item came, went or changed its state, makes its one close-wait.md row due (publishWait), tells
+// closes the issue (closeOnChecks). A boot-only hold keeps the last stored terms. Otherwise a change
+// of an item writes the stored wait, makes its one close-wait.md row due (publishWait), tells
 // the owning architect at once of a check newly failed, newly unknown for a pass and a fail at one
 // commit, or newly changed without approval, and reads again later a read that did not decide: a
 // basis named no merge commit of the newest merge, or Dispatch could not place or read a check.
@@ -887,9 +887,10 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // boot has still to take the links of the running issues (awaitsBoot): until then the store lacks
 // each link Dispatch gained while no daemon of this release ran, whose open pull request holds the
 // close, and the boot takes no link of an issue that left the workflow, so a close made then would
-// end the issue's work while that pull request is open. The issue is judged as a close that still
-// waits, and the boot's own sweep judges it again over the links the boot took
-// (judgeEachVerifying).
+// end the issue's work while that pull request is open. Until boot, the last stored wait keeps its
+// terms and pending withdrawals, and new withdrawals are retained without queuing a publication.
+// An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
+// sweep judges the close again over the links the boot took (judgeEachVerifying).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -908,6 +909,18 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 		e.logOnCommit(ctx, "workflow: an issue in verifying whose close waits for nothing the store holds waits until the boot has taken the links of the running issues",
 			"issue", issue.Key, "tree", issue.Tree)
+		if len(withdrawn) == 0 {
+			return nil
+		}
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return err
+		}
+		stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
+		if err := putStoredWait(&issue, stored); err != nil {
+			return err
+		}
+		return e.WriteIssue(ctx, tx, issue)
 	}
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err

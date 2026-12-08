@@ -772,9 +772,9 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 // merge in hand moved the issue on, out of merging (closeMerged), or out of verifying for an issue
 // that waited there (judgeVerifyingSet), and the links of its set that hold it (setHolds). Both
 // are empty where no merge in hand was judged: an issue that awaits no merge, or whose task's
-// merge is not met. waits is a merge in hand that nothing of the set holds, left in merging until
-// this process's boot has taken the links of the running issues (closeMerged, AwaitBoot): the
-// boot's sweep moves it on as this judge would have.
+// merge is not met. waits marks a merge in hand held only by this process's boot, in merging or
+// verifying, until the boot has taken the links of the running issues (AwaitBoot). The boot's
+// sweep moves it on as this judge would have.
 type judgedMerge struct {
 	moved bool
 	holds []heldLink
@@ -838,6 +838,19 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 			"issue", issue.Key, "held", len(held.PullRequests), "why", why)
 		if err := e.askCloseRead(ctx, tx, *now); err != nil {
 			return judgedMerge{}, err
+		}
+	}
+	if len(holds) == 0 {
+		waits, err := e.awaitsBoot(ctx, tx)
+		if err != nil {
+			return judgedMerge{}, err
+		}
+		if waits {
+			view, err := e.closeWait(ctx, tx, *now)
+			if err != nil {
+				return judgedMerge{}, err
+			}
+			return judgedMerge{waits: view.wait.Done()}, nil
 		}
 	}
 	return judgedMerge{holds: holds}, nil

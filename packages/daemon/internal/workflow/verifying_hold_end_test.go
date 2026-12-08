@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -83,6 +86,152 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 				check.Generation != waitGeneration {
 				t.Fatalf("after the read the end of the hold queued, the production check of %s = %+v, want the open check of #%d at %s, generation %d",
 					waitRoot, check, waitRootNumber, waitRootMerge, waitGeneration)
+			}
+		})
+	}
+}
+
+// A final linked close waits silently when boot is the only remaining hold. The stored wait
+// stays at its last complete terms, so an older publisher cannot upload an empty non-closed wait.
+// Real check terms still publish and preserve the notice path, and boot resumes the close.
+func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		boot         bool
+		queued       bool
+		pendingCheck bool
+		withdraw     bool
+	}{
+		{name: "no boot with a queued publisher", queued: true},
+		{name: "no boot without a queued publisher"},
+		{name: "boot only with a queued publisher", boot: true, queued: true},
+		{name: "boot only without a queued publisher", boot: true},
+		{name: "boot and an unresolved check", boot: true, queued: true, pendingCheck: true},
+		{name: "a withdrawal leaves only boot", boot: true, queued: true, withdraw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			owedMerger(t, rig)
+			rig.mergeRoot()
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
+			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+			var defect int64
+			if tc.withdraw {
+				defect = rig.seedDefect(waitRoot, "The page is blank after a save.")
+			}
+			check := passing("c-after", waitRootMerge)
+			if tc.pendingCheck {
+				check = noResult("c-after", waitRootMerge)
+			}
+			rig.read(waitRoot, answerOf(waitRoot, nil, check))
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			pending := record.WaitWithdrawal{ID: 7, Text: "A saved page is blank.", Reason: "The merge fixed it.", At: rig.now}
+			rig.withdrew(waitRoot, pending)
+			before := rig.stored(waitRoot)
+			if len(before.PullRequests) != 1 || before.PullRequests[0].Repo != deployLink.Repo || before.PullRequests[0].Number != deployLink.Number {
+				t.Fatalf("premise: the stored wait holds %+v, want %s alone", before.PullRequests, linkedPR)
+			}
+			rows := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
+			if len(rows) != 1 {
+				t.Fatalf("premise: the queued publications = %+v, want one", rows)
+			}
+			backoff := rig.now.Add(2 * time.Minute)
+			if tc.queued {
+				rig.dueAt(rows[0].id, backoff)
+			} else {
+				rig.ranOut(waitRoot, string(record.OutboxKindCloseWaitPublish))
+			}
+			if tc.boot {
+				rig.engine.AwaitBoot("api", "close-wait-boot")
+			}
+
+			rig.fact(deployClosed)
+			rig.stands(waitRoot, phase.Verifying, "testing")
+			undecided(t, rig.pool, waitRoot, "the final linked close")
+			readBranches(t, rig.pool, rig.apply, waitRoot)
+			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
+				t.Fatalf("after the branch read the production check = %+v, want none for a project without a production check", check)
+			}
+			wantNotices := 0
+			if tc.pendingCheck || tc.withdraw {
+				wantNotices = 1
+			}
+			if notices := noticesOf(t, rig.pool, waitRoot, "pr-closed-unmerged"); len(notices) != wantNotices {
+				t.Fatalf("after the branch read the unmerged notices = %+v, want %d", notices, wantNotices)
+			}
+			if tc.boot {
+				rig.stands(waitRoot, phase.Verifying, "testing")
+				if writes := rig.statusWrites(waitRoot, "done"); writes != 0 {
+					t.Fatalf("while boot is pending the done writes = %d, want none", writes)
+				}
+				if !tc.pendingCheck && !tc.withdraw {
+					if stored := rig.stored(waitRoot); !reflect.DeepEqual(stored, before) {
+						t.Fatalf("while boot alone holds the close the stored wait = %+v, want the previous wait %+v, also for the queued publisher", stored, before)
+					}
+					wantRows := 0
+					if tc.queued {
+						wantRows = 1
+					}
+					if after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish)); len(after) != wantRows ||
+						(tc.queued && (after[0].id != rows[0].id || !after[0].nextAt.Equal(backoff))) {
+						t.Fatalf("while boot alone holds the close the publications = %+v, want the previous %d rows", after, wantRows)
+					}
+				} else {
+					stored := rig.stored(waitRoot)
+					if len(stored.PullRequests) != 0 || (tc.pendingCheck && len(stored.Checks) != 1) || (tc.withdraw && len(stored.Defects) != 1) {
+						t.Fatalf("after the final linked close the stored wait = %+v, want only the remaining check or defect terms", stored)
+					}
+					if after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish)); len(after) != 1 ||
+						after[0].id != rows[0].id || after[0].nextAt.After(rig.now) {
+						t.Fatalf("after the remaining terms changed the publications = %+v, want the queued row due now", after)
+					}
+					if tc.withdraw {
+						publications := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
+						rig.withdraw(waitRoot, defect, "The report duplicates the merged fix.")
+						after := rig.stored(waitRoot)
+						if len(after.Withdrawn) != 2 || after.Withdrawn[0] != pending || after.Withdrawn[1].ID != defect ||
+							after.Withdrawn[1].Reason != "The report duplicates the merged fix." {
+							t.Fatalf("while boot alone holds the close the withdrawals = %+v, want the pending and new withdrawals", after.Withdrawn)
+						}
+						stored.Withdrawn = after.Withdrawn
+						if !reflect.DeepEqual(after, stored) {
+							t.Fatalf("the boot-only withdrawal changed the stored terms: got %+v, want %+v", after, stored)
+						}
+						rig.stands(waitRoot, phase.Verifying, "testing")
+						if after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish)); !reflect.DeepEqual(after, publications) {
+							t.Fatalf("the boot-only withdrawal changed the queued publications: got %+v, want %+v", after, publications)
+						}
+					}
+				}
+				rig.apply("close-wait-boot", intake.DaemonBooted{Boot: 1})
+				if tc.pendingCheck {
+					rig.stands(waitRoot, phase.Verifying, "testing")
+					rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+				}
+			}
+			rig.stands(waitRoot, phase.Done, "done")
+			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
+				t.Fatalf("after completion the production check = %+v, want none for a project without a production check", check)
+			}
+			if notices := noticesOf(t, rig.pool, waitRoot, "pr-closed-unmerged"); len(notices) != wantNotices {
+				t.Fatalf("after completion the unmerged notices = %+v, want the same %d as before boot", notices, wantNotices)
+			}
+			stored := rig.stored(waitRoot)
+			wantWithdrawals := 1
+			if tc.withdraw {
+				wantWithdrawals = 2
+			}
+			if stored.Closed == nil || len(stored.PullRequests) != 0 || len(stored.Checks) != 0 || len(stored.Defects) != 0 ||
+				len(stored.Withdrawn) != wantWithdrawals || stored.Withdrawn[0] != pending || !stored.Entered.Equal(before.Entered) {
+				t.Fatalf("after completion the stored wait = %+v, want a closed wait with its entry and %d pending withdrawals", stored, wantWithdrawals)
+			}
+			after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
+			if len(after) != 1 || (tc.queued && after[0].id != rows[0].id) || after[0].nextAt.After(rig.now) {
+				t.Fatalf("after completion the publications = %+v, want one due now, reusing any queued publisher", after)
 			}
 		})
 	}
