@@ -835,15 +835,21 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
-so on the version the workspace links, and with `-server 2.15.3`, each on
-`./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
-`dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
-version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
-`-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
-`go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts the 10 minutes of each step in its time budget.
+`ci.yaml`'s `envoy-go-race (forced-order)` job runs the refusal harness and three script targets
+in the Bazel unit `envoy-go-race/forced-order`.
+The linked-server and `-server 2.15.3` targets each run `./internal/testnats/hooktest/` and
+`./cmd/listener/` (whose forced-order row holds `dedupe.reset`).
+The linked-server target also runs `./internal/dispatch/legion/`, whose two rows reuse
+`stream.signal` to check that the rig's `quiet` and `judgedOrWaiting` wait for a stored message
+the intake's durable has not counted yet.
+The `-server 2.10.29` target runs `./internal/testnats/hooktest/` alone, since that version has no
+`dedupe.reset`, so the listener row would skip there and leave a package whose every forced-order
+test skipped.
+`ci.yaml`'s `daemon-go` job runs it with `-C packages/daemon`, with no `-server` and with
+`-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+So when `go.mod` moves to a nats-server with no hooks, both unversioned targets fail until the
+hooks are ported.
+Each job counts the 10 minutes of each forced-order target in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
