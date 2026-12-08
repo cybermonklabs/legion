@@ -63,9 +63,9 @@
 # Every run narrows its packages to the tests it is about with
 # GOFLAGS=-run=..., which go test reads as its own -run (and go list ignores): what the counter
 # makes of a report does not depend on how many other tests passed in it, and the API package's
-# whole run is the race job's. The ./internal/dispatch/api/ runs name every test EXPECTED_SKIPS
-# lists for the package, which the counter holds a run of that package to, and one test that
-# passes, since a package whose tests all skip shows no run.
+# whole run is the race job's. The ./cmd/cipherd/ and ./internal/dispatch/api/ runs name every test
+# EXPECTED_SKIPS lists for their package, which the counter holds a run of that package to, and one
+# test that passes, since a package whose tests all skip shows no run.
 #
 # Each such GOFLAGS replaces the environment's, so it starts with GOFLAGS_EXEC, the environment's
 # -exec= entry or nothing: envoy-go's jobs set GOFLAGS to an -exec= of the wrapper that records
@@ -234,10 +234,12 @@ said() { grep -qF -- "$2" "$WORK/$1.err"; }
 # table, one per line.
 table_tests() { sed -n "s|^\(EXPECTED_SKIPS='\)\{0,1\}$1 \([A-Za-z0-9_]*\) .*|\2|p" "$COUNTER"; }
 airlock="$MODULE/internal/cipher/proxyrules"
+cmdbroker="$MODULE/cmd/cipherd"
 api_expected="$(table_tests "$API" | paste -sd '|')"
 airlock_expected="$(table_tests "$airlock" | paste -sd '|')"
-if [ -z "$api_expected" ] || [ -z "$airlock_expected" ]; then
-  echo "database-skips.test.sh: EXPECTED_SKIPS in $COUNTER names no test of $API or of $airlock, which controls 3 and 5 read" >&2
+cmdbroker_expected="$(table_tests "$cmdbroker" | paste -sd '|')"
+if [ -z "$api_expected" ] || [ -z "$airlock_expected" ] || [ -z "$cmdbroker_expected" ]; then
+  echo "database-skips.test.sh: EXPECTED_SKIPS in $COUNTER names no test of $API or of $airlock or of $cmdbroker, which the controls read" >&2
   echo "database-skips.test.sh: failed (UNKNOWN: the expected-skip table)"
   exit 1
 fi
@@ -263,9 +265,9 @@ func TestPlantedQuick(t *testing.T) { t.Parallel(); time.Sleep(100 * time.Millis
 
 echo "database-skips.test.sh: control 1, a planted skip in each of four packages" >&2
 # Each package's -run names the planted test and a test the package passes with the database set
-# (the API package's, the tests its table excuses), so the run without the overlay holds tests.
+# (plus every test its table excuses), so the run without the overlay holds tests.
 for row in "internal/cipher/api ^(TestPlantedSkip|TestHealthzIsPublic)$" \
-  "cmd/cipherd ^(TestPlantedSkip|TestBootBindsOnlyAfterTheCatchUp)$" \
+  "cmd/cipherd ^(TestPlantedSkip|TestBootBindsOnlyAfterTheCatchUp|$cmdbroker_expected)$" \
   "internal/holdrecord ^(TestPlantedSkip|TestNewRefusesAnIncompleteConfiguration)$" \
   "internal/dispatch/api ^(TestPlantedSkip|$API_ANCHOR|$api_expected)$"; do
   read -r dir run <<<"$row"
@@ -289,7 +291,7 @@ echo "database-skips.test.sh: control 2, the variable unset" >&2
 # not the default packages' whole run, and fail this control rather than the step's time limit.
 # The first run calls the counter by its path, as both CI steps do, so a counter that lost its
 # executable bit fails here (exit 126, nothing printed) rather than in the merge queue.
-default_run="-run=^(TestHealthzIsPublic|TestBootBindsOnlyAfterTheCatchUp|$airlock_expected)$"
+default_run="-run=^(TestHealthzIsPublic|TestBootBindsOnlyAfterTheCatchUp|$cmdbroker_expected|$airlock_expected)$"
 count unset env -u BROKER_TEST_DATABASE_URL GOFLAGS="$GOFLAGS_EXEC $default_run" "$COUNTER"
 judge "$([ "$(code unset)" = 1 ] && [ "$(out unset)" = 'database_skips=UNKNOWN' ] &&
   said unset 'BROKER_TEST_DATABASE_URL is unset or empty' && echo 0 || echo 1)" \
@@ -302,8 +304,9 @@ judge "$([ "$(code empty)" = 1 ] && [ "$(out empty)" = 'database_skips=UNKNOWN' 
 echo "database-skips.test.sh: control 3, reports" >&2
 # airlock_skips: a skip event of each test EXPECTED_SKIPS lists for the proxyrules package.
 airlock_skips() { table_tests "$airlock" | while IFS= read -r test; do ev skip "$airlock" "$test"; done; }
+# cmdbroker_skips: a skip event of each test EXPECTED_SKIPS lists for the broker command.
+cmdbroker_skips() { table_tests "$cmdbroker" | while IFS= read -r test; do ev skip "$cmdbroker" "$test"; done; }
 brokerapi="$MODULE/internal/cipher/api"
-cmdbroker="$MODULE/cmd/cipherd"
 # ev ACTION PACKAGE [TEST]: one event of a go test -json report.
 ev() {
   if [ $# -eq 3 ]; then
@@ -399,7 +402,7 @@ judge "$([ "$(code twice-unfinished)" = 1 ] && said twice-unfinished "UNFINISHED
   said twice-unfinished 'panic: test timed out after 1s' && echo 0 || echo 1)" \
   "control 3: a test that passed in the first run and was running when the second run's binary timed out is printed as unfinished" \
   "$(seen twice-unfinished)" "$(tr '\n' '|' <"$WORK/twice-unfinished.err")"
-{ ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; ev skip "$cmdbroker" TestPlantedSkip; ev pass "$cmdbroker"; } >"$WORK/spelled.json"
+{ ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; ev skip "$cmdbroker" TestPlantedSkip; cmdbroker_skips; ev pass "$cmdbroker"; } >"$WORK/spelled.json"
 for spelling in ./cmd/./cipherd/ .//cmd/cipherd/ ./cmd/cipherd/../cipherd/; do
   count spelled bash "$COUNTER" --report "$WORK/spelled.json" "$spelling"
   judge "$([ "$(code spelled)" = 1 ] && grep -qxF "SKIP $cmdbroker TestPlantedSkip" "$WORK/spelled.out" &&
@@ -408,7 +411,7 @@ for spelling in ./cmd/./cipherd/ .//cmd/cipherd/ ./cmd/cipherd/../cipherd/; do
 done
 QUIET=(./internal/cipher/api/ ./cmd/cipherd/ ./internal/cipher/proxyrules/)
 { ev pass "$brokerapi" TestHealthzIsPublic; ev pass "$brokerapi"
-  ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; ev pass "$cmdbroker"
+  ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; cmdbroker_skips; ev pass "$cmdbroker"
   ev pass "$airlock" TestPlantedAirlockPass; airlock_skips
   ev pass "$airlock"; } >"$WORK/quiet.json"
 count quiet bash "$COUNTER" --report "$WORK/quiet.json" "${QUIET[@]}"

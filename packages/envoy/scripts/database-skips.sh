@@ -96,7 +96,11 @@ DEFAULT_EXCEPT=''
 # when the script starts. A test that skips on some servers only is not here: its skip is counted
 # where CI's server runs it (TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs
 # needs a PostgreSQL built with ICU, which CI's image is).
-EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
+EXPECTED_SKIPS='github.com/sjawhar/envoy/cmd/cipherd TestARowThatFailsBesideABrokerThatWillNotStopChild is a subprocess helper, which TestARowThatFailsBesideABrokerThatWillNotStopFailsByNameBeforeTheDeadline starts with CIPHERD_UNSTOPPABLE_BROKER_CHILD set
+github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient TestASendTheBrokerNeverAnswersChild is a subprocess helper, which TestASendTheBrokerNeverAnswersFailsByNameBeforeTheDeadline starts with PODCLIENT_UNANSWERED_CHILD set
+github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormHub is a subprocess helper, which TestACalloutStormAfterAServerRestartAdmitsEveryConnection starts with TESTNATS_HUB_PROCESS_DIR set (testnats.ServeHubProcess)
+github.com/sjawhar/envoy/internal/cipher/natscallout TestHelperProcessStormService is a subprocess helper, which TestACalloutStormAfterAServerRestartAdmitsEveryConnection starts with NATSCALLOUT_STORM_SERVICE_DIR set
+github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
