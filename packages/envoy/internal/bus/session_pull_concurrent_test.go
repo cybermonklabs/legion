@@ -138,3 +138,64 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 		t.Fatalf("ack the returned message: %v", err)
 	}
 }
+
+// A Detach that reaches the drain's end after a concurrent Detach recorded the drain's outcome
+// answers that outcome, and so does every later Detach. The pull's flush observer holds the first
+// Detach once the server has answered its flush, before that Detach records the answer. A second
+// Detach then confirms the drain with a flush of its own, waits for nats.go to end the real drain
+// and returns nil. Only then does the row close the pull's connection, the one this row's
+// SessionConsumers dialled, so the held Detach, released, finds it closed. The close came after
+// the drain ended and takes back nothing the drain handed over, so the held Detach and a later one
+// must both answer the nil recorded first.
+func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testing.T) {
+	t.Parallel()
+	_, consumers := sessionConsumersOnStream(t)
+	const session = "ses_concurrent_detach_outcome"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	pull := pullSession(t, consumers, session)
+
+	held := make(chan SessionPullFlushEnd, 1)
+	resume := make(chan struct{})
+	letFirstGo := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(letFirstGo)
+	// The first flush to end takes the one hold; every later flush passes.
+	hold := make(chan struct{}, 1)
+	hold <- struct{}{}
+	pull.flushEnded = func(end SessionPullFlushEnd) {
+		select {
+		case <-hold:
+			held <- end
+			<-resume
+		default:
+		}
+	}
+
+	first := make(chan error, 1)
+	firstCtx := forgedWait(t)
+	go func() { first <- pull.Detach(firstCtx) }()
+	if end := testwait.Receive(t, "the first Detach's flush to end and be held", held); end != SessionPullFlushAnswered {
+		t.Fatalf("the first Detach's flush ended %s, want answered before the row holds it", end)
+	}
+	second := make(chan error, 1)
+	secondCtx := forgedWait(t)
+	go func() { second <- pull.Detach(secondCtx) }()
+	if err := testwait.Receive(t, "the second Detach to end the drain while the first is held", second); err != nil {
+		t.Fatalf("the second Detach returned %v while the first was held; want the drain it confirmed to end with nil", err)
+	}
+
+	// Without its closed handler the client starts no recovery (onClosed), which would dial a
+	// replacement, so the close is the row's only connection event.
+	conn := pull.watch.conn
+	conn.SetClosedHandler(nil)
+	conn.Close()
+	letFirstGo()
+	if err := testwait.Receive(t, "the held Detach to end once released", first); err != nil {
+		t.Fatalf("the held Detach returned %v once released, over the outcome the concurrent Detach recorded first (nil); want that recorded outcome", err)
+	}
+	if err := pull.Detach(forgedWait(t)); err != nil {
+		t.Fatalf("a later Detach returned %v; want the outcome recorded first (nil)", err)
+	}
+}

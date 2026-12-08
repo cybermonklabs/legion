@@ -14,6 +14,9 @@ body: |-
   A caller whose context ends while a detach waits gets its own cancellation back; a later
   detach or Release resumes the drain from where it stopped, confirming the unsubscribe if still
   unconfirmed or finishing the wait without another flush.
+  Detaches of one pull that end together answer the one outcome the first of them recorded, as
+  every later detach does: once a detach has recorded a completed drain, a connection that closes
+  afterwards does not turn another caller's answer into a failed hand-over.
   When the listener stops, every relay hand-over still waiting 1 s after the stop began ends then,
   whether the stop began it or another cancellation did, and is logged as failed, so a stop on a
   hub that answers nothing spends no more than that on them.

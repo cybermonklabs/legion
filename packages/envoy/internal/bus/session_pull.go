@@ -122,11 +122,11 @@ type SessionPull struct {
 	// detachMu guards the detach state: detachInitiated is made once a Detach begins the drain
 	// of the inbox subscription and closed once Drain returns, with detachReconnects the
 	// connection's reconnect count read just before it; detachConfirmed once the server has
-	// answered a flush sent after the drain's UNSUB; and detachDone once a Detach has reached the
-	// drain's terminal outcome, detachErr. A caller whose own context ended leaves no terminal
-	// outcome, so the next caller resumes where it stopped. It is separate from mu, so receive
-	// holding mu never blocks a Detach reading this state, and no Detach holds it across the
-	// drain, the flush, an observer or the wait for the drain.
+	// answered a flush sent after the drain's UNSUB; and detachDone once the first Detach to reach
+	// the drain's terminal outcome records it, detachErr, which no later one replaces. A caller whose
+	// own context ended leaves no terminal outcome, so the next caller resumes where it stopped. It
+	// is separate from mu, so receive holding mu never blocks a Detach reading this state, and no
+	// Detach holds it across the drain, the flush, an observer or the wait for the drain.
 	detachMu         sync.Mutex
 	detachInitiated  chan struct{}
 	detachConfirmed  bool
@@ -474,9 +474,9 @@ func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 // for the server to confirm the drain's UNSUB, which a call after a confirmed flush does not ask
 // again, and for nats.go to end the drain. A call whose ctx ends first returns that ctx's cause,
 // and the next call resumes where it stopped: a caller's cancellation is that caller's answer,
-// never the pull's. The call that began the drain flushes
-// whatever its ctx; a later call whose ctx has already ended sends no flush. Once nats.go has ended
-// the drain, its outcome is the pull's, and every later call answers it at once. A caller that
+// never the pull's. The call that began the drain flushes whatever its ctx; a later call whose ctx
+// has already ended sends no flush. Once nats.go has ended the drain, its outcome is the pull's:
+// the first call to reach it records it, and every call after that one answers it. A caller that
 // gives no deadline waits as long as nats.go makes the drain take, which nats.go bounds (the flush
 // the drain opens with carries 10 s in nats.go v1.55.0, and a link that drops releases it at
 // once), and Detach's own flush keeps the same bound for it (sessionPullFlushBound): a relay's
@@ -591,10 +591,16 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	return p.detachEnded(nil)
 }
 
-// detachEnded records err as the drain's outcome, which every later Detach answers, and returns it.
+// detachEnded records err as the drain's outcome unless a Detach has recorded one already, and
+// returns the outcome recorded. The first outcome is the pull's: a concurrent Detach that reaches
+// the end later, when the connection may have closed since the drain ended, answers it as every
+// later Detach does.
 func (p *SessionPull) detachEnded(err error) error {
 	p.detachMu.Lock()
-	p.detachDone, p.detachErr = true, err
+	if !p.detachDone {
+		p.detachDone, p.detachErr = true, err
+	}
+	err = p.detachErr
 	p.detachMu.Unlock()
 	return err
 }
