@@ -57,6 +57,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsversion"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Image is the NATS server image the daemon's NATS tests use: ghcr.io/cybermonklabs/legion/ci, the
@@ -579,10 +581,11 @@ var oldestRelease = func() [3]int {
 // read, naming the read's error. The verdict of the first read that answers with a /varz body stays
 // on s for every test that takes s after it. A read that failed leaves nothing on s, so the next
 // test that takes s reads /varz again.
+// The read waits to testwait.Context's deadline, so a slow monitor does not fail t early.
 func refuseOlderServer(t testing.TB, s *server) {
 	t.Helper()
 	if !s.versionKnown {
-		refused, err := readVersionRefusal(s.monitor)
+		refused, err := readVersionRefusal(testwait.Context(t), s.monitor)
 		if err != nil {
 			t.Fatalf("testnats: read the NATS server's version, which must be %s or later: %v", oldestServer, err)
 		}
@@ -597,8 +600,13 @@ func refuseOlderServer(t testing.TB, s *server) {
 // and answers versionRefusal's verdict on its body as refused, nil for a server the pool hands out,
 // or, as err, the error of a read that failed, which gives no verdict: a server that answers no
 // /varz now can answer the next read.
-func readVersionRefusal(monitor string) (refused, err error) {
-	response, err := monitorClient.Get(monitor + "/varz")
+// The read ends with ctx, so the test's deadline rather than a fixed HTTP timeout bounds it.
+func readVersionRefusal(ctx context.Context, monitor string) (refused, err error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
