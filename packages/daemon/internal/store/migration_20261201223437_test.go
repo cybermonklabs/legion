@@ -355,13 +355,17 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty migrations stand above
-// this one. The test migrates the store through 20261207001429_production_check_of_each_merge,
-// so it holds all of them, and their ways back run first, newest first: the production
-// check of each merge's, 20261205212853_claim_launch_failure_times', which takes its keys
-// off the queued supervise starts and notices and drops its columns of claims, issues
-// and plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its
-// version row, 20261205154717_claim_starting_since's, which drops claims.starting_since,
+// the rows the release before cannot decode and keeps every other. Twenty-three migrations stand
+// above this one by stamp. The test migrates the store through
+// 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
+// release before this one runs their ways back first, as the guide orders them: the three whose
+// releases reached main last first of all, 20261203182606_release_suspends_claims, then
+// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
+// (runTheClaimTokenWaysBack), then the production check of each merge's,
+// 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
+// starts and notices and drops its columns of claims, issues and plan_tasks,
+// 20261205174728_release_cyber_policy_holds', which deletes only its version row,
+// 20261205154717_claim_starting_since's, which drops claims.starting_since,
 // 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
 // kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes
 // only its version row, 20261204000400_tree_run's, which gives each pod row of the outbox
@@ -400,6 +404,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
 		t.Fatalf("run the way back of the production check of each merge: %v", err)
 	}
@@ -480,9 +485,12 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, fourteen of them above the outbox kinds, and seeded
-	// runs the ways back of eleven of those first, newest first, as a rollback past them
-	// runs them: 20261205212853_claim_launch_failure_times', which takes its keys off
+	// The store holds every migration, seventeen of them above the outbox kinds, and seeded
+	// runs the ways back of fourteen of those first, newest release first, as the guide orders
+	// them: the three whose releases reached main last first of all,
+	// 20261203182606_release_suspends_claims', 20261203182604_pod_resume_claim's and
+	// 20261203131223_step_suspension_and_delivery_agent's (runTheClaimTokenWaysBack), then
+	// 20261205212853_claim_launch_failure_times', which takes its keys off
 	// the queued supervise starts and notices and drops its columns of claims, issues and
 	// plan_tasks, 20261205174728_release_cyber_policy_holds', which deletes only its version
 	// row, 20261205154717_claim_starting_since's, which drops claims.starting_since,
@@ -502,8 +510,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheClaimTokenWaysBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs first of them: %v", claimLaunchFailureTimesRelease, err)
+			t.Fatalf("run the way back of %s, after the claim-token ways back: %v", claimLaunchFailureTimesRelease, err)
 		}
 		runTheReleaseHoldsWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
@@ -584,14 +593,16 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the twenty above it,
+// version recorded. The migrations it lacks are this one and the twenty-three above it,
 // merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
-// the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held
-// task's 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
-// 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
-// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, the cap prompt's
-// 20261204085751_cap_prompt, the starting time's 20261205154717_claim_starting_since, the release
-// holds' 20261205174728_release_cyber_policy_holds, the claim launch failure times'
+// the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
+// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
+// 20261203182606_release_suspends_claims, the held task's 20261204000100_task_held, the step
+// wait's 20261204000200_step_wait, the waited starts' 20261204000201_waited_starts, the delivery
+// branch's 20261204000300_delivery_branch, 20261204000400_tree_run,
+// 20261204000500_stacked_merge_snapshots, the cap prompt's 20261204085751_cap_prompt, the starting
+// time's 20261205154717_claim_starting_since, the release holds'
+// 20261205174728_release_cyber_policy_holds, the claim launch failure times'
 // 20261205212853_claim_launch_failure_times, the stranded report's index
 // 20261205224500_pod_releases_issue_suspending and the production check of each merge's
 // 20261207001429_production_check_of_each_merge, with any later one, and the upgrade applies them

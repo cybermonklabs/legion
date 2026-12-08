@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
+import { useRef } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -29,8 +30,9 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { permutations } from "../../__tests__/permutations";
 import { expectSameElements } from "../../__tests__/same-elements";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -42,9 +44,10 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
+import { dismissedThreadsQuery, inboxThreadsQuery, projectsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
+  ApprovalGateLine,
   Artifact,
   ArtifactReview,
   AskRead,
@@ -54,13 +57,20 @@ import type {
   InboxRow,
   Issue,
   IssueDetails,
+  MyRepliesResponse,
   MyReplyRow,
+  Project,
 } from "../../api/types";
-import { pressMadeIn } from "../../components/focus-place";
+import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
+import { IssueHeader } from "../issue/IssueHeader";
+import { stateForIssue } from "../issue/pins";
+import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
+import { MarginProvider } from "../margin/margin-context";
+import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
@@ -1657,7 +1667,7 @@ test("in the list, an ask answered elsewhere under the reader's focus keeps it o
   }
 });
 
-test("the reader's own answer leaves the Inbox at once, even though their focus and pointer were on the row", async () => {
+test("the reader's own answer leaves the Inbox on the next read, even though their focus and pointer were on the row", async () => {
   const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
   const askB = issueAsk({
@@ -1702,16 +1712,22 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     const card = await screen.findByTestId("ask-ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
+    const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
+    if (preceding === null) throw new Error("The preceding row was not drawn");
+    const precedingControl = focusableIn(preceding)
+      .filter((control) => !takesText(control))
+      .at(-1);
+    expect(precedingControl).toBeDefined();
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(row);
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     const answer = within(card).getByRole("button", { name: "Answer" });
     answer.focus();
     await user.click(answer);
-    answer.focus();
 
     await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
     expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    await waitFor(() => expect(precedingControl).toHaveFocus());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -1720,6 +1736,1454 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     getInbox.mockRestore();
   }
 });
+
+test("in the list, the reader's own answer hands the focus to the first control of the row now in the answered row's place", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const inserted = inboxIssue("ask-c", "CORE-3", "Which replacement?");
+  const read = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, next])
+    .mockReturnValue(read.promise);
+  const getAsk = mockAskReads([first, next, inserted]);
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...first,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  });
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([first.id, next.id]));
+    const card = within(screen.getByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole<HTMLButtonElement>("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(rowIds()).toEqual([first.id, next.id]);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(send).toHaveFocus();
+
+    await act(async () => read.resolve([inserted]));
+    await screen.findByTestId("ask-ask-c");
+    await waitFor(() => expect(within(shortRow(inserted.id)).getByRole("checkbox")).toHaveFocus());
+    expect(rowIds()).toEqual([inserted.id]);
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a row whose answer the server refused is held under the reader's focus when the server drops it, though an earlier answer of theirs to it landed", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const answerAsk = spyOn(api, "answerAsk")
+    .mockImplementationOnce(async () => {
+      served = [first];
+      return {
+        ...second,
+        answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON", user: "alice" },
+        state: "answered",
+      };
+    })
+    .mockRejectedValueOnce(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-2 is closed" }));
+  const { queryClient, unmount } = renderInbox("/", { pane: false });
+  const answer = async () => {
+    const card = within(await screen.findByTestId("ask-ask-b"));
+    const field = card.getByLabelText("Your answer");
+    await user.click(field);
+    await user.paste("JSON");
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    return { card, field };
+  };
+  try {
+    await answer();
+    await waitFor(() => expect(rowIds()).toEqual([first.id]));
+
+    served = [first, second];
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+    const { card, field } = await answer();
+    expect(await card.findByRole("alert")).toBeInTheDocument();
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const row = field.closest("[data-inbox-row]");
+    act(() => field.focus());
+
+    served = [first];
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual([first.id, second.id]);
+    expect(screen.getByTestId("ask-ask-b").closest("[data-inbox-row]")).toBe(row);
+    expect(field).toHaveFocus();
+  } finally {
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["Answer", "Reply"] as const)(
+  "a focused drawer %s keeps its row, form, draft and focus when a read omits the row before the write is refused",
+  async (action) => {
+    const user = userEvent.setup();
+    const ask = inboxIssue(
+      "ask-a",
+      "CORE-1",
+      "Which approach?",
+      action === "Reply"
+        ? {
+            answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+            state: "answered",
+          }
+        : {}
+    );
+    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const thread = replyRow(ask.id, {
+      issue: { key: "CORE-1", title: "First issue" },
+      kind: "ask",
+      ref: "/issues/CORE-1/asks/ask-a",
+      subject: ask.question,
+    });
+    const id = action === "Answer" ? ask.id : `reply:${ask.id}`;
+    const rows = action === "Answer" ? [ask, next] : [next];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads([ask, next]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+      threadsAnswer(action === "Reply" ? [thread] : [])
+    );
+    const refusal = Promise.withResolvers<never>();
+    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+    const createComment = spyOn(api, "createComment").mockReturnValue(refusal.promise);
+    const write = action === "Answer" ? answerAsk : createComment;
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual([id, next.id]));
+      const row = shortRow(id);
+      const fieldName = action === "Answer" ? "Your answer" : "Reply";
+      const field = await within(row).findByRole("textbox", { name: fieldName });
+      await user.click(field);
+      await user.paste("Keep this draft visible.");
+      const send = within(row).getByRole<HTMLButtonElement>("button", { name: action });
+      const form = send.closest("form");
+      if (form === null) throw new Error(`${action} form missing`);
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      const busy = action === "Answer" ? "Answering…" : "Replying…";
+      expect(heldNotDisabled(send, busy)).toBe(true);
+      expect(send).toHaveFocus();
+
+      // The other row's new words prove the read was drawn while the POST still waits.
+      getInbox.mockResolvedValue([{ ...next, question: "Which format after the read?" }]);
+      listMyReplies.mockResolvedValue(threadsAnswer([]));
+      await act(async () => queryClient.invalidateQueries());
+      await within(shortRow(next.id)).findByText("Which format after the read?");
+      expect(rowIds()).toEqual([id, next.id]);
+      expect(shortRow(id)).toBe(row);
+      expect(row).toContainElement(form);
+      expect(within(form).getByRole("textbox", { name: fieldName })).toBe(field);
+      expect(field).toHaveValue("Keep this draft visible.");
+      expect(heldNotDisabled(send, busy)).toBe(true);
+      expect(send).toHaveFocus();
+
+      await act(async () => {
+        refusal.reject(new ApiError(400, { error: "Dispatch refused this send." }));
+        await refusal.promise.catch(() => undefined);
+      });
+      expect(await within(form).findByRole("alert")).toHaveTextContent(
+        action === "Answer" ? "Could not save your answer." : "Could not post your reply."
+      );
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual([id, next.id]);
+      expect(shortRow(id)).toBe(row);
+      expect(row).toContainElement(form);
+      expect(within(form).getByRole("textbox", { name: fieldName })).toBe(field);
+      expect(field).toHaveValue("Keep this draft visible.");
+      expect(within(form).getByRole("button", { name: action })).toBe(send);
+      expect(send).toHaveFocus();
+      expect(within(form).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    } finally {
+      unmount();
+      createComment.mockRestore();
+      answerAsk.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each([false, true])(
+  "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%s)",
+  async (pane) => {
+    const width = movableReadingPaneWidth(1440);
+    const user = userEvent.setup();
+    const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+      options: [{ label: "Ship" }],
+    });
+    const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const response = Promise.withResolvers<InboxRow>();
+    const refusal = Promise.withResolvers<never>();
+    const read = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce([first, second])
+      .mockReturnValue(read.promise);
+    const getAsk = mockAskReads([first, second]);
+    const getIssue = mockIssueReads();
+    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
+    const declineAsk = spyOn(api, "declineAsk").mockReturnValue(refusal.promise);
+    const { unmount } = renderInbox("/?item=ask-a", { pane });
+    try {
+      const card = within(await screen.findByTestId("ask-ask-a"));
+      await user.click(await card.findByRole("radio", { name: "Ship" }));
+      await user.click(card.getByRole("button", { name: "Answer" }));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await user.click(card.getByRole("button", { name: "Decline to answer" }));
+      const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+      const note = within(dialog).getByLabelText("Note (optional)");
+      await user.type(note, "Not mine to decide.");
+      const decline = within(dialog).getByRole("button", { name: "Decline to answer" });
+      act(() => decline.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        response.resolve({
+          ...first,
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+          state: "answered",
+        });
+        await response.promise;
+      });
+      await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        refusal.reject(new ApiError(409, { code: "ASK_CLOSED", error: "This ask is answered." }));
+        await refusal.promise.catch(() => undefined);
+      });
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("This ask is answered.");
+
+      await act(async () => read.resolve([second]));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual([first.id, second.id]);
+      expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+      expect(note).toHaveValue("Not mine to decide.");
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("This ask is answered.");
+      expect(decline).toHaveFocus();
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+      expect(declineAsk).toHaveBeenCalledTimes(1);
+
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(rowIds()).toEqual([second.id]));
+      expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument();
+    } finally {
+      unmount();
+      declineAsk.mockRestore();
+      answerAsk.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+      width.restore();
+    }
+  }
+);
+
+test("a later refused Retry of an older question back does not inherit an Answer's success, even at the same clock time", async () => {
+  setSystemTime(new Date("2026-09-11T02:00:00Z"));
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const response = Promise.withResolvers<InboxRow>();
+  const refusal = Promise.withResolvers<Comment>();
+  const retried = Promise.withResolvers<Comment>();
+  const read = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, second])
+    .mockReturnValue(read.promise);
+  const getAsk = mockAskReads([first, second]);
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
+  const createComment = spyOn(api, "createComment")
+    .mockReturnValueOnce(refusal.promise)
+    .mockReturnValueOnce(retried.promise);
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(card.getByLabelText("Your answer"));
+    await user.paste("Which shipment?");
+    await user.click(card.getByRole("button", { name: "Ask back" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      refusal.reject(new ApiError(400, { error: "Dispatch refused this comment." }));
+      await refusal.promise.catch(() => undefined);
+    });
+    const alert = await card.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not send your clarification.");
+    await user.click(card.getByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      response.resolve({
+        ...first,
+        answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+        state: "answered",
+      });
+      await response.promise;
+    });
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    await card.findByRole("button", { name: "Answer" });
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    const field = card.getByLabelText("Your answer");
+    act(() => field.focus());
+    await act(async () => {
+      retried.reject(new ApiError(400, { error: "Dispatch refused this comment again." }));
+      await retried.promise.catch(() => undefined);
+    });
+    await card.findByRole("alert");
+    await act(async () => read.resolve([second]));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual([first.id, second.id]);
+    expect(card.getByRole("alert")).toHaveTextContent("Could not send your clarification.");
+    expect(card.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(field).toHaveFocus();
+    expect(createComment.mock.calls.map(([issue, input]) => [issue, input])).toEqual([
+      ["CORE-1", { ask_id: first.id, body: "Which shipment?" }],
+      ["CORE-1", { ask_id: first.id, body: "Which shipment?" }],
+    ]);
+  } finally {
+    unmount();
+    createComment.mockRestore();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    setSystemTime();
+  }
+});
+
+test("a live read removes an own Answer's list row before its committed response arrives, but holds the pane's Send and then hands focus on once", async () => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, next];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, next]);
+  const getIssue = mockIssueReads();
+  const response = Promise.withResolvers<InboxRow>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
+  const { queryClient, unmount } = renderInbox("/?item=ask-a");
+  const moves = watchMoves();
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole<HTMLButtonElement>("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    // No optimistic removal: the read still lists the ask while the POST is out.
+    expect(rowIds()).toEqual([first.id, next.id]);
+    expect(heldNotDisabled(send, "Answering…")).toBe(true);
+    expect(send).toHaveFocus();
+
+    served = [{ ...next, question: "Which format after the commit?" }];
+    await act(async () => queryClient.refetchQueries({ queryKey: ["inbox"] }));
+    await within(shortRow(next.id)).findByText("Which format after the commit?");
+    expect(rowIds()).toEqual([next.id]);
+    expect(address()).toBe("/?item=ask-a");
+    expect(card.getByRole("button", { name: "Answering…" })).toBe(send);
+    expect(heldNotDisabled(send, "Answering…")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(
+      moves.focused.filter(({ target }) => target === screen.getByTestId("inbox-pane-scroller"))
+    ).toEqual([]);
+
+    await act(async () => {
+      response.resolve({
+        ...first,
+        answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+        state: "answered",
+      });
+      await response.promise;
+    });
+    await screen.findByTestId("ask-ask-b");
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller).toHaveFocus());
+    expect(address()).toBe("/?item=ask-b");
+    expect(rowIds()).toEqual([next.id]);
+    expect(moves.focused.filter(({ target }) => target === scroller)).toEqual([
+      { options: { preventScroll: true }, target: scroller },
+    ]);
+    expect(moves.scrolled).not.toContain(scroller);
+  } finally {
+    unmount();
+    moves.restore();
+    answerAsk.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    width.restore();
+  }
+});
+
+test.each([
+  { movesFocus: false, name: "focuses the next pane scroller without scrolling it" },
+  { movesFocus: true, name: "leaves focus on the control the reader moved to" },
+])("in the reading column an own Send $name", async ({ movesFocus }) => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const read = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, next])
+    .mockReturnValue(read.promise);
+  const getAsk = mockAskReads([first, next]);
+  const getIssue = mockIssueReads();
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...first,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  });
+  const { unmount } = renderInbox("/?item=ask-a");
+  const moves = watchMoves();
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(address()).toBe("/?item=ask-a");
+    expect(send).toHaveFocus();
+
+    const elsewhere = screen.getByRole("button", { name: "History back" });
+    if (movesFocus) act(() => elsewhere.focus());
+    await act(async () => read.resolve([next]));
+    await screen.findByTestId("ask-ask-b");
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(movesFocus ? elsewhere : scroller).toHaveFocus());
+    expect(address()).toBe("/?item=ask-b");
+    expect(moves.focused.filter(({ target }) => target === scroller)).toEqual(
+      movesFocus ? [] : [{ options: { preventScroll: true }, target: scroller }]
+    );
+    expect(moves.scrolled).not.toContain(scroller);
+  } finally {
+    unmount();
+    moves.restore();
+    answerAsk.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    width.restore();
+  }
+});
+
+/** How many rows the list holds as X is sent: X alone (`one row`), or X and the other row Y
+ *  (`two rows`). */
+type OwnSendSize = "one row" | "two rows";
+
+/** An own Send on row X, alone in the list or beside the other row Y (`size`), its write held
+ *  until `land`: an own Answer on the ask X, or an own Reply on X, the thread of an answered ask.
+ *  `layout` is where it is sent from: the reading column beside the list from 1280 px (`column`),
+ *  or the reading view a pick of X opens in the list's place below that width (`view`). The case
+ *  puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first (`asks`,
+ *  `threads`) before `render`, which draws the Inbox, inside the page's `main` where `main` says
+ *  (`renderInbox`); `withoutX` is what Dispatch lists once X has left. `pickAndSend` waits for the
+ *  rows in the list, picks X and sends from its column or view, and answers the rows listed before
+ *  that pick. `restore` unmounts the Inbox first. */
+function heldOwnSend(
+  send: "Answer" | "Reply",
+  layout: "column" | "view" = "column",
+  size: OwnSendSize = "two rows"
+) {
+  const user = userEvent.setup();
+  const narrow = layout === "column" ? widenToReadingPane() : () => {};
+  const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+    id: "ask-done",
+    issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  const thread = replyRow("ask-done", {
+    issue: { key: "CORE-3", title: "Bob's issue" },
+    kind: "ask",
+    ref: "/issues/CORE-3/asks/ask-done",
+    subject: "Which approach?",
+  });
+  const sent = send === "Answer" ? asked.id : "reply:ask-done";
+  const getAsk = mockAskReads([asked, next, settled]);
+  const getIssue = mockIssueReads();
+  const answer = Promise.withResolvers<InboxRow>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const reply = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
+  let unmount = () => {};
+  const withoutX = size === "two rows" ? [next] : [];
+  return {
+    asks: send === "Answer" ? [asked, ...withoutX] : withoutX,
+    land: async () => {
+      if (send === "Answer") {
+        answer.resolve({
+          ...asked,
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+          state: "answered",
+        });
+        await answer.promise;
+      } else {
+        reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+        await reply.promise;
+      }
+    },
+    next,
+    pickAndSend: async (): Promise<string[]> => {
+      if (layout === "column") await screen.findByTestId("inbox-pane");
+      await waitFor(() => {
+        expect(rowIds()).toContain(sent);
+        if (size === "two rows") expect(rowIds()).toContain("ask-b");
+      });
+      const listed = rowIds();
+      await user.click(shortRow(sent));
+      await waitFor(() => expect(selectedIds()).toEqual([sent]));
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      if (send === "Answer") {
+        await user.click(await pane.findByRole("radio", { name: "Ship" }));
+        await user.click(pane.getByRole("button", { name: "Answer" }));
+        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      } else {
+        await user.click(await pane.findByRole("textbox", { name: "Reply" }));
+        await user.paste("Thanks, shipping it.");
+        await user.click(pane.getByRole("button", { name: "Reply" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      }
+      return listed;
+    },
+    render: ({ main = false }: { main?: boolean } = {}) => {
+      const rendered = renderInbox("/", { main });
+      unmount = rendered.unmount;
+      return rendered.queryClient;
+    },
+    restore: () => {
+      unmount();
+      narrow();
+      createComment.mockRestore();
+      answerAsk.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+    },
+    sent,
+    threads: send === "Reply" ? [thread] : [],
+    user,
+    withoutX,
+  };
+}
+
+// An own Answer, or an own Reply on an ask's thread, sent from the column, whose row the list holds
+// past a live read once the reader has picked another row, keeps that row when the reader picks it
+// again: the write is still out, so the row stays where they saw it, with the focus the click gave
+// it, until the write lands. It then follows the read, and the focus goes to the column's own focus
+// stop rather than to the body.
+test.each(["Answer", "Reply"] as const)(
+  "an own %s's row the list held past a live read stays listed when the reader picks it again, until its write lands",
+  async (send) => {
+    const own = heldOwnSend(send);
+    const { next, sent, user } = own;
+    let served = own.asks;
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer(own.threads));
+    const queryClient = own.render();
+    try {
+      const listed = await own.pickAndSend();
+
+      await user.click(shortRow("ask-b"));
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      served = [{ ...next, question: "Which format after the commit?" }];
+      listMyReplies.mockResolvedValue(threadsAnswer([]));
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await within(shortRow("ask-b")).findByText("Which format after the commit?");
+      expect(rowIds()).toEqual(listed);
+
+      await user.click(shortRow(sent));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(listed);
+      expect(selectedIds()).toEqual([sent]);
+      expect(shortRow(sent)).toHaveFocus();
+
+      await act(own.land);
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(["ask-b"]);
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+      expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    } finally {
+      own.restore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+/** A step of the reader's after an own Send from row X in the reading column or view, its write
+ *  held: a pick of the other row Y; a way back to X, a pick of its row or Escape from its pane;
+ *  below 1280 px, Back to the Inbox list from X's reading view (`Back`); a live read that leaves
+ *  X out; and the write's answer, at which the server drops nothing itself (`land`), or whose
+ *  read-back leaves X out as the server's own dismissal at the write does (`land dropping X`), or
+ *  whose read-back is held (`answer`) until it answers without X (`read-back dropping X`). */
+type OwnSendStep =
+  | "pick Y"
+  | "pick X"
+  | "Escape"
+  | "Back"
+  | "read"
+  | "land"
+  | "land dropping X"
+  | "answer"
+  | "read-back dropping X";
+
+/** Whether `step` brings a read that leaves X out. */
+function readDropsX(step: OwnSendStep): boolean {
+  return step === "read" || step === "land dropping X" || step === "read-back dropping X";
+}
+
+/** What the rules say a step of an order leaves (`ownSendListing`), for a way back to X what the
+ *  reader does at it, for a read taken in after a press where that press goes down, and whether
+ *  the reader's hand is where their own press between the rows put it. */
+interface OwnSendAfter {
+  /** Whether the list holds X, or `"either"` where the rules allow both: X the only row, under the
+   *  reader's hand at a read once the write has answered (`ownSendListing`). */
+  readonly listed: boolean | "either";
+  /** For a way back to X, what the reader does: `"taken"`, they come back to X's row; `"nothing"`,
+   *  they press Escape in X's column once X's row has gone, which finds no row to go back to and
+   *  does nothing; `"no input"`, the way back is none the reader can make, so they press nothing.
+   *  Each of the last two leaves the focus where it was and the list as it was. Absent for every
+   *  other step. */
+  readonly back?: "taken" | "nothing" | "no input";
+  /** For a read the list takes in after a press (`after a press`), where the press goes down
+   *  (`pressOverList`): `"on a row"`, on the row that holds the focus; `"between rows"`, on the
+   *  rows' root. Absent for every step with no press. */
+  readonly press?: "on a row" | "between rows";
+  /** Whether the reader's hand is on the press's own spot, where their own press between the rows
+   *  put the focus (`pressOverList`), and no step of theirs has moved it since: a pick, or a way
+   *  back to X's row. */
+  readonly atPress: boolean;
+}
+
+/** What the rules say each step of `order` leaves with the list of `size`, sent from X's reading
+ *  column or view (`layout`) and its reads taken in by `timing`, or null for an order in which the
+ *  read-back answers before the write it reads back. Before the read the list holds X. At the
+ *  read, X leaves while the column or the reading view shows it; while it shows Y, or nothing
+ *  once Back has closed X's reading view, the list keeps X past the read, and from then on until
+ *  the write answers, whichever row the reader picks. Once the write has answered and the read has
+ *  left X out, X is gone, but for the hand rule beside the read: the reader's hand keeps X where
+ *  its band holds another row, and with X the only row the rules allow either outcome (`"either"`):
+ *  the hand keeps X, or X leaves with its band. The first read after the write's answer, its
+ *  read-back, leaves X out whoever's hand is on it. The reader's hand is where their focus is: the
+ *  pane, or the row they came to; a pick of Y puts it on Y's row and the column on Y. A pick of X
+ *  comes back to X's row while the list holds it; with the row gone there is nothing to click.
+ *  Escape comes back to X's row only from X's pane, while the list holds the row. From the pane
+ *  with the row gone and the write out, the column still shows X (`ownSendHeld`), and Escape finds
+ *  no row to go back to. Elsewhere Escape is no way back to X, so the reader presses nothing: with
+ *  the write answered and the row gone the column shows Y, whose row Escape would come back to,
+ *  with the hand on Y's row Escape would clear the focus, and from the spot a press between the
+ *  rows put the hand on, it has no row or column to go back from. Back comes before every read
+ *  that leaves X out, so the list holds X then: it closes the view, which then shows nothing, and
+ *  the return to the list puts the reader's hand on X's row. After a press (`after a press`), the
+ *  list takes in every read but the answer whose read-back it holds (`answer`) after a press of
+ *  the reader's, made while the list is in sight, beside the column or once Back has closed the
+ *  view, and holds a row (`press`): on the row the hand is on, Y's, or X's while the list holds
+ *  it, where the hand stays; else between the rows, which takes the hand off the pane, or off
+ *  wherever the focus went as X's row left, and puts it on the press's own spot, where
+ *  `pressOverList` says that press puts the focus (`atPress`). */
+function ownSendListing(
+  order: readonly OwnSendStep[],
+  size: OwnSendSize,
+  layout: "column" | "view",
+  timing: OwnSendTiming
+): OwnSendAfter[] | null {
+  let hand: "pane" | "X" | "Y" | "press's spot" = "pane";
+  let shown: "X" | "Y" | undefined = "X";
+  let inSight = layout === "column";
+  let read = false;
+  let kept = false;
+  let underHand: boolean | "either" = false;
+  let landed = false;
+  const listed = (): boolean | "either" => !read || (landed ? underHand : kept);
+  const after: OwnSendAfter[] = [];
+  for (const step of order) {
+    let back: OwnSendAfter["back"];
+    let press: OwnSendAfter["press"];
+    // The press goes down before the step's read answers, on the list as the last step left it.
+    if (
+      timing === "after a press" &&
+      (step === "land" || readDropsX(step)) &&
+      inSight &&
+      (size === "two rows" || listed() === true)
+    ) {
+      press = hand === "Y" || (hand === "X" && listed() === true) ? "on a row" : "between rows";
+      if (press === "between rows") hand = "press's spot";
+    }
+    if (step === "pick Y") {
+      hand = "Y";
+      shown = "Y";
+      underHand = false;
+    } else if (step === "pick X") {
+      back = listed() ? "taken" : "no input";
+    } else if (step === "Escape") {
+      back = hand !== "pane" ? "no input" : listed() ? "taken" : landed ? "no input" : "nothing";
+    } else if (step === "Back") {
+      hand = "X";
+      shown = undefined;
+      inSight = true;
+    } else if (step === "read") {
+      read = true;
+      // A write answered first, its read-back still listing X, left X a plain row: a hand keeps it
+      // where its band holds another row, and with X the only row either outcome stands.
+      if (landed) underHand = hand !== "X" ? false : size === "two rows" ? true : "either";
+      else kept = shown !== "X";
+    } else if (step === "land" || step === "answer") {
+      landed = true;
+    } else {
+      if (step === "read-back dropping X" && !landed) return null;
+      read = true;
+      landed = true;
+    }
+    if (back === "taken") {
+      hand = "X";
+      shown = "X";
+    }
+    after.push({
+      atPress: hand === "press's spot",
+      listed: listed(),
+      ...(back === undefined ? {} : { back }),
+      ...(press === undefined ? {} : { press }),
+    });
+  }
+  return after;
+}
+
+/** The ways the write's answer and the reads around it go, each mixed in with the reader's steps:
+ *  a live read and a write's answer at which the server drops nothing itself, a write's answer
+ *  whose read-back is the read that leaves X out, and that read-back held past the answer. */
+const OWN_SEND_ENDS = [
+  ["read", "land"],
+  ["land dropping X"],
+  ["answer", "read-back dropping X"],
+] as const satisfies readonly (readonly OwnSendStep[])[];
+
+/** Both sizes of the list as X is sent (`OwnSendSize`). */
+const OWN_SEND_SIZES = ["one row", "two rows"] as const satisfies readonly OwnSendSize[];
+
+/** How a table of own Sends has the list take in each read: as it settles (`at once`); by a commit
+ *  after it settled, the pointer travelling over the list meanwhile, the motion hold keeping the
+ *  old rows until the pointer leaves (`later`, `travelOverList`); or by a commit a task after the
+ *  reader lets go of a press they made on the list during that travel and held until the read
+ *  settled, the hold keeping the old rows through the press (`after a press`, `pressOverList`,
+ *  which says where that press goes down and where it puts the focus). */
+type OwnSendTiming = "at once" | "later" | "after a press";
+
+/** Every timing of the list's reads (`OwnSendTiming`). */
+const OWN_SEND_TIMINGS = [
+  "at once",
+  "later",
+  "after a press",
+] as const satisfies readonly OwnSendTiming[];
+
+/** Holds the list's reads as `timing` says (`OwnSendTiming`), from before a read answers: by
+ *  nothing (`at once`), by the pointer's travel over the list (`later`, `travelOverList`), or by a
+ *  press during that travel (`after a press`, `pressOverList`). Answers the call that ends the
+ *  hold, or null where nothing holds them. */
+async function holdListReads(
+  timing: OwnSendTiming,
+  queryClient: QueryClient
+): Promise<(() => Promise<void>) | null> {
+  if (timing === "at once") return null;
+  return timing === "later" ? travelOverList() : pressOverList(queryClient);
+}
+
+/** An order's case for a table of own Sends: the Send, the list's size as X is sent, how its reads
+ *  are adopted, the order's title, the order, and what the rules say each step leaves
+ *  (`ownSendListing`, from X's reading column or view as `layout` says); none for an order the
+ *  rules exclude, nor for an order that picks Y where X is the only row. */
+function ownSendCase(
+  send: "Answer" | "Reply",
+  layout: "column" | "view",
+  size: OwnSendSize,
+  timing: OwnSendTiming,
+  order: readonly OwnSendStep[]
+) {
+  const after = ownSendListing(order, size, layout, timing);
+  return after === null || (size === "one row" && order.includes("pick Y"))
+    ? []
+    : [[send, size, timing, order.join(", "), order, after] as const];
+}
+
+/** Every order of the reader's steps beside the column, each way back to X, with a pick of Y and
+ *  without one, with what the rules say each step leaves (`ownSendListing`), for an own Answer and
+ *  for an own Reply on an ask's thread, with each end of `OWN_SEND_ENDS`, X the only row or beside
+ *  Y (`OWN_SEND_SIZES`): an order that picks Y runs only beside Y. Each order runs with each timing
+ *  of `OWN_SEND_TIMINGS`: each read adopted as it settles (`at once`); adopted by a commit after it
+ *  settled (`later`), the motion hold keeping the old rows meanwhile; and adopted a task after the
+ *  reader lets go of a press they made on the list during that travel (`after a press`), the hold
+ *  keeping the old rows through the press. That press goes down, and puts the focus, where
+ *  `pressOverList` says (`OwnSendAfter.press`), and the focus stays there until the reader's next
+ *  step moves it (`ownSendThrough`). */
+const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
+  OWN_SEND_SIZES.flatMap((size) =>
+    OWN_SEND_TIMINGS.flatMap((timing) =>
+      OWN_SEND_ENDS.flatMap((ends) =>
+        (["pick X", "Escape"] as const).flatMap((back) =>
+          [
+            ...permutations<OwnSendStep>([back, ...ends]),
+            ...permutations<OwnSendStep>(["pick Y", back, ...ends]),
+          ].flatMap((order) => ownSendCase(send, "column", size, timing, order))
+        )
+      )
+    )
+  )
+);
+
+/** Every order of the reader's steps below 1280 px, where X is sent from its reading view, with
+ *  what the rules say each step leaves (`ownSendListing`), for an own Answer and for an own Reply
+ *  on an ask's thread, with each end of `OWN_SEND_ENDS`, X the only row or beside Y
+ *  (`OWN_SEND_SIZES`): the reader stays in the view, or presses Back to the Inbox list before
+ *  every read that leaves X out. A read adopted later or after a press (`ownSendOrders`) needs the
+ *  pointer on the list, which the view hides, so only the orders with Back run with those
+ *  timings, the pointer travelling over the list, and pressing the row that holds the focus, once
+ *  the reader is back on it. */
+const viewOwnSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
+  OWN_SEND_SIZES.flatMap((size) =>
+    OWN_SEND_TIMINGS.flatMap((timing) =>
+      OWN_SEND_ENDS.flatMap((ends) => [
+        ...(timing === "at once" ? permutations<OwnSendStep>(ends) : []),
+        ...[...permutations<OwnSendStep>(["Back", ...ends])].filter(
+          (order) => order.indexOf("Back") < order.findIndex(readDropsX)
+        ),
+      ]).flatMap((order) => ownSendCase(send, "view", size, timing, order))
+    )
+  )
+);
+
+/** The motion hold's settle time, `useMotionHold`'s default `settleMs`: a timer of this length that
+ *  a pointer move over the list sets is the hold's own. */
+const MOTION_HOLD_SETTLE_MS = 400;
+
+/** The pointer travelling over the list, inside the rows' own root, until the returned call leaves
+ *  it. Its one move arms the motion hold (`useMotionHold`), and the test holds the settle timer
+ *  that move sets in place of the clock: that timer never runs, so the hold keeps the rows it drew
+ *  however long a step takes, under any load, and takes in the read it kept exactly when the
+ *  returned call leaves the list. Only the timers of the settle time that the move itself sets are
+ *  held; every other timer stays real. No interval runs, so nothing is left to clear. */
+async function travelOverList(): Promise<() => Promise<void>> {
+  const realTimeout = window.setTimeout.bind(window);
+  let held = 0;
+  await act(async () => {
+    const settleTimer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay !== MOTION_HOLD_SETTLE_MS) return realTimeout(handler, delay, ...rest);
+      held += 1;
+      // An id no real timer has, so the hold's own clear of it clears nothing else.
+      return -held;
+    }) as typeof window.setTimeout);
+    try {
+      travel();
+    } finally {
+      settleTimer.mockRestore();
+    }
+  });
+  if (held === 0) throw new Error("the pointer's move armed no motion hold over the list");
+  return async () => {
+    await act(async () => rest());
+  };
+}
+
+/** The pointer pressed on the list during its travel (`travelOverList`), held down until the
+ *  returned call lets it go. A press made while the pointer travels keeps the list's read until
+ *  after `pointerup` (`useMotionHold`): the hold keeps the rows it drew while the press is held,
+ *  however long, and takes in the read it kept a task after the window's `pointerup`. The press
+ *  goes down where the travelling pointer is, on the list, and moves the focus as a mouse press
+ *  does (`pressDown`): onto the element it goes down on, or the nearest one around it, that takes
+ *  the focus (`PRESS_FOCUSABLE`). Where the focus is on a row or on a control in one, inside the
+ *  rows' own root (`rowsRoot`), it goes down on that element, and the focus stays on it. Anywhere
+ *  else, in the reading column, the reading view or the page around the list, it goes down on
+ *  that root, between the rows, a spot that takes no focus, so the focus moves onto the list
+ *  where a hand-off has given the list a stop of its own (`focusOwnStop`), else onto the page's
+ *  `main`, which the app draws around the Inbox (`renderInbox`'s `main`), and onto the body only
+ *  where neither takes it. It selects nothing and opens nothing: the pointer moves on before it
+ *  lets go, so the returned call lets go with the window's `pointerup` and no click, waits for
+ *  the hold's task and for the reads to settle (`queryClient`), and then leaves the list. Like any
+ *  press of the reader's off the control of a press still armed, it ends that press
+ *  (`focus-place.ts`); a press on that control, an own Send that holds the focus, keeps it live. */
+async function pressOverList(queryClient: QueryClient): Promise<() => Promise<void>> {
+  const leave = await travelOverList();
+  const root = rowsRoot();
+  const focused = document.activeElement;
+  const pressed = focused !== null && root.contains(focused) ? focused : root;
+  pressDown(pressed, pressed.closest<HTMLElement>(PRESS_FOCUSABLE));
+  return async () => {
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent("pointerup"));
+      // The hold's own `setTimeout(…, 0)`, queued at that release, runs before this task does.
+      await afterTask();
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    await leave();
+  };
+}
+
+/** Whether the loss at step `at` of `order` is the reader's (`focusEmptyList`): the own Send's
+ *  record stays armed from the press until the first read after its write is adopted, so the loss
+ *  at every step is the reader's but at a live read once the write has answered with the server
+ *  dropping nothing (`land`): that answer's read-back, adopted by then, was the first read after
+ *  the write, and nothing of the reader's is armed at the live read. */
+function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
+  return order[at] !== "read" || !order.slice(0, at).includes("land");
+}
+
+/** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
+ *  with the list of `size`, drawn inside the page's `main` as the app draws it), with each read
+ *  adopted at once, later or after a press (`OwnSendTiming`), and holds the page after every step
+ *  to the rules: the list holds X exactly where `expected` says (`ownSendListing`), and each press
+ *  goes down where it says (`OwnSendAfter.press`); the focus is somewhere other than the body.
+ *  Where X is the only row, the list holds no row once X has left, and the step that takes X's
+ *  column or view away too leaves no row and no column or view stop: from then on the focus is on
+ *  the list's own stop where that loss was the reader's (`readerLoss`), else on the body, and that
+ *  step moves no focus and scrolls nothing. The reader's own press between the rows comes before
+ *  both: from that press until a step of theirs moves the focus again, a pick or a way back to
+ *  X's row, the focus is where the press put it (`pressOverList`, `OwnSendAfter.atPress`), and
+ *  nothing moves it or scrolls. Where the rules allow either (`"either"`), the page takes one of
+ *  two outcomes, and any other fails: X stays listed with the focus on its row, or X leaves at
+ *  that step with no column or view stop left, a loss none of the reader's, so the focus is on the
+ *  body, and nothing moved it or scrolled. */
+async function ownSendThrough(
+  layout: "column" | "view",
+  size: OwnSendSize,
+  send: "Answer" | "Reply",
+  timing: OwnSendTiming,
+  order: readonly OwnSendStep[],
+  expected: readonly OwnSendAfter[]
+): Promise<void> {
+  const own = heldOwnSend(send, layout, size);
+  const { sent, user } = own;
+  let served = own.asks;
+  let threadRows = own.threads;
+  /** Whether the list is in sight, where the pointer can travel over its rows: beside the column,
+   *  and below 1280 px once Back has closed the reading view. */
+  let listShown = layout === "column";
+  /** The reads the write's answer brings, held from `answer` to `read-back dropping X`. */
+  let readBack: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    await readBack?.promise;
+    return served;
+  });
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    await readBack?.promise;
+    return threadsAnswer(threadRows);
+  });
+  const queryClient = own.render({ main: true });
+  const moves = watchMoves();
+  try {
+    await own.pickAndSend();
+    expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
+
+    /** The step that left X the only row no row and no column or view stop, once one has. */
+    let lostAt: number | undefined;
+    /** Where the reader's last press between the rows put the focus (`pressOverList`). */
+    let pressSpot: Element | null = null;
+    for (const [at, step] of order.entries()) {
+      const after = order.slice(0, at + 1).join(", ");
+      const back = expected[at]?.back;
+      /** Where the step's press went down, as the focus it left says (`pressOverList`). */
+      let pressed: OwnSendAfter["press"];
+      /** What the page has moved before the step, its focuses up to the end of the step's press
+       *  where it has one: the focus that press moves is the reader's own. */
+      const before = {
+        focused: moves.focused.length,
+        scrolled: moves.scrolled.length,
+        scrollY: window.scrollY,
+      };
+      if (step === "pick Y") {
+        await user.click(shortRow("ask-b"));
+        await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      } else if (step === "Back") {
+        const view = within(screen.getByTestId("inbox-reading-view"));
+        await user.click(view.getByRole("button", { name: "Back to the Inbox list" }));
+        await waitFor(() =>
+          expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+        );
+        listShown = true;
+        expect(selectedIds()).toEqual([]);
+        expect(shortRow(sent)).toHaveFocus();
+      } else if (step === "pick X" || step === "Escape") {
+        if (back === "taken") {
+          if (step === "pick X") await user.click(shortRow(sent));
+          else await user.keyboard("{Escape}");
+          await afterFrameAndTasks();
+          expect(selectedIds()).toEqual([sent]);
+          expect(shortRow(sent)).toHaveFocus();
+        } else {
+          const focused = document.activeElement;
+          const before = { rows: rowIds(), selected: selectedIds() };
+          if (back === "nothing") await user.keyboard("{Escape}");
+          await afterFrameAndTasks();
+          expect({
+            after,
+            focusMoved: document.activeElement !== focused,
+            rows: rowIds(),
+            selected: selectedIds(),
+          }).toEqual({ after, focusMoved: false, ...before });
+        }
+      } else {
+        // The server leaves X out from a live read on, and from the answer of a write it
+        // dismissed X at: the reads after it read it so.
+        if (readDropsX(step)) {
+          served = own.withoutX;
+          threadRows = [];
+        }
+        // A read adopted later: the pointer travels over the list from before the read answers
+        // until it has settled, and then leaves the list. A read adopted after a press: the
+        // pointer presses the list during that travel, on the row that holds the focus, else
+        // between the rows, and holds the press until the read has settled, then lets go, and the
+        // list takes the read in a task after that release, before the pointer leaves. A list
+        // that draws no row, once X the only row has left, holds nothing back, so its read is
+        // adopted at once. `answer` holds its read-back, which answers at `read-back dropping X`.
+        const settle =
+          step !== "answer" && listShown && rowIds().length > 0
+            ? await holdListReads(timing, queryClient)
+            : null;
+        if (timing === "after a press" && settle !== null) {
+          pressed = rowsRoot().contains(document.activeElement) ? "on a row" : "between rows";
+          if (pressed === "between rows") pressSpot = document.activeElement;
+          before.focused = moves.focused.length;
+        }
+        try {
+          if (step === "read-back dropping X") {
+            await act(async () => readBack?.resolve());
+            readBack = undefined;
+          } else {
+            if (step === "answer") readBack = Promise.withResolvers<void>();
+            const reads = getInbox.mock.calls.length;
+            await act(async () => {
+              if (step === "read") await queryClient.invalidateQueries();
+              else await own.land();
+            });
+            await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
+          }
+          if (settle !== null) {
+            await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+            await afterFrameAndTasks();
+          }
+        } finally {
+          await settle?.();
+        }
+      }
+      if (readBack === undefined) await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      const rule = expected[at]?.listed;
+      const listed = rule === "either" ? rowIds().includes(sent) : rule;
+      const alone = size === "one row" && listed === false;
+      if (alone && lostAt === undefined && screen.queryByTestId("inbox-pane") === null) {
+        lostAt = at;
+      }
+      const byReader = lostAt === undefined || readerLoss(order, lostAt);
+      const atPress = expected[at]?.atPress === true;
+      // The focus is where the reader's own press between the rows put it, from that press until
+      // they move it, else on the body from a loss none of the reader's on, and in either nothing
+      // moves it or scrolls.
+      const onBody = !atPress && !byReader;
+      const quiet = atPress || (lostAt === at && !byReader);
+      expect({
+        after,
+        focusLost: focusLost(),
+        listed: rowIds().includes(sent),
+        press: pressed,
+        ...(atPress ? { onPressSpot: document.activeElement === pressSpot } : {}),
+        ...(alone ? { rows: rowIds() } : {}),
+        // Where the rules allow either outcome, X kept has the focus on its row, and X gone leaves
+        // no column or view stop at this very step.
+        ...(rule === "either"
+          ? {
+              lostHere: lostAt === at,
+              onRow: listed && document.activeElement === shortRow(sent),
+            }
+          : {}),
+        ...(lostAt === undefined || atPress
+          ? {}
+          : { onListStop: document.activeElement === screen.getByTestId("inbox-list") }),
+        ...(quiet
+          ? {
+              focused: moves.focused.length - before.focused,
+              scrolled: moves.scrolled.length - before.scrolled,
+              scrollY: window.scrollY,
+            }
+          : {}),
+      }).toEqual({
+        after,
+        focusLost: onBody,
+        listed,
+        press: expected[at]?.press,
+        ...(atPress ? { onPressSpot: true } : {}),
+        ...(alone ? { rows: [] } : {}),
+        ...(rule === "either" ? { lostHere: !listed, onRow: listed } : {}),
+        ...(lostAt === undefined || atPress ? {} : { onListStop: byReader }),
+        ...(quiet ? { focused: 0, scrolled: 0, scrollY: before.scrollY } : {}),
+      });
+    }
+  } finally {
+    own.restore();
+    moves.restore();
+    listMyReplies.mockRestore();
+    getInbox.mockRestore();
+  }
+}
+
+// After an own Answer, or an own Reply on an ask's thread, sent from the column with its write
+// held, each order of the reader's steps (`OwnSendStep`), with X the only row or beside Y, with
+// each read adopted at once, later or after a press (`OwnSendTiming`), leaves the focus where the
+// rules say after every step, and the list holds X exactly where the rules say
+// (`ownSendListing`): off the body, but with X the only row, once X and its column have gone, on
+// the list's own stop where the reader caused that loss, else on the body (`readerLoss`), and
+// where the reader's own press between the rows put it (`pressOverList`), from that press until a
+// step of theirs moves it.
+test.each(ownSendOrders)(
+  "an own %s from the reading column with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
+  async (send, size, timing, _title, order, expected) => {
+    await ownSendThrough("column", size, send, timing, order, expected);
+  }
+);
+
+// Below 1280 px the same holds of an own Answer, or an own Reply on an ask's thread, sent from X's
+// reading view, with X the only row or beside Y: whether the reader stays in the view, or goes
+// Back to the Inbox list, whose return puts the focus on X's row, before the read that takes X
+// away.
+test.each(viewOwnSendOrders)(
+  "an own %s from the reading view below 1280 px with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
+  async (send, size, timing, _title, order, expected) => {
+    await ownSendThrough("view", size, send, timing, order, expected);
+  }
+);
+
+// Below 1280 px, the reader sends an own Answer from X's reading view and goes Back to the Inbox
+// list, whose return puts the focus on X's row. The read the write's answer brings takes X away
+// under that focus, which goes where X stood: the next row's own stop, else the row before it,
+// else the list's own stop.
+test.each([
+  { at: "the next row's own stop", listed: ["ask-a", "ask-b"], lands: "ask-b", sent: "ask-a" },
+  {
+    at: "the row before it, from the last row",
+    listed: ["ask-a", "ask-b"],
+    lands: "ask-a",
+    sent: "ask-b",
+  },
+  {
+    at: "the list's own stop, from the only row",
+    listed: ["ask-a"],
+    lands: undefined,
+    sent: "ask-a",
+  },
+])(
+  "below 1280 px, an own Answer's row that leaves after Back to the Inbox list hands its focus to $at",
+  async ({ listed, lands, sent }) => {
+    const user = userEvent.setup();
+    const rows = listed.map((id, at) =>
+      inboxIssue(id, `CORE-${at + 1}`, `Question ${at + 1}?`, { options: [{ label: "Ship" }] })
+    );
+    const asked = rows.find((row) => row.id === sent);
+    if (asked === undefined) throw new Error(`${sent} is not listed`);
+    let served = rows;
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const answer = Promise.withResolvers<InboxRow>();
+    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+    const { unmount } = renderInbox();
+    try {
+      await waitFor(() => expect(rowIds()).toEqual([...listed]));
+      await user.click(shortRow(asked.id));
+      const view = within(await screen.findByTestId("inbox-reading-view"));
+      await user.click(await view.findByRole("radio", { name: "Ship" }));
+      await user.click(view.getByRole("button", { name: "Answer" }));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await user.click(view.getByRole("button", { name: "Back to the Inbox list" }));
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      expect(shortRow(asked.id)).toHaveFocus();
+
+      served = rows.filter((row) => row !== asked);
+      await act(async () => {
+        answer.resolve({
+          ...asked,
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+          state: "answered",
+        });
+        await answer.promise;
+      });
+      await waitFor(() => expect(rowIds()).toEqual(listed.filter((id) => id !== asked.id)));
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(
+        lands === undefined ? screen.getByTestId("inbox-list") : shortRow(lands)
+      );
+    } finally {
+      unmount();
+      answerAsk.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+/** A thread's own composer Send, its write held until `land`: Dispatch lists the comment thread
+ *  `comment-1` (`reply:comment-1`) above the ask `ask-b`, with each card's issue, comments and
+ *  agents, and `land` answers the reader's reply in that thread. `sendFromColumn` waits for both
+ *  rows, picks the thread's row and sends the reader's reply from the box of its reading column,
+ *  until the write is out. `leaveThreadOut` has every read from then on leave the thread out, as
+ *  Dispatch reads it once the reader has answered. A case waits on `createComment` and
+ *  `listMyReplies`, and `restore` puts every read back, as the function `listThreads` answers
+ *  does. */
+function heldThreadSend() {
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const root: Comment = {
+    ...postedComment("CORE-1", "", "The retry budget is too small."),
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    id: "comment-1",
+    turn: null,
+  };
+  let threadRows = [
+    replyRow("comment-1", {
+      issue: { key: "CORE-1", title: "Fix the thing" },
+      subject: "The retry budget",
+      unread: false,
+      unread_count: 0,
+    }),
+  ];
+  const sent = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+    threadsAnswer(threadRows)
+  );
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([next]),
+    mockAskReads([next]),
+    mockIssueReads(),
+    listMyReplies,
+    spyOn(api, "listComments").mockResolvedValue([root]),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    createComment,
+  ];
+  return {
+    createComment,
+    land: async () => {
+      sent.resolve({
+        ...root,
+        author: { id: "alice", kind: "user" },
+        body: "Agreed, raising it.",
+        id: "comment-2",
+        reply_to: "comment-1",
+      });
+      await sent.promise;
+    },
+    leaveThreadOut: () => {
+      threadRows = [];
+    },
+    listMyReplies,
+    restore: () => {
+      for (const mock of mocks) mock.mockRestore();
+    },
+    sendFromColumn: async (user: UserEvent) => {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      await user.click(shortRow("reply:comment-1"));
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
+      const pane = within(screen.getByTestId("inbox-pane"));
+      await user.click(await pane.findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      await user.click(pane.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    },
+  };
+}
+
+// A thread's own composer Send from the column follows a live read while the column shows its row,
+// as an ask's Send does. The reader picked another row and came back to the thread's row by a pick,
+// so the focus is in that row as the read takes it away: the focus goes to the column's own stop,
+// and the write's answer leaves it off the body.
+test("a thread's own Send from the reading column hands the focus of its row to the column's stop when a live read takes the row", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const own = heldThreadSend();
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await own.sendFromColumn(user);
+
+    await user.click(shortRow("ask-b"));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    await user.click(shortRow("reply:comment-1"));
+    await afterFrameAndTasks();
+    expect(selectedIds()).toEqual(["reply:comment-1"]);
+    expect(shortRow("reply:comment-1")).toHaveFocus();
+
+    own.leaveThreadOut();
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    await act(own.land);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(focusLost()).toBe(false);
+  } finally {
+    unmount();
+    narrow();
+    own.restore();
+  }
+});
+
+// A thread's own composer Send from the column, its read-back taken in after a press: the pointer
+// travels over the list and presses it before the write's answer comes, and holds the press while
+// that answer and its read-back settle, Dispatch's read-back leaving the thread out. A press made
+// during the pointer's travel keeps the list's read until after `pointerup` (`useMotionHold`), so
+// through the press the list keeps drawing the thread's row, with the column on it. The focus is
+// on the column's Send, off the list's rows, so the press goes down between the rows and puts the
+// focus on the page's `main` (`pressOverList`). Once the reader lets go, the list takes that read
+// in: the row leaves and the column shows the next row. The reader's own press took the focus, so
+// it stays where that press put it, and nothing moves it or scrolls.
+test("a thread's own Send from the reading column whose read-back the list takes in after a press between the rows leaves the focus on the page's main, where the press put it", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const own = heldThreadSend();
+  const { queryClient, unmount } = renderInbox("/", { main: true });
+  const moves = watchMoves();
+  try {
+    await own.sendFromColumn(user);
+    expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
+
+    const letGo = await pressOverList(queryClient);
+    const main = screen.getByRole("main");
+    expect(document.activeElement).toBe(main);
+    const pressed = {
+      focused: moves.focused.length,
+      scrolled: moves.scrolled.length,
+      scrollY: window.scrollY,
+    };
+    own.leaveThreadOut();
+    const reads = own.listMyReplies.mock.calls.length;
+    await act(own.land);
+    await waitFor(() => expect(own.listMyReplies.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
+    expect(selectedIds()).toEqual(["reply:comment-1"]);
+    expect(document.activeElement).toBe(main);
+
+    await letGo();
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+    expect({
+      focused: moves.focused.length - pressed.focused,
+      onMain: document.activeElement === main,
+      scrolled: moves.scrolled.length - pressed.scrolled,
+      scrollY: window.scrollY,
+    }).toEqual({ focused: 0, onMain: true, scrolled: 0, scrollY: pressed.scrollY });
+  } finally {
+    unmount();
+    moves.restore();
+    narrow();
+    own.restore();
+  }
+});
+
+// A thread card's own composer Send in the drawer (`pane={false}`), which draws the thread's box
+// in its row: Dispatch's read-back after the write's answer leaves the thread out, and the list
+// takes that read in at once, later or after a press (`OwnSendTiming`). The focus is on the box's
+// own Send, in the row, so that press goes down on the Send and leaves the focus on it
+// (`pressOverList`). Until the list takes the read in, it keeps drawing the row, with the focus on
+// the box's Send. Then the row leaves with its box, and the focus the box held goes where the row
+// stood (`landAfterOwnSend`): to the first control of the row now in its place, never to the
+// body. The box's press is still live as the row leaves (`useInboxComposerHold`), so that loss is
+// the press's doing.
+test.each([...OWN_SEND_TIMINGS])(
+  "a thread card's own Send in the drawer, its read-back adopted %s, hands its box's focus to the first control of the row now in its place",
+  async (timing) => {
+    const user = userEvent.setup();
+    const own = heldThreadSend();
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      const row = shortRow("reply:comment-1");
+      await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      const send = within(row).getByRole("button", { name: "Send" });
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(own.createComment).toHaveBeenCalledTimes(1));
+
+      const letGo = await holdListReads(timing, queryClient);
+      own.leaveThreadOut();
+      const reads = own.listMyReplies.mock.calls.length;
+      await act(own.land);
+      await waitFor(() => expect(own.listMyReplies.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      if (letGo !== null) {
+        expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
+        expect(within(row).getByRole("button", { name: "Send" })).toHaveFocus();
+        await letGo();
+        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+        await afterFrameAndTasks();
+      }
+      expect(rowIds()).toEqual(["ask-b"]);
+      expect(
+        within(shortRow("ask-b")).getByRole("checkbox", { name: "Select CORE-2: Which format?" })
+      ).toHaveFocus();
+      expect(focusLost()).toBe(false);
+    } finally {
+      unmount();
+      own.restore();
+    }
+  }
+);
 
 /** What the priority list named `Priority of <issueKey>` inside `scope`, a CSS selector, draws
  *  (`drawnPick`), or `(none)` while none is drawn there. Its trigger is named by the list's name
@@ -4298,28 +5762,35 @@ async function clearSelectionUntilTheRead(
 
 // A row's Snooze names its row from the pick until the list draws the first read Dispatch answers
 // after the write, and a change no read made to the Inbox's data ends no name. Here the snooze
-// lands while the Inbox's reads are held, and then the reader answers another ask, whose answer
-// takes its row out of the Inbox's data at once (`outstanding-answers.ts`). With Later open the
-// snoozed row is listed, so the bar's hand-off waits for it after Clear selection until the read
-// answers. A name that answer's optimistic update ended would let the hand-off land at once.
+// lands while the Inbox's reads are held, and then the reader declines another ask, whose decline
+// takes its row out of the Inbox's data at once (`outstanding-answers.ts`). The decline is the
+// write that changes the data here, because an answer's row leaves only on the read after it.
+// With Later open the snoozed row is listed, so the bar's hand-off waits for it after Clear
+// selection until the read answers. A name that decline's optimistic update ended would let the
+// hand-off land at once.
 test("a row's Snooze that lands while the reads are held names its row until a read answers, past another write's optimistic update", async () => {
   const user = userEvent.setup();
-  const answered = inboxIssue("ask-b", "CORE-2", "Which format?", {
-    options: [{ label: "Ship" }, { label: "Hold" }],
-  });
+  const declined = inboxIssue("ask-b", "CORE-2", "Which format?");
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
-    answered,
+    declined,
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
   const inbox = heldReadsAndSnoozes(rows);
   const getAsk = mockAskReads(rows);
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const declineAsk = spyOn(api, "declineAsk").mockImplementation(async () => {
     inbox.serve((served) => served.filter((row) => row.id !== "ask-b"));
+    // As the server hands a declined ask back: resolved, with its resolution.
     return {
-      ...answered,
-      answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
-      state: "answered",
+      ...declined,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-09-11T03:00:00Z",
+        dispatch_words: "The person chose not to answer this question.",
+        kind: "declined",
+        reason: "",
+      },
+      state: "resolved",
     };
   });
   // The window scrolled past every row, so no mark is in sight.
@@ -4334,10 +5805,10 @@ test("a row's Snooze that lands while the reads are held names its row until a r
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
 
     const card = screen.getByTestId("ask-ask-b");
-    // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
-    await user.click(await within(card).findByRole("radio", { name: "Ship" }));
-    await user.click(within(card).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await user.click(within(card).getByRole("button", { name: "Decline to answer" }));
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+    await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(rowIds()).toEqual(["ask-c"]));
 
     await clearSelectionUntilTheRead(user, "ask-c", inbox.release);
@@ -4345,7 +5816,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
     unmount();
     inbox.release();
     laidOut();
-    answerAsk.mockRestore();
+    declineAsk.mockRestore();
     getAsk.mockRestore();
     inbox.restore();
   }
@@ -4502,6 +5973,83 @@ test("the bar's Dismiss of the list's last threads lands the focus once, on the 
     unmount();
     focus.mockRestore();
     reads();
+  }
+});
+
+// Beside the list, the reader's own Dismiss of the last row from the reading column's head takes
+// the row and the column away and leaves no row and no column stop. The loss is the reader's, so
+// the focus goes to the list's own stop (`focusEmptyList`), never to the body.
+test("beside the column, the reader's own Dismiss of the last row from the column's head puts the focus on the list's own stop", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const reads = listThreads(1);
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  answerInboxDismisses().mockReturnValue(settle.promise);
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    await user.click(shortRow("reply:c1"));
+    await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
+    const pane = within(await screen.findByTestId("inbox-pane"));
+    await user.click(pane.getByRole("button", { name: /^Dismiss: / }));
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(screen.queryByTestId("inbox-pane")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 1 });
+    });
+    unmount();
+    reads();
+    narrow();
+  }
+});
+
+// Beside the list, a live read takes the last row away while the reading column's own stop holds
+// the focus and nothing of the reader's is armed: a pick of a row arms no press. The loss is none
+// of the reader's, so the focus stays on the body and nothing scrolls (`causedByReader`), as on a
+// page with no hand-off.
+test("beside the column, a live read that takes the last row away with nothing of the reader's armed leaves the focus on the body and scrolls nothing", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  let threads = [replyRow("c1")];
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const { queryClient, unmount } = renderInbox();
+  const moves = watchMoves();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    await user.click(shortRow("reply:c1"));
+    await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
+    const scroller = await screen.findByTestId("inbox-pane-scroller");
+    act(() => scroller.focus());
+    // The pointer leaves the list, so no hand of the reader's holds the row.
+    await act(async () => rest());
+    const scrollY = window.scrollY;
+    const focusedBefore = moves.focused.length;
+    const scrolledBefore = moves.scrolled.length;
+
+    threads = [];
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(screen.queryByTestId("inbox-pane")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(moves.focused.slice(focusedBefore)).toEqual([]);
+    expect(moves.scrolled.slice(scrolledBefore)).toEqual([]);
+    expect(window.scrollY).toBe(scrollY);
+  } finally {
+    unmount();
+    moves.restore();
+    for (const mock of mocks) mock.mockRestore();
+    narrow();
   }
 });
 
@@ -4823,6 +6371,100 @@ test("a reply that lands and lets its row go from above the focused row lets the
     expect(focused.getBoundingClientRect().top).toBe(place - LAID_ROW_PX);
     expect(window.scrollY).toBe(LAID_ROW_PX);
     expect(moves.scrolled.length).toBe(scrolledBefore);
+  } finally {
+    unmount();
+    moves.restore();
+    laidOut();
+    createComment.mockRestore();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// The same reply, with the reader's focus moved on to the row below before, not after, the read
+// that drops the thread. Nothing of the reader's is in the Reply row when that read answers, so the
+// reply's write, not the reader's hand, holds the row there: it keeps its place and its form says
+// "Replying…" until the reply lands, and then the focused row moves up into its place with no new
+// focus and no scroll.
+test("a Reply in the drawer keeps its row until the response, then lets the focused row below move up without focus or scroll", async () => {
+  const user = userEvent.setup();
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "First question?"),
+    inboxIssue("ask-b", "CORE-2", "Second question?"),
+    inboxIssue("ask-c", "CORE-4", "Third question?"),
+  ];
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+    id: "ask-done",
+    issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  const thread = replyRow("ask-done", {
+    issue: { key: "CORE-3", title: "Bob's issue" },
+    kind: "ask",
+    ref: "/issues/CORE-3/asks/ask-done",
+    subject: "Which approach?",
+  });
+  const threads = (rows: MyReplyRow[]) => ({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows,
+    total: rows.length,
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
+  const getAsk = mockAskReads([...asks, settled]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threads([thread]));
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
+  // One row above the window, the Reply row; the focused row stands 100 px down it.
+  const laidOut = layRowsDown(LAID_ROW_PX);
+  const moves = watchMoves();
+  const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]));
+    const row = shortRow("reply:ask-done");
+    await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
+    await user.paste("Thanks, shipping it.");
+    const send = within(row).getByRole<HTMLButtonElement>("button", { name: "Reply" });
+    await user.click(send);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    // Move the focus below the pending Reply before the live read omits its thread.
+    expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]);
+    const focused = markOf("ask-b");
+    act(() => focused.focus());
+    const place = focused.getBoundingClientRect().top;
+    const scrolledBefore = moves.scrolled.length;
+    const focusedBefore = moves.focused.length;
+    listMyReplies.mockResolvedValue(threads([]));
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    expect(rowIds()).toEqual(["reply:ask-done", "ask-a", "ask-b", "ask-c"]);
+    expect(heldNotDisabled(send, "Replying…")).toBe(true);
+    expect(focused).toHaveFocus();
+    expect(focused.getBoundingClientRect().top).toBe(place);
+    expect(window.scrollY).toBe(LAID_ROW_PX);
+    expect(moves.scrolled.length).toBe(scrolledBefore);
+    expect(moves.focused.length).toBe(focusedBefore);
+
+    await act(async () => {
+      landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+      await landing.promise;
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
+    expect(focused).toHaveFocus();
+    expect(focused.getBoundingClientRect().top).toBe(place - LAID_ROW_PX);
+    expect(window.scrollY).toBe(LAID_ROW_PX);
+    expect(moves.scrolled.length).toBe(scrolledBefore);
+    expect(moves.focused.length).toBe(focusedBefore);
   } finally {
     unmount();
     moves.restore();
@@ -6005,16 +7647,20 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
 // `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
-function widenToReadingPane(): () => void {
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
     innerWidth: number;
   };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
 }
 
 test("from 1280 px the Inbox is two columns: short rows in the list, the question in the pane", async () => {
@@ -7146,7 +8792,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
-    expect(selectedIds()).toEqual(["ask-b"]);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -7163,8 +8809,8 @@ test("the reader's own answer takes its row off the list and selects the next on
 // The reader picks an option and presses Answer, and nothing of theirs is typed into the box:
 // the draft that would otherwise keep the question in the column is empty, so this reads the
 // hold the answer itself takes. The list keeps the row where the reader saw it while the answer
-// is out, though the write takes it out of the Inbox read, so the column keeps the card, which
-// shows the refusal.
+// is out, so the column keeps the card, which shows the refusal. Its row leaves only when the
+// read after a successful answer comes back.
 test("an answer the server refuses keeps its question in the column, and a retry that lands moves on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -7186,9 +8832,10 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
-    // The answer takes the row out of the Inbox read at once; the list keeps it where the reader
-    // saw it while the answer is out, and the column keeps the question, the selection on it.
+    // While the answer is out, the list keeps the row where the reader saw it, and the column
+    // keeps the question, the selection on it.
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await within(pane).findByText("Answering…");
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(address()).toBe("/?item=ask-a");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-a")).toBeTruthy();
@@ -7204,8 +8851,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
       await Promise.resolve();
     });
 
-    // The reason and its Retry are in the card that wrote, under what the reader answered, and
-    // the rolled-back row is listed again with the selection still on it.
+    // The reason and Retry are in the card that wrote; the row and selection are still there.
     const refused = await waitFor(() =>
       within(screen.getByTestId("inbox-pane")).getByRole("alert")
     );
@@ -10934,13 +12580,11 @@ test("a question back from the column's card keeps its row while it is out after
   }
 });
 
-// The same for a reply under a settled ask, from the column of the ask's Reply row. Reply is
-// held by `aria-disabled` while it sends, so it keeps the reader's focus. Moving the selection
-// takes the column away, and the Reply row stays where the reader saw it while the reply is out,
-// though a read of the Inbox's threads drops it then, saying `Replying…` on it. A refusal shows
-// its reason on the row, and in the column drawn for the thread again, with its Retry. A Retry
-// that lands lets the row go where the read places it.
-test("a reply from a thread's column keeps Reply focused while it sends, keeps its row while it is out after the selection moves, shows a refusal on the row and in the column drawn again, and lets the row go once it lands", async () => {
+// A refused Reply stays with its ask when its column is drawn again. During Retry, that column
+// keeps the same held form when a live read removes its list row before the POST responds, up to
+// the reply's landing. The landed form stays there, held, until the Inbox's read after it answers,
+// and the selection then moves on to another row.
+test("a thread Reply keeps its focus and remounted refusal, and its pane keeps the held form when a live read removes its row during Retry", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const open = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -11017,23 +12661,66 @@ test("a reply from a thread's column keeps Reply focused while it sends, keeps i
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
 
-    await user.click(shortRow("ask-b"));
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    // A read of the Inbox's threads that lists this one no longer, and lists another, which says
-    // the read is drawn: the row stays while the reply is out.
+    const retrySend = await within(screen.getByTestId("inbox-pane")).findByRole<HTMLButtonElement>(
+      "button",
+      { name: "Replying…" }
+    );
+    const retryForm = retrySend.closest("form");
+    expect(retryForm).not.toBeNull();
+    act(() => retrySend.focus());
+    // The pane keeps this form, so the live read can remove its list row while the POST waits.
     listMyReplies.mockResolvedValue(threads([replyRow("c-fresh", { subject: "Fresh thread" })]));
     await act(async () => {
       await queryClient.invalidateQueries();
     });
     await waitFor(() => expect(rowIds()).toContain("reply:c-fresh"));
-    expect(rowIds()).toContain("reply:ask-done");
-    expect(within(shortRow("reply:ask-done")).getByText("Replying…")).toBeTruthy();
+    expect(rowIds()).not.toContain("reply:ask-done");
+    expect(screen.getByTestId("inbox-pane")).toContainElement(retryForm);
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Replying…" })
+    ).toBe(retrySend);
+    expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
+    expect(heldNotDisabled(retrySend, "Replying…")).toBe(true);
+    expect(retrySend).toHaveFocus();
 
+    // Still the thread's column, with the same held form, up to the reply's landing. The Inbox's
+    // read after the landing is held, so the column shows what the landing leaves of the form.
+    await afterFrameAndTasks();
+    expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
+    expect(screen.getByTestId("inbox-pane")).toContainElement(retryForm);
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Replying…" })
+    ).toBe(retrySend);
+    expect(heldNotDisabled(retrySend, "Replying…")).toBe(true);
+    expect(retrySend).toHaveFocus();
+    const readBack = Promise.withResolvers<InboxRow[]>();
+    getInbox.mockReturnValue(readBack.promise);
     await act(async () => {
       landing.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
       await landing.promise;
     });
-    await waitFor(() => expect(rowIds()).not.toContain("reply:ask-done"));
+
+    // Landed: Reply no longer says "Replying…" and the draft it sent is cleared, but the column
+    // keeps the form, held - its box read-only - and with the reader's focus, until that read
+    // answers.
+    await waitFor(() => expect(retrySend.textContent).toBe("Reply"));
+    const column = screen.getByTestId("inbox-pane");
+    expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe("reply:ask-done");
+    expect(column).toContainElement(retryForm);
+    expect(within(column).getByRole("button", { name: "Reply" })).toBe(retrySend);
+    const field = within(column).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(retryForm).toContainElement(field);
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+    expect(heldNotDisabled(retrySend, "Reply")).toBe(true);
+    expect(retrySend).toHaveFocus();
+
+    // The read answers without the thread: the column lets the form go, and the selection moves
+    // on to ask-b.
+    await act(async () => readBack.resolve([open]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(rowIds()).not.toContain("reply:ask-done");
+    expect(retryForm).not.toBeInTheDocument();
     expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toEqual([
       ["CORE-3", { ask_id: "ask-done", body: "Thanks, shipping it." }],
       ["CORE-3", { ask_id: "ask-done", body: "Thanks, shipping it." }],
@@ -11623,20 +13310,37 @@ function metaKeyDown(target: Element, key: string, code: string): void {
   });
 }
 
-/** A pointer press on `target` as an engine sends one a hand holds for 100 ms: its `pointerdown`
- *  and the focus it moves, onto `focus`, or off what holds it onto the body where `focus` is null;
- *  then its `pointerup` and its `click`, or its `pointercancel` and no click. */
-async function pressFor100ms(
-  target: Element,
-  focus: HTMLElement | null,
-  end: "pointercancel" | "pointerup"
-): Promise<void> {
+/** What a pointer press focuses, at the spot it goes down on or the nearest element around that
+ *  spot that matches: an element given a `tabindex`, or one an engine focuses of itself, a link, a
+ *  disclosure's summary, a form control that is not disabled or an editable element. */
+const PRESS_FOCUSABLE = [
+  "[tabindex]",
+  "a[href]",
+  "details > summary:first-of-type",
+  ...["button", "input", "select", "textarea"].map((tag) => `${tag}:not(:disabled)`),
+  '[contenteditable]:not([contenteditable="false"])',
+].join(", ");
+
+/** A pointer's press going down on `target` as an engine sends it: its `pointerdown` and the focus
+ *  it moves, onto `focus`, or off what holds it onto the body where `focus` is null. */
+function pressDown(target: Element, focus: HTMLElement | null): void {
   act(() => {
     target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     const focused = document.activeElement;
     if (focus !== null) focus.focus();
     else if (focused instanceof HTMLElement) focused.blur();
   });
+}
+
+/** A pointer press on `target` as an engine sends one a hand holds for 100 ms: its press going
+ *  down, moving the focus onto `focus` or, where that is null, onto the body (`pressDown`); then
+ *  its `pointerup` and its `click`, or its `pointercancel` and no click. */
+async function pressFor100ms(
+  target: Element,
+  focus: HTMLElement | null,
+  end: "pointercancel" | "pointerup"
+): Promise<void> {
+  pressDown(target, focus);
   await act(() => Bun.sleep(100));
   act(() => {
     target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
@@ -11656,6 +13360,14 @@ function focusedInboxRow(): string | null {
   return document.activeElement?.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow ?? null;
 }
 
+/** The rows' own root inside the Inbox's list, which the motion hold hears the pointer on
+ *  (`useMotionHold`). */
+function rowsRoot(): Element {
+  const root = screen.getByTestId("inbox-list").firstElementChild;
+  if (root === null) throw new Error("the list has no rows' root");
+  return root;
+}
+
 /** The pointer travelling over the Inbox's list, as its motion hold hears it (`useMotionHold`): a
  *  move over the list of its rows, on no row. The hold keeps the read the list drew meanwhile. */
 function travel(): void {
@@ -11666,9 +13378,7 @@ function travel(): void {
 
 /** The pointer leaving that list, so its motion hold adopts the read it was holding back. */
 function rest(): void {
-  const root = screen.getByTestId("inbox-list").firstElementChild;
-  if (root === null) throw new Error("the list has no rows' root");
-  fireEvent.pointerLeave(root);
+  fireEvent.pointerLeave(rowsRoot());
 }
 
 /** Four rows of the Inbox's list by their place, as a case of the bar's hand-off reads them: the
@@ -12315,4 +14025,831 @@ test("on a phone, a press held 100 ms on a marked card's held Snooze, which leav
   expect(
     await snoozeMarkedCardsOnAPhone((_user, held) => pressFor100ms(held, null, "pointerup"))
   ).toBe("the row of ask-d");
+});
+
+describe("the approval mark", () => {
+  const approved: ApprovalGateLine = {
+    approval: { latest_version: 1, state: "approved", version: 1 },
+    artifact_id: "artifact-1",
+    step: "spec",
+  };
+  const ask = issueAsk();
+  const thread = replyRow("c1");
+  const threadId = `reply:${thread.thread_id}`;
+  const rows = [ask.id, threadId];
+
+  function answerGatedRows(approval_gate?: ApprovalGateLine[]) {
+    const gate = approval_gate === undefined ? {} : { approval_gate };
+    const listedAsk = issueAsk(gate);
+    const listedThread = replyRow(thread.thread_id, gate);
+    const reads = [
+      spyOn(api, "getInbox").mockResolvedValue([listedAsk]),
+      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) =>
+        threadsAnswer(state === "inbox" ? [listedThread] : [])
+      ),
+      mockAskReads([ask]),
+      mockIssueReads(),
+      spyOn(api, "listComments").mockResolvedValue([]),
+    ];
+    return () => {
+      for (const read of reads) read.mockRestore();
+    };
+  }
+
+  function marksOf(id: string): string[] {
+    return [...shortRow(id).querySelectorAll("[data-inbox-approval]")].map(
+      (mark) => mark.textContent ?? ""
+    );
+  }
+
+  test("each of the four row renderers draws one approval mark", async () => {
+    const restore = answerGatedRows([approved]);
+    const width = movableReadingPaneWidth(1440);
+    const marks: string[][][] = [];
+    try {
+      for (const [px, pane] of [
+        [1440, true],
+        [1024, false],
+        [1440, false],
+      ] as const) {
+        width.setWidth(px);
+        const { unmount } = renderInbox("/", { pane });
+        try {
+          await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+          // The page uses AskShortRow and ThreadShortRow; the drawer uses
+          // InboxCardRow and ThreadCardRow at either width.
+          expect(shortRow(ask.id).querySelector("[data-inbox-row-head]") !== null).toBe(pane);
+          expect(shortRow(threadId).querySelector("[data-inbox-thread-card]") !== null).toBe(!pane);
+          marks.push(rows.map(marksOf));
+        } finally {
+          unmount();
+        }
+      }
+      expect(marks).toEqual([
+        [["Approved v1"], ["Approved v1"]],
+        [["Approved v1"], ["Approved v1"]],
+        [["Approved v1"], ["Approved v1"]],
+      ]);
+    } finally {
+      width.restore();
+      restore();
+    }
+  });
+
+  test("a row whose entry carries no gate field draws no mark and no approval attribute", async () => {
+    const restore = answerGatedRows();
+    const { unmount } = renderInbox("/", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+      for (const id of rows) {
+        expect(marksOf(id), id).toEqual([]);
+        expect(shortRow(id).textContent ?? "", id).not.toMatch(
+          /Not requested|Approved v|Awaiting approval|Draft/
+        );
+      }
+    } finally {
+      unmount();
+      restore();
+    }
+  });
+
+  test("a step word this build does not know draws the state alone and is counted as the first step not approved", async () => {
+    const restore = answerGatedRows([
+      {
+        approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+        artifact_id: "artifact-9",
+        step: "thresholds",
+      },
+      approved,
+    ]);
+    const { unmount } = renderInbox("/", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+      expect(rows.map(marksOf)).toEqual([["Awaiting approval"], ["Awaiting approval"]]);
+    } finally {
+      unmount();
+      restore();
+    }
+  });
+
+  test("an issue read with no gate field leaves the issue page's one chip", async () => {
+    const spec: Artifact = {
+      ...specArtifact,
+      approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+    };
+    const issue = { ...issueFixture, artifacts: [spec] };
+    const projects: Project[] = [
+      {
+        created_at: "2026-09-09T00:00:00Z",
+        gated_steps: ["criteria", "spec"],
+        key: issue.project,
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
+      },
+    ];
+    const readProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const readSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    // The shell already knows the project gates both steps. The older issue read does not.
+    client.setQueryData(projectsQuery().queryKey, projects);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <IssueHeader
+              documentArtifact={spec}
+              isClosed={false}
+              issue={issue}
+              priorityWrite={idlePriorityWrite}
+              state={stateForIssue(undefined, issue.key)}
+            />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const actions = within(await screen.findByTestId("issue-state-actions"));
+      expect(actions.getAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
+      expect(actions.queryByTestId("issue-approval-steps")).toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+      readProjects.mockRestore();
+      readSources.mockRestore();
+    }
+  });
+});
+
+function threadsAnswer(rows: readonly MyReplyRow[]): MyRepliesResponse {
+  return {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  };
+}
+
+// happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
+// list's 12 px gap, without importing any of the window's implementation to set it up.
+const DISMISSED_ROW_PX = 50;
+const DISMISSED_GAP_PX = 12;
+const DISMISSED_STRIDE_PX = DISMISSED_ROW_PX + DISMISSED_GAP_PX;
+const DISMISSED_BOX_PX = 600;
+
+function dismissedThreads(count: number, from = 1): MyReplyRow[] {
+  return Array.from({ length: count }, (_, index) =>
+    replyRow(`d${from + index}`, { unread: false, unread_count: 0 })
+  );
+}
+
+function dismissedId(n: number): string {
+  return `reply:d${n}`;
+}
+
+function layDismissedRows(boxTestId: string, pageScroll: boolean): () => void {
+  const realRect = Element.prototype.getBoundingClientRect;
+  const boxSelector = `[data-testid="${boxTestId}"]`;
+  const isBox = (element: Element) => element.getAttribute("data-testid") === boxTestId;
+  const listIn = (box: Element) =>
+    [...box.querySelectorAll("ul")].find((list) => list.querySelector("[data-inbox-row]") !== null);
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (isBox(this)) return new DOMRect(0, 0, 800, DISMISSED_BOX_PX);
+    const box = this.closest<HTMLElement>(boxSelector);
+    if (box === null) return realRect.call(this);
+    const scrollTop = pageScroll ? window.scrollY : box.scrollTop;
+    const row = this.closest("[data-inbox-row][data-index]");
+    if (row !== null) {
+      const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
+      return new DOMRect(0, top - scrollTop, 800, DISMISSED_ROW_PX);
+    }
+    if (this === listIn(box)) return new DOMRect(0, -scrollTop, 800, 0);
+    return realRect.call(this);
+  });
+  const sizes: Record<string, (element: HTMLElement) => number | undefined> = {
+    clientHeight: (element) => (isBox(element) ? DISMISSED_BOX_PX : undefined),
+    offsetHeight: (element) =>
+      isBox(element)
+        ? DISMISSED_BOX_PX
+        : element.matches("[data-inbox-row][data-index]")
+          ? DISMISSED_ROW_PX
+          : undefined,
+    offsetWidth: (element) => (isBox(element) ? 800 : undefined),
+    scrollHeight: (element) => {
+      const box =
+        pageScroll && element === document.documentElement
+          ? document.querySelector(boxSelector)
+          : isBox(element)
+            ? element
+            : null;
+      const list = box === null ? undefined : listIn(box);
+      if (!list) return undefined;
+      const drawn = list.querySelectorAll("[data-inbox-row][data-index]").length;
+      const padding =
+        (Number.parseFloat(list.style.paddingTop) || 0) +
+        (Number.parseFloat(list.style.paddingBottom) || 0);
+      return padding + Math.max(0, drawn * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX);
+    },
+  };
+  const descriptors = Object.entries(sizes).map(([name, measure]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return measure(this) ?? descriptor?.get?.call(this) ?? 0;
+      },
+    });
+    return { descriptor, name };
+  });
+  return () => {
+    rect.mockRestore();
+    for (const { descriptor, name } of descriptors) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    }
+  };
+}
+
+async function scrollDismissed(scroller: HTMLElement | Window, top: number): Promise<void> {
+  act(() => {
+    if (scroller instanceof HTMLElement) scroller.scrollTop = top;
+    else scroller.scrollTo({ top });
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await endWindowScroll();
+}
+
+function DismissedDrawer() {
+  const box = useRef<HTMLElement>(null);
+  return (
+    <aside aria-label="Inbox" aria-modal="true" data-testid="inbox-drawer" ref={box} role="dialog">
+      <Inbox
+        filter={{ show: "dismissed" }}
+        keymapScope={DIALOG_SCOPE}
+        pane={false}
+        scroller={box}
+      />
+    </aside>
+  );
+}
+
+function openDismissed(
+  pages: () => readonly (readonly MyReplyRow[])[],
+  where: "page" | "narrow page" | "phone page" | "drawer" = "page"
+) {
+  const pageScroll = where === "narrow page" || where === "phone page";
+  const restoreViewport = pageScroll
+    ? setInboxViewport({ height: DISMISSED_BOX_PX, width: where === "phone page" ? 390 : 1000 })
+    : where === "page"
+      ? widenToReadingPane()
+      : undefined;
+  const pageTop = window.scrollY;
+  if (pageScroll) window.scrollTo({ top: 0 });
+  const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
+  const restoreLayout = layDismissedRows(boxId, pageScroll);
+  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
+    if (state !== "dismissed") return threadsAnswer([]);
+    const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+    const held = pages();
+    const answer = threadsAnswer(held[index] ?? []);
+    return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
+  });
+  const reads = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockIssueReads(),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[where === "drawer" ? "/agents" : "/?show=dismissed"]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <main>{where === "drawer" ? <DismissedDrawer /> : <Inbox />}</main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    box: () => screen.getByTestId(boxId),
+    client,
+    cursors: () =>
+      listReplies.mock.calls.flatMap(([query]) =>
+        query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
+      ),
+    close: () => {
+      view.unmount();
+      client.clear();
+      listReplies.mockRestore();
+      for (const read of reads) read.mockRestore();
+      restoreLayout();
+      if (pageScroll) window.scrollTo({ top: pageTop });
+      restoreViewport?.();
+    },
+  };
+}
+
+describe("the Dismissed window", () => {
+  test.each(["page", "narrow page", "phone page"] as const)(
+    "%s: Select all redraws an undrawn last mark wholly clear of the bar that stays",
+    async (where) => {
+      const phone = where === "phone page";
+      const view = openDismissed(() => [dismissedThreads(80)], where);
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+        const box = view.box();
+        const scroller = where === "page" ? box : window;
+        const marked = dismissedId(41);
+        // Measure each screen passed on the way down, so the redraw lands against measured rows
+        // rather than the window's estimates for rows it has never drawn.
+        for (const passed of [8, 16, 24, 32]) {
+          await scrollDismissed(scroller, passed * DISMISSED_STRIDE_PX);
+        }
+        await scrollDismissed(scroller, 40 * DISMISSED_STRIDE_PX - 400);
+        await user.click(markOf(marked));
+        await screen.findByText("1 selected");
+        expect(markOf(marked)).toBeChecked();
+        const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+        // The phone bar extends below the page's header clearance, as a wrapped bar does.
+        bar.getBoundingClientRect = () =>
+          phone ? new DOMRect(0, 56, 800, 450) : new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
+        await scrollDismissed(scroller, 0);
+        expect(rowIds()).not.toContain(marked);
+        if (phone) {
+          await user.click(within(bar).getByRole("button", { name: "More selection actions" }));
+        }
+
+        const selectAll = screen.getByRole("button", { name: "Select all" });
+        act(() => selectAll.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() =>
+          expect(
+            scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
+          ).toBeGreaterThan(0)
+        );
+        // happy-dom does not deliver the scroll event for the window's drawing request.
+        await scrollDismissed(
+          scroller,
+          scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
+        );
+        await waitFor(() => expect(markOf(marked)).toHaveFocus());
+        // Include the landing's microtask and the anchor's next pass in the final reading.
+        await afterFrameAndTasks();
+        expect(markOf(marked)).toHaveFocus();
+        expect(markOf(marked)).toBeChecked();
+        expect(within(bar).getByText("Every row selected")).toBeInTheDocument();
+        expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
+        expect(screen.queryByRole("button", { name: "Select all" })).not.toBeInTheDocument();
+        const mark = markOf(marked).getBoundingClientRect();
+        expect(mark.top).toBeGreaterThanOrEqual(0);
+        if (phone) expect(mark.top).toBeGreaterThanOrEqual(bar.getBoundingClientRect().bottom);
+        else expect(mark.bottom).toBeLessThanOrEqual(bar.getBoundingClientRect().top);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
+  test("a focused row the person scrolls out of the window is no loss: it goes, and the focus moves nowhere and nothing scrolls", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      expect(rowIds().length).toBeLessThan(60);
+      const box = view.box();
+      act(() => markOf(dismissedId(5)).focus());
+      const moves = watchMoves();
+      try {
+        const top = 40 * DISMISSED_STRIDE_PX;
+        await scrollDismissed(box, top);
+        await afterFrameAndTasks();
+        expect(rowIds()).not.toContain(dismissedId(5));
+        expect(document.activeElement).toBe(document.body);
+        expect(box.scrollTop).toBe(top);
+        expect(moves.focused).toEqual([]);
+        expect(moves.scrolled).toEqual([]);
+      } finally {
+        moves.restore();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
+  test("in the drawer, a focused row scrolled out of the window leaves the focus on the drawer itself, with no scroll", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)], "drawer");
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      expect(rowIds().length).toBeLessThan(60);
+      const box = view.box();
+      act(() => markOf(dismissedId(5)).focus());
+      const moves = watchMoves();
+      try {
+        const top = 40 * DISMISSED_STRIDE_PX;
+        await scrollDismissed(box, top);
+        await afterFrameAndTasks();
+        expect(rowIds()).not.toContain(dismissedId(5));
+        expect(document.activeElement).toBe(box);
+        expect(box.scrollTop).toBe(top);
+        expect(moves.focused).toEqual([{ options: { preventScroll: true }, target: box }]);
+        expect(moves.scrolled).toEqual([]);
+      } finally {
+        moves.restore();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each([
+    { delta: 1, key: "j", where: "narrow page" },
+    { delta: -1, key: "k", where: "drawer" },
+  ] as const)("$where: $key steps from a windowed-out row", async ({ delta, key, where }) => {
+    const view = openDismissed(() => [dismissedThreads(80)], where);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      expect(selectedIds()).toEqual([]);
+      const box = view.box();
+      const scroller = where === "drawer" ? box : window;
+      const origin = dismissedId(25);
+      const target = dismissedId(25 + delta);
+      await scrollDismissed(scroller, 22 * DISMISSED_STRIDE_PX);
+      const mark = markOf(origin);
+      act(() => mark.focus());
+      expect(mark).toHaveFocus();
+
+      const away = 68 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(scroller, away);
+      expect(rowIds()).not.toContain(origin);
+      expect(rowIds()).not.toContain(target);
+      expect(document.activeElement).toBe(where === "drawer" ? box : document.body);
+      expect(scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY).toBe(away);
+
+      await user.keyboard(key);
+      const requested = scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY;
+      expect(requested).toBeLessThan(away);
+      // happy-dom does not deliver the scroll event for the key's scroll request.
+      await scrollDismissed(scroller, requested);
+      expect(shortRow(target)).toHaveFocus();
+      expect(selectedIds()).toEqual([]);
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each([
+    "another control takes focus and blurs",
+    "the origin leaves the loaded rows and returns",
+    "the focused control blurs before scrolling",
+  ] as const)("Dismissed roving starts at the first row when %s", async (change) => {
+    const loaded = dismissedThreads(80);
+    let held = loaded;
+    const view = openDismissed(() => [held], "narrow page");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
+      const mark = markOf(dismissedId(25));
+      act(() => mark.focus());
+      expect(mark).toHaveFocus();
+      if (change === "the focused control blurs before scrolling") {
+        await act(async () => mark.blur());
+        expect(document.activeElement).toBe(document.body);
+      }
+
+      const away = 68 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(window, away);
+      expect(rowIds()).not.toContain(dismissedId(25));
+      expect(document.activeElement).toBe(document.body);
+      if (change === "another control takes focus and blurs") {
+        await user.keyboard("f");
+        const search = screen.getByRole("searchbox", { name: "Search asks" });
+        expect(search).toHaveFocus();
+        act(() => search.blur());
+      } else if (change === "the origin leaves the loaded rows and returns") {
+        const queryKey = dismissedThreadsQuery().queryKey;
+        const list = view.box();
+        held = loaded.filter((thread) => thread.thread_id !== "d25");
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() =>
+          expect(list.querySelector("[data-inbox-row]")).toHaveAttribute("aria-setsize", "79")
+        );
+        held = loaded;
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() =>
+          expect(list.querySelector("[data-inbox-row]")).toHaveAttribute("aria-setsize", "80")
+        );
+        expect(rowIds()).not.toContain(dismissedId(25));
+      }
+      expect(document.activeElement).toBe(document.body);
+
+      await user.keyboard("j");
+      await scrollDismissed(window, window.scrollY);
+      expect(shortRow(dismissedId(1))).toHaveFocus();
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a row scrolled out of the window is drawn again when the person scrolls back", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      const first = rowIds();
+      const box = view.box();
+      await scrollDismissed(box, 40 * DISMISSED_STRIDE_PX);
+      expect(rowIds()).not.toContain(dismissedId(5));
+      await scrollDismissed(box, 0);
+      expect(rowIds()).toEqual(first);
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a row another tab restores stays drawn in its place while it stays the row under the hand, the focus inside it and nothing scrolled, and once it is not the view draws it no more", async () => {
+    let held = dismissedThreads(30);
+    const view = openDismissed(() => [held]);
+    const user = userEvent.setup();
+    try {
+      const id = dismissedId(3);
+      await waitFor(() => expect(rowIds()).toContain(id));
+      const before = rowIds();
+      const mark = markOf(id);
+      act(() => mark.focus());
+
+      held = held.filter((thread) => thread.thread_id !== "d3");
+      await act(() => view.client.refetchQueries({ queryKey: dismissedThreadsQuery().queryKey }));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(before);
+      expect(document.activeElement).toBe(mark);
+      expect(view.box().scrollTop).toBe(0);
+
+      const next = markOf(dismissedId(4));
+      for (let pressed = 0; pressed < 20 && document.activeElement !== next; pressed += 1) {
+        await user.tab();
+        if (document.activeElement !== next) expect(rowIds()).toContain(id);
+      }
+      expect(document.activeElement).toBe(next);
+      await waitFor(() => expect(rowIds()).not.toContain(id));
+      expect(rowIds()).toEqual(
+        held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`)
+      );
+    } finally {
+      view.close();
+    }
+  });
+
+  test("`j` from the row in hand at the window's end draws the next row and brings it into view", async () => {
+    const view = openDismissed(() => [dismissedThreads(40)]);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      const drawn = rowIds();
+      expect(drawn.length).toBeLessThan(40);
+      const end = drawn.at(-1) ?? "";
+      const after = dismissedId(Number(end.slice("reply:d".length)) + 1);
+      await user.click(shortRow(end));
+      await waitFor(() => expect(selectedIds()).toEqual([end]));
+      expect(rowIds()).not.toContain(after);
+
+      await user.keyboard("j");
+      const box = view.box();
+      await waitFor(() => expect(box.scrollTop).toBeGreaterThan(0));
+      // Report the scroll like a browser; happy-dom does not send the event itself.
+      act(() => box.dispatchEvent(new Event("scroll")));
+      await endWindowScroll();
+      await waitFor(() => expect(selectedIds()).toEqual([after]));
+      const row = shortRow(after).getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(0);
+      expect(row.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each([
+    "focus moves to search",
+    "the target leaves",
+    "the origin leaves the window",
+  ] as const)("an undrawn drawer step when %s", async (change) => {
+    const loaded = dismissedThreads(60);
+    let held = loaded;
+    const view = openDismissed(() => [held], "drawer");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      const drawn = rowIds();
+      const originId = drawn.at(-1) ?? "";
+      const target = dismissedId(drawn.length + 1);
+      const origin = shortRow(originId);
+      const box = view.box();
+      const queryKey = dismissedThreadsQuery().queryKey;
+      expect(rowIds()).not.toContain(target);
+      act(() => origin.focus());
+      await user.keyboard("j");
+      const assigned = box.scrollTop;
+      // happy-dom does not deliver the scroll event until this test sends it.
+      expect(assigned).toBeGreaterThan(0);
+      expect(rowIds()).not.toContain(target);
+      expect(origin).toHaveFocus();
+
+      const search = screen.getByRole("searchbox", { name: "Search asks" });
+      if (change === "focus moves to search") {
+        act(() => search.focus());
+        expect(search).toHaveFocus();
+      } else if (change === "the target leaves") {
+        held = loaded.filter((item) => `reply:${item.thread_id}` !== target);
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "59"));
+        held = loaded;
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "60"));
+      } else {
+        // A live read moves the focused row down, outside the window but still loaded.
+        const moved = loaded[drawn.length - 1];
+        if (moved === undefined) throw new Error("the origin must be in the loaded rows");
+        held = [...loaded.filter((item) => item !== moved), moved];
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(rowIds()).not.toContain(originId));
+      }
+
+      await scrollDismissed(box, assigned);
+      if (change === "the origin leaves the window") {
+        expect(shortRow(target)).toHaveAttribute("aria-setsize", "60");
+        expect(shortRow(target)).toHaveFocus();
+      } else {
+        expect(rowIds()).toContain(target);
+        expect(shortRow(target)).not.toHaveFocus();
+        expect(change === "focus moves to search" ? search : origin).toHaveFocus();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a scroll that brings the window to the end of the loaded rows reads the next page once, with the first page's cursor", async () => {
+    const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(40, 41)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      expect(view.cursors()).toEqual([]);
+      const box = view.box();
+      const loadedEnd = 40 * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX;
+      await scrollDismissed(box, loadedEnd - DISMISSED_BOX_PX);
+      await afterFrameAndTasks();
+      expect(view.cursors()).toEqual(["page-1"]);
+      await scrollDismissed(box, loadedEnd);
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
+      expect(view.cursors()).toEqual(["page-1"]);
+    } finally {
+      view.close();
+    }
+  });
+
+  // The selection bar's hand-off reads every row the Dismissed view holds, the rows its window has
+  // not drawn included, as its selection covers them (`MarkedList`'s `order`), and the window draws
+  // the row marked last where it has not (`drawRow`). So the focus lands on that row's mark, out of
+  // sight or not, where a hand-off that read only the drawn rows would land on another row's mark.
+  test("Clear selection, with the row marked last scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    const user = userEvent.setup();
+    try {
+      const marked = dismissedId(5);
+      await waitFor(() => expect(rowIds()).toContain(marked));
+      await user.click(markOf(marked));
+      await screen.findByText("1 selected");
+      const box = view.box();
+      const away = 40 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(box, away);
+      expect(rowIds()).not.toContain(marked);
+
+      await user.click(screen.getByRole("button", { name: "Clear selection" }));
+      // The landing waits for the foot's own pass, then asks the window to draw the row.
+      await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
+      // happy-dom does not deliver the scroll event for the window's scroll request.
+      await scrollDismissed(box, box.scrollTop);
+      await waitFor(() => expect(markOf(marked)).toHaveFocus());
+      const mark = markOf(marked).getBoundingClientRect();
+      expect(mark.top).toBeGreaterThanOrEqual(0);
+      expect(mark.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  // A Move to Inbox names its row until the list no longer holds it, drawn or not. Pointer motion
+  // holds the old read after Dispatch takes the row. The selection may already name the next row,
+  // but neither it nor the bar may draw or scroll to that destination before the acted row goes.
+  // Once the pointer rests, the bar draws the named destination and focuses the row, not its mark.
+  // An unticked last mark does not replace the action's destination.
+  test("Move to Inbox with an unticked last mark waits for its undrawn row to leave the motion-held list before drawing and focusing the row after it", async () => {
+    let held = dismissedThreads(60);
+    const view = openDismissed(() => [held]);
+    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const moved = answerInboxDismisses().mockImplementation(async (body) => {
+      const taken = await answer.promise;
+      const named = new Set(body.threads);
+      held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
+      return taken;
+    });
+    const user = userEvent.setup();
+    try {
+      const marked = dismissedId(5);
+      const destination = dismissedId(6);
+      const lastUnticked = dismissedId(3);
+      await waitFor(() => expect(rowIds()).toContain(marked));
+      await user.click(markOf(marked));
+      await user.click(markOf(lastUnticked));
+      await screen.findByText("2 selected");
+      await user.click(markOf(lastUnticked));
+      await screen.findByText("1 selected");
+      const box = view.box();
+      const away = 40 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(box, away);
+      expect(rowIds()).not.toContain(marked);
+      expect(rowIds()).not.toContain(destination);
+      const loaded = () => document.querySelector("[data-inbox-row]")?.getAttribute("aria-setsize");
+      expect(loaded()).toBe("60");
+
+      travel();
+      // A move every 50 ms, well inside the motion hold's settle time however long a render
+      // between two of them takes: the earlier timer runs first once that render ends.
+      const travelling = setInterval(travel, 50);
+      try {
+        const move = screen.getByRole("button", { name: "Move to Inbox selected threads" });
+        act(() => move.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+        expect(moved.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [marked] });
+        const stop = screen.getByTestId("inbox-list");
+        await waitFor(() => expect(stop).toHaveFocus());
+        await act(async () => {
+          answer.resolve({ dismissed: 1 });
+          await answer.promise;
+        });
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        // Dispatch took the move, and the read the hold keeps still holds the row.
+        expect(loaded()).toBe("60");
+        expect(stop).toHaveFocus();
+        expect(box.scrollTop).toBe(away);
+        expect(rowIds()).not.toContain(destination);
+      } finally {
+        clearInterval(travelling);
+      }
+
+      rest();
+      await waitFor(() => expect(loaded()).toBe("59"));
+      await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
+      // happy-dom does not deliver the scroll event for the bar's drawing request.
+      await scrollDismissed(box, box.scrollTop);
+      const landing = shortRow(destination);
+      await waitFor(() => expect(landing).toHaveFocus());
+      expect(selectedIds()).toEqual([destination]);
+      expect(markOf(destination)).not.toHaveFocus();
+      expect(rowIds()).not.toContain(marked);
+      const shown = landing.getBoundingClientRect();
+      expect(shown.top).toBeGreaterThanOrEqual(0);
+      expect(shown.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  // Beside the list, the reader's Move to Inbox of the Dismissed view's last row from the reading
+  // column's head takes the row and the column away and leaves no row and no column stop. The loss
+  // is the reader's, so the focus goes to the list's own stop (`focusEmptyList`), never to the
+  // body.
+  test("Move to Inbox of the last row from the reading column's head puts the focus on the list's own stop", async () => {
+    const view = openDismissed(() => [dismissedThreads(1)]);
+    const answer = Promise.withResolvers<{ dismissed: number }>();
+    answerInboxDismisses().mockReturnValue(answer.promise);
+    const user = userEvent.setup();
+    try {
+      const only = dismissedId(1);
+      await waitFor(() => expect(rowIds()).toEqual([only]));
+      await user.click(shortRow(only));
+      await waitFor(() => expect(selectedIds()).toEqual([only]));
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await user.click(pane.getByRole("button", { name: /^Move to Inbox: / }));
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await afterFrameAndTasks();
+      expect(screen.queryByTestId("inbox-pane")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
+    } finally {
+      await act(async () => {
+        answer.resolve({ dismissed: 1 });
+      });
+      view.close();
+    }
+  });
 });

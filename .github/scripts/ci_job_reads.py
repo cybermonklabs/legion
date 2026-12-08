@@ -346,8 +346,11 @@ WORKSPACES = root_workspaces()
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
-    installs the workspace's dependencies. The one job on this read without bun_job below is
-    sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
+    installs the workspace's dependencies. Three jobs are on this read without bun_job below:
+    sessions-script, whose test and the script it spawns import node: builtins and bun alone;
+    formal-models' legs whose model sets `bun`; and text-checks, for the tools module's tests,
+    where legion-carry's specifier pass installs its own TypeScript from
+    tools/moves/internal/tsbridge/bun.lock."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
         (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
@@ -733,24 +736,41 @@ def legion_release_paths_runs():
     return out
 
 
-# lint's boundary step: golangci-lint, at the version the quality report installs
-# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
-# module's boundary configuration, over Dispatch's server
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
-# install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
-# step whole. The install names a version, so go builds golangci-lint outside the workspace and
-# reads no file of this repository. It installs into the directory the quality report later in
-# the job installs that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`),
-# so the report finds the binary there and builds none. The run loads BOUNDARY_PACKAGES without
-# their tests: BOUNDARY_CONFIG sets run.tests to false.
+# lint's boundary step (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages):
+# from packages/envoy it reads golangci-lint's version from
+# `tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin, and installs that
+# release; DISPATCH_MODULES_MODE picks `check` or `check --exact`, and the step runs
+# `go run ./cmd/dispatch-modules` with it, its `prove` with the golangci-lint it installed, and
+# that golangci-lint with the envoy module's boundary configuration over the patterns of
+# BOUNDARY_PACKAGE_FILE that `patterns` prints. Its version read, its install and its run are
+# outside the simple form, so .github/ci-gates/lint.go_notices.py pins the step whole: one Run for
+# the dispatch-modules command, and one for what golangci-lint loads, BOUNDARY_PACKAGES without
+# their tests, since BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns
+# that cover a package, so those load no package the whole list does not. The install names a
+# version, so go builds golangci-lint outside the workspace and reads no file of this repository.
+# It installs into the directory the quality report later in the job installs that version into
+# (`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report finds the binary
+# there and builds none.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
 BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
+BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
 GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
-BOUNDARY_PACKAGES = ["./internal/dispatch/...", "./cmd/dispatch/..."]
-BOUNDARY_SCRIPT = r"""version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
+BOUNDARY_SCRIPT = r'''
+version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
 [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-"$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml """ + " ".join(BOUNDARY_PACKAGES)
+golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
+GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+golangci="$golangci_dir/golangci-lint"
+mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+status=0
+go run ./cmd/dispatch-modules $mode || status=1
+go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+exit "$status"
+'''.strip()
 
 
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
