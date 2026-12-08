@@ -30,6 +30,7 @@ GROUPS = [
         "TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof",
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootWithOnlyIdleSuspendedClaimsReportsNothing",
+        "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
         "TestABootedDaemonPublishesItsBootEventFirst",
         "TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark",
         "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
