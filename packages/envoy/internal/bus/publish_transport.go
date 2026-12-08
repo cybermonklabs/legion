@@ -5,7 +5,6 @@ package bus
 
 import (
 	"context"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -69,12 +68,12 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && time.Since(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && c.rereadClk().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || time.Since(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || c.rereadClk().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}

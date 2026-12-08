@@ -90,12 +90,14 @@ type connectOpts struct {
 	startCheck         func(*Client) error
 	closedHook         func()
 	closeSettleBound   time.Duration
-	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
-	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
+	// clock is WithClock's clock, dialClock WithDialClock's and rereadClock WithRereadClock's, each
+	// clock.Real once parseConnectOptions has run (rereadClock stays nil for it, rereadClk);
+	// reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
 	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
 	clock            clock.Clock
 	dialClock        clock.Clock
+	rereadClock      clock.Clock
 	reconnectWait    time.Duration
 	requestWait      time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
@@ -903,6 +905,10 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// rereadClock is the clock the gap between two reads of the deployed subjects, and the stamps
+	// it runs from, are on (WithRereadClock; nil is the real clock, rereadClk). It is set before
+	// the client connects and never changed.
+	rereadClock clock.Clock
 	// pullClock is the clock each session consumer pull of this client marks the server heard on
 	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
 	// is set before the client connects and never changed.
@@ -1175,6 +1181,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		rereadClock:                 opts.rereadClock,
 		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1364,6 +1371,19 @@ const streamSubjectsRead = 10 * time.Second
 // this much more and never answers on a read made before it asked. A publish's transport answers
 // on the subjects the client holds inside the gap (PublishTakesJetStream).
 const streamSubjectsRereadGap = 250 * time.Millisecond
+
+// WithRereadClock replaces the clock the gap between two reads of the deployed stream's subjects
+// (streamSubjectsRereadGap) runs on, the process's (clock.Real), with c: the stamps of a read's
+// start and end, the wait a judgement makes for the rest of the gap, and a publish transport's
+// reading of the same stamps. A test of a program that connects through this package hands it a
+// clocktest.Fake, which reports the wait the judgement arms (AwaitArmedAt), so the test adds a
+// stream subject inside the gap and moves the clock past the gap once the code has armed it,
+// rather than race the gap on the wall clock. Only the gap is on c: a read's own bound is the
+// client's request wait. It is exported for those tests, as WithKeepClock is: no deployment sets
+// it, and no caller outside a test may.
+func WithRereadClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.rereadClock = c })
+}
 
 // ensureStream ensures the stream through js, for at, the caller that ensures it (streamEnsure),
 // and keeps the subjects it carries afterwards as a read of them like any other: numbered as it
@@ -3264,6 +3284,7 @@ func (a SubjectsAsk) Uncaptured(ctx context.Context, topic string) bool {
 // the stream (subjectsRefused). A read that another started after asked - a periodic read, an
 // ensure's, another judgement's - serves too.
 func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsRead {
+	rereadClk := c.rereadClk()
 	for {
 		if kept := c.deployedSubjects.Load(); kept != nil && kept.seq > asked {
 			return kept
@@ -3280,15 +3301,15 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 				c.subjectsRereadMu.Unlock()
 				return nil
 			}
-			if gap = streamSubjectsRereadGap - time.Since(c.subjectsRereadAt); gap <= 0 {
+			if gap = streamSubjectsRereadGap - rereadClk.Now().Sub(c.subjectsRereadAt); gap <= 0 {
 				reading, seq = c.startRereadLocked(conn)
 			}
 		}
 		c.subjectsRereadMu.Unlock()
 		if reading == nil {
-			wait := time.NewTimer(gap)
+			wait := rereadClk.NewTimer(gap)
 			select {
-			case <-wait.C:
+			case <-wait.C():
 			case <-ctx.Done():
 				wait.Stop()
 				return nil
@@ -3317,12 +3338,12 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClk().Now()
 	go func() {
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
-		c.subjectsRereadAt = time.Now()
+		c.subjectsRereadAt = c.rereadClk().Now()
 		c.subjectsRereadMu.Unlock()
 		close(reading)
 	}()
@@ -3338,7 +3359,8 @@ func (c *Client) subjectsRereadWait() time.Duration {
 }
 
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started
-// (startRereadLocked) ended, zero before the first: the moment streamSubjectsRereadGap runs from.
+// (startRereadLocked) ended, on WithRereadClock's clock and zero before the first: the moment
+// streamSubjectsRereadGap runs from.
 // It is a seam for tests, which time a stream subject they add inside that gap from it rather than
 // from a moment they noticed after the read, which is later than its end; nothing else calls it.
 func (c *Client) SubjectsRereadEnded() time.Time {
@@ -3346,6 +3368,10 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 	defer c.subjectsRereadMu.Unlock()
 	return c.subjectsRereadAt
 }
+
+// rereadClk is the clock the reread gap runs on (WithRereadClock): clock.Real for a client that
+// set none.
+func (c *Client) rereadClk() clock.Clock { return cmp.Or(c.rereadClock, clock.Real()) }
 
 // ReachesNoSession reports whether a topic a caller names would deliver to no session at all: a
 // notification topic that neither the deployed stream nor this build captures, which takes core
