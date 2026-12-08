@@ -611,7 +611,8 @@ func (p *PodRecords) ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue st
 // MayWakeReleasedMessage answers whether a waiting Envoy message mark on the released claim token
 // of issue's role may wake it at generation in process now: false while an issue_releases mark
 // stands or while an outbox start row for that claim is already queued (startQueued), and true
-// otherwise, cancelling any open backstop of that role in the same transaction.
+// otherwise. In the same transaction it cancels the role's open backstop where token works the
+// role's step (OwnsBackstop): a wake of a second claim of the role leaves the worker's backstop.
 func (s *Store) MayWakeReleasedMessage(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error) {
 	var may bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -623,8 +624,14 @@ func (s *Store) MayWakeReleasedMessage(ctx context.Context, project, issue strin
 		if err != nil || queued {
 			return err
 		}
-		if err := CancelPodBackstops(ctx, tx, project, issue, role); err != nil {
+		worker, err := s.workerClaimTx(ctx, tx, project, issue, role)
+		if err != nil {
 			return err
+		}
+		if OwnsBackstop(token, worker) {
+			if err := CancelPodBackstops(ctx, tx, project, issue, role); err != nil {
+				return err
+			}
 		}
 		may = true
 		return nil

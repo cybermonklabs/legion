@@ -4,6 +4,9 @@ body: |-
   message waits released after its pod is replaced or ends from outside. It keeps
   its session and end record, clears its locator, and starts again when work arrives.
   A held suspension keeps its source, and the controller still relaunches.
+  Only the claim working a role's step arms or cancels that role's recovery backstop.
+  A no-work release or message wake of another claim of the same role leaves the
+  worker's backstop and deadline unchanged.
   A gone-pod sweep reports a pod only while a settled claim still records it, not
   from an earlier snapshot whose claims have since released that pod.
   Claim views show registrationDeadline, launchFailures and launchFailureLimit only

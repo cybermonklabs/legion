@@ -210,6 +210,69 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	}
 }
 
+func TestAMessageWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	readWorkerClaimFromPhases(st)
+	own := rootToken(claim.RoleImplementer)
+	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
+	for _, token := range []claim.Token{own, numbered} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
+			SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+			t.Fatalf("seed the released claim %s: %v", token, err)
+		}
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
+		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
+	}
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
+		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
+		t.Fatalf("arm the worker's backstop: %v", err)
+	}
+	open := func() []PodWakeBackstop {
+		t.Helper()
+		due, err := st.DuePodBackstops(ctx, "legion", at.Add(time.Hour))
+		if err != nil {
+			t.Fatalf("read the open backstops: %v", err)
+		}
+		return due
+	}
+	before := open()
+	if len(before) != 1 {
+		t.Fatalf("the worker has %d backstops before the message wake, want one", len(before))
+	}
+	armed := before[0]
+
+	if may, err := st.MayWakeReleasedMessage(ctx, "legion", rootIssue, own, claim.RoleImplementer, 1); err != nil || !may {
+		t.Fatalf("a message may wake the own claim = %t, %v; want true", may, err)
+	}
+	kept := open()
+	if len(kept) != 1 || kept[0].ID != armed.ID || kept[0].Release != armed.Release ||
+		!kept[0].ArmedAt.Equal(armed.ArmedAt) || !kept[0].DueAt.Equal(armed.DueAt) {
+		t.Fatalf("the own claim's message wake left backstops %+v, want the worker's unchanged row %+v", kept, armed)
+	}
+
+	if may, err := st.MayWakeReleasedMessage(ctx, "legion", rootIssue, numbered, claim.RoleImplementer, 1); err != nil || !may {
+		t.Fatalf("a message may wake the numbered worker = %t, %v; want true", may, err)
+	}
+	var left int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from pod_wake_backstops
+		where project = $1 and issue = $2 and role = $3`,
+		"legion", rootIssue, string(claim.RoleImplementer)).Scan(&left); err != nil {
+		t.Fatalf("read the backstops after the worker's message wake: %v", err)
+	}
+	if left != 0 {
+		t.Fatalf("the worker's message wake left %d backstops, want none", left)
+	}
+}
+
 // ClosePodGoneResume closes the open resume of the one claim it names, not of its role, so a close
 // for one claim of a role leaves a second claim's resume open (keyed by claim, not role). Two claims
 // of one issue can hold one role (record.WorkerClaim): the implementer's own claim and a numbered

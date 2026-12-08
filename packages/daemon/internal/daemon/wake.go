@@ -102,8 +102,11 @@ func (w *workflowRuntime) listenerLiveness(ctx context.Context) (bool, string) {
 
 // releaseWithoutWorkTx is supervise.Deps.ReleaseWithoutWorkTx: writes a claim released without
 // work atomically with closing any stale open resume of its role and arming an open phase
-// worker's or accepting owner's backstop. Reading message_mark_at under the same row lock after
-// PutClaimTx catches any concurrent listener report that committed just before the release write.
+// worker's or accepting owner's backstop. The role's one backstop is armed only where c is the
+// claim that works the role's step (store.OwnsBackstop), so a second claim of the role neither
+// takes the worker's row nor sets its deadline. Reading message_mark_at under the same row lock
+// after PutClaimTx catches any concurrent listener report that committed just before the release
+// write.
 func (w *workflowRuntime) releaseWithoutWorkTx(ctx context.Context, c supervise.Claim) (time.Time, error) {
 	at := w.clockNow().UTC()
 	var markedAt time.Time
@@ -153,6 +156,13 @@ func (w *workflowRuntime) releaseWithoutWorkTx(ctx context.Context, c supervise.
 			return nil
 		}
 		if !slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
+			return nil
+		}
+		worker, err := record.ReadWorkerClaim(ctx, w.records, tx, w.projectID, issue.Key, c.Role)
+		if err != nil {
+			return err
+		}
+		if !store.OwnsBackstop(c.Token, worker) {
 			return nil
 		}
 		facts, gets, err := getsBackstop(ctx, w.records, tx, *issue, c)

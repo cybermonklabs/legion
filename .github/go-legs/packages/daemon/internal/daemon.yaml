@@ -214,6 +214,7 @@
   - TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded  # 0.1 s
   - TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread  # 0.8 s
   - TestAReleaseWithoutTheExchangeAsksNoBroker  # 0.6 s
+  - TestAReleaseWithoutWorkArmsOnlyTheStepWorkersBackstop
   - TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild  # 0.2 s
   - TestARepairedEndIsPublishedWhenItsWriteLands  # 1.5 s
   - TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing  # 0.4 s

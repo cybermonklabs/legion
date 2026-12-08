@@ -210,12 +210,13 @@ func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, r
 
 // OwnsBackstop is whether token owns the one backstop of its role: it is the claim that works the
 // role's step (record.WorkerClaim, the worker). A role's one backstop belongs to that worker, and
-// the four places that act on a role's backstop each act on it alone — the daemon's release arm
-// (armBackstop), the pause stop's arm (internal/daemon's projectPause.stopTx), the store's wake
-// (TakePodWake) and the store's take-over (CancelPodBackstopsOf). A second claim of the role — the
-// role's own claim beside a numbered agent on its step — owns no backstop of its own, so a wake, a
-// take-over or a stop of that claim leaves the worker's backstop. This is the one statement of
-// that rule; every backstop comment points here.
+// every place that acts on a role's backstop acts on it alone: the daemon's release arms
+// (armBackstop, and a release without work's own transaction, releaseWithoutWorkTx), the pause
+// stop's arm (internal/daemon's projectPause.stopTx), the store's wakes (TakePodWake,
+// MayWakeReleasedMessage) and the store's take-over (CancelPodBackstopsOf). A second claim of the
+// role — the role's own claim beside a numbered agent on its step — owns no backstop of its own,
+// so a release, a wake, a take-over or a stop of that claim leaves the worker's backstop. This is
+// the one statement of that rule; every backstop comment points here.
 func OwnsBackstop(token, worker claim.Token) bool {
 	return token == worker
 }
