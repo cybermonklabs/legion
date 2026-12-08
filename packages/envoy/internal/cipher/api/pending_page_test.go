@@ -881,8 +881,14 @@ func TestUnmarkedPendingOverflowUsesOnlyTheBoundedProbe(t *testing.T) {
 // TestExplicitPendingCallsReadFewerThanFiftyBlocks measures complete HTTP calls on the shared
 // million-grant history, not just their individual list statements. Both SQL shapes traverse
 // the same frozen fixture: 250 newer visible records, 151 hidden candidates, then 51 visible
-// expired records. The third page must continue past the hidden candidates. Never run this
-// history-backed test on a developer pod's small PostgreSQL.
+// expired records. The third page must continue past the hidden candidates.
+//
+// Each page continues from the cursor the page before it answered, and is held to its own slice
+// of the fixture, so a page means something only after every page before it passed. Once a page
+// fails, it stays failed, and each later page of that shape is reported NOT RUN: a skipped subtest
+// of its name, which sends no request. The shape then fails as a traversal it did not complete,
+// rather than comparing the records it read with the whole answer. The other shape still starts
+// from the first page. Never run this history-backed test on a developer pod's small PostgreSQL.
 func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
 	t.Parallel()
 	probe, older := newPendingProbe(t, 51)
@@ -932,8 +938,16 @@ func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
 			}
 			var got []string
 			after := ""
+			// failed names the first page that failed; every page after it is NOT RUN.
+			failed := ""
 			for pageIndex, name := range []string{"first", "continuation", "hidden_continuation", "terminal"} {
-				t.Run(name, func(t *testing.T) {
+				if failed != "" {
+					t.Run(name, func(t *testing.T) {
+						t.Skipf("NOT RUN: the %s page failed, so no page that passed answered the cursor this page continues from", failed)
+					})
+					continue
+				}
+				if !t.Run(name, func(t *testing.T) {
 					query := "&limit=100" + shape.query + "&after=" + url.QueryEscape(after)
 					call := probe.read(t, query)
 					if call.status != http.StatusOK {
@@ -957,7 +971,12 @@ func TestExplicitPendingCallsReadFewerThanFiftyBlocks(t *testing.T) {
 						t.Fatalf("explicit %q next_after = %q at %d of %d records", query, after, end, len(want))
 					}
 					got = append(got, ids...)
-				})
+				}) {
+					failed = name
+				}
+			}
+			if failed != "" {
+				t.Fatalf("explicit traversal stopped at its failed %s page, having read %d of %d records; the pages after it did not run", failed, len(got), len(oracle))
 			}
 			if !slices.Equal(got, oracle) {
 				t.Fatalf("explicit traversal = %v, want complete frozen answer %v without omissions or duplicates", got, oracle)
