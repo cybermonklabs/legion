@@ -300,10 +300,10 @@ reporter that put the selection's last file on no leg ran 1,616 of the 1,617 row
 count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
-Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-c903a323): Playwright's own browser host, which bakes Chromium, WebKit and
-Firefox and every host package they need under /ms-playwright - where its
-PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
+Firefox (the row built from .github/docker/browser.Dockerfile in .github/ci-images.yaml)
+starts from Playwright's own browser host, which bakes Chromium, WebKit and Firefox and
+every host package they need under /ms-playwright - where its PLAYWRIGHT_BROWSERS_PATH
+points. The Dockerfile adds PostgreSQL 18, pgvector, pg_textsearch 1.3.1, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
 of .github/ci-tools.yaml, in the second-source step of ./.github/actions/setup-bun, which
 runs before any browser step here - flock, a C/C++ toolchain for the dependency whose
@@ -760,7 +760,8 @@ The browser step's body, its command, flags and sampler included, is .github/scr
 `.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
 of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
-with pgvector. They are set on the command line, not in this step's `env:`, for the
+with pgvector and pg_textsearch, whose postgresql.conf.sample preloads pg_textsearch in each
+cluster that initdb makes. They are set on the command line, not in this step's `env:`, for the
 reason the job's head gives.
 
 The memory and CPU sampler both this job and the alone job run is
@@ -1189,9 +1190,9 @@ configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
 a Postgres of its own, that last one an initdb and a pg_ctl out of
-DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with
-pgvector; the binaries directory is set on the command line, not in this step's
-`env:`, for the reason the job's head gives.
+DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with pgvector and
+pg_textsearch, preloaded as in the shard job; the binaries directory is set on the command line,
+not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
