@@ -76,6 +76,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
@@ -87,6 +88,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/approve",
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/definitions",
 	// A read sent as a POST: it answers the delivery rank of issues of several projects and
 	// writes nothing, so no tool of the catalogue performs it.
 	"POST /api/v1/delivery-rank",
@@ -111,6 +113,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
+	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
+	// write stores on its event, which no agent's command makes.
+	"POST /api/v1/issues/{key}/status-writes",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/markdown/file-round-trip",
 	"POST /api/v1/markdown/round-trip",
