@@ -3466,7 +3466,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-tsnet-efs`, `-tsnet-efs-sg`, `-tsnet-efs-ingress`, `-tsnet-nfs-egress`, `-tsnet-efs-mt-<i>`, `-tsnet-efs-ap` | as above | The sidecar's tailnet state, so its node keeps its identity across tasks: the same shape, with the access point at `/tsnet-state`, owned by root, mode 700. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the two containers below and both file systems mounted through their access points with transit encryption, created after the policies of each role the component makes. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
-| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec on, created after every mount target and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
+| `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec on, created after every mount target and the NFS rules of both file systems, after the rules of the task's group when the component made it, and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
 | `<prefix>-route-disconnect-filter`, `-slow-consumer-filter`, `-jetstream-error-filter`, `-auth-error-filter` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | `<prefix>` is `metricFilterLogicalNamePrefix`; see below. |
 
 Each tagged child carries `baseTags` and a `service` tag: `<N>` on the JetStream file system and
@@ -3527,7 +3527,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
 | `cloudMapNamespaceId`, `cloudMapNamespaceName` | `<N>.internal` | The DNS namespace the service registers in, both or neither. A private namespace answers only in its own VPC, so one you name needs your `vpcId` and `subnetIds` too: on a network the component makes, `internalUrl` does not resolve. A public namespace answers anywhere. |
-| `cloudMapServiceName` | `<N>` | The service's name in it. |
+| `cloudMapServiceName` | `<N>` | The service's name in it. Unset, it is the component's name, which a DNS label holds to 63 characters, so a longer component name is refused; one you give may be dotted, up to 127 characters, as Cloud Map takes it. |
 | `cloudMapServiceLogicalName` | `<N>-cloudmap` | The Cloud Map service's logical name. |
 | `family`, `cpu`, `memory`, `platformVersion` | `<N>`, `512`, `1024`, `LATEST` | The task definition's family and size, and the service's Fargate platform version. |
 | `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group. |
@@ -3637,7 +3637,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `vpcId` | the first subnet's | The VPC the component makes its group and namespace in; only with `subnetIds`. |
 | `securityGroupId` | `<N>-sg` | The listener task's group. Needs `subnetIds`. |
 | `targetGroupArn` | none | Your load balancer's target group: required while `webhooks` lists one, optional with `[]`. Needs `subnetIds` in the target group's VPC. |
-| `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | as for `aws:NatsService` | As for `aws:NatsService`. |
+| `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | as for `aws:NatsService` | As for `aws:NatsService`, except that a private namespace you name needs your `subnetIds` alone: the listener reads their VPC when `vpcId` is unset. |
 | `family`, `cpu`, `memory` | `<N>`, `256`, `512` | The task definition's family and size. |
 | `platformVersion` | unset | The service's Fargate platform version, set only when given. |
 | `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group, which the filters read and the alarms' descriptions name. |
@@ -3689,6 +3689,9 @@ the input:
   not take; and, without a `namePrefix`, a component name too long for the roles the component
   makes, since Pulumi names each of those from the logical name and 8 more characters and a role
   name takes 64: 41 characters with an execution role, 46 with the task role alone.
+- Either, of the Cloud Map names it derives from the component's name: a component name over the 63
+  characters a DNS label takes, when `cloudMapServiceName` is unset (the service's name) or no
+  namespace is named (the first label of `<N>.internal`). `namePrefix` shortens neither.
 - Either, without an `aws` provider, and the listener, without a `random` provider while it makes
   its API token (see [Providers and transformations](#providers-and-transformations)).
 
