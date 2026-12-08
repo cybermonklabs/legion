@@ -595,14 +595,15 @@ async function browserCase(order: BrowserOrder) {
   const page = await context.newPage();
   const prefix = `${++serial}-page-${order.as}-${order.issue}-${order.newPage ? "outline" : "classic"}${order.conversation ? "-conversation" : ""}`;
   try {
-    const scope = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/whoami"
-    );
+    const scope = page
+      .waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/whoami", {
+        timeout: 60_000,
+      })
+      .catch(() => null);
     await page.goto(`/issues/${order.issue}${order.conversation ? "/conversation" : ""}`);
-    await expect
-      .poll(() => scopeSeen, { message: "actual scope endpoint answered", timeout: 60_000 })
-      .toBe(true);
     const scopeResponse = await scope;
+    expect(scopeSeen && scopeResponse !== null, "actual scope endpoint answered").toBe(true);
+    if (scopeResponse === null) throw new Error("actual scope endpoint did not answer");
     const scopes = z
       .object({ scopes: z.array(z.string()) })
       .parse(await scopeResponse.json()).scopes;
@@ -636,14 +637,18 @@ async function browserCase(order: BrowserOrder) {
     let result: Record<string, unknown> = {},
       status: number | undefined;
     if (order.click) {
-      const answer = page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v2/issues/${order.issue}/force-start-requests`,
-        { timeout: 90_000 }
-      );
+      const answer = page
+        .waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname ===
+              `/api/v2/issues/${order.issue}/force-start-requests`,
+          { timeout: 90_000 }
+        )
+        .catch(() => null);
       await control.click();
       const response = await answer;
+      if (response === null) throw new Error("Force start POST did not answer within 90s");
       status = response.status();
       result = object(await response.json());
       if (order.state) {
