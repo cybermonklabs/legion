@@ -301,7 +301,7 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, test.markdown, test.blockID)
+		blockQuestion(&text, Document{Markdown: test.markdown, BlockID: test.blockID})
 		if text.Body != test.want {
 			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
 		}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -169,12 +170,16 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 // without footnote labels (footnoteParseOf), a decision's version read past the block index that
 // stops at a version it cannot read (decisionread's walker.version), an approval not restored
 // (restoresApprovedText), a new version written from the live tree (SnapshotVersion,
-// settlement.commitVersion), and the spec-form reads' unreadable finding and unread records
-// (specFormJudge.read, approvedSpecTexts, definitionJoins). Each of those differs from what the
-// same known elements get declaring nothing or this build's version, which each row asserts too,
-// so a row fails where the admission is taken out. An unknown element gets the same outcomes by
-// its parse, declared or not. The raw download, the version JSON without blocks and the text at a
-// cut of a version holding no ask block parse nothing, and give every variant its stored bytes.
+// settlement.commitVersion), the spec-form reads' unreadable finding and unread records
+// (specFormJudge.read, approvedSpecTexts, definitionJoins), a Define of a decision block's words
+// at a version of its document that sends no side question, the block's wording there read as
+// empty (blockWordingAt), and a person's Rewrite of a decision block whose record keeps the ask
+// row's wording (blockQuestion) and which fails because the block cannot be read in its document
+// (keepOptionLines). Each of those differs from what the same known elements get declaring
+// nothing or this build's version, which each row asserts too, so a row fails where the admission
+// is taken out. An unknown element gets the same outcomes by its parse, declared or not. The raw
+// download, the version JSON without blocks and the text at a cut of a version holding no ask
+// block parse nothing, and give every variant its stored bytes.
 // The background passes (the settlement's carry, the ask repair's follow, the block index's
 // window pass and its dating of a block's text, the edit notices, the stored-order check, the
 // decisions step's carry of a Keep across a renderer change and its census) are docs'
@@ -197,6 +202,8 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 		{"a settlement (settlement.commitVersion)", declaredSettlement},
 		{"the rebuild routes (RebuildDocument)", declaredRebuild},
 		{"the spec-form reads (specFormJudge.read, approvedSpecTexts, definitionJoins)", declaredSpecForm},
+		{"a Define at a version of a decision block (blockWordingAt)", declaredDefineAtAVersion},
+		{"the record of a decision block's Rewrite and its keep check (blockQuestion, keepOptionLines)", declaredRewriteRecord},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -675,4 +682,82 @@ func declaredSpecForm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// declaredDefineAtAVersion walks a Define of a decision block's words at a version of its
+// document (blockWordingAt): the Define reads the block's question and options as that version
+// holds them, so a selection of its question sends the asking session the side question where
+// the version is read, and none where its read is refused, which leaves the wording empty and the
+// selection defined from the record alone.
+func declaredDefineAtAVersion(t *testing.T) {
+	const words = "We spin up the node."
+	for _, v := range declaredVariants() {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, []string{"btw", "steer"})
+			blockID := rig.uploadBlock(rewriteDocument("Wait."))
+			document, version := rig.blockDocument(blockID)
+			storeDeclaredVersion(t, rig.database, document, version, v)
+			defined, asked := rig.defineAsks(map[string]any{"ask_id": blockID, "version": version, "words": []string{words}})
+			if asked == v.newer {
+				t.Errorf("POST /api/v1/definitions of %q at version %d (blockWordingAt) over %s sends the side question %t (agent %+v), want %t",
+					words, version, v.name, asked, defined.Agent, !v.newer)
+			}
+		})
+	}
+}
+
+// declaredBlockLink is the link the question of declaredRewriteRecord's decision block holds:
+// the document holds it as markdown, and the ask's row its text alone.
+const declaredBlockLink = "[the run](https://ci.test/runs/7)"
+
+// declaredRewriteRecord walks a person's Rewrite of a decision block over the newest version of
+// its document. The record the rewrite reads holds the block's question as that version holds it
+// (blockQuestion), the link's markdown with it, and the keep check weighs the rewrite's options by
+// that version (keepOptionLines), so the stand-in's rewrite, which keeps the question's first line,
+// its link and the options' labels, is written. A version whose read is refused leaves the record
+// the ask row's wording, which holds the link's text alone, and the keep check finds that the
+// block cannot be read in its document, so the rewrite fails with that reason. The model's request
+// shows the one branch and the rewrite's end the other, so each is asserted on its own.
+func declaredRewriteRecord(t *testing.T) {
+	document := "# Rollout\n\nThe plan for the rollout.\n\n:::ask{urgency=\"med\"}\nShip the reviewer?\nSee " + declaredBlockLink +
+		" for the failing test.\n\n- Ship it: Release it today.\n- Do not file: Wait.\n:::\n"
+	reply := rewriteJSON(t, "Ship the reviewer?\nThe held ask's test fails on its first call; see "+declaredBlockLink+", and ship it today or wait for a fix.",
+		false, option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))
+	for _, v := range declaredVariants() {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: reply}})
+			id := rig.uploadBlock(document)
+			artifactID, newest := rig.blockDocument(id)
+			storeDeclaredVersion(t, rig.database, artifactID, newest, v)
+			row := rig.question(id)
+			rig.rewrite(id)
+			pollUntil(t, 20*time.Second, "the stand-in's rewrite request", func() bool { return len(rig.rewriteRequests()) > 0 })
+			read := decisionBlockText(rig.rewriteRequests()[0].Text)
+			if markdown := strings.Contains(read, declaredBlockLink); markdown == v.newer || (v.newer && !strings.Contains(read, row)) {
+				t.Errorf("the record of the Rewrite (blockQuestion) over %s shows the block as %q, want the link's markdown %q in it %t, and else the ask row's wording %q",
+					v.name, read, declaredBlockLink, !v.newer, row)
+			}
+			if v.newer {
+				if reason := rig.waitRewrite(id, model.RewriteFailed); !strings.Contains(reason, "the decision block cannot be read in its document") {
+					t.Errorf("the Rewrite's keep check (keepOptionLines) over %s fails it with %q, want the reason that the decision block cannot be read in its document", v.name, reason)
+				}
+				return
+			}
+			rig.waitRewrite(id, model.RewriteRewritten)
+		})
+	}
+}
+
+// decisionBlockText is the record's text a model request's text shows of a decision block
+// (Record.input): from `<text kind="decision_block"` up to the `</text>` that closes it, which no
+// text of the record holds unescaped; "" where request shows none.
+func decisionBlockText(request string) string {
+	start := strings.Index(request, `<text kind="decision_block"`)
+	if start < 0 {
+		return ""
+	}
+	text, _, _ := strings.Cut(request[start:], "</text>")
+	return text
 }

@@ -641,26 +641,31 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 // blockWordingAt is the question and the options of the decision block subject is, the ask askID,
 // as version of the block's document holds them (docs.AskBlockWording): what the page draws of
 // the block where it draws that version. An ask that is no decision block's has no version, 400
-// DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
-// that holds no such block, none that reads as a decision, or markdown the parser cannot read,
-// holds no words of it: the wording answered is empty, so the selection is defined from the record
-// with no side question.
+// DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. The
+// version is read through the accessor (versions.Text) and admitted by the schema version it
+// declares before the parse (versions.Stored.Admit). A version that declares a schema version
+// this build does not read, one that holds no such block, none that reads as a decision, or
+// markdown the parser cannot read, holds no words of it: the wording answered is empty, so the
+// selection is defined from the record with no side question.
 func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
 	if subject.Text.Kind != reviewer.KindDecisionBlock {
 		return nil, errorf(apicode.DefinitionInput,
 			"version names a version of a decision block's document, and ask %s is no decision block: name no version with it", askID)
 	}
-	var markdown string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(`+versions.TextOf("v")+`, '') from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
-		subject.DocumentID, version).Scan(&markdown)
+	stored, err := versions.Text(ctx, s.deps.Store.Pool, subject.DocumentID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
 	}
 	if err != nil {
 		return nil, err
 	}
-	question, options, err := docs.AskBlockWording(markdown, subject.BlockID)
+	var (
+		question string
+		options  []model.AskOption
+	)
+	if err = stored.Admit(); err == nil {
+		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+	}
 	if err != nil {
 		var unreadable *docs.ErrAskBlockUnrepresentable
 		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
