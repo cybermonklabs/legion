@@ -790,6 +790,8 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
+    // With issue, json prints the route's answer whole.
+    expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
@@ -803,6 +805,9 @@ describe("dispatchToolSpecs", () => {
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
       "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+    ]);
+    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
+      "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
     const readsWithCheck = refusal({ ...project, reads: true });
     expect(readsWithCheck).toHaveLength(1);
