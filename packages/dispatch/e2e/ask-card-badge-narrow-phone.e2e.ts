@@ -33,7 +33,7 @@ import { asUser } from "./users";
  *
  * In every state the badge draws - Rewriting… while the stand-in holds a rewrite the server
  * refuses, then Rewrite failed - the badge and every other part of the card's top row stand
- * inside the top row's box, and the page does not scroll sideways (`web/src/AGENTS.md`,
+ * inside the card's box, and the page does not scroll sideways (`web/src/AGENTS.md`,
  * "Layout", point 4: nothing scrolls sideways, and nothing is cut off sideways without an
  * ellipsis); and the top row keeps its height and the question its top, as the badge moves
  * nothing on any card (`ask-card-badge.e2e.ts`).
@@ -52,7 +52,7 @@ const SCREENS: readonly { readonly font: number; readonly width?: number }[] = [
 ];
 
 interface Reading {
-  /** Each drawn part of the top row that stands outside the row's box, named. */
+  /** Each drawn part of the top row that stands outside the card's box, named. */
   readonly outside: readonly string[];
   /** How far the page scrolls sideways, in px. */
   readonly pageOverflow: number;
@@ -67,11 +67,11 @@ function readRow(hand: Hand): Promise<Reading> {
     const row = frame.querySelector("[data-ask-card-end]");
     if (row === null) throw new Error("the card draws no top row");
     const box = row.getBoundingClientRect();
-    const style = getComputedStyle(row);
-    const left = box.left + Number.parseFloat(style.paddingLeft);
-    const right = box.right - Number.parseFloat(style.paddingRight);
+    const card = row.closest("[data-ask-card]") ?? row.closest("[data-ask-body]");
+    if (card === null) throw new Error("the top row stands in no card");
+    const { left, right } = card.getBoundingClientRect();
     const outside: string[] = [];
-    for (const element of row.querySelectorAll("*")) {
+    for (const element of [row, ...row.querySelectorAll("*")]) {
       // The parts a reader sees: none that is hidden, or inside what is hidden from every reader.
       const own = getComputedStyle(element);
       if (own.visibility === "hidden" || own.display === "none") continue;
@@ -83,7 +83,7 @@ function readRow(hand: Hand): Promise<Reading> {
           ? "the badge"
           : `${element.tagName.toLowerCase()} "${(element.textContent ?? "").slice(0, 32)}"`;
         outside.push(
-          `${what} spans ${rect.left.toFixed(1)} to ${rect.right.toFixed(1)}, the row ${left.toFixed(1)} to ${right.toFixed(1)}`
+          `${what} spans ${rect.left.toFixed(1)} to ${rect.right.toFixed(1)}, the card ${left.toFixed(1)} to ${right.toFixed(1)}`
         );
       }
     }
@@ -118,7 +118,7 @@ async function settled(hand: Hand): Promise<Reading> {
 }
 
 function expectInside(what: string, before: Reading, now: Reading): void {
-  expect.soft(now.outside, `${what}: every part of the top row stands inside it`).toEqual([]);
+  expect.soft(now.outside, `${what}: every part of the top row stands inside the card`).toEqual([]);
   expect
     .soft(now.pageOverflow, `${what}: the page does not scroll sideways`)
     .toBeLessThanOrEqual(0);
@@ -165,7 +165,7 @@ for (const { font, width } of SCREENS) {
         const before = await settled(hand);
         expect(
           before.outside,
-          "before Rewrite: every part of the top row stands inside it"
+          "before Rewrite: every part of the top row stands inside the card"
         ).toEqual([]);
 
         const broken: { options: { label: string }[] } = JSON.parse(
