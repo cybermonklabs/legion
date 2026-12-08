@@ -491,8 +491,9 @@ func assertRefusedReturnTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 // steps' types give, and the agent of that step gets the report. A report that names the failed
 // step itself or a later one, or a place no step of the task holds, is refused and moves
 // nothing, so the agent reports again (RETURN_REFUSED), as a backward move that no row serves is
-// refused today. An issue with no plan rows has no step to name: a report naming one is refused,
-// and the same report naming none returns to implementing as today.
+// refused today. An issue at admitted with no plan rows has no step to name: a report naming one
+// is refused. An issue that ran with no plan rows takes the default plan at the upgrade (seedAt),
+// and its tester's report naming no step returns it to implementing as today.
 func TestReturnToNamesAnEarlierStep(t *testing.T) {
 	t.Parallel()
 	// planned is LEGION-208 walking the steps planner implementer tester, standing in testing at
@@ -571,24 +572,31 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		})
 	}
 
-	t.Run("an issue with no plan rows has no step to name, and returns as today", func(t *testing.T) {
+	t.Run("an issue at admitted with no plan rows has no step to name", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedAt(t, pool, root, phase.Admitted)
+		before := standingOf(t, pool, engine, root.Key, false)
+
+		assertRefusedReturnTo(t, pool, engine, root.Key, applyFacts(t, pool, engine)("fail-refused", failedTest(t, root.Key, 1, "test-1")),
+			"returnTo is 1, and LEGION-208 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing", before)
+	})
+
+	t.Run("an issue that ran with no plan rows, on the default plan the upgrade gives it, returns as today", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Testing)
-		before := standingOf(t, pool, engine, root.Key, false)
-		apply := applyFacts(t, pool, engine)
+		seedAt(t, pool, root, phase.Testing)
 
-		assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", failedTest(t, root.Key, 1, "test-1")),
-			"returnTo is 1, and LEGION-208 has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing", before)
-
-		if result := apply("fail-again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
-			t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
+		if result := applyFacts(t, pool, engine)("fail", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
+			t.Fatalf("the tester's fail without returnTo was refused: %+v", result.Refusal)
 		}
 		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.Hold != nil {
 			t.Fatalf("%s stands in %s (hold %+v) after the tester's fail, want implementing as today", root.Key, got.Phase, got.Hold)
 		}
 		if pass := implementerPass(t, pool); pass != 1 {
-			t.Fatalf("the implementer's pass is %d, want 1: an issue with no plan rows counts its returns on the implementer's row as today", pass)
+			t.Fatalf("the implementer's pass is %d, want 1: the fail counts one return", pass)
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -51,6 +52,15 @@ import (
 // failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
+	// These rows seed y already running or stopped, so the issue is past admitted. Start the
+	// waiting x through the ready-task producer, as a plan update does, rather than reopen the
+	// gate, which correctly starts nothing once a task has left admitted.
+	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+		t.Helper()
+		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
+		})
+	}
 	for _, tc := range []struct {
 		name           string
 		role           claim.Role
@@ -102,7 +112,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				ownersMoveBack(t, pool, engine, root.Key, "y", "the owner sends the work back")
 				return root
 			},
@@ -120,7 +130,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				stopTasks(t, pool, root.Key, root.Generation, "y")
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				mustTake(t, "version 2 restarts y", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 					plan.Task{ID: "x", Text: "Do x.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
 					plan.Task{ID: "y", Text: "Do y. Again.", Steps: []plan.Step{{Role: "implementer", Key: "k"}}},
@@ -140,7 +150,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-				firstStep(t, pool, engine, root.Key)
+				startWaiting(t, pool, engine, root.Key)
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer,
 					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
 					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -113,6 +114,20 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: wakeTokenOf(t, member, claim.RoleTester)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
+	// SeedAt's runs precede the transitions under test. Its start times use the seeding clock,
+	// so put this engine after them: otherwise an old planner run can appear newer than the
+	// implementer's new entry and supply the fresh tester's baseline instead.
+	now := engine.now()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		runs, err := record.NewStore().Runs(t.Context(), tx, []string{member})
+		for _, run := range runs {
+			if !run.StartedAt.Before(now) {
+				now = run.StartedAt.Add(time.Minute)
+			}
+		}
+		return err
+	})
+	engine.cfg.Clock = func() time.Time { return now }
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), pool, "fact", eventID, fact, engine, admissionStub{})

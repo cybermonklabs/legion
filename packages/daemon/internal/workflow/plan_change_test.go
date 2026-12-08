@@ -191,6 +191,10 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the version in force = %+v, want %+v", got, want)
 		}
 		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			task.ID = storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "a")
+			return nil
+		})
 		if len(after.plan.Tasks) != 1 || !reflect.DeepEqual(after.plan.Tasks[0], task) {
 			t.Fatalf("the tasks = %+v, want the one %+v, waiting at no act", after.plan.Tasks, task)
 		}
@@ -241,6 +245,10 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the versions of %s = %v, want 1 and 2, 2 in force", child, second.versions)
 		}
 		want := record.PlanTask{Issue: child, Task: "a", PlanVersion: 2, BlockText: "Build and test the widget.", State: record.TaskWaiting}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			want.ID = storedTaskID(t, tx, record.NewStore(), child, 0, "a")
+			return nil
+		})
 		if len(second.plan.Tasks) != 1 || !reflect.DeepEqual(second.plan.Tasks[0], want) {
 			t.Fatalf("the tasks after version 2 = %+v, want the one %+v", second.plan.Tasks, want)
 		}

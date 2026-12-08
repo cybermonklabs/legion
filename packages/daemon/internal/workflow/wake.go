@@ -577,8 +577,8 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // and checks tells no role of it.
 //
 // The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
-// step that takes work (OpenStepsOf) of the task whose branch the pull request is on
-// (settlementReach, ownSteps), and, where that task stands at the owner's acceptance in accepting,
+// step that takes work of the task whose branch the pull request is on (the task-filtered steps
+// settlementReach reads), and, where that task stands at the owner's acceptance in accepting,
 // a step no worker runs, the architect that owns that acceptance, which reads the settlement as the
 // evidence its sign_off or its move back weighs. No step of another task is woken by it, whatever
 // the plan's count of tasks. A run with no plan rows, and a pull request on a branch no one task of
@@ -617,11 +617,18 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	reached, task, err := e.settlementReach(ctx, tx, *issue, *pr)
-	if err != nil {
+	scope, steps, selected, err := e.settlementReach(ctx, tx, *issue, *pr)
+	if err != nil || issue.Phase == phase.AwaitingChildren {
 		return nil, err
 	}
-	roles := settlementWakeRoles(*issue, reached, task)
+	at, hold := issue.Phase, issue.Hold
+	if selected {
+		at, hold = scope.standing()
+	}
+	if at == phase.AwaitingChildren {
+		return nil, nil
+	}
+	roles := settlementWakeRoles(*issue, hold, steps)
 	if len(roles) == 0 {
 		return nil, nil
 	}
@@ -681,33 +688,32 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return woke, nil
 }
 
-// settlementWakeRoles names the issue's own roles to wake on a CI settlement of a pull request of
-// issue, reached being the copy of issue the settlement reaches and task its task
-// (settlementReach): the worker of each step of that task that takes work (OpenStepsOf, ownSteps),
-// each role once, in the steps' order, and after them, where that task stands at its owner's
-// acceptance (taskAtAcceptance) and issue is in the workflow, the issue's own architect, which
-// never falls back to an ancestor's. A run with no plan rows and a pull request on a branch no one
-// task holds reach every step of issue (task ""). A task in accepting has no step that takes work,
-// so it wakes its architect alone.
-func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
+// settlementWakeRoles names the issue's own roles to wake from the task-filtered running steps
+// settlementReach read, under that task's hold, or the whole issue's steps and hold where no task
+// was selected. Each worker whose step takes work is named once, in step order. An unheld
+// acceptance also wakes the issue's own architect, last, only while the issue is in the workflow.
+func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.RunningStep) []claim.Role {
+	if hold != nil {
+		return nil
+	}
 	var roles []claim.Role
-	for _, step := range ownSteps(OpenStepsOf(reached), task) {
-		if !slices.Contains(roles, step.Role) {
+	accepting := false
+	for _, step := range steps {
+		if step.Held {
+			continue
+		}
+		if step.Phase == phase.Accepting {
+			accepting = true
+		}
+		// An owner's acceptance is its own turn, not a phase worker's (Issue.TakesWork).
+		if step.Role != claim.RoleArchitect && !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}
-	if taskAtAcceptance(reached, task) && record.InWorkflow(issue) {
+	if accepting && record.InWorkflow(issue) {
 		roles = append(roles, claim.RoleArchitect)
 	}
 	return roles
-}
-
-// taskAtAcceptance says whether a step of task of issue (ownSteps, every step of issue for task "")
-// stands at its owner's acceptance: a running step of issue in accepting (record.Issue.RunningAt),
-// which is the architect's, while neither the issue's hold nor its own task's
-// (record.RunningStep.Held) holds it.
-func taskAtAcceptance(issue record.Issue, task string) bool {
-	return issue.Hold == nil && slices.ContainsFunc(ownSteps(issue.RunningAt(phase.Accepting), task), func(step record.RunningStep) bool { return !step.Held })
 }
 
 // acceptanceHead distinguishes an architect's wake detail, which names the

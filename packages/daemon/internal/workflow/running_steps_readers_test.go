@@ -343,7 +343,11 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
 	t.Parallel()
 	row := func(kind string, position int, role string, at int) []pods.RunningRow {
-		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, At: at}}
+		key := ""
+		if role == "acceptance" {
+			key = "owner"
+		}
+		return []pods.RunningRow{{Task: "a", Kind: kind, Position: position, Role: role, Key: key, At: at}}
 	}
 	step := func(position int, role string) []pods.RunningRow { return row("step", position, role, position) }
 	for _, tc := range []struct {
@@ -372,6 +376,11 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A held task's row carries its hold, as pods.RunningColumn reads it; the owner's
+			// acceptance likewise carries its owner key rather than a phase worker's agent.
+			for i := range tc.rows {
+				tc.rows[i].Held = tc.at == phase.Held
+			}
 			issue := record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.at, HeldFrom: tc.heldFrom, Planned: true, Running: tc.rows})
 			var got []claim.Role
 			for _, step := range OpenStepsOf(issue) {

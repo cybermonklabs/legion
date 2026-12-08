@@ -205,7 +205,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		// controller's skill does nothing for a hold that is not escalated (#4065).
 		// TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater holds that the
 		// escalation reaches the controller.
-		if want := []record.OutboxPayload{held, died}; !sameNotices(got, want) {
+		if want := []record.OutboxPayload{held, died}; !sameNoticesExceptSummary(got, want) {
 			t.Fatalf("notice rows = %+v, want %+v: the hold and the worker-died to the architect, each naming the failure, and no copy to the controller", got, want)
 		}
 		// Decoded from the stored rows, so each field above crossed the wire; the hold's `reason`
@@ -299,7 +299,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 		t.Fatalf("after the escalation the state reads phase %s hold reason %q, want held and escalated", got, reason)
 	}
 	escalated := record.Notice{Kind: "held", Phase: phase.Planning, Reason: "escalated"}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -335,7 +335,7 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 				t.Fatalf("escalate: %v", err)
 			}
 			escalated := record.Notice{Kind: "held", Phase: phase.Testing, Reason: "escalated", Escalation: tc.reason}
-			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !reflect.DeepEqual(got, want) {
+			if got, want := noticeRows(t, pool), []record.OutboxPayload{escalated, record.ControllerNotice(escalated)}; !sameNoticesExceptSummary(got, want) {
 				t.Fatalf("notice rows = %+v, want %+v: the architect's words beside the escalation, to the issue and to the controller", got, want)
 			}
 			// Read off the stored row's own keys, since a notice carrying "" decodes the same.
@@ -493,6 +493,33 @@ func projectedHold(t *testing.T, pool *pgxpool.Pool, key string) (phase.Phase, s
 // want — through reflect.DeepEqual, since record.Notice holds a slice and is not comparable.
 func sameNotices(got, want []record.OutboxPayload) bool {
 	return len(got) == 0 && len(want) == 0 || reflect.DeepEqual(got, want)
+}
+
+// sameNoticesExceptSummary compares every notice field except its generated summary. It keeps
+// the payload types and order, so an architect notice and a controller copy are distinct
+// recipients, and an extra copy, changed failure budget or resend still fails the comparison.
+func sameNoticesExceptSummary(got, want []record.OutboxPayload) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	withoutSummary := func(payload record.OutboxPayload) record.OutboxPayload {
+		switch notice := payload.(type) {
+		case record.Notice:
+			notice.Summary = ""
+			return notice
+		case record.ControllerNotice:
+			notice.Summary = ""
+			return notice
+		default:
+			return payload
+		}
+	}
+	for i := range got {
+		if !reflect.DeepEqual(withoutSummary(got[i]), withoutSummary(want[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 // noticeRows is every notice and controller notice row's payload, oldest first.

@@ -12,8 +12,8 @@ import (
 // The returns of a task are counted on that task (record.Store.ReturnCounts), so what the counts
 // tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
 // sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
-// must know which one went round. A run with no plan rows has no task to name, and its notice and
-// prompts name none (the twin below).
+// must know which one went round. An issue that ran with no plan rows takes the default plan at
+// the upgrade; its counts still tell and prompt without gating the work (the twin below).
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
 // cannot say whose review went round. Its control is taskLabel answering "" for every run, under
@@ -56,9 +56,9 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 }
 
-// The twin: an issue with no plan rows names no task in its notice, its prompts or its messages on
-// the issue.
-func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T) {
+// The twin: an issue that ran with no plan rows takes the default plan at the upgrade. Three
+// review returns tell the cap once, fire the hook at each return and leave the work running.
+func TestAnUpgradedLegacyRunsCapAndHooksKeepTheirCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := workBackEngine(3, Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
@@ -68,41 +68,33 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		reviewerRequestsChanges(t, pool, engine, round, headOne)
 	}
 
-	// The cap prompts the three agents and says so, naming no task: on a run with no plan rows the
-	// cap's sentence names none, as the message's task sentence names none (capPrompted,
-	// taskSentence).
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
 	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	if len(blocked) != 1 || blocked[0].Kind != "pr-blocked" || blocked[0].Role != claim.RoleArchitect {
+		t.Fatalf("the pr-blocked notices = %+v, want one to the architect", blocked)
 	}
-	messages, _ := capPosts(t, pool)
-	if !sameStrings(messages, []string{want}) {
-		t.Fatalf("the cap's messages = %q, want the one message %q", messages, want)
-	}
-	for _, text := range append(messages, blocked[0].Reason) {
-		if strings.Contains(text, "task") {
-			t.Fatalf("the cap's text %q names a task, want none: the issue has no plan rows", text)
-		}
+	messages, told := capPosts(t, pool)
+	if len(messages) != 1 || told != 1 {
+		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one of each", messages, told)
 	}
 	prompts := hookPrompts(t, pool)
 	if len(prompts) != 3 {
 		t.Fatalf("the hook sent %d prompts over three returns, want one at each", len(prompts))
 	}
-	for _, prompt := range prompts {
-		if prompt.Prompt != saySoFar {
-			t.Fatalf("the %s's prompt reads %q, want the hook's own text %q", prompt.Role, prompt.Prompt, saySoFar)
+	for i, prompt := range prompts {
+		if prompt.Hook != "work-back" || prompt.Role != claim.RoleImplementer || prompt.From != phase.Reviewing ||
+			prompt.To != phase.Implementing || prompt.Count != i+1 || len(prompt.Counts) != 1 ||
+			prompt.Counts["reviewing-implementing"] != i+1 || prompt.PullRequest != "sjawhar/legion#42" || prompt.Prompt == "" {
+			t.Fatalf("the hook's prompt at return %d = %+v, want the implementer prompted with that return's count and pull request", i+1, prompt)
 		}
 	}
-	fired := []string{
-		"Legion hook work-back fired at 1 moves back: reviewing to implementing. Prompted: implementer.",
-		"Legion hook work-back fired at 2 moves back: reviewing to implementing. Prompted: implementer.",
-		"Legion hook work-back fired at 3 moves back: reviewing to implementing. Prompted: implementer.",
+	if posted := firingMessages(t, pool); len(posted) != 3 {
+		t.Fatalf("the hook's messages = %q, want one at each of the three returns", posted)
 	}
-	if posted := firingMessages(t, pool); !sameStrings(posted, fired) {
-		t.Fatalf("the hook's messages = %q, want %q", posted, fired)
+	if got := issueOf(t, pool, engine, "LEGION-208"); got.Phase != phase.Implementing || got.Hold != nil {
+		t.Fatalf("after three returns the issue stands in %s with hold %+v, want implementing and no hold", got.Phase, got.Hold)
+	}
+	if counts := returnCountsOf(t, pool, "LEGION-208"); counts.Pass != 3 || counts.Rounds != 3 {
+		t.Fatalf("the upgraded run's counts = %+v, want three returns and three review rounds", counts)
 	}
 }
 
@@ -122,8 +114,7 @@ func twoTasksAtReview() []planTask {
 // changes once and a's five times, so a reaches review_round_cap at its third round, and its fifth
 // return fires the hook a deployment runs that names none (config.DefaultHooks). The cap's message
 // and the firing's message keep the fixed start a reader of a fleet greps them out by, and each
-// ends `Task: a.`: a's counts, said as a's and not b's. An issue with no plan rows posts both
-// lines with no task sentence (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
+// ends `Task: a.`: a's counts, said as a's and not b's.
 //
 // The fault it catches is a message that tells the count of one task of several as the issue's,
 // so its reader cannot say whose rounds or returns they were (its control: the task's sentence

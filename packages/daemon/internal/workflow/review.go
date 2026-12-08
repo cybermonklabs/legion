@@ -693,20 +693,18 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
-// reaches the task whose branch the pull request is on, read on the copy of the issue for that
-// task (settlementReach), and no step of another task, whatever the plan's count of tasks; it
-// reaches every step of a run with no plan rows, and of an issue whose plan holds no one task on
-// that branch, as before tasks held branches of their own. One message goes to each
-// role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
-// a copy held for its stopped task, the worker of the step the stop ended, which is no running step
-// (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and
-// the architect that owns the issue (owningArchitect) - each on its own role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
-// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it. A held issue keeps the worker of each step at the phase it
-// stands at (record.StandsAt). A role named twice, the implementer holding the step, is
-// told once, and a task where no step works names no worker of a step (addressRoles). told is what
-// the settlement standing for the head said before this one (settledView), so a second settlement
+// reaches the task whose branch the pull request is on: settlementReach returns its scope and
+// task-filtered running steps, and the task's standing decides which step hears it. It reaches
+// every step of an issue whose plan holds no one task on that branch, as before tasks held branches
+// of their own. One message goes to each role told: the worker of each running step where the task
+// stands; for a stopped task, the worker of the step the stop ended (record.Store.StoppedStep);
+// the implementer, whose code the checks ran on; and the architect that owns the issue
+// (owningArchitect). Each gets its own role topic (record.RoleMessage). In merging the implementer
+// is not told: the merge and what breaks it are the merger's to decide, and the merger asks the
+// implementer when it needs it. A held task keeps the worker of its step at the phase it is held
+// from. A role named twice is told once, and a task where no step works names no worker of a step
+// (addressRoles).
+// told is what the settlement standing for the head said before this one (settledView), so a second settlement
 // of the same head that leaves the same conclusions tells nobody again, and so does a settlement
 // that stands for no head. Linger holds a member of a closed tree where it stood
 // (record.TreeLingers): every role of the tree is suspended there, so
@@ -767,9 +765,18 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil || recorded == nil {
 		return err
 	}
-	issue, task, err := e.settlementReach(ctx, tx, *recorded, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
+	scope, steps, selected, err := e.settlementReach(ctx, tx, *recorded, *pr)
+	if err != nil || recorded.Phase == phase.AwaitingChildren {
 		return err
+	}
+	issue := *recorded
+	at, hold, task := issue.Phase, issue.Hold, ""
+	if selected {
+		at, hold = scope.standing()
+		task = scope.walk.Task
+	}
+	if at == phase.AwaitingChildren {
+		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
@@ -778,17 +785,19 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// In other phases the ordinary owner walk selects the architect. If this
 	// settlement already woke the architect, the wake delivers its task.
 	owner := issue.Key
-	if issue.Phase != phase.Accepting {
+	if at != phase.Accepting {
 		owner, err = e.owningArchitect(ctx, tx, *recorded)
 		if err != nil {
 			return err
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	at := record.StandsAt(issue)
+	working := record.StandsAtOf(at, hold)
 	var roles []claim.Role
-	for _, step := range ownSteps(issue.RunningAt(at), task) {
-		roles = append(roles, step.Role)
+	for _, step := range steps {
+		if step.Phase == working {
+			roles = append(roles, step.Role)
+		}
 	}
 	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
 	if err != nil {
@@ -797,7 +806,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if ok {
 		roles = append(roles, stopped.Role)
 	}
-	if !record.StandsIn(issue, phase.Merging) {
+	if working != phase.Merging {
 		roles = append(roles, claim.RoleImplementer)
 	}
 	for _, role := range roles {
