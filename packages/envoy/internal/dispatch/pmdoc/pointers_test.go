@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // blockPointerTestSchema is the shipped schema (its callout and its requirement included) with

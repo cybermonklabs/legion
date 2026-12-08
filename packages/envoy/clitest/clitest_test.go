@@ -20,9 +20,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line

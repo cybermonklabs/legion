@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/routing"
 )
 
 // indexMatches is the sorted keys of machineID that index matches subject with, each once.

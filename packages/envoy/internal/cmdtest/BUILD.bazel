@@ -8,7 +8,7 @@ go_library(
         "sweep_other.go",
         "sweep_unix.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cmdtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/logtest",

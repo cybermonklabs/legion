@@ -4,7 +4,7 @@ package specsource
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // SpecSource is one repository whose approved spec a project holds. Repo is `owner/name`,
