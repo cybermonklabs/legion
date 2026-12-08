@@ -80,6 +80,8 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	id := policytest.ID("APP_KEY")
 	lines := func(message string) int {
 		t.Helper()
+		// Policy publication precedes ordered audit writes. Wait before observing their counts.
+		policytest.WaitEffects(t, rig.Policy)
 		n := 0
 		for _, record := range recorder.Records() {
 			if record.Message != message {
