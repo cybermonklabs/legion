@@ -92,6 +92,8 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"ask.handed_back":                           {inboxRuleAsk, ""},
 	"ask.opened":                                {inboxRuleAsk, ""},
 	"ask.resolved":                              {inboxRuleAsk, ""},
+	"ask.rewrite_failed":                        {inboxRuleAsk, ""},
+	"ask.rewriting":                             {inboxRuleAsk, ""},
 	"block.invalid":                             {inboxRuleNone, "block readability does not change the ask node's answer_state; ask events carry membership and wording changes"},
 	"block.repaired":                            {inboxRuleNone, "block attribute repairs do not change the ask node's answer_state; ask events carry membership and wording changes"},
 	"child.added":                               {inboxRuleNone, "it names the parent, whose rows it leaves as they are; the child's own issue.updated carries the child's move"},
