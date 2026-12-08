@@ -772,19 +772,24 @@ func emptyCode(node *Node) bool {
 	return true
 }
 
-// codeBlockFence is a code block's fence: backticks, one more than the longest run of them in its
-// text and at least three - or, where its language holds a backtick, which a backtick fence's info
-// string cannot, tildes counted the same way.
+// codeBlockFence is a code block's fence: a run of its fence character (codeFenceChar), one longer
+// than the longest run of that character in its text and at least three long.
 func codeBlockFence(node *Node) string {
-	fence := byte('`')
-	if language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value(); strings.Contains(language, "`") {
-		fence = '~'
-	}
+	fence := codeFenceChar(attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value())
 	longest := 0
 	for _, child := range node.Children {
 		longest = max(longest, longestRun(child.Text, fence))
 	}
 	return strings.Repeat(string(fence), max(longest, 2)+1)
+}
+
+// codeFenceChar is the character of the fence of a code block in language: a backtick, or a tilde
+// where language holds a backtick, which a backtick fence's info string cannot hold.
+func codeFenceChar(language string) byte {
+	if strings.Contains(language, "`") {
+		return '~'
+	}
+	return '`'
 }
 
 func longestRun(text string, char byte) int {
