@@ -2,6 +2,7 @@ package githubrate
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -134,7 +135,7 @@ func (f nativeTransport) RoundTrip(request *http.Request) (*http.Response, error
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, membership, want := nativeFixture(t)
 	now := manifest.Start.Add(-time.Minute)
-	var out bytes.Buffer
+	var out logtest.Buffer
 	stream, err := NewReceiptStream(want[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
@@ -203,11 +204,15 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	}
 	now = manifest.End.Add(time.Minute)
 	quiet.Checkpoint()
-	got := decodeNativeReceipts(t, out.Bytes())
+	got := decodeNativeReceipts(t, []byte(out.String()))
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emitter differs from shared fixture:\ngot %+v\nwant %+v", got, want)
 	}
-	result := ReadNativeCost(writeNativeCase(t, manifest, membership, got))
+	path := writeNativeCase(t, manifest, membership, nil)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), []byte(out.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := ReadNativeCost(path)
 	if result.Verdict != "PASS" {
 		t.Fatalf("real emitted receipts: %+v", result)
 	}
@@ -289,6 +294,58 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 	}
 }
 
+type nativePanickingHandler struct {
+	slog.Handler
+	kind string
+}
+
+func (h nativePanickingHandler) Handle(ctx context.Context, record slog.Record) error {
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == "kind" && attr.Value.String() == h.kind {
+			panic("receipt handler failed")
+		}
+		return true
+	})
+	return h.Handler.Handle(ctx, record)
+}
+
+func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
+	for _, kind := range []string{"answer", "unanswered"} {
+		t.Run(kind, func(t *testing.T) {
+			_, _, fixture := nativeFixture(t)
+			handler := nativePanickingHandler{Handler: slog.NewJSONHandler(io.Discard, nil), kind: kind}
+			stream, err := NewReceiptStream(fixture[0].ProcessIdentity, slog.New(handler), time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			counter := NewCounter()
+			counter.SetReceiptStream(stream)
+			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := counter.Transport(nativeTransport(func(*http.Request) (*http.Response, error) {
+				if kind == "unanswered" {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+			}))
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("receipt handler did not panic")
+					}
+				}()
+				_, _ = transport.RoundTrip(request)
+			}()
+			if !stream.mu.TryLock() {
+				t.Fatal("receipt handler panic left the stream locked")
+			}
+			stream.mu.Unlock()
+		})
+	}
+}
+
 // Renumber a deliberately changed scenario, preserving attempt pairing. Cases
 // about missing records intentionally do not call this helper.
 func resequenceNative(events []Receipt) []Receipt {
@@ -319,6 +376,7 @@ func TestNativeCostMissingEvidenceStaysUnknown(t *testing.T) {
 		"checkpoint_conflict", "unregistered_hour", "omitted_membership_process", "restart_reuses_identity",
 		"priced_timeout", "unpriced_timeout", "over_budget_with_unpriced_attempt",
 		"null_budget", "mixed_budget_units", "negative_budget", "missing_receipt_file", "unknown_caller",
+		"missing_left", "unknown_participant_field",
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, membership, events := nativeFixture(t)
@@ -393,7 +451,23 @@ func TestNativeCostMissingEvidenceStaysUnknown(t *testing.T) {
 			case "restart_reuses_identity":
 				events = append(events, events[13])
 			}
-			result := ReadNativeCost(writeNativeCase(t, m, membership, events))
+			path := writeNativeCase(t, m, membership, events)
+			if name == "missing_left" || name == "unknown_participant_field" {
+				file := filepath.Join(filepath.Dir(path), "membership.json")
+				body, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "missing_left" {
+					body = bytes.ReplaceAll(body, []byte(`,"left":null`), nil)
+				} else {
+					body = bytes.Replace(body, []byte(`"left":null`), []byte(`"left":null,"unexpected":true`), 1)
+				}
+				if err := os.WriteFile(file, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := ReadNativeCost(path)
 			if result.Verdict != "UNKNOWN" || result.ExitCode() != 4 || len(result.Problems) == 0 {
 				t.Fatalf("missing evidence became a budget verdict: %+v", result)
 			}
@@ -663,15 +737,20 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 }
 
 func TestNativeCostOtherCallerIncompleteEvidenceStaysSeparate(t *testing.T) {
-	for _, name := range []string{"other_unpriced", "other_unanswered", "judged_unpriced", "other_unfinished_is_pairing_gap"} {
+	for _, name := range []string{"other_unpriced", "other_unanswered", "other_unanswered_with_amount", "judged_unpriced", "other_unfinished_is_pairing_gap"} {
 		t.Run(name, func(t *testing.T) {
 			m, membership, events := nativeFixture(t)
 			caller, verdict := "api", "PASS"
 			switch name {
 			case "other_unpriced":
 				events[8].Outcome, events[8].Amount = "unpriced", nil
-			case "other_unanswered":
+			case "other_unanswered", "other_unanswered_with_amount":
 				events[7].Kind, events[7].Status, events[7].Resource, events[7].Outcome = "unanswered", 0, "", "transport"
+				if name == "other_unanswered_with_amount" {
+					verdict = "UNKNOWN"
+					amount := int64(7)
+					events[7].Amount = &amount
+				}
 				events = append(events[:8], events[9:]...)
 				events = resequenceNative(events)
 			case "judged_unpriced":
@@ -689,7 +768,7 @@ func TestNativeCostOtherCallerIncompleteEvidenceStaysSeparate(t *testing.T) {
 			if result.Verdict != verdict || incomplete.Status != "UNKNOWN" || incomplete.Upper != nil {
 				t.Fatalf("caller completeness mixed into another caller: result %+v, incomplete %+v", result, incomplete)
 			}
-			if verdict == "PASS" {
+			if verdict == "PASS" || name == "other_unanswered_with_amount" {
 				judged := nativeTotal(t, result, m.Caller, "graphql")
 				if judged.Lower != 7 || judged.Upper == nil || *judged.Upper != 7 || judged.Status != "PRICED" {
 					t.Fatalf("another caller changed judged charges: %+v", judged)

@@ -56,6 +56,7 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 	}{
 		{"priced_answer", nativeAnswerTransport{body: `{"data":{"rateLimit":{"cost":7},"private":"not logged"}}`}, false, true, "priced"},
 		{"priced_body_and_error", nativeAnswerTransport{body: `{"data":{"rateLimit":{"cost":7}}}`, bodyError: true}, false, true, "priced"},
+		{"priced_oversized_body", nativeAnswerTransport{body: `{"data":{"rateLimit":{"cost":7}}}` + strings.Repeat(" ", responseLimit)}, false, true, "priced"},
 		{"unpriced_answer", nativeAnswerTransport{body: `{"data":{}}`}, false, false, "unpriced"},
 		{"unknown_installation", nativeAnswerTransport{body: `{"data":{"rateLimit":{"cost":7}}}`}, true, true, "priced"},
 		{"unanswered", nativeAnswerTransport{err: errors.New("connection lost")}, false, false, "transport"},
@@ -84,6 +85,12 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 			body, _, _, err := client.GraphQL(ctx, token, "query { rateLimit { cost } }", nil)
 			if row.transport.bodyError && (err == nil || string(body) != row.transport.body) {
 				t.Fatalf("received priced body was lost beside error: body %q, error %v", body, err)
+			}
+			if int64(len(row.transport.body)) > responseLimit {
+				var tooLarge *ResponseTooLargeError
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit || int64(len(body)) != responseLimit+1 {
+					t.Fatalf("oversized priced body: bytes %d, error %v", len(body), err)
+				}
 			}
 			stream.Close()
 			counts := calls.Counts()

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,15 +28,7 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 		{"timeout", `,"errors":[{"type":"TIMEOUT","message":"query timed out"}]`, "timeout", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fixture, err := os.ReadFile("../../../envoy/githubrate/testdata/native/pass.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var manifest githubrate.NativeManifest
-			if err := json.Unmarshal(fixture, &manifest); err != nil {
-				t.Fatal(err)
-			}
-			price := *manifest.Budgets[1].Limit
+			price := int64(7)
 			if row.zero {
 				price = 0
 			}
@@ -53,7 +44,7 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 				}
 			}})
 			var logs testlog.Buffer
-			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "daemon", Process: "daemon-0", Instance: "test-native", Revision: manifest.Revision},
+			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "daemon", Process: "daemon-0", Instance: "test-native", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&logs, nil)), time.Now)
 			if err != nil {
 				t.Fatal(err)

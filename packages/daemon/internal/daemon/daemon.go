@@ -280,8 +280,6 @@ type overrides struct {
 	// revision): what the daemon's Dispatch client names itself with (dispatch.Release). Empty, in a
 	// test, names none, which the client sends as `legion-daemon/(devel)`.
 	release string
-	// revision is the source commit stamped into the executable, for native receipts.
-	revision string
 	// paneLegion is the legion executable a tmux daemon's boot hands workerbin.Install, which every
 	// script of the panes' launcher directory execs: bin/legion, bin/gh, bin/git and bin/jj. Empty,
 	// in production, is this process's own executable. A test whose panes run these scripts (a live
@@ -450,10 +448,8 @@ type overrides struct {
 //
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
-// revision is the stamped source commit used by the native GitHub receipt stream;
-// empty permits only the clean-checkout VCS fallback.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, revision string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, revision: revision})
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
@@ -651,7 +647,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, o.revision)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'

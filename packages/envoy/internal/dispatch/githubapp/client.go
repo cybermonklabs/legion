@@ -1057,7 +1057,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
-	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
 	retainPrice(body)
 	if err != nil {
 		return body, status, header, err
@@ -1373,14 +1373,14 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // request performs one API call under scope asking for the accept media type and returns its
 // complete body when it fits within limit, status and headers. Token mints and repository writes,
 // including check-run creates and updates, can carry a body. GraphQL sends its query through
-// send directly. A non-empty
+// sendPartial directly. A non-empty
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
 // http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
 // keeps the limit its answer names the same way, and ArtifactZip's, which goes through requestVia
-// with oneTrip. GraphQL calls send itself and reads, notes and records the limit in its answer
+// with oneTrip. GraphQL calls sendPartial and reads, notes and records the limit in its answer
 // itself, which is another detection and another scope (recordGraphQLLimit).
 func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	return c.requestVia(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
@@ -1553,10 +1553,10 @@ func requestEndpoint(route string) (template string, installation int64) {
 	return "/{other}", 0
 }
 
-// send is the one function that sends anything to GitHub, so it is where the shared limit on
-// scope is obeyed: while a limit is in force on it nothing is sent and a held *RateLimitError is
-// returned. A limit that cannot be read (the database failing, or not answering within
-// LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
+// send returns a complete response or zero response values on error. Its shared implementation,
+// sendPartial, obeys the limit on scope: while a limit is in force nothing is sent and a held
+// *RateLimitError is returned. A limit that cannot be read (the database failing, or not answering
+// within LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
 // embedqueue.reserveTokens goes ahead: GitHub still answers each process's own requests with the
 // limit. An empty scope, or a client without Limits, is no shared limit, which is how
 // ReadPastHold is sent past it.
@@ -1579,6 +1579,16 @@ func requestEndpoint(route string) (template string, installation int64) {
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
 func (c *Client) send(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+	responseBody, status, header, err := c.sendPartial(ctx, via, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return responseBody, status, header, nil
+}
+
+// sendPartial retains received bytes beside a read error so GraphQL can record
+// a received price before returning the error.
+func (c *Client) sendPartial(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	if c.limits != nil && scope != "" {
 		wait, recorded, err := c.limitWait(ctx, scope)
 		switch {

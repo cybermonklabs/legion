@@ -9,6 +9,10 @@
 // refused REST call can cost nothing, so subtracting the own counts does not measure the use of
 // every other holder.
 //
+// Native cost receipts retain sent attempts, answered REST request units and received GraphQL
+// primary points independently of those legacy counts. ReadNativeCost checks their stream and
+// independent process membership against a prospectively registered interval and native budgets.
+//
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
 // this module's internal packages. It holds standard library code only.
@@ -102,11 +106,13 @@ type Counter struct {
 	receipts  *ReceiptStream
 }
 
-// registration is the installation a token was minted on, and when the Counter was told.
+// registration names a token's installation or marks an App JWT, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
-	app          bool
+
+	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
+	app bool
 }
 
 // window is one counter of one installation.
@@ -165,10 +171,11 @@ func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
 // X-RateLimit-Resource names, core or graphql and no other, and the caller kind of the request's
 // context (CallerOf). A different reset starts a new window only after the held window expires;
 // conflicting non-idle answers are ignored. Idle answers count in a live window but move none.
-// A request with no registered token, the App's JWT among them, is never counted; neither is
-// GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs nothing, nor an answer of 304 Not
-// Modified, which GitHub charges an authenticated request nothing for. It also notes each
-// secondary limit GitHub answers a registered token with (SecondaryUntil).
+// A request with no registered installation token is never included in legacy counts, including
+// a registered App JWT; neither is GitHub's GET /rate_limit endpoint (rateLimitPaths), which costs
+// nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated request nothing
+// for. It also notes each secondary limit GitHub answers a registered installation token with
+// (SecondaryUntil). When a receipt stream is installed, every attempt is recorded separately.
 func (c *Counter) Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

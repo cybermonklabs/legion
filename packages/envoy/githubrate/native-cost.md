@@ -129,7 +129,8 @@ Reading-only historical inputs remain `UNKNOWN`.
 Dispatch opens one stream before constructing its installation-sending clients.
 The daemon opens one stream before its owned token manager sends, and uses that stream through the process-wide REST transport.
 Both emit JSON records to stderr in production without an opt-in setting.
-The daemon's GraphQL HTTP path and Dispatch's `Client.GraphQL` both pass the body already read to the shared pricing hook.
+The daemon's `githubrest` GraphQL path and Dispatch's `Client.GraphQL` both pass the body already read to the shared pricing hook.
+The token-command viewer lookup (`tokencommand.viewerLogin`) has no pricing hook and is recorded unpriced; it supplies no hidden charge.
 The conflict-merge account query requests `rateLimit{cost}` in its existing request.
 No extra GitHub read supplies a price.
 

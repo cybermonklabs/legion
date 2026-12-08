@@ -54,17 +54,42 @@ type NativeMembership struct {
 	Participants []NativeParticipant `json:"participants"`
 }
 
+// NativeParticipant names one process and its membership interval.
 type NativeParticipant struct {
 	ProcessIdentity
 	Joined time.Time  `json:"joined"`
 	Left   *time.Time `json:"left"`
 }
 
+// UnmarshalJSON requires left to be present; explicit null means no departure.
+func (p *NativeParticipant) UnmarshalJSON(body []byte) error {
+	type plain NativeParticipant
+	var wire struct {
+		plain
+		Left json.RawMessage `json:"left"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if len(wire.Left) == 0 {
+		return fmt.Errorf("membership participant lacks required left")
+	}
+	if err := json.Unmarshal(wire.Left, &wire.plain.Left); err != nil {
+		return err
+	}
+	*p = NativeParticipant(wire.plain)
+	return nil
+}
+
+// NativeAmount bounds a native-unit total; a nil upper bound is unknown.
 type NativeAmount struct {
 	Lower int64  `json:"lower"`
 	Upper *int64 `json:"upper"`
 }
 
+// NativeTotal reports attempts and native amounts for one caller and API.
 type NativeTotal struct {
 	Installation string `json:"installation"`
 	Credential   string `json:"credential"`
@@ -80,12 +105,14 @@ type NativeTotal struct {
 	NativeAmount
 }
 
+// NativeBudgetResult compares a native amount with its registered budget.
 type NativeBudgetResult struct {
 	NativeBudget
 	NativeAmount
 	Verdict string `json:"verdict"`
 }
 
+// NativeCostResult reports evidence completeness, totals and the budget verdict.
 type NativeCostResult struct {
 	Schema   string               `json:"schema"`
 	Verdict  string               `json:"verdict"`
@@ -99,6 +126,7 @@ type NativeCostResult struct {
 	Problems []string             `json:"problems"`
 }
 
+// ExitCode returns 0 for PASS, 3 for FAIL and 4 for UNKNOWN.
 func (r NativeCostResult) ExitCode() int {
 	switch r.Verdict {
 	case "PASS":
@@ -113,8 +141,8 @@ func (r NativeCostResult) ExitCode() int {
 type nativeKey struct{ installation, credential, caller, api string }
 type budgetKey struct{ installation, api string }
 type receiptAttempt struct {
-	start  Receipt
-	answer *Receipt
+	start      Receipt
+	answeredAt time.Time
 }
 type receiptProcess struct {
 	identity ProcessIdentity
@@ -408,11 +436,11 @@ func (r *costReader) receive(event Receipt) {
 		}
 		p.open[event.Attempt] = &receiptAttempt{start: event}
 	case "answer":
-		if attempt == nil || attempt.answer != nil || event.Status < 100 || event.Status > 599 || event.At.Before(attempt.start.At) {
+		if attempt == nil || !attempt.answeredAt.IsZero() || event.Status < 100 || event.Status > 599 || event.At.Before(attempt.start.At) {
 			r.problem("process %s has an unmatched answer", event.Instance)
 			return
 		}
-		attempt.answer = &event
+		attempt.answeredAt = event.At
 		if attempt.start.API == "rest" {
 			if event.Amount == nil || *event.Amount != 1 {
 				r.problem("process %s has an invalid REST request unit", event.Instance)
@@ -423,8 +451,8 @@ func (r *costReader) receive(event Receipt) {
 			r.problem("process %s mixes GraphQL points and HTTP answers", event.Instance)
 		}
 	case "price":
-		if attempt == nil || attempt.answer == nil || attempt.start.API != "graphql" ||
-			event.At.Before(attempt.answer.At) ||
+		if attempt == nil || attempt.answeredAt.IsZero() || attempt.start.API != "graphql" ||
+			event.At.Before(attempt.answeredAt) ||
 			(event.Outcome != "priced" && event.Outcome != "unpriced" && event.Outcome != "timeout") ||
 			(event.Outcome == "priced" && event.Amount == nil) || event.Amount != nil && *event.Amount < 0 ||
 			(event.Outcome == "unpriced" && event.Amount != nil) {
@@ -434,7 +462,8 @@ func (r *costReader) receive(event Receipt) {
 		r.addAttempt(attempt, event.Amount, event.Outcome)
 		delete(p.open, event.Attempt)
 	case "unanswered":
-		if attempt == nil || attempt.answer != nil || event.At.Before(attempt.start.At) || (event.Outcome != "timeout" && event.Outcome != "canceled" && event.Outcome != "transport") {
+		if attempt == nil || !attempt.answeredAt.IsZero() || event.Amount != nil || event.At.Before(attempt.start.At) ||
+			(event.Outcome != "timeout" && event.Outcome != "canceled" && event.Outcome != "transport") {
 			r.problem("process %s has an unmatched unanswered attempt", event.Instance)
 			return
 		}
@@ -446,8 +475,8 @@ func (r *costReader) receive(event Receipt) {
 }
 
 func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string) {
-	m, start := r.manifest, a.start
-	if !start.At.Before(m.End) || a.answer != nil && a.answer.At.Before(m.Start) && outcome != "timeout" {
+	m, start := &r.manifest, &a.start
+	if !start.At.Before(m.End) || !a.answeredAt.IsZero() && a.answeredAt.Before(m.Start) && outcome != "timeout" {
 		return
 	}
 	key := nativeKey{start.Installation, start.Credential, start.Caller, start.API}
@@ -459,7 +488,7 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 		r.totals[key] = total
 	}
 	total.Attempts++
-	if a.answer != nil {
+	if !a.answeredAt.IsZero() {
 		total.Answered++
 	}
 	switch outcome {
@@ -495,7 +524,7 @@ func (r *costReader) addAttempt(a *receiptAttempt, amount *int64, outcome string
 	if total.Upper != nil {
 		*total.Upper += *amount
 	}
-	if !start.At.Before(m.Start) && a.answer != nil && a.answer.At.Before(m.End) {
+	if !start.At.Before(m.Start) && !a.answeredAt.IsZero() && a.answeredAt.Before(m.End) {
 		total.Lower += *amount
 	}
 	if outcome == "timeout" {

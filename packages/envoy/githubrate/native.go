@@ -113,8 +113,6 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 	return s, nil
 }
 
-func (s *ReceiptStream) Identity() ProcessIdentity { return s.identity }
-
 // emit runs under mu (or before publication in NewReceiptStream).
 func (s *ReceiptStream) emit(r Receipt) {
 	s.sequence++
@@ -124,38 +122,39 @@ func (s *ReceiptStream) emit(r Receipt) {
 	}
 	r.At = r.At.UTC()
 	record := slog.NewRecord(r.At, slog.LevelInfo, ReceiptMsg, 0)
-	record.AddAttrs(slog.String("schema", r.Schema), slog.String("program", r.Program),
+	storage := [18]slog.Attr{
+		slog.String("schema", r.Schema), slog.String("program", r.Program),
 		slog.String("process", r.Process), slog.String("instance", r.Instance), slog.String("revision", r.Revision),
-		slog.Uint64("sequence", r.Sequence), slog.String("kind", r.Kind), slog.Time("at", r.At))
+		slog.Uint64("sequence", r.Sequence), slog.String("kind", r.Kind), slog.Time("at", r.At),
+	}
+	attrs := storage[:8]
 	if r.Attempt != 0 {
-		record.AddAttrs(slog.Uint64("attempt", r.Attempt))
+		attrs = append(attrs, slog.Uint64("attempt", r.Attempt))
 	}
 	for _, field := range []struct{ key, value string }{
 		{"caller", r.Caller}, {"installation", r.Installation}, {"credential", r.Credential},
 		{"api", r.API}, {"resource", r.Resource}, {"outcome", r.Outcome},
 	} {
 		if field.value != "" {
-			record.AddAttrs(slog.String(field.key, field.value))
+			attrs = append(attrs, slog.String(field.key, field.value))
 		}
 	}
 	if r.Status != 0 {
-		record.AddAttrs(slog.Int("status", r.Status))
+		attrs = append(attrs, slog.Int("status", r.Status))
 	}
 	if r.Amount != nil {
-		record.AddAttrs(slog.Int64("amount", *r.Amount))
+		attrs = append(attrs, slog.Int64("amount", *r.Amount))
 	}
 	if r.Open != nil {
-		record.AddAttrs(slog.Int64("open", *r.Open))
+		attrs = append(attrs, slog.Int64("open", *r.Open))
 	}
+	record.AddAttrs(attrs...)
 	// Handle bypasses level filtering: receipts are evidence, not debug output.
 	// A failed write still advances sequence, so a later checkpoint cannot hide it.
 	_ = s.log.Handler().Handle(context.Background(), record)
 }
 
 func (s *ReceiptStream) Checkpoint() {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.closed {
@@ -179,9 +178,6 @@ func (s *ReceiptStream) Run(ctx context.Context) {
 }
 
 func (s *ReceiptStream) Close() {
-	if s == nil {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.closed {
@@ -213,9 +209,10 @@ func (c *Counter) RegisterApp(token string) {
 	if c == nil || token == "" {
 		return
 	}
+	hash := sha256.Sum256([]byte(token))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.register(sha256.Sum256([]byte(token)), registration{at: c.now(), app: true})
+	c.register(hash, registration{at: c.now(), app: true})
 }
 
 type nativeAttempt struct {
@@ -228,15 +225,15 @@ type nativeAttempt struct {
 var errReceiptStreamClosed = errors.New("GitHub native receipt stream is closed")
 
 func (c *Counter) beginNative(req *http.Request) (*nativeAttempt, error) {
-	c.mu.Lock()
-	s := c.receipts
+	s := c.ReceiptStream()
 	if s == nil {
-		c.mu.Unlock()
 		return nil, nil
 	}
 	credential, installation := "none", ""
 	if token, ok := bearer(req.Header.Get("Authorization")); ok {
-		held, registered := c.tokens[sha256.Sum256([]byte(token))]
+		hash := sha256.Sum256([]byte(token))
+		c.mu.Lock()
+		held, registered := c.tokens[hash]
 		live := registered && c.now().Sub(held.at) <= tokenLife
 		switch {
 		case live && held.app:
@@ -246,12 +243,13 @@ func (c *Counter) beginNative(req *http.Request) (*nativeAttempt, error) {
 		default:
 			credential = "unknown"
 		}
+		c.mu.Unlock()
 	}
-	c.mu.Unlock()
 	api := "rest"
 	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/graphql") {
 		api = "graphql"
 	}
+	caller := CallerOf(req.Context())
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -259,7 +257,7 @@ func (c *Counter) beginNative(req *http.Request) (*nativeAttempt, error) {
 	}
 	id := s.sequence + 1
 	s.open++
-	s.emit(Receipt{Kind: "attempt", Attempt: id, Caller: CallerOf(req.Context()),
+	s.emit(Receipt{Kind: "attempt", Attempt: id, Caller: caller,
 		Installation: installation, Credential: credential, API: api})
 	return &nativeAttempt{stream: s, id: id, api: api}, nil
 }
@@ -268,9 +266,21 @@ func (a *nativeAttempt) answered(req *http.Request, response *http.Response, err
 	if a == nil {
 		return
 	}
+	arrived := a.stream.now()
+	a.recordAnswer(arrived, response, err)
+	if response != nil && a.api == "graphql" {
+		if capture, _ := req.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt); capture != nil {
+			capture.accept(a)
+		} else {
+			a.price(nil)
+		}
+	}
+}
+
+func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response, err error) {
 	s := a.stream
-	arrived := s.now()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if response == nil {
 		outcome := "transport"
 		var timeout net.Error
@@ -281,7 +291,6 @@ func (a *nativeAttempt) answered(req *http.Request, response *http.Response, err
 		}
 		s.open--
 		s.emit(Receipt{Kind: "unanswered", At: arrived, Attempt: a.id, Outcome: outcome})
-		s.mu.Unlock()
 		return
 	}
 	a.timeout = response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout
@@ -294,14 +303,6 @@ func (a *nativeAttempt) answered(req *http.Request, response *http.Response, err
 		s.open--
 	}
 	s.emit(r)
-	s.mu.Unlock()
-	if a.api == "graphql" {
-		if capture, _ := req.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt); capture != nil {
-			capture.accept(a)
-		} else {
-			a.price(nil)
-		}
-	}
 }
 
 func (a *nativeAttempt) price(body []byte) {
@@ -371,7 +372,7 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 
 func ignoreGraphQLBody([]byte) {}
 
-// GraphQLReceipt pairs the already-read body with its HTTP attempt. Call finish
+// GraphQLReceipt pairs the already-read body with its HTTP attempt. Call the returned function
 // immediately after send, before checking its error, any pacing or cancellation.
 // An unanswered attempt is already terminal; a held request creates no attempt.
 func (c *Counter) GraphQLReceipt(ctx context.Context) (context.Context, func([]byte)) {

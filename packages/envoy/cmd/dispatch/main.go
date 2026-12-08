@@ -18,6 +18,8 @@ func main() {
 	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
 	startup.startServiceTokens()
 	startup.configureRuntime()
+	// Registered before later cleanup defers so the stream closes after GitHub senders drain,
+	// including on a boot return before the server starts.
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()

@@ -1,12 +1,10 @@
 package delivery
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -24,18 +22,10 @@ func TestNativeCostWindowRetainsPriceBeforePacing(t *testing.T) {
 	for _, name := range []string{"canceled_pacing", "priced_error_return"} {
 		t.Run(name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
-			fixture, err := os.ReadFile("../../../githubrate/testdata/native/pass.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var manifest githubrate.NativeManifest
-			if err := json.Unmarshal(fixture, &manifest); err != nil {
-				t.Fatal(err)
-			}
-			price := *manifest.Budgets[1].Limit
+			const price = int64(7)
 			clock := clocktest.New(windowTestStart)
 			var receipts logtest.Buffer
-			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "pacing-instance", Revision: manifest.Revision},
+			stream, err := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "pacing-instance", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&receipts, nil)), clock.Now)
 			if err != nil {
 				t.Fatal(err)

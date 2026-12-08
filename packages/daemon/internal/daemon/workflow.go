@@ -436,7 +436,9 @@ type workflowRuntime struct {
 	// rates is the GitHub rate reading (rateReader), which run starts beside the other loops:
 	// the reading of the token manager the workflow makes itself, and nil beside a token source
 	// a test supplies, whose calls nothing counts.
-	rates    *rateReader
+	rates *rateReader
+	// receipts belongs to the owned token manager and REST transport, and closes after they stop.
+	// A supplied token source owns no stream, so this is nil when ownsTransport is false.
 	receipts *githubrate.ReceiptStream
 	// ownsTransport says the workflow put the process's REST client on its rate counter's
 	// transport (countingTokens), which stop gives back, so no later boot or test inherits it. A
@@ -820,7 +822,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, sourceRevision string) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -843,7 +845,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
 		var err error
-		receipts, err = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", sourceRevision), log, time.Now)
+		receipts, err = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		if err != nil {
 			owned.Close()
 			githubrest.SetTransport(nil)
