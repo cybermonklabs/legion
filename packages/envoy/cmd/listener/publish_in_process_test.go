@@ -67,7 +67,9 @@ func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) 
 // process (nats-server's 10158, bus.ErrDuplicateInProcess), as a hub failover leaves a sender's
 // resend. The sessions, the role claims and the role send's delivery configuration are on the
 // package's shared server, so a frozen route holds the stream's publishes and nothing the routes
-// read; the role send forwards through startRoleForward over the cluster's listener. Every
+// read; the role send forwards through startRoleForward over the cluster's listener. The routes'
+// bounds (holdRouteBounds), the delivery configuration's (holdDeliveryBounds) and each forward's
+// window are held on clocks nothing moves, so a request ends only where the row ends it. Every
 // message the rig sends is counted under its sender (senderLimit), and the routes' record lines
 // are kept in logs.
 type inProcessRig struct {
@@ -86,7 +88,10 @@ type inProcessRig struct {
 // newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
 // the stream's leader alone, and a watch on that leader. Both bus clients hold the pull clock:
 // freezing the routes must not end a pull at its wall-clock stall. options apply after the rig's
-// own on both clients, the stream's owner and the leader's listener.
+// own on both clients, the stream's owner and the leader's listener. The role send's forward arms
+// its window on the delivery configuration's held clock, so no loaded machine ends a forward a row
+// needs answered; a row whose verdict needs a forward's window to end builds a forward on a fake of
+// its own and moves that.
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -110,7 +115,8 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarness(t)
 	delivery := harness.config
-	delivery.forwardRole = startRoleForward(client, clock.Real())
+	held := holdDeliveryBounds(&delivery)
+	delivery.forwardRole = startRoleForward(client, held)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -125,14 +131,14 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		leader:  leader,
 		watch:   watch,
 		harness: harness,
-		d: &listenerDeps{
+		d: holdRouteBounds(&listenerDeps{
 			client:      client,
 			registry:    harness.registry,
 			sessions:    harness.sessions,
 			delivery:    &delivery,
 			confirmed:   newConfirmedRecord(t),
 			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		},
+		}),
 		logs:   logs,
 		logger: logging.NewWithWriter("test", logs),
 	}
@@ -459,11 +465,13 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	}
 }
 
-// inProcessBudget is the request deadline a request whose budget ends in process is sent under.
-// The route's budget is the earlier of its own (sendRequestBudget, publishDeliveryWindow for a role
-// send) and the request's, so this ends it early, inside the members' election timeout: a freeze
-// that outlasted it would let a follower take the stream over and drop the leader's uncommitted
-// publish.
+// inProcessBudget is the budget a request whose budget ends in process is sent under, on a fake
+// clock of the request's own that the row moves past it (newAttempt). The route's budget is the
+// earlier of its own (sendRequestBudget, publishDeliveryWindow for a role send), held by the rig,
+// and the request's, so the row's move ends the route: it moves the fake once the leader has been
+// handed the publishes the row needs, while the members' routes are still frozen, and so before a
+// freeze that outlasted the members' election timeout would let a follower take the stream over
+// and drop the leader's uncommitted publish.
 const inProcessBudget = time.Second
 
 // A request whose budget ends while the stream still refuses its publish as in process under an
@@ -479,7 +487,9 @@ const inProcessBudget = time.Second
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one, as main charges its 504 (sendToRole): the test ends the
+// resend's window on its clock once the leader has been handed the resend's forward a second
+// time, which only the stream's refusal of the first as in process makes.
 func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -527,23 +537,45 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 
-			// Role forwards still use the wall clock inside the bus, not the acknowledgement
-			// clock used by PublishStoredAck. Keep that row on the real forward path.
-			newAttemptClock := func(hold *sendHold) (context.Context, context.CancelFunc, func()) {
-				if row.path.role {
-					ctx, cancel := context.WithTimeout(t.Context(), inProcessBudget)
-					return ctx, cancel, func() {}
-				}
+			// newAttempt is a request of this row sent through on: the rig it goes through, its
+			// context, that context's cancel, and expire, which ends its budget (inProcessBudget)
+			// on a fake of the request's own (hold.clock) that nothing else moves. A topic publish
+			// and a send wait for each stream acknowledgement on that fake (heldSendClock reads the
+			// hold off the request's context), so the move past the budget ends the request and its
+			// wait together. A role send's forward takes no context of the request's: it arms its
+			// window on the same fake, through a copy of on's delivery configuration whose forward
+			// is built on it (startRoleForward). Its budget is a cancel, made by a timer on the fake,
+			// of a context of the context package's own, so the route's window, derived from that
+			// context, has ended when the move goes on to the forward's window: the send makes no
+			// forward after that one, and answers what it ended with. expire moves past both once
+			// the forward has armed its window.
+			newAttempt := func(on *inProcessRig, hold *sendHold) (*inProcessRig, context.Context, context.CancelFunc, func()) {
 				hold.clock = clocktest.New(time.Unix(0, 0))
-				ctx, cancel := hold.clock.WithTimeout(t.Context(), inProcessBudget)
-				return context.WithValue(ctx, sendHoldKey{}, hold), cancel, func() { hold.clock.Advance(inProcessBudget) }
+				if !row.path.role {
+					ctx, cancel := hold.clock.WithTimeout(t.Context(), inProcessBudget)
+					return on, context.WithValue(ctx, sendHoldKey{}, hold), cancel, func() { hold.clock.Advance(inProcessBudget) }
+				}
+				ctx, cancel := context.WithCancelCause(t.Context())
+				budget := hold.clock.AfterFunc(inProcessBudget, func() { cancel(context.DeadlineExceeded) })
+				sender, deps, delivery := *on, *on.d, *on.d.delivery
+				delivery.forwardRole = startRoleForward(deps.client, hold.clock)
+				deps.delivery, sender.d = &delivery, &deps
+				end := func() {
+					budget.Stop()
+					cancel(context.Canceled)
+				}
+				expire := func() {
+					armed := hold.clock.AwaitArmed(t, "the role send's budget and its forward's window", 2)
+					hold.clock.Set(armed[len(armed)-1])
+				}
+				return &sender, ctx, end, expire
 			}
-			earlierCtx, cancelEarlier, expireEarlier := newAttemptClock(&sendHold{})
+			earlierOn, earlierCtx, cancelEarlier, expireEarlier := newAttempt(rig, &sendHold{})
 			defer cancelEarlier()
-			first := rig.attempt(earlierCtx, row.path.route, body)
+			first := earlierOn.attempt(earlierCtx, row.path.route, body)
 			awaitHanded(t, heard, 1)
 			hold := &sendHold{}
-			laterCtx, cancelLater, expireLater := newAttemptClock(hold)
+			laterOn, laterCtx, cancelLater, expireLater := newAttempt(&resender, hold)
 			defer cancelLater()
 			if row.mode == everyAnswered {
 				hold.ended = func(n int32) {
@@ -552,9 +584,16 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 					}
 				}
 			}
-			later := resender.attempt(laterCtx, row.path.route, body)
+			later := laterOn.attempt(laterCtx, row.path.route, body)
 			if relay != nil {
 				testwait.Receive(t, "the resend's second publish to leave the client and meet the relay", relay.swallowed)
+				expireLater()
+			}
+			if row.path.role {
+				// The resend's forward is refused as in process under the earlier send's forward and
+				// sent again (publishPastInProcess): the leader is handed its first send and then that
+				// second one, which only the refusal of the first makes. Only then does its budget end.
+				awaitHanded(t, heard, 2)
 				expireLater()
 			}
 			resend := testwait.Receive(t, "the resend to answer while the earlier publish is in process", later)

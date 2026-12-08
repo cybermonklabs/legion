@@ -577,7 +577,10 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	t.Cleanup(func() {
 		silent.Store(true)
 		if err := conn.Drain(); err == nil {
-			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", conn.IsClosed)
+			testwait.Until(t, "the connection of "+sessionID+"'s process to close once drained", func() (bool, bool) {
+				closed := conn.IsClosed()
+				return closed, closed
+			})
 		}
 	})
 	return heard

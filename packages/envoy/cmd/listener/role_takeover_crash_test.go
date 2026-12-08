@@ -302,7 +302,10 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 		cancel()
 		testwait.Returns(t, "the two listeners' sweeps returning once the row ended them", sweeps.Wait)
 	})
-	testwait.Eventually(t, "both listeners' passes writing the record", func() bool { return written.Load() >= 2 })
+	testwait.Until(t, "both listeners' passes writing the record", func() (int32, bool) {
+		got := written.Load()
+		return got, got >= 2
+	})
 	if got := arrived.Load(); got != 2 {
 		t.Fatalf("the two listeners' passes reached the first copy %d times; want 2, together", got)
 	}

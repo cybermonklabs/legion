@@ -96,11 +96,14 @@ func (rig *notDeployedRig) restore(t *testing.T, original natsgo.StreamConfig, t
 // captures for topic (bus.Client.DeployedStreamCaptures). It is the control that what a test does
 // next is judged on the list it just deployed: a client that still holds the list before a
 // narrowing publishes through JetStream, and a test of the refusal after a narrowing proves nothing
-// until the client has read it. The client reads the subjects every 100 ms (newNotDeployedRig).
+// until the client has read it. The client reads the subjects every 100 ms (newNotDeployedRig),
+// and the wait has no bound of its own (testwait.Until): a read a loaded machine delays ends it
+// later, and one that never comes fails it at the shared give-up.
 func awaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool) {
 	t.Helper()
-	testwait.Eventually(t, fmt.Sprintf("the listener's client to read a deployed list where %s is captured=%t", topic, captures), func() bool {
-		return client.DeployedStreamCaptures(topic) == captures
+	testwait.Until(t, fmt.Sprintf("the listener's client to read a deployed list where %s is captured=%t", topic, captures), func() (bool, bool) {
+		got := client.DeployedStreamCaptures(topic)
+		return got, got == captures
 	})
 }
 

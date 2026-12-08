@@ -2658,20 +2658,6 @@ func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool
 	})
 }
 
-// waitFor polls cond every 50 ms until it holds, and fails the test as waiting for desc if it
-// never does, bounded by listenerWaitBound. Every caller waits for something that must happen and
-// none of them measures how long it takes, so a span of each caller's own would only decide rows
-// on a loaded runner, where the thing arrives later than it would on an idle one. Timed over three
-// whole-package runs under load, every one of these waits but one took at most 5.26 s against that
-// bound; a row that really hangs still fails by name, inside it, and says what it waited for.
-//
-// A wait whose success is that nothing happens is not one of these: its span is what the row
-// asserts, so it keeps its own (the quiet windows).
-func waitFor(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
-}
-
 // listenerWaitBound is how long a wait of this package gives a thing that must happen: a minute,
 // or what the test binary's deadline leaves when that is less (testwait.Bounded, which
 // testwait.Eventually uses). A minute is far above what any of these waits needs, on an idle

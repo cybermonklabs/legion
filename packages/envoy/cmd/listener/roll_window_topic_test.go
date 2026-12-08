@@ -41,15 +41,19 @@ const (
 // rollWindowRig is a listener's /v1 routes whose client dials dial (the server at url, or a relay
 // to it) and owns the stream a deployment of this build left there, which it leaves as it is, and
 // a raw JetStream context of the row's own on url, which plays the newer build and pulls the
-// session consumers as a session's relay does. options are the client's own, applied after its
-// one stream copy (bus.WithReplicas(1)).
+// session consumers as a session's relay does. The client's own bounds are held and its requests
+// wait to the shared give-up (heldClient), so a publish the server answers late is not ended by
+// the bus's own bound on the machine's clock (the core publish's publishBound among them).
+// options are the client's own, applied after heldClient's and its one stream copy
+// (bus.WithReplicas(1)): a reread gap's clock (bus.WithRereadClock), which a row drives apart
+// from the held bounds, or a request wait of the row's own.
 func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption) (*sessionConsumerRig, natsgo.JetStreamContext) {
 	t.Helper()
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the rows need a topic only a newer build's subject captures", rollTopic)
 	}
 	deployNewerBuildsStream(t, url)
-	client, err := bus.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{dial}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -175,13 +179,13 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 //
 // The read the relay leaves unanswered ends at its own bound, and the publish waits for that end
 // inside the route's budget. Its client's JetStream requests are held by the bus's own request
-// wait (bus.WithRequestWait(0) after heldClient's options): the unanswered read of the subjects
-// ends at the bus's 2 s (firstStreamSubjectsRead, nats.go's wait; subjectsRereadWait in
-// internal/bus), where with the give-up's wait the publish would wait until the give-up, and the
-// connect's stream ensure waits 10 s a try and is sent again until the server answers
-// (readAgain). heldClient's clock fires no bound armed on it before the give-up, and then moves
-// past every deadline still armed: the core publish's 5 s bound (publishBound), the start's hang
-// guard over the connect's stream ensure and over the three bucket opens the rig makes on this
+// wait (bus.WithRequestWait(0), which the row passes after the rig's heldClient options): the
+// unanswered read of the subjects ends at the bus's 2 s (firstStreamSubjectsRead, nats.go's wait;
+// subjectsRereadWait in internal/bus), where with the give-up's wait the publish would wait until
+// the give-up, and the connect's stream ensure waits 10 s a try and is sent again until the server
+// answers (readAgain). heldClient's clock fires no bound armed on it before the give-up, and then
+// moves past every deadline still armed: the core publish's 5 s bound (publishBound), the start's
+// hang guard over the connect's stream ensure and over the three bucket opens the rig makes on this
 // connection (store.Open, session.OpenSessionRegistry), and the 10 s bound of each bucket read the
 // bus bounds itself (a handle's open, a read of the stream's state). That hang guard is the time
 // left to the give-up (startGuardAtGiveUp, from heldClient), so a server that answers no stream
@@ -194,7 +198,7 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
+	rig, js := rollWindowRig(t, url, relay.URL(), bus.WithRequestWait(0))
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {

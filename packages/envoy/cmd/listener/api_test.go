@@ -920,7 +920,11 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 // ageRoleClaim moves role's stored claim back by age, both the moment it was claimed and the
 // renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
 // leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
-// is gone has to age the claim the holder left behind.
+// is gone has to age the claim the holder left behind. The age is taken from the claim's own last
+// answer (store.RoleClaim.LastAnsweredAt), which the registry stamped on its own clock, not from
+// the machine's: so the claim reads at least age old on the clock that judges it however long the
+// row took to get here, where a stamp age before the machine's now read younger on a registry
+// clock the row holds still.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -935,7 +939,7 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := time.Now().Add(-age).UnixMilli()
+	aged := claim.LastAnsweredAt() - age.Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
 	record, err := json.Marshal(claim)
 	if err != nil {

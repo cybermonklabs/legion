@@ -63,7 +63,9 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	// The stream reads below wait for the server's answer as long as the shared wait does
+	// (testnats.MaxWait), not nats.go's own five seconds, which a loaded machine can pass.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

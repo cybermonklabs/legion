@@ -95,7 +95,11 @@ func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatch
 // what one of the outbox's own publishes does (keptUnderAClaim). The outbox judges each role
 // holder's record at the harness's session clock (roles.Windows.Now), the still fake the harness's
 // session registry stamps each registration with, so a holder the row registered live stays live
-// to the outbox however long the row runs.
+// to the outbox however long the row runs. Its own clock (outbox.Deps.Clock) is a heldBounds
+// (newHeldBounds): each read through the kept lanes is bounded on a fake nothing moves, so a
+// cursor or copy read the bus answers late is not ended at the outbox's probeTimeout on the
+// machine's clock, while its timers - its retries, the NATS-loss grace and the expiry pass's
+// probes - run on the real clock, as heldBounds' timers do, and its Now reads the machine's.
 func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
@@ -104,7 +108,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client,
+			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Clock: newHeldBounds(),
 		}).Run(ctx)
 		close(stopped)
 	}()

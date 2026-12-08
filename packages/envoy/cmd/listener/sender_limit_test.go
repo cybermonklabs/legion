@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -344,14 +343,16 @@ func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities
 
 // knownSender registers sender through the rig's routes and waits until this listener's caches
 // hold its interest row and its session entry, so the sender stamp of a message it sends reads
-// both from memory (senderStamp) and asks the bus nothing before the message's own publish.
+// both from memory (senderStamp) and asks the bus nothing before the message's own publish. The
+// wait has no bound of its own (testwait.Until): the caches hear the rows through their bucket
+// watches, which a loaded machine delays, and a row that never arrives fails at the shared give-up.
 func (rig *senderLimitRig) knownSender(t *testing.T, sender string) {
 	t.Helper()
 	rig.register(t, sender, nil)
-	testwait.Eventually(t, "the listener's caches to hold "+sender+"'s interest row and session entry", func() bool {
+	testwait.Until(t, "the listener's caches to hold "+sender+"'s interest row and session entry", func() (string, bool) {
 		_, interest := rig.deps.registry.Cached(sender)
 		_, err := rig.deps.sessions.Get(sender)
-		return interest && err == nil
+		return fmt.Sprintf("interest row cached %t, session entry read error %v", interest, err), interest && err == nil
 	})
 }
 
@@ -480,14 +481,6 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	rig.deps.delivery = &delivery
 	return &forwards
 }
-
-// frozenForwardWait is the wait for the stream's acknowledgement a row gives a role forward it
-// makes into a server that answers nothing (interceptForwardWaits), in place of the route's own
-// (forwardWindow: the client's request wait, the time left to the shared give-up, where the rig's
-// client sets one, else up to roleForwardTimeout). It ends the forward's own wait, nats.go's, which
-// no module clock reaches, and no acknowledgement can come whatever its length, so the forward ends
-// unacknowledged wherever the wait ends.
-const frozenForwardWait = 50 * time.Millisecond
 
 // loseFirstForwardAck has the stream store the first role forward the rig's routes make and its
 // acknowledgement lost on the way back: once the stream stored it, then runs, and the forward's
@@ -1316,9 +1309,9 @@ func TestSenderLimitCost(t *testing.T) {
 		subject := contracts.LegacyAgentSubject(target)
 		lost.register(t, target, nil)
 		lost.knownSender(t, sender)
-		testwait.Eventually(t, "the listener's session cache to hold "+target+"'s entry", func() bool {
+		testwait.Until(t, "the listener's session cache to hold "+target+"'s entry", func() (session.State, bool) {
 			_, state := lost.deps.sessions.Lookup(target)
-			return notGone(state)
+			return state, notGone(state)
 		})
 		// probeHeard is what the stand-in did on hearing the probe: the thaw of the server's answers
 		// it holds, and its flush of the listener's connection before it held them.
@@ -1406,19 +1399,27 @@ func TestSenderLimitCost(t *testing.T) {
 
 	// The holder answers no receipt: a forward is delivered once the stream acknowledges storing it
 	// (startRoleForward). The server stops answering as the first forward goes out, after the send
-	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
-	// frozen server until the send's window ends, which the request's end stands in for.
+	// resolved its holder live, so neither the flush that confirms the forward's publish nor an
+	// acknowledgement arrives: the forward ends at its window, which the row ends on a fake once the
+	// forward was made, and the next resolution waits on the frozen server until the send's window
+	// ends, which the request's end stands in for.
 	t.Run("role send whose receipt times out (504) costs one", func(t *testing.T) {
 		// The listener client's own timers, its bound on an acknowledgement and the routes are held
 		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 504 is the send's
 		// window's end, which the request's end stands in for, and the sender's next message after
-		// the thaw is answered when the stream answers it.
-		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		// the thaw is answered when the stream answers it. The flush that confirms a publish runs on
+		// the client's window clock (bus.WithWindowClock), here flushes, held to the give-up too,
+		// within its caller's context: the flush of the forward made into the frozen server ends
+		// with that forward's window, and its bound armed on flushes is how the row reads that the
+		// forward's publish went out.
+		flushes := heldToTheGiveUp(t)
+		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)), bus.WithWindowClock(flushes))
 		frozen.deps.clock = heldToTheGiveUp(t)
-		// The forward's own wait is frozenForwardWait, which nats.go ends on the real clock: made on
-		// the rig's held delivery clock it would wait to the give-up, so this row makes it on the
-		// real one, as main.go does, before the interception below wraps it.
-		frozen.deps.delivery.forwardRole = startRoleForward(frozen.deps.delivery.client, clock.Real())
+		// Each forward arms its window on forwards (startRoleForward), a fake only the row moves,
+		// built before the interception below wraps it: the frozen server answers nothing, so the
+		// first forward ends only where the row moves forwards to its window's end.
+		forwards := clocktest.New(senderLimitStart)
+		frozen.deps.delivery.forwardRole = startRoleForward(frozen.deps.delivery.client, forwards)
 		frozen.limit(4, 1)
 		const sender, holder, role = "ses_cost_timed_out", "ses_cost_timed_out_holder", "cost-timed-out"
 		claimRoleFor(t, frozen.deps.registry, frozen.deps.sessions, holder, role, nil)
@@ -1430,13 +1431,14 @@ func TestSenderLimitCost(t *testing.T) {
 			default:
 			}
 		})
+		firstEnded := make(chan error, 1)
 		frozen.interceptForwardWaits(func(n int, window time.Duration, forward func(time.Duration) (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
 			if n > 1 {
 				return forward(window)
 			}
-			thaw := server.Freeze(t)
-			wait, err := forward(frozenForwardWait)
-			thaws <- thaw
+			thaws <- server.Freeze(t)
+			wait, err := forward(window)
+			firstEnded <- err
 			return wait, err
 		})
 		before := len(frozen.harness.logs.String())
@@ -1444,17 +1446,26 @@ func TestSenderLimitCost(t *testing.T) {
 		// clock, here held to the give-up): the same 504 wherever it lands after the first forward.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
-		const forwarded = "the role send's first forward, made into the frozen server"
-		thaw := testwait.Until(t, forwarded, func() (func(), bool) {
+		const frozenFirst = "the server frozen as the role send makes its first forward"
+		thaw := testwait.Until(t, frozenFirst, func() (func(), bool) {
 			select {
 			case thaw := <-thaws:
 				return thaw, true
 			default:
-				pending.requireUnanswered(t, forwarded)
+				pending.requireUnanswered(t, frozenFirst)
 				return nil, false
 			}
 		})
 		t.Cleanup(thaw)
+		// The forward's publish has gone out to the frozen server once the flush that confirms it
+		// has armed its bound on flushes; the forward armed its window on forwards before that, the
+		// one deadline there, and the move to it ends the forward, its flush unanswered.
+		flushes.AwaitArmed(t, "the flush of the role send's first forward, made into the frozen server", 1)
+		window := forwards.AwaitArmed(t, "the window of the role send's first forward", 1)
+		forwards.Set(window[0])
+		if err := testwait.Receive(t, "the role send's first forward to end at its window", firstEnded); err == nil {
+			t.Fatal("the role send's first forward was confirmed by the frozen server, want it ended at its window with its flush unanswered")
+		}
 		end()
 		timedOut := pending.answer(t)
 		thaw()

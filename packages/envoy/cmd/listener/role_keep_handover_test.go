@@ -609,6 +609,10 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 		copies = 3
 	)
 	cfg := harness.config
+	// The configuration's own bounds are held (holdDeliveryBounds): the sweep's handover arms its
+	// window (roleKeepHandoverWindow) on cfg's clock, so a handover a loaded machine slows is still
+	// answered by the bus and not ended by that window. The forward below replaces the held one.
+	holdDeliveryBounds(&cfg)
 	forwards := make(chan string, 16)
 	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
 		forwards <- item.DedupeKey

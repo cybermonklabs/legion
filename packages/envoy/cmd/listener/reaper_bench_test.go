@@ -37,9 +37,11 @@ func BenchmarkReap(b *testing.B) {
 // retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
 // The bus client and every store it opens wait for each JetStream answer until the shared wait
 // gives up (answeredRequests, untilGiveUp), not for the bus's and the stores' own waits, which one
-// late answer among the setup's tens of thousands of writes and its cache reads could pass.
+// late answer among the setup's tens of thousands of writes and its cache reads could pass. The
+// client's own bounds are held too (heldClient): its start's hang guard is the time left to the
+// give-up, and its stream ensure and every bound it arms run on a clock nothing moves before then.
 func benchmarkReap(b *testing.B, n, stopped int) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1), answeredRequests(b))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(b)}, heldClient(b, bus.WithReplicas(1))...)
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
