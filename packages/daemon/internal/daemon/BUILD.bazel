@@ -350,6 +350,7 @@ go_test(
         "dispatch_copy_refill_test.go",
         "dispatch_copy_test.go",
         "dispatchcredential_test.go",
+        "document_versions_scratch_dispatch_test.go",
         "done_by_checks_rig_test.go",
         "done_by_checks_test.go",
         "earlier_consumer_boot_test.go",
