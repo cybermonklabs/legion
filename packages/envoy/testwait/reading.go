@@ -205,13 +205,16 @@ func (d *describer) elements(v reflect.Value) {
 
 // entries prints the entries of v, a map, as %+v prints them: in the order of their keys.
 func (d *describer) entries(v reflect.Value) {
+	d.text("map[")
+	if d.cut {
+		return
+	}
 	type entry struct{ key, value reflect.Value }
 	entries := make([]entry, 0, v.Len())
 	for key, value := range v.Seq2() {
 		entries = append(entries, entry{key, value})
 	}
 	slices.SortStableFunc(entries, func(a, b entry) int { return compareKeys(a.key, b.key) })
-	d.text("map[")
 	for i, e := range entries {
 		if d.cut {
 			return
