@@ -12,8 +12,9 @@
 // Load resolves path keys against the file's directory and keeps them as paths. It checks that
 // the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
 // Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the prompt files of hooks and of roles the deployment defines. The daemon
-// reads instructions and role prompt files again at each launch, so an edit needs no restart.
+// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
+// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
+// plan guidance and role prompt files again at each launch, so an edit needs no restart.
 package config
 
 import (
@@ -44,7 +45,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -92,13 +92,6 @@ type Config struct {
 	StateDir      string
 	Runtime       Runtime
 	AdmissionCap  int
-	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
-	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
-	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
-	// bound the daemon boots with; the controller or the operator sets another while the daemon
-	// runs, which stands until it is cleared (store.EffectiveP0Bound).
-	AdmissionP0Bound *int
-
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
 	DaemonURL string
@@ -128,6 +121,14 @@ type Config struct {
 	// (readDeploymentInstructions). It is judged on the path as written, before it is joined to
 	// the file's directory, which is no value of the operator's.
 	instructionsUnshaped bool
+	// PlanGuidancePath is the operator's guidance for the plans of the deployment's owners, "" when
+	// none; boot copies it to `<state_dir>/plan-guidance.md` (WritePlanGuidance) and reads it with
+	// ReadPlanGuidance.
+	PlanGuidancePath string
+	// planGuidanceUnshaped is whether the file writes `plan_guidance` in no path's shape
+	// (pathShape), so a refusal of the file names the key and never the path (readPlanGuidance),
+	// judged on the path as written, as instructionsUnshaped is.
+	planGuidanceUnshaped bool
 	// PrivateNameRulesFile is the deployment's private-name rule file, a gitleaks rule file the
 	// daemon reads and compiles at boot and hands every launch as the launch secret
 	// leakguard.RulesSecret, so that every role's leak guard runs it (internal/daemon's readBoot
@@ -465,6 +466,7 @@ var warnedKeys = map[string]string{
 	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"admission_p0_bound":      "no priority level starts a run outside admission_cap or under a limit of its own any more: a P0 issue waits for the ceiling and the admission signals as every new run does, in Dispatch's delivery rank order, and a run the daemon started continues whatever the count; remove admission_p0_bound from legion.yaml (dispatch://INFRA-8575)",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -493,7 +495,6 @@ type fileConfig struct {
 	PostgresDSN      *string
 	StateDir         *string
 	AdmissionCap     *int
-	AdmissionP0Bound *int
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -501,6 +502,7 @@ type fileConfig struct {
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
 	Instructions     *string
+	PlanGuidance     *string
 	WorkerStreamPort *int
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
@@ -1644,13 +1646,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.AdmissionCap < 1 {
 		return Config{}, errors.New("admission_cap must be a positive integer")
 	}
-	if file.AdmissionP0Bound != nil {
-		if !store.ValidP0Bound(*file.AdmissionP0Bound) {
-			return Config{}, fmt.Errorf("admission_p0_bound must be %s, or left out for no bound", store.P0BoundRange)
-		}
-		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
-	}
-
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
 	}
@@ -1935,6 +1930,10 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)
+	}
+	if file.PlanGuidance != nil {
+		cfg.PlanGuidancePath = underConfig(*file.PlanGuidance, configDir)
+		cfg.planGuidanceUnshaped = !pathShape(*file.PlanGuidance)
 	}
 
 	switch {

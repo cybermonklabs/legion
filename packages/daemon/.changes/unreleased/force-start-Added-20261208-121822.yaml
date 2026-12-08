@@ -6,6 +6,8 @@ body: |-
   immutable attributed decision and result outbox row commit together. A refusal starts nothing.
   Retries return the same decision after restart, expiry or a later generation. Broker-authenticated
   decision publication can continue through a later project pause.
+  Ordinary admission and Force start share the queued-root and first-phase start path.
+  Ordinary starts keep their generation-scoped run permission when their current phase needs no slot.
 
   `legion issue force-start <KEY>` invokes `dispatch force-start --issue <KEY>`, preserving output
   and exit status without acquiring an operator grant. The daemon route accepts only an existing

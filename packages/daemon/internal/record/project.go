@@ -1347,33 +1347,25 @@ func AtWork(issue Issue, gate TreeGate) bool {
 	}
 }
 
-// KeepsSlot is the phase half of the admission rule: an issue holds one of the cap's slots from
-// the moment the daemon starts it until it is done or Dispatch takes it out of the workflow
-// (InWorkflow), or until it stands somewhere that keeps none. Accepting, retro and merging keep
-// it only while the issue has a live binding (Issue.LiveSlotBinding), which the effective review
-// approval writes. Admitted, awaiting_person, the five worker phases (step among them) and a
-// hold the record names no phase for keep the row (SlotRule.KeepsSlotAt of MainRule), so an
-// issue waiting for a person or for its review keeps its place against the cap and wins none
-// back from the line when the wait ends. A parent in awaiting_children gives its row back while
-// its open children work under slots of their own, and a start of planning through reviewing,
-// or of step, that its return makes waits in the line for one again (workflow's
-// ReturnFromChildren). A parent held before its retro keeps none either: if it has a binding,
-// admission restores its slot only when its retro starts (workflow's StartHeldRetro). Any other
-// wait on another issue is not read here: an issue the daemon has started that waits on one
-// gives its row back and stands in the line for one again, by the rule beside this
-// (blockers.waitsOf, admit's releaseSlotsForWaits), save the roots that rule names as keepers.
-// That rule reads this one first and also excludes accepting, retro and merging, so an issue in
-// accepting, retro, merging or awaiting_children waits on nothing there
-// (blockers.waitsOf). The rule whole is "Admission and the `legion` label" in
-// docs/site/src/content/docs/legion/concepts.md.
+// KeepsSlot is the phase half of the admission rule: an issue holds one of the ceiling's slots
+// while its run has runnable work, from the moment the daemon starts it until it is done or
+// Dispatch takes it out of the workflow (InWorkflow), and gives it back while it waits. Admitted,
+// the five worker phases (step among them), accepting, retro, merging and a hold the record names
+// no phase for keep the row (SlotRule.KeepsSlotAt of MainRule). A run waiting on a person, the
+// root's wait for its design's approval among them (awaiting_person), keeps none, nor does a
+// parent in awaiting_children, whose open children work under slots of their own, or a parent
+// held before its retro. Any other wait on another issue is not read here: an issue the daemon has
+// started that waits on one gives its row back by the rule beside this (blockers.waitsOf, admit's
+// releaseSlotsForWaits), save the roots that rule names as keepers. That rule reads this one first
+// and also excludes accepting, retro and merging, so an issue in accepting, retro, merging or
+// awaiting_children waits on nothing there (blockers.waitsOf). The rule whole is "Admission and the
+// `legion` label" in docs/site/src/content/docs/legion/concepts.md.
 //
-// The cap bounds the work in progress. After an effective approval, accepting, retro and merging
-// count against the cap. Work the architect sends back within the same task can start on the slot
-// it already holds. Without a binding, those past-review starts remain claimable the moment they
-// are written (workflow.StartOrOwe), and an issue sent back from one of those phases waits among
-// the issues whose work came back. The merge that moves its issue out of merging, into verifying
-// (workflow's closeMerged), ends the binding; its close waits there for its checks and for the
-// issues beneath it, and it waits there on no slot.
+// A wait ends no run: the run keeps its permit (Continues), and the admission pass gives its row
+// back in the pass its wait ends, without asking the ceiling (admit's capHold). So the ceiling
+// counts each run with runnable work once, and a waiting run reserves nothing. The merge that
+// moves its issue out of merging, into verifying (workflow's closeMerged), ends the row; its close
+// waits there for its checks and for the issues beneath it, and it waits there on no slot.
 //
 // Where the issue stands is StandsAt's reading and not the record's field alone, so an issue a
 // failed claim held keeps exactly the row the phase it was working keeps.
@@ -1403,7 +1395,7 @@ func KeepsSlot(issue Issue) bool {
 // NeedsSlot says whether issue must hold one of the cap's slots now: its tree is running — live,
 // with a root that does not linger after its close — and the issue keeps a slot where it stands
 // (KeepsSlot). An issue holds its admission slot while it stands where the rule keeps one
-// (SlotRule.KeepsSlotAt), including accepting, retro and merging only with a live binding.
+// (SlotRule.KeepsSlotAt), accepting, retro and merging among them.
 // Nothing of a tree that has left the workflow works until its re-admission runs it again,
 // which is why the tree's own terms are here.
 //
@@ -1435,8 +1427,8 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 // workflow, standing at admitted and not lingering after its close, a worker of it has work
 // there (AtWork), and the daemon has started it, which is what the slot row it holds says
 // (slotted). The row no longer says a worker of the issue has work — an issue keeps it while it
-// waits on a person, and while it waits on its review unless it also waits on another issue
-// (KeepsSlot, blockers.waitsOf), and a root like this one, at admitted with a
+// waits on its review unless it also waits on another issue (KeepsSlot, blockers.waitsOf), and a
+// root like this one, at admitted with a
 // design gate that has never opened, keeps it while it waits on another issue too
 // (blockers.waitsOf) — it says this root is one of the issues the daemon has started and not yet
 // finished with. A root with no row was never started and has no work of its own to hand to
@@ -1455,8 +1447,9 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 //
 // It is not NeedsSlot read backwards: NeedsSlot says what the cap must hold a row for, of every
 // issue, from the record alone, while this says what one root may hand to a person, and asks the
-// row itself. The wait it starts keeps that row, since an issue in awaiting_person is an issue
-// the daemon has started (KeepsSlot).
+// row itself. The wait it starts gives that row back (awaiting_person keeps none), and the root
+// keeps its permit (Continues), so its answer takes the row back in the pass that promotes it,
+// whatever the count.
 func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
 }
@@ -1654,9 +1647,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	for _, issue := range issues {
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
-			// stands open, and whether or not it holds a slot row: its wait kept that row
-			// (KeepsSlot), and its place is the moment its work came back, which is its answer
-			// or, when a person's approval opened its gate later than that, the approval.
+			// stands open, and whether or not it holds a slot row: its wait gave that row back
+			// (KeepsSlot), its permit takes it back at its promotion (Continues), and its place is
+			// the moment its work came back, which is its answer or, when a person's approval
+			// opened its gate later than that, the approval.
 			_, holds := slotted[issue.Key]
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds},
 				at: later(*issue.Awaiting.AnsweredAt, facts.Gates[issue.Tree].OpenedAt())})

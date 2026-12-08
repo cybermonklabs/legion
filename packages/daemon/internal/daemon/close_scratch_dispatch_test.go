@@ -114,9 +114,22 @@ type failingStatus struct {
 	failed bool
 }
 
+func (*failingStatus) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in failingStatus")
+}
+
+func (*failingStatus) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in failingStatus")
+}
+
 func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	d.failed = true
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
+}
+
+// SetStatusMarked is refused as SetStatusAt is: without it the embedded client would write.
+func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —

@@ -34,7 +34,7 @@ import (
 // runtime, and the slots line prints that oldest time.
 func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *testing.T) {
 	t.Parallel()
-	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -60,7 +60,7 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 	// before the daemon stops.
 	t.Cleanup(func() { close(release) })
 
-	key := r.handOver(1, "", p0StartOwnP2)
+	key := r.handOver(1, "", liveOwnP2)
 	var launchAt time.Time
 	select {
 	case launchAt = <-entered:
@@ -101,7 +101,7 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 // or before the moment its start row was queued, and that no holder reads idle.
 func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
 	t.Parallel()
-	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &liveStateProof{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -116,7 +116,7 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 	}
 	t.Cleanup(pool.Close)
 
-	key := r.handOver(1, "", p0StartOwnP2)
+	key := r.handOver(1, "", liveOwnP2)
 	// waiting reads whether the root's architect stands failed with the start row its last start
 	// ran against still in the outbox and held by no lane, and that row's id, attempts and
 	// creation time.

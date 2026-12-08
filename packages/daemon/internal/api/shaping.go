@@ -768,8 +768,9 @@ func frozenValueStrips() []valueStrip {
 // route, and what writes them back on the state's own keys and on each issue's for a caller whose
 // restore is below that contract, which still requires them. `state` is nil for a stand-in whose
 // keys are all an issue's, and `issue` is nil for one whose keys are all the body's own. A
-// stand-in writes a constant the reader parses rather than a fact, so no stand-in reports a move
-// and the log records none.
+// stand-in writes a constant the reader parses, or a value the source already read and the body
+// keeps off its own keys (withRetiredP0Bound's stored live value), never a fact it invents, so no
+// stand-in reports a move and the log records none.
 type standIn struct {
 	contract int
 	state    func(State) State
@@ -2383,13 +2384,28 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
-// every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are
-// pointers with `omitempty`, so nil takes the key off. Admission is a value of the state, so the
-// state the source answered is left as it was, as withoutPause leaves it.
+// every reader what it always said: the cap of the slots. Both are pointers with `omitempty`, so
+// nil takes the key off. It runs after the stand-in of the entry that retired both keys
+// (withRetiredP0Bound), so a caller below p0BoundContract is served neither. Admission is a value
+// of the state, so the state the source answered is left as it was, as withoutPause leaves it.
 func withoutP0Start(state State) (State, bool) {
 	moved := state.Admission.P0Holders != nil || state.Admission.P0Bound != nil
 	state.Admission.P0Holders, state.Admission.P0Bound = nil, nil
 	return state, moved
+}
+
+// withRetiredP0Bound is state whose admission carries `p0Holders` and `p0Bound` again, the two
+// keys retiredP0BoundContract took off this route, as the stand-ins a reader below that contract is
+// served: no holder stands outside the ceiling, so `p0Holders` is 0; no bound is in force or
+// configured, so `bound` and `configured` are null; and `live` is the value the project's newest
+// stored change of the retired bound left standing (Admission.LegacyP0BoundLive), absent where none
+// stands, as that reader's daemon read it. Nothing writes that table any more. Admission is a value
+// of the state, so the state the source answered is left as it was.
+func withRetiredP0Bound(state State) State {
+	none := 0
+	state.Admission.P0Holders = &none
+	state.Admission.P0Bound = &P0BoundView{Live: state.Admission.LegacyP0BoundLive}
+	return state
 }
 
 // withoutDeliveryRank leaves off `admission.rank` for a reader below the delivery rank entry.

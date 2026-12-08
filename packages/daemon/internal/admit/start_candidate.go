@@ -27,12 +27,17 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 	if candidate.Kind == record.LineQueuedRoot {
 		project, err := claim.ProjectToken(a.project)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 		}
 		lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
 		if err != nil {
-			if errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld) {
-				return nil, intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "tree cleanup or another lifecycle authority holds this issue"), nil
+			if errors.Is(err, treelifecycle.ErrCleanupReserved) {
+				a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
+				return nil, intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "tree cleanup holds this issue"), nil
+			}
+			if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
+				a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
+				return nil, intake.ForceStartRefusal("FORCE_START_TREE_CLEANUP", "another lifecycle authority holds this issue"), nil
 			}
 			return nil, nil, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 		}
@@ -59,6 +64,13 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 			return nil, nil, err
 		}
 		slot = &granted
+	} else if permit == nil && !record.Continues(issue) {
+		// A new run can bring its row or stand in a phase that needs none.
+		// Promotion still grants permission for its later starts.
+		if _, err := a.store.GrantRunPermit(ctx, tx, issue.Key, record.RunPermit{Generation: issue.Generation,
+			GrantedAt: now, Source: record.RunPermitAdmission}); err != nil {
+			return nil, nil, err
+		}
 	}
 	if candidate.Kind == record.LineFirstPhase {
 		return slot, nil, a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers)
@@ -75,7 +87,7 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 		return nil, nil, err
 	}
 	if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 	}
 	if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}, now); err != nil {
 		return nil, nil, err

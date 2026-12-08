@@ -18,12 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
-// by the rule's own half (record.SlotRule.SignalsLet) from the snapshot its caller supplied
-// (Admission.UseSignals) and the kind of the fact it runs for. The rows below are the table of the
-// slot rule's readers (slotRuleReaders) for the choice Signals and the tests of what holds whatever
-// the snapshot says: no slot is taken back for a signal, a tick's releases and P0 starts stand, a
-// signal with no record or no limit holds nothing, and a pass with no snapshot admits under the cap.
+// Admission by signals: a pass admits a new run that takes a slot of the cap by the rule's own
+// half (record.SlotRule.SignalsLet) from the snapshot its caller supplied (Admission.UseSignals)
+// and the kind of the fact it runs for. The rows below are the table of the slot rule's readers
+// (slotRuleReaders) for the choice Signals and the tests of what holds whatever the snapshot says:
+// no slot is taken back for a signal, a run that continues takes its row back, a tick's releases
+// stand, a signal with no record or no limit holds nothing, and a pass with no snapshot admits
+// under the cap.
 
 // killsSnapshot is the snapshot a pass reads where the kills read kills against a limit, and no
 // other signal has a reading.
@@ -33,11 +34,10 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 	}}
 }
 
-// signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
-// (signals.Ceiling), the start of a P0 issue outside the cap kept: the rule the rows below name
-// signals.
+// signalsRule is record.MainRule admitting new runs by signals with the cap as a ceiling
+// (signals.Ceiling): the rule the rows below name signals.
 func signalsRule() record.SlotRule {
-	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
+	return ruleWith("signals", func(rule *record.SlotRule) { rule.Signals = signals.Ceiling })
 }
 
 // signalAdmission is an admission of cap over acmeProject judging by rule, which reads each issue's
@@ -79,13 +79,13 @@ func passesOfEveryKind() []aPass {
 
 // signalRuleReaders is the rows of the table of the slot rule's readers (slotRuleReaders) for
 // admission by signals, under the main rule and under signals: a snapshot with one signal over its
-// limit starts no issue below P0 and a P0 issue still starts; and a snapshot under every limit
-// starts the next issue at an event's pass and at a deadline's pass and none below P0 at a tick's
-// pass. Each row's main run gives the cap its answer, the snapshot's mode being off.
+// limit starts no new run, whatever its priority; and a snapshot under every limit starts the next
+// issue at an event's pass and at a deadline's pass and none at a tick's pass. Each row's main run
+// gives the cap its answer, the snapshot's mode being off.
 func signalRuleReaders() []slotRuleReader {
 	return []slotRuleReader{
 		{
-			reader:  "admit's capHold under signals: a signal at its limit holds every start below P0, and a P0 issue still starts",
+			reader:  "admit's capHold under signals: a signal at its limit holds every new run, a P0 issue among them",
 			changes: []string{"Signals"},
 			rule:    signalsRule(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
@@ -99,9 +99,9 @@ func signalRuleReaders() []slotRuleReader {
 				return openedWord(t, pool, ranked, urgent)
 			},
 			main:    "the trees open of [ACME-260 ACME-261] are [ACME-260 ACME-261]",
-			changed: "the trees open of [ACME-260 ACME-261] are [ACME-261]",
-			why: "the cap of 3 lets both start; under a rule that admits by signals, the kills at their limit of 2 hold the issue at P1, " +
-				"and the P0 issue starts outside the cap, which only the P0 bound holds",
+			changed: "the trees open of [ACME-260 ACME-261] are []",
+			why: "the cap of 3 lets both start; under a rule that admits by signals, the kills at their limit of 2 hold every new run, " +
+				"the one at P0 as the one at P1",
 		},
 		{
 			reader:  "admit's capHold under signals: a snapshot under every limit starts at an event's and a deadline's pass and not at a tick's",
@@ -124,7 +124,7 @@ func signalRuleReaders() []slotRuleReader {
 			changed: "an event: the trees open of [ACME-262] are [ACME-262]; a deadline: the trees open of [ACME-262] are [ACME-262]; " +
 				"a tick: the trees open of [ACME-262] are []",
 			why: "the daemon's own rule starts the next issue at a tick as at any pass; under a rule that admits by signals the tick " +
-				"starts none below P0, which an event or a signal's deadline starts",
+				"starts no new run, which an event or a signal's deadline starts",
 		},
 	}
 }
@@ -199,9 +199,9 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 }
 
 // A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link.
-// That release changes the line, so no issue starts until the daemon has a current decision.
-// With that decision, a tick starts the P0 issue but not the P1 issue. The signal deadline's
-// pass then starts the P1 issue.
+// That release changes the line, so no new run starts until the daemon has a current decision.
+// With that decision, a tick still starts no new run, the P0 issue as the P1 issue. The signal
+// deadline's pass then starts both.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -219,13 +219,149 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	}
 	tickThrough(t, pool, admission, "tick-with-current-rank")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
-		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
+		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are []"; got != want {
 		t.Errorf("after the tick: %s\nwant %s", got, want)
 	}
 	applyThrough(t, pool, admission, "signals", "signal-deadline", intake.SignalDeadline{At: fixedNow})
 	if got, want := openedWord(t, pool, ranked, urgent), "the trees open of [ACME-282 ACME-283] are [ACME-282 ACME-283]"; got != want {
 		t.Errorf("after the deadline's pass: %s, want %s", got, want)
 	}
+}
+
+// TestTheCeilingAndSignalsStopOnlyNewRuns: the ceiling and the signals stop new runs only. A run
+// the daemon started takes its permission at its first pass on this release (the cutover), gives
+// its row back for a wait on a Dispatch link, and takes it back in the pass its link finishes,
+// though the other holder fills the ceiling of one and, under signals, a signal stands at its
+// limit, at the pass of an event, of a signal's deadline and of the controller's tick alike. The
+// root that never ran waits through all of them, so the count stands above the ceiling and no new
+// run joins it. Old behaviour, a return that waits for a free row, fails each case.
+func TestTheCeilingAndSignalsStopOnlyNewRuns(t *testing.T) {
+	t.Parallel()
+	const waiter, blocker, holder, queued = "ACME-290", "ACME-291", "ACME-292", "ACME-293"
+	for _, admitting := range []struct {
+		name      string
+		admission func(t *testing.T) *Admission
+	}{
+		{"the ceiling alone", func(t *testing.T) *Admission { return ruledAdmission(t, 1, record.MainRule, silent()) }},
+		{"the ceiling and a signal at its limit", func(t *testing.T) *Admission {
+			return signalAdmission(t, 1, signalsRule(), nil, killsSnapshot(2, 2))
+		}},
+	} {
+		for _, pass := range passesOfEveryKind() {
+			t.Run(admitting.name+"/"+pass.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				acmeRoot(t, pool, waiter, phase.Implementing, "in_progress", "a", []string{blocker}, nil)
+				takeSlot(t, pool, waiter)
+				seedMirrorIn(t, pool, acmeProject, blocker, "in_progress")
+				acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "b", nil, nil)
+				takeSlot(t, pool, holder)
+				acmeQueuedRoot(t, pool, queued, "c")
+				admission := admitting.admission(t)
+				tickThrough(t, pool, admission, "the-wait-begins")
+				if got := issue(t, pool, waiter); !record.Continues(got) || holdsSlot(t, pool, waiter) {
+					t.Fatalf("%s after its wait began holds a slot %t with permit %+v: want its row given back and its permission kept",
+						waiter, holdsSlot(t, pool, waiter), got.RunPermit)
+				}
+				// The blocker finishes, as a later reading of Dispatch records it, past the seed's
+				// sequence so the mirror's fence takes it.
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker,
+						Project: acmeProject, Seq: 2, Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
+						t.Fatalf("finish %s in the mirror: %v", blocker, err)
+					}
+				})
+
+				pass.apply(t, pool, admission)
+
+				got := slotWord(t, pool, waiter) + "; " + slotWord(t, pool, holder) + "; " + openedWord(t, pool, queued)
+				want := "ACME-290 holds a slot; ACME-292 holds a slot; the trees open of [ACME-293] are []"
+				if got != want {
+					t.Errorf("after %s: %s\nwant %s", pass.name, got, want)
+				}
+			})
+		}
+	}
+	t.Run("a slotless carried phase still checks signals on first admission", func(t *testing.T) {
+		pool := migratedPool(t)
+		const carried = "ACME-294"
+		acmeQueuedRoot(t, pool, carried, "a")
+		root := issue(t, pool, carried)
+		root.Phase, root.HandedOverFrom = phase.Held, "ACME-OLD"
+		root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		putIssue(t, pool, root)
+		admission := signalAdmission(t, 2, signalsRule(), nil, killsSnapshot(2, 2))
+		applyThrough(t, pool, admission, "pause", "carried-first-admission", intake.ProjectResumed{})
+		if record.Continues(issue(t, pool, carried)) || holdsSlot(t, pool, carried) {
+			t.Fatal("a slotless carried phase bypassed the signal on its first admission")
+		}
+	})
+	t.Run("recovery admits new runs in the shared decision's order", func(t *testing.T) {
+		pool := migratedPool(t)
+		const holder, later, first = "ACME-295", "ACME-296", "ACME-297"
+		acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "h", nil, nil)
+		takeSlot(t, pool, holder)
+		// The shared board-only decision puts P3 first, against priority-first order and key
+		// order. Neither the admission pass nor recovery may substitute a local ordering.
+		acmeQueuedRoot(t, pool, later, "z")
+		acmeQueuedRoot(t, pool, first, "a")
+		snapshot := killsSnapshot(2, 2)
+		admission := signalAdmission(t, 1, signalsRule(), map[string]record.Priority{later: record.P0, first: record.P3}, snapshot)
+		admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
+			return snapshot, true, nil
+		})
+		apply := func(id string, fact intake.Fact) {
+			t.Helper()
+			result, err := intake.ApplyFact(t.Context(), pool, "test-recovery", id, fact,
+				Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
+			}
+		}
+		readRank := func() {
+			t.Helper()
+			ask := rankAsk(t, admission)
+			answer := buildTestRank(t, pool, admission, ask, record.BoardRankAlone)
+			applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if accepted, _ := admission.RankDecision(); accepted != ask.ID {
+				t.Fatalf("the recovery decision was discarded: %+v", readTestRank(t, pool, admission).Unread)
+			}
+		}
+		apply("both-gates-hold", intake.ProjectResumed{})
+		readRank()
+		assertRowHolders(t, pool, holder)
+		for _, key := range []string{first, later} {
+			if record.Continues(issue(t, pool, key)) {
+				t.Fatalf("%s received first admission while the signal and ceiling held", key)
+			}
+		}
+		apply("holder-ends", intake.DispatchIssue{Key: holder, ResolvedRepo: "acme/widgets", Seq: 2,
+			Type: "issue.updated", Status: "done", Title: holder, Rank: "h"})
+		readRank()
+		assertSlots(t, pool, nil)
+		// Capacity is free, but the signal alone still holds every new run.
+		for _, key := range []string{first, later} {
+			if record.Continues(issue(t, pool, key)) {
+				t.Fatalf("%s received a permit before the signal recovered", key)
+			}
+		}
+		snapshot = killsSnapshot(1, 2)
+		apply("signal-recovers", intake.SignalDeadline{At: fixedNow})
+		assertRowHolders(t, pool, first)
+		if !record.Continues(issue(t, pool, first)) || record.Continues(issue(t, pool, later)) {
+			t.Fatal("recovery did not admit only the first run of the shared board-only decision")
+		}
+		runBranchRows(t, pool, first)
+		if starts := startsOfForProject(t, pool, acmeProject, first); len(starts) != 1 || !starts[0].claimable || starts[0].task == "" {
+			t.Fatalf("the first ranked run's starts = %+v, want its architect's task claimable", starts)
+		}
+		apply("first-ranked-run-ends", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets", Seq: 2,
+			Type: "issue.updated", Status: "done", Title: first, Rank: "a", HandedOver: true})
+		readRank()
+		assertRowHolders(t, pool, later)
+		if !record.Continues(issue(t, pool, later)) {
+			t.Fatal("the next ranked run did not start after capacity recovered again")
+		}
+	})
 }
 
 // A signal with no record in the span, a signal with a record and no limit, and a snapshot with no

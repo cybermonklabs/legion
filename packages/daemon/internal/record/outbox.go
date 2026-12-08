@@ -2341,10 +2341,9 @@ const (
 type StateFieldChange = stateevent.FieldChange
 
 // StateAdmission is a state_admission row's payload, the judged admission block
-// (stateevent.Admission, including `p0Holders` and without `p0Bound`, which the state route adds
-// separately). Its producer encodes AdmissionBlock, whose JSON is the route's own without
-// `p0Bound` (QueueAdmissionBlock). It is a type of its own over that shape for the reason
-// StateChange is.
+// (stateevent.Admission, including `p0Holders`). Its producer encodes AdmissionBlock, whose JSON is
+// the route's own without the slots reading (QueueAdmissionBlock). It is a type of its own over
+// that shape for the reason StateChange is.
 type StateAdmission stateevent.Admission
 
 func (StateAdmission) OutboxKind() OutboxKind { return OutboxKindStateAdmission }

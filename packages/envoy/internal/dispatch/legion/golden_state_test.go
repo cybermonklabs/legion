@@ -59,10 +59,10 @@ func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 // state.json. dispatch://INFRA-1077's acceptance A4 asks for a test
 // on this side that reads such a document, because a Dispatch-side decoder held only to
 // hand-written literals cannot tell when the daemon's own shape moves. Of each golden, every field
-// the Legion board and the four metrics take from a read survives the decode — the settings the
-// board carries, the admission block its header and queue are drawn from, the number of P0
-// holders its header copies, and each issue's phase and claims — and so does every field a whole
-// read needs to be a good read: daemon.project, which must name the setting's project,
+// the Legion board and the four metrics take from a read survives the decode — settings,
+// admission lists and each issue's phase and claims — while an omitted legacy P0 count stays
+// omitted. Every field a whole read needs also survives: daemon.project, matched to the
+// settings' project,
 // daemon.stateSeq, the cursor's starting point, and the dispatch_url of the settings
 // (fetchWhole); so does daemon.stateRun, which a good read takes as the cursor's run
 // (recordWhole). Of the pull request the decode keeps nothing, though state.json carries one:
@@ -94,18 +94,14 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			if state.Admission.Cap == nil || *state.Admission.Cap == 0 {
 				t.Errorf("admission.cap = 0: the board's header counts the slots in use against it")
 			}
-			// The daemon's number of P0 holders, which the board's header gives beside the cap
-			// (dispatch://INFRA-5636): the decode keeps the golden's own value.
-			raw, carried := goldenAdmission(t, body)["p0Holders"]
-			if !carried {
-				t.Fatal("the golden's admission carries no p0Holders, so the P0 holders' decode proves nothing")
+			// The current daemon retired the P0 capacity split. Absence must survive the real
+			// decoder as absence, not turn into a made-up zero. Older daemon bodies still decode
+			// their own number (TestTheStateReadStatesNoContractAndKeepsP0Holders).
+			if raw, carried := goldenAdmission(t, body)["p0Holders"]; carried {
+				t.Fatalf("the current golden carries retired admission.p0Holders %s", raw)
 			}
-			var held int
-			if err := json.Unmarshal(raw, &held); err != nil {
-				t.Fatalf("the golden's admission.p0Holders %s is no number: %v", raw, err)
-			}
-			if state.Admission.P0Holders == nil || *state.Admission.P0Holders != held {
-				t.Errorf("admission.p0Holders decodes to %v, want the golden's %d", state.Admission.P0Holders, held)
+			if state.Admission.P0Holders != nil {
+				t.Errorf("admission.p0Holders decodes to %d, want none from the current daemon", *state.Admission.P0Holders)
 			}
 			if len(state.Issues) == 0 {
 				t.Fatalf("the golden carries no issue, so this test proves nothing")

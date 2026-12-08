@@ -33,7 +33,6 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 				runs, _ := factRunsOf(ctx)
 				runs.ends[runAt{issue: root.Key, generation: root.Generation, place: record.StepPlace{Kind: record.PlaceStep, Place: 1}}] = stepStopped
 				runs.unrested = append(runs.unrested, root.Key)
-				runs.owesSlot = true
 				store.OnCommit(ctx, func() { hook = true })
 				return refused
 			})
@@ -41,8 +40,8 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 		if !errors.Is(err, refused) {
 			t.Fatalf("tentative refusal = %v", err)
 		}
-		if len(record.IssuesWritten(outer)) != 0 || record.RecordsWritten(outer) || SlotOwedInFact(outer) {
-			t.Fatal("rolled-back start leaked issue-write or owed-slot marks")
+		if len(record.IssuesWritten(outer)) != 0 || record.RecordsWritten(outer) {
+			t.Fatal("rolled-back start leaked issue-write marks")
 		}
 		runs, _ := factRunsOf(outer)
 		if len(runs.ends) != 0 || len(runs.unrested) != 0 {

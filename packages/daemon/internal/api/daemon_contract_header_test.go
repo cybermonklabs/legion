@@ -45,16 +45,22 @@ func registeredPatterns(t *testing.T) []string {
 // the controller's door, and the census is what names that.
 //
 // The patterns come from the server's routes() table, so a route held to them is held to a route
-// this daemon answers.
+// this daemon answers. A route an entry removed (RemovedRoutes) may be one NewServer no longer
+// registers: its answer keeps the row the contracts below that entry record, and the route itself
+// is answered as every unknown route is.
 func TestEveryRouteOfTheAnswerTableIsARegisteredRoute(t *testing.T) {
 	patterns := registeredPatterns(t)
 	registered := make(map[string]bool, len(patterns))
 	for _, pattern := range patterns {
 		registered[pattern] = true
 	}
+	removed := RemovedRoutes()
 
 	for _, answer := range Answers() {
 		for _, route := range answer.Routes {
+			if _, retired := removed[route]; retired {
+				continue
+			}
 			if !registered[route] {
 				t.Errorf("the %s answer names the route %q, which NewServer registers no pattern for", answer.ID, route)
 			}

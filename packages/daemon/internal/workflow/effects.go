@@ -1352,9 +1352,7 @@ const (
 // still end a stale one.
 //
 // A start that waits for a slot and one that waits for none take each other out nowhere, and
-// need not: the phase, generation and entry fences end a stale row. If a binding ends without a
-// phase change, ClearSlotBinding removes the mark from every queued start of the issue in
-// accepting, retro and merging.
+// need not: the phase, generation and entry fences end a stale row.
 // What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
 // that waits and is not an unmarked row's to hand over, and the lane's own order behind a row
 // that waits, a close's suspend among it (admit's promotion of a re-admitted tree queues its start

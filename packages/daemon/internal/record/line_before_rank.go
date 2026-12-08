@@ -43,8 +43,8 @@ func LineBeforeRank(issues []Issue, line []LineEntry, facts LineFacts) []LineEnt
 
 // priorityBeforeRank is the priority that placed issue in the line before the reader release: the
 // one Dispatch resolves it to where Dispatch sent one (Issue.AdmissionPriority), else its own, else
-// its tree root's, else NoPriority. root is the record of issue's tree root. The tree root's
-// priority orders the line alone: it never makes an issue P0 for a start (Issue.StartsNow).
+// its tree root's, else NoPriority. root is the record of issue's tree root. It orders the line
+// alone: no level starts a run outside the ceiling (SlotRule.CapCounted).
 func priorityBeforeRank(issue, root Issue) Priority {
 	if issue.Resolved.Known || issue.Priority != NoPriority {
 		return issue.AdmissionPriority()

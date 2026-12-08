@@ -30,6 +30,14 @@ type interleaving struct {
 	done bool
 }
 
+func (*interleaving) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in interleaving")
+}
+
+func (*interleaving) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in interleaving")
+}
+
 func (d *interleaving) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	issue, err := d.Client.IssueRow(ctx, key)
 	if err != nil || d.done {

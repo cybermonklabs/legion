@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Started runs keep permission for their current generation and continue when a wait ends, even above the admission ceiling.
+  Waiting runs release capacity; the ceiling and admission signals stop only new runs.
+  Every runnable run counts once, including acceptance, retro and merging, regardless of priority.
+
+  Remove the separate P0 admission bound and its commands, operations and routes.
+  A configuration that still sets admission_p0_bound loads with a warning and ignores the key.
+  Older state readers receive compatibility fields with no bound in force and the stored history unchanged.
+  The run-permit migration includes a project-specific rollback procedure in docs/rollbacks/20261208082032_run_permit.md.
+time: 2026-12-08T12:11:27Z
+custom:
+    Issue: pr8005

@@ -86,6 +86,14 @@ type catchUpOverHTTP struct {
 	fake *awaitingDispatch
 }
 
+func (*catchUpOverHTTP) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in catchUpOverHTTP")
+}
+
+func (*catchUpOverHTTP) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in catchUpOverHTTP")
+}
+
 func (d *catchUpOverHTTP) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 	return d.fake.Approval(ctx, artifactID)
 }
@@ -168,8 +176,20 @@ type statusOverHTTP struct {
 	fake statusWriteCalls
 }
 
+func (*statusOverHTTP) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusOverHTTP")
+}
+
+func (*statusOverHTTP) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusOverHTTP")
+}
+
 func (d *statusOverHTTP) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	return d.fake.SetStatusAt(ctx, issue, status)
+}
+
+func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body string) error {

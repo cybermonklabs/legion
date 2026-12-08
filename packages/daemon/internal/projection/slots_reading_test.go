@@ -200,13 +200,13 @@ func stateCounts(reading record.SlotsReading) map[record.HolderState]record.Stat
 
 // Every slot in use is counted under exactly one of the five holder states,
 // so the five numbers add up to the slots in use, which is every issue `admission.active` names,
-// beside the cap, and a P0 holder is one of them, so the slots in use can be more than the cap.
-// The reading also gives how many of those holders are P0, the number `admission.p0Holders`
-// gives (record.SlotHolders.Add, which reads record.Issue.StartsNow), so the two are one count.
+// beside the cap, and a P0 holder is one of them like any other, so the slots in use can be more
+// than the cap only as any holder's can. The reading also gives how many of those holders are P0
+// (record.Issue.AdmissionPriority), a count for the reader that no ceiling reads.
 // Five projects: one holder in each state with a slot left free, every holder at work under a
 // full cap, no holder at all while a root waits, P0 holders within the cap (one by its own
 // priority, one by the priority Dispatch resolves, and a child of a P0 tree root that Dispatch
-// resolves to nothing, which is no P0), and P0 holders that put the slots in use above the cap.
+// resolves to nothing, which is no P0), and holders, three of them P0, above the cap.
 func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -275,13 +275,13 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				resolvedP0.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 				f.hold(resolvedP0, slotsBefore(180))
 				// A child of the P0 root with no priority that Dispatch resolves to nothing: no P0,
-				// since admission never reads its root's priority (record.Issue.StartsNow).
+				// since admission never reads its root's priority (record.Issue.AdmissionPriority).
 				f.hold(slotsChild("ACME-33", "ACME-31", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 			},
 			want: map[record.HolderState]int{record.HolderWorking: 1, record.HolderIdle: 2},
 		},
 		{
-			name:   "P0 holders put the slots in use above the cap",
+			name:   "holders above the cap, three of them P0",
 			cap:    2,
 			wantP0: 3,
 			build: func(t *testing.T, f *slotsFixture) {
@@ -293,7 +293,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				held := slotsRoot("ACME-42", "in_progress", phase.Held, "b")
 				held.Hold = &record.Hold{From: phase.Implementing}
 				f.hold(held, slotsBefore(180))
-				// Three P0 holders outside it: an own P0 at work, an own P0 that Dispatch resolves
+				// Three P0 holders beside them: an own P0 at work, an own P0 that Dispatch resolves
 				// to P0 too, which waits on a person, and one resolved from another issue.
 				ownP0 := slotsRoot("ACME-43", "in_progress", phase.Implementing, "c")
 				ownP0.Priority = record.P0
@@ -332,13 +332,11 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 					reading.InUse, reading.Cap, len(state.Admission.Active), tc.cap)
 			}
 			if reading.P0 != tc.wantP0 {
-				t.Errorf("the reading says %d P0 holders, want %d: the holders admission treats as P0 (record.Issue.StartsNow)",
+				t.Errorf("the reading says %d P0 holders, want %d: the holders admission reads as P0 (record.Issue.AdmissionPriority)",
 					reading.P0, tc.wantP0)
 			}
-			if held := state.Admission.P0Holders; held == nil {
-				t.Errorf("admission.p0Holders is absent, want the reading's %d P0 holders beside it", reading.P0)
-			} else if reading.P0 != *held {
-				t.Errorf("the reading says %d P0 holders and admission.p0Holders says %d: one count of one record", reading.P0, *held)
+			if state.Admission.P0Holders != nil {
+				t.Errorf("admission.p0Holders is %d, want it absent: the ceiling counts every holder alike", *state.Admission.P0Holders)
 			}
 			if want := fmt.Sprintf("slots: %d of %d in use (%d P0): ", holders, tc.cap, tc.wantP0); !strings.HasPrefix(reading.Line, want) {
 				t.Errorf("the reading's line is %q, want it to open %q", reading.Line, want)

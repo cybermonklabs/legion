@@ -11,20 +11,6 @@
   },
   "admission": {
     "cap": 7,
-    "p0Holders": 1,
-    "p0Bound": {
-      "bound": 3,
-      "configured": 4,
-      "live": {
-        "bound": 3,
-        "setBy": {
-          "kind": "controller",
-          "session": "ses_controller"
-        },
-        "setAt": "2126-09-22T09:10:00Z",
-        "reason": "the P0 issues outran the gateway"
-      }
-    },
     "active": [
       "LEGION-208",
       "LEGION-210",
@@ -676,11 +662,11 @@
         "holdsSlot": true,
         "since": "2126-09-22T09:12:00Z",
         "priority": 0,
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
       },
       "why": {
         "state": "waiting",
-        "reason": "A person answered it, and its work came back at 2126-09-22T09:12:00Z. It waits at P0, its own priority. It is 1st of 1 issue at P0 whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+        "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
       },
       "waitingOn": {
         "kind": "ask",
@@ -1588,7 +1574,6 @@
       }
     },
     "admission_cap": 7,
-    "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
     "omp_launch_prefix": [],
@@ -1597,6 +1582,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,

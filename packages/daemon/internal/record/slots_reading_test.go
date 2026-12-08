@@ -42,12 +42,11 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	}
 }
 
-// The slots reading counts its P0 holders with the count `admission.p0Holders` is: HoldersOf adds
-// each slot's issue through SlotHolders.Add, which reads Issue.StartsNow, so a holder is P0 by the
+// The slots reading counts its P0 holders by Issue.AdmissionPriority, so a holder is P0 by the
 // priority Dispatch resolves for it where Dispatch sent one, and by its own priority otherwise,
-// and never by its tree root's. The two counts are read over the same holders in each row. Every
-// holder is also a slot in use and is counted in one of the five states, a P0 holder too, so the
-// slots in use can be more than the cap, and the line says how many of them are P0.
+// and never by its tree root's. Every holder is also a slot in use, counted once by the ceiling
+// (CapCounted) and in one of the five states, so the line says how many slots are in use and how
+// many of them are P0, and a P0 holder is no holder apart.
 func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
 	resolved := func(p Priority, from string) Resolved { return Resolved{Priority: p, From: from, Known: true} }
 	holder := func(key string, own Priority, dispatch Resolved) SlotHolder {
@@ -79,13 +78,12 @@ func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
 				issues[i], slots[i] = held.Issue, Slot{Issue: held.Issue.Key, Index: i}
 			}
 			reading := SlotsReadingOf(tc.cap, tc.holders, nil, nil, nil)
-			held := HoldersOf(issues, slots)
-			if reading.P0 != tc.want || reading.P0 != held.P0 {
-				t.Errorf("the reading says %d P0 holders, HoldersOf %d, want %d", reading.P0, held.P0, tc.want)
+			if reading.P0 != tc.want {
+				t.Errorf("the reading says %d P0 holders, want %d", reading.P0, tc.want)
 			}
-			if reading.InUse != len(tc.holders) || reading.InUse != held.Total() || reading.Cap != tc.cap {
-				t.Errorf("the reading says %d of %d in use, want %d of %d, the holders HoldersOf counts, %d (%+v)",
-					reading.InUse, reading.Cap, len(tc.holders), tc.cap, held.Total(), held)
+			if counted := MainRule.CapCounted(HoldersOf(issues, slots)); reading.InUse != len(tc.holders) || reading.InUse != counted || reading.Cap != tc.cap {
+				t.Errorf("the reading says %d of %d in use, want %d of %d, the rows CapCounted counts, %d",
+					reading.InUse, reading.Cap, len(tc.holders), tc.cap, counted)
 			}
 			if states := reading.Working.Count + reading.Stopped.Count + reading.Person.Count + reading.Issue.Count + reading.Idle.Count; states != reading.InUse {
 				t.Errorf("the five states count %d holders and the reading %d slots in use", states, reading.InUse)

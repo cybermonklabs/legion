@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
@@ -45,8 +46,8 @@ func (d *apiForceDispatch) EventsAfter(context.Context, string, int64) ([]json.R
 }
 
 // This installs the real mirror/engine/admission chain, not newHarness's bare
-// API. As in newP0BoundHarness, it uses the harness's own isolated store. No
-// rank-drain helper runs a project promotion behind the target-only operation.
+// API, using the harness's own isolated store. No rank-drain helper runs a
+// project promotion behind the target-only operation.
 func newForceStartHarness(t *testing.T, child bool) (*harness, *apiForceDispatch, *admit.Admission) {
 	t.Helper()
 	h := newHarness(t)
@@ -185,7 +186,12 @@ func TestForceStartRefusesAndNamesAPrerequisite(t *testing.T) {
 		change     func(*testing.T, *harness, *admit.Admission)
 	}{
 		{name: "paused project", code: "PROJECT_PAUSED", change: func(t *testing.T, h *harness, _ *admit.Admission) {
-			if _, _, err := h.store.Pause(t.Context(), store.PauseRequest{Project: testDispatchProject, By: store.PauseActor{Kind: "operator"}, Reason: "test pause", At: time.Now().UTC()}); err != nil {
+			svc, err := pause.New(pause.Options{Store: h.store, Records: record.NewStore(), Project: testDispatchProject,
+				Config: pauseCapable(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Pause(t.Context(), store.PauseActor{Kind: store.PauseByOperator}, "test pause"); err != nil {
 				t.Fatal(err)
 			}
 		}},

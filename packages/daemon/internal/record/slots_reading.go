@@ -33,15 +33,15 @@ type BelowFirstWaiting struct {
 // first issue that waits for a slot. Line is the same reading as one sentence (SlotsLine), so the
 // three surfaces print one text.
 //
-// Every holder is a slot in use and in one of the five states, a P0 holder too, so InUse can be
-// more than Cap and the five states add up to InUse.
+// Every holder is a slot in use and in one of the five states, so the five states add up to
+// InUse. InUse can be more than Cap: a run that continues takes its row back in the pass its wait
+// ends, whatever the count (Continues).
 type SlotsReading struct {
 	InUse int `json:"inUse"`
 	Cap   int `json:"cap"`
-	// P0 is how many of the holders are P0: the holders admission treats as P0, which start and
-	// hold their slot outside the cap (Issue.StartsNow). It is counted by SlotHolders.Add, which
-	// counts HoldersOf's P0 into `admission.p0Holders`, so the two numbers are one count of one
-	// record.
+	// P0 is how many of the holders admission reads as P0 (Issue.AdmissionPriority): a reading for
+	// a person, already counted in InUse. Each of them holds its row under the ceiling as any other
+	// holder does.
 	P0      int        `json:"p0"`
 	Working StateCount `json:"working"`
 	Stopped StateCount `json:"stopped"`
@@ -83,9 +83,9 @@ type SlotHolder struct {
 // decision is decision, nil where the line has none. Every reader of the reading builds
 // it here, the state projection and the admission pass's tick alike, so the text, the JSON and the
 // tick notice give the same numbers. Every holder counts in InUse and in one of the five states,
-// and P0 counts the holders that start outside the cap by the one rule that counts
-// `admission.p0Holders` (SlotHolders.Add). The first issue that waits for a slot and the holders
-// below it are the decision's (BelowFirstWaiting).
+// and P0 counts, among those same holders, the ones admission reads as P0
+// (Issue.AdmissionPriority). The first issue that waits for a slot and the holders below it are
+// the decision's (BelowFirstWaiting).
 //
 // Each count's oldest time is the oldest of its members' known times: a holder's is the time it
 // entered its state (SlotHolder.Since), a member of the line's is the moment its work came back
@@ -100,14 +100,14 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		HolderWorking: &reading.Working, HolderStopped: &reading.Stopped, HolderPerson: &reading.Person,
 		HolderIssue: &reading.Issue, HolderIdle: &reading.Idle,
 	}
-	var held SlotHolders
 	for _, holder := range holders {
-		held.Add(holder.Issue)
+		if holder.Issue.AdmissionPriority() == P0 {
+			reading.P0++
+		}
 		if count, known := counts[holder.State]; known {
 			count.add(holder.Since)
 		}
 	}
-	reading.P0 = held.P0
 	for _, member := range line {
 		if member.Entry.Holds || member.Entry.Part != PartReturned {
 			continue

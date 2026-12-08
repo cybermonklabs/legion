@@ -684,32 +684,33 @@ type ContractView struct {
 // capped on issues, never on workers, so there is no worker queue here.
 type Admission struct {
 	Cap int `json:"cap"`
-	// P0Holders is how many of the issues holding a slot admission treats as P0 (record.HoldersOf,
-	// record.Issue.StartsNow): Dispatch resolves them to P0 (own or inherited), or with an older
-	// Dispatch release that sends no `resolved_priority` their own priority is P0. They start and
-	// hold their slot outside the cap, so the cap counts the other holders of `active` alone (R10
-	// of dispatch://INFRA-3199). Every body at p0BoundContract carries it, 0 included; a body
-	// served a caller below that contract leaves it out (shaping.go's withoutP0Start).
-	P0Holders *int `json:"p0Holders,omitempty"`
-	// P0Bound is the P0 bound in force, legion.yaml's and the live value that stands, with who set
-	// it and when (P0BoundView, P0BoundStateTx). Every body the daemon's state route serves at
-	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
-	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
+	// P0Holders and P0Bound are no keys of this daemon's own body (retiredP0BoundContract): the
+	// ceiling counts every holder alike, and no P0 bound is in force or configured. A caller below
+	// that entry, at or above p0BoundContract, still reads both, so the stand-in written for it
+	// (withRetiredP0Bound) sets them: P0Holders 0, and P0Bound with no bound in force or configured
+	// and the live value LegacyP0BoundLive holds. A caller below p0BoundContract is served neither
+	// (withoutP0Start).
+	P0Holders *int         `json:"p0Holders,omitempty"`
+	P0Bound   *P0BoundView `json:"p0Bound,omitempty"`
+	// LegacyP0BoundLive is the live value the project's newest stored change of the retired P0
+	// bound left standing (LegacyP0BoundLiveTx), nil where none stands: what the stand-in serves a
+	// caller below retiredP0BoundContract as `p0Bound.live`, read as that caller's daemon read it.
+	// It is no key of any body.
+	LegacyP0BoundLive *P0BoundLiveView `json:"-"`
 	// Active is every issue holding an admission slot, a child as much as a root. The cap counts
 	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), so one tree
-	// with three slot holders has three entries here. A slot holder can be at work, held or
-	// waiting on a person. In accepting, retro and merging an issue keeps a slot only with a live
-	// approval binding (record.SlotRule.KeepsSlotAt). An issue at work in those phases without
-	// that binding is in neither `active` nor `waiting`. Neither is an issue in verifying, whose
-	// merge out of merging ended its binding and which keeps no slot, nor one that is done or out
-	// of the workflow.
-	// A step after accepting that requires a slot waits for one if the issue does not already hold
-	// one.
+	// with three slot holders has three entries here, and every holder counts alike whatever its
+	// priority level. A slot holder is a run with runnable work: at work, held, or past its review
+	// in accepting, retro or merging. A run that waits on a person, on an open child, or before
+	// its acceptance on an unfinished prerequisite gives its slot back while it waits, and keeps its
+	// permission, so it takes the slot back in the pass its wait ends even where that puts `active`
+	// above `cap`. Neither is an issue in verifying, which keeps no slot, nor one that is done or
+	// out of the workflow.
 	// An issue released to wait on another issue holds no slot while it waits
 	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
-	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
-	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
-	// merging gives no slot back (blockers.waitsOf).
+	// `blocked`, unlike a parked issue, which stands in none of the three lists. A wait on a
+	// Dispatch prerequisite in accepting, retro or merging gives no slot back: that work runs
+	// whatever the link says (blockers.waitsOf).
 	Active []string `json:"active"`
 	// Waiting is the admission line. Dispatch's decision orders the bands and the new starts
 	// in each band. Within a band, returned work comes first, oldest first. Without a current
@@ -821,10 +822,8 @@ func (a Admission) MarshalJSON() ([]byte, error) {
 }
 
 // AdmissionOf serves the block blockers.AdmissionOf builds, field for field, including rank.
-// The state route adds `p0Bound` from its own read (P0BoundStateTx). The event does not carry it.
 func AdmissionOf(block record.AdmissionBlock) Admission {
-	p0Holders := block.P0Holders
-	return Admission{Cap: block.Cap, P0Holders: &p0Holders, Active: block.Active, Waiting: block.Waiting,
+	return Admission{Cap: block.Cap, Active: block.Active, Waiting: block.Waiting,
 		Trees: block.Trees, Blocked: block.Blocked, Held: block.Held, Rank: &block.Rank}
 }
 

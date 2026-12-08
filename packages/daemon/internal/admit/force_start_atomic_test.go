@@ -48,44 +48,49 @@ func (s forceFaultStore) PutForceStartDecision(ctx context.Context, tx pgx.Tx, d
 	return s.Store.PutForceStartDecision(ctx, tx, decision)
 }
 func (s forceFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if s.fail == "task" && row.Kind == record.OutboxKindSupervise {
+		return errors.New("injected task failure")
+	}
 	if s.fail == "publication" && row.Kind == record.OutboxKindForceStartPublish {
 		return errors.New("injected publication failure")
 	}
 	return s.Store.Enqueue(ctx, tx, row)
 }
-func (s forceFaultStore) EnqueueID(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
+func (s forceFaultStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 	if s.fail == "task" && row.Kind == record.OutboxKindSupervise {
-		return 0, errors.New("injected task failure")
+		return errors.New("injected task failure")
 	}
-	return s.Store.EnqueueID(ctx, tx, row)
+	return s.Store.EnqueueStart(ctx, tx, row)
 }
 
 func TestForceStartRollsBackPermitTaskDecisionAndPublicationOnFailure(t *testing.T) {
 	t.Parallel()
 	for _, fault := range []string{"permit", "fenced permit", "slot", "task", "decision", "publication"} {
-		t.Run(fault, func(t *testing.T) {
-			pool, a, d := forceRig(t, false)
-			before := issue(t, pool, forceTarget)
-			faulty := forceFaultStore{Store: a.store, fail: fault}
-			a.store = faulty
-			a.engine = workflow.New(faulty, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			fact := prepareForce(t, pool, a, d)
-			_, err := intake.ApplyFact(t.Context(), pool, "force-test", "failed", fact, Handlers(a.store, testProject, a.engine, a)...)
-			if err == nil {
-				t.Fatal("atomic fault returned success")
-			}
-			assertForceUntouched(t, pool, before)
-			if forceDecision(t, pool, fact.RequestID) != nil {
-				t.Fatal("failed transaction committed a decision")
-			}
-			var effects int
-			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1`, forceTarget).Scan(&effects); err != nil {
-				t.Fatal(err)
-			}
-			if effects != 0 {
-				t.Fatalf("failed transaction left %d bootstrap/publication rows", effects)
-			}
-		})
+		for _, child := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/child=%t", fault, child), func(t *testing.T) {
+				pool, a, d := forceRig(t, child)
+				before := issue(t, pool, forceTarget)
+				faulty := forceFaultStore{Store: a.store, fail: fault}
+				a.store = faulty
+				a.engine = workflow.New(faulty, workflow.Config{Project: testProject, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				fact := prepareForce(t, pool, a, d)
+				_, err := intake.ApplyFact(t.Context(), pool, "force-test", "failed", fact, Handlers(a.store, testProject, a.engine, a)...)
+				if err == nil {
+					t.Fatal("atomic fault returned success")
+				}
+				assertForceUntouched(t, pool, before)
+				if forceDecision(t, pool, fact.RequestID) != nil {
+					t.Fatal("failed transaction committed a decision")
+				}
+				var effects int
+				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1`, forceTarget).Scan(&effects); err != nil {
+					t.Fatal(err)
+				}
+				if effects != 0 {
+					t.Fatalf("failed transaction left %d bootstrap/publication rows", effects)
+				}
+			})
+		}
 	}
 }
 
@@ -130,6 +135,13 @@ func TestForceStartFencesRelationshipsAndTreeRunUnderTheFactLock(t *testing.T) {
 	for _, change := range []string{"target parent", "target tree", "target generation", "root parent", "root generation", "root tree run"} {
 		t.Run(change, func(t *testing.T) {
 			pool, a, d := forceRig(t, true)
+			if change == "root tree run" {
+				// A next change raises the root's generation without rerunning its tree.
+				// Complete the tree rerun after preparation to isolate the tree-run fence.
+				root := issue(t, pool, forceRoot)
+				root.Generation++
+				putIssue(t, pool, root)
+			}
 			fact := prepareForce(t, pool, a, d)
 			key := forceTarget
 			if strings.HasPrefix(change, "root ") {
@@ -145,7 +157,16 @@ func TestForceStartFencesRelationshipsAndTreeRunUnderTheFactLock(t *testing.T) {
 			case "target generation", "root generation":
 				moved.Generation++
 			case "root tree run":
-				moved.TreeGeneration = 9
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := a.engine.ClearTreeGeneration(t.Context(), tx, moved.Key, moved.Generation-1, fixedNow); err != nil {
+						t.Fatal(err)
+					}
+				})
+				current := issue(t, pool, forceRoot)
+				if current.TreeRun() == fact.Root.TreeRun || current.Generation != fact.Root.Generation {
+					t.Fatalf("tree rerun changed generation %d/run %d from fence %+v; want only the persisted tree run changed",
+						current.Generation, current.TreeRun(), fact.Root)
+				}
 			}
 			putIssue(t, pool, moved)
 			before := issue(t, pool, forceTarget)

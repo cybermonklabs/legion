@@ -43,10 +43,7 @@ type Settings struct {
 	StateDir      string          `json:"state_dir"`
 	Runtime       RuntimeSettings `json:"runtime"`
 	// AdmissionCap is the cap; `admission.cap` carries the same value, read from the same configuration.
-	AdmissionCap int `json:"admission_cap"`
-	// AdmissionP0Bound is legion.yaml's P0 bound, absent while the file gives none; the bound in
-	// force, which a value set while the daemon runs may replace, is `admission.p0Bound`.
-	AdmissionP0Bound *int   `json:"admission_p0_bound,omitempty"`
+	AdmissionCap     int    `json:"admission_cap"`
 	DaemonURL        string `json:"daemon_url"`
 	WorkerStreamPort int    `json:"worker_stream_port"`
 	// OmpInvocation is absent while the file sets none; OmpLaunchPrefix is `[]` then, and otherwise
@@ -62,6 +59,8 @@ type Settings struct {
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
+	// PlanGuidance is the path of the owners' plan guidance, absent while the file sets none.
+	PlanGuidance string `json:"plan_guidance,omitempty"`
 	// PrivateNameRulesFile is the deployment's private-name rule file's path, from
 	// `private_name_rules_file` or else LEGION_PRIVATE_NAME_RULES_FILE in the daemon's environment,
 	// absent while neither names one. It is the path alone, as `instructions` is, and never the
@@ -601,13 +600,13 @@ func SettingsOf(cfg config.Config) Settings {
 		StateDir:                                cfg.StateDir,
 		Runtime:                                 RuntimeSettings{Name: cfg.Runtime.Name, Kubernetes: kubernetesSettingsOf(cfg.Runtime.Kubernetes), Tmux: tmuxSettingsOf(cfg.Runtime.Tmux)},
 		AdmissionCap:                            cfg.AdmissionCap,
-		AdmissionP0Bound:                        cfg.AdmissionP0Bound,
 		DaemonURL:                               endpointOf(cfg.DaemonURL),
 		WorkerStreamPort:                        cfg.WorkerStreamPort,
 		OmpInvocation:                           cfg.OmpInvocation,
 		OmpLaunchPrefix:                         stringsOf(omplaunch.PrefixShown(cfg.OmpLaunchPrefix)),
 		ProviderKeys:                            make([]string, len(cfg.ProviderKeys)),
 		Instructions:                            cfg.InstructionsPath,
+		PlanGuidance:                            cfg.PlanGuidancePath,
 		PrivateNameRulesFile:                    cfg.PrivateNameRulesFile,
 		WorkerBootTimeoutSeconds:                seconds(cfg.WorkerBootTimeout),
 		WorkerRPCTimeoutSeconds:                 seconds(cfg.WorkerRPCTimeout),

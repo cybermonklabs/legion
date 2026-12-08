@@ -34,9 +34,9 @@ import {
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionEscalateRequest,
-  LegionFreshSessionResponse,
   LegionForceStartRequest,
   LegionForceStartResponse,
+  LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
@@ -53,11 +53,9 @@ import {
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
-  LegionOperatorProjectP0BoundRequest,
   LegionOperatorProjectPauseRequest,
   LegionOwedRequest,
   LegionOwedResponse,
-  LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
   LegionPhaseRetryRequest,
@@ -65,7 +63,6 @@ import {
   LegionPlanRegisterResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
-  LegionProjectP0BoundRequest,
   LegionProjectPauseRequest,
   LegionProjectPauseResponse,
   LegionProjectResumeRequest,
@@ -289,13 +286,6 @@ const schemas: Record<string, z.ZodType> = {
   "project-pause-refused.json": LegionPauseFailureResponse,
   "project-paused.json": LegionPauseFailureResponse,
   "project-resume-refused.json": LegionPauseFailureResponse,
-  // The P0 bound the controller's set and clear left in force (the P0 start's contract entry), each written from
-  // what the route itself answers (internal/api's TestP0BoundRouteGoldens): a set of 2 over
-  // legion.yaml's 3, a set of none after it, whose bound in force and live bound are null, and the
-  // clear after that.
-  "p0-bound.json": LegionP0BoundResponse,
-  "p0-bound-none.json": LegionP0BoundResponse,
-  "p0-bound-clear.json": LegionP0BoundResponse,
   "force-start.json": LegionForceStartResponse,
   // The replay and the discard of the intake's give-ups (contract 228), written by internal/api's
   // TestIntakeReplayAnswerGolden and TestIntakeDiscardAnswerGolden from what each route answers:
@@ -702,7 +692,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "project-resume": [LegionProjectResumeResponse],
   "plan-register": [LegionPlanRegisterResponse],
   "intake-discard": [LegionIntakeDiscardResponse],
-  "p0-bound": [LegionP0BoundResponse],
+  "p0-bound": [LegionStateResponse.shape.admission.unwrap().shape.p0Bound.unwrap()],
   "pod-update": [LegionPodUpdateResponse],
   "defect-report": [LegionDefectReportResponse],
   "defect-withdraw": [LegionDefectWithdrawResponse],
@@ -4709,30 +4699,28 @@ test("a pause rejects an empty reason", () => {
   expect(LegionOperatorProjectPauseRequest.safeParse({ reason: "" }).success).toBeFalse();
 });
 
-// A set of the P0 bound names a bound, a whole number from 1 to 2147483647, the most the daemon's
-// store holds, as the daemon takes it (`INVALID_P0_BOUND` otherwise): the controller's request and
-// the operator's take the same bounds, and the answer carries no other.
-test("a set of the P0 bound takes a bound from 1 to 2147483647 and refuses one past either end", () => {
-  const grantId = "controller-grant-1";
-  const reason = "the P0 issues outran the gateway";
-  for (const [bound, taken] of [
-    [1, true],
-    [2147483647, true],
-    [0, false],
-    [2147483648, false],
-  ] as const) {
-    expect(
-      LegionProjectP0BoundRequest.safeParse({ grantId, bound, reason }).success,
-      `${bound}`
-    ).toBe(taken);
-    expect(
-      LegionOperatorProjectP0BoundRequest.safeParse({ bound, reason }).success,
-      `${bound}`
-    ).toBe(taken);
-    expect(LegionP0BoundResponse.safeParse({ bound, configured: bound }).success, `${bound}`).toBe(
-      taken
-    );
-  }
+test("mixed-build state keeps historical P0 bound data without requiring it", () => {
+  const state = fixture("state.json") as Record<string, unknown>;
+  const legacy = {
+    bound: null,
+    configured: null,
+    live: {
+      bound: 2,
+      setBy: { kind: "controller" as const, session: "stored-session" },
+      setAt: "2026-11-24T06:00:00Z",
+      reason: "the stored request",
+    },
+  };
+  const admission = {
+    ...(state.admission as Record<string, unknown>),
+    p0Holders: 0,
+    p0Bound: legacy,
+  };
+  expect(LegionStateResponse.parse({ ...state, admission }).admission?.p0Bound).toEqual(legacy);
+  const { p0Holders: _holders, p0Bound: _bound, ...current } = admission;
+  expect(
+    LegionStateResponse.parse({ ...state, admission: current }).admission?.p0Bound
+  ).toBeUndefined();
 });
 
 // The intake's open give-ups (contract 228). The golden counts two consumers' and lists three

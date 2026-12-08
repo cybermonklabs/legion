@@ -11,11 +11,6 @@
   },
   "admission": {
     "cap": 7,
-    "p0Holders": 0,
-    "p0Bound": {
-      "bound": 4,
-      "configured": 4
-    },
     "active": [],
     "waiting": [],
     "trees": [],
@@ -316,7 +311,6 @@
       }
     },
     "admission_cap": 7,
-    "admission_p0_bound": 4,
     "daemon_url": "http://legion-daemon.internal.example:13370",
     "worker_stream_port": 13371,
     "omp_launch_prefix": [],
@@ -325,6 +319,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,

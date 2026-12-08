@@ -920,10 +920,9 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if !ok {
 		return nil
 	}
-	// The move out of merging ends the slot binding of its approval (enterVerifying ends it on the
-	// table's move, and leave on a move to done): verifying holds no slot (record.MainRule), and a
-	// binding left live there would mark a start in retro, an implementer's phase while the issue
-	// waits (phase.RoleFor), for a slot no pass gives.
+	// The move out of merging ends the record of its approval (enterVerifying ends it on the
+	// table's move, and leave on a move to done): the task it approved has merged, and a rollback
+	// to the release before reads a live binding as its slot rule.
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return err
 	}

@@ -262,9 +262,9 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
-	// The projection gives `p0Holders` on every state (the P0 start's entry); `p0Bound` is the daemon's
-	// source's, which this test's source is not.
-	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "p0Holders", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
+	// The admission block of this daemon's own body carries no `p0Holders` and no `p0Bound`
+	// (retiredP0BoundContract): the ceiling counts every holder alike.
+	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
 		t.Fatalf("the admission object carries %v, want %v, including the delivery rank state and the slots reading", got, want)
 	}
 

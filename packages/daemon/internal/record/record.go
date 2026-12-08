@@ -156,8 +156,9 @@ type Issue struct {
 	Hold            *Hold
 	LastDispatchSeq int64
 	// RunPermit is the persisted permission of this run, read through Continues.
-	// Only GrantRunPermit and the first slot grant create it. PutIssue ignores the
-	// copy's permit and ends the stored one on a new generation or workflow exit.
+	// Only GrantRunPermit, the first slot grant and a project's one cutover
+	// (CutOverRunPermits) create it. PutIssue ignores the copy's permit and ends the
+	// stored one on a new generation or workflow exit.
 	RunPermit *RunPermit
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
 	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
@@ -3509,12 +3510,15 @@ type Store interface {
 	GrantRunPermit(ctx context.Context, tx pgx.Tx, issue string, permit RunPermit) (bool, error)
 	// ClearRunPermit ends the named generation's permission, leaving a later run's.
 	ClearRunPermit(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
-	// BindSlot records an effective approval, or marks that approval as owing a slot again.
+	// CutOverRunPermits takes project's run permit cutover once: where the project has no
+	// cutover row yet (run_permit_cutovers), it writes one and grants admission permission to
+	// each of the project's runs an earlier release left in flight, and answers the issues it
+	// granted and true. With the row already written it changes nothing and answers false.
+	CutOverRunPermits(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, bool, error)
+	// BindSlot records an effective review approval (SlotBinding).
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
-	// ClearSlotBinding ends the approval's claim to a slot.
+	// ClearSlotBinding ends the approval's record.
 	ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error
-	// ClearSlotOwed marks an approval whose slot has been accounted for.
-	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
 	// column nowhere, so no stale copy of an issue can write a movement away.
@@ -4765,6 +4769,27 @@ type Store interface {
 	// DeleteHandoverAt deletes issue's fence only while it is the one tree and linger generation
 	// name: a newer linger's fence on the same issue belongs to its own outbox row.
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
+	// PutStatusWriteAttempt keeps the attempt of the identity of a next change's status write,
+	// made at the row's first attempt and moved to the attempt's read sequence at a later one,
+	// only while leaseToken holds the row, and answers false, writing nothing, where it does not
+	// (status_write_ids.go).
+	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
+	// StatusWriteOfRow is the identity outbox row row kept, nil for none.
+	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
+	// StatusWriteByID is the identity whose UUID writeID names, nil for none.
+	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
+	// MatchStatusWrite records seq, the sequence of the write's event the consumer met, on the
+	// identity writeID names where it has none.
+	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
+	// BumpStatusWriteKey adds one to the key round of outbox row row's identity while leaseToken
+	// holds the row, and answers whether it did.
+	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
+	// OpenStatusWrites is whether issue has an identity the consumer has not matched whose read
+	// sequence is at or above seq, the record's.
+	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
+	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
+	// whose read sequence is below its issue's record's, and answers how many it deleted.
+	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
