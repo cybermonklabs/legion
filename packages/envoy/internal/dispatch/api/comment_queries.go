@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -845,22 +846,34 @@ type commentSideRows struct {
 // a comment's scopes, which only scopedCommentSideTablesQuery answers. Then it reads the row as
 // that kind: a mention's comment id, target, delivery and resolved session id from
 // commentMentionColumns, an attempt by scanCommentDelivery, or a comment's id and its two scopes,
-// from the columns it finds by the names body_scope and block_scope. For a mention and an attempt,
-// the nil destinations after commentDeliveryColumns' places skip the kind and every column after
-// it. pgx's Scan decodes the row Next read each time it is called and skips a nil destination, so
-// one row is scanned twice.
+// from the columns it finds by the names body_scope and block_scope, refusing a row of scopes where
+// either name is missing. For a mention and an attempt, the nil destinations after
+// commentDeliveryColumns' places skip the kind and every column after it. pgx's Scan decodes the
+// row Next read each time it is called and skips a nil destination, so one row is scanned twice.
+// The destinations of each kind are built once, before the first row, and the variables a mention
+// and a row of scopes are read into are zeroed before each row is scanned into them.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
 	named := func(name string) int {
 		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })
 	}
 	kindColumn, bodyColumn, blockColumn := named("mention"), named("body_scope"), named("block_scope")
-	var isMention *bool
+	var isMention pgtype.Bool
 	kind := make([]any, len(fields))
 	var afterDelivery []any
 	if kindColumn >= 0 {
 		kind[kindColumn] = &isMention
 		afterDelivery = make([]any, len(fields)-kindColumn)
+	}
+	var commentID string
+	var mention model.Mention
+	mentioned := slices.Concat([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+		nil, nil, nil, nil, nil, nil, nil}, afterDelivery)
+	var body, block *string
+	var scoped []any
+	if bodyColumn >= 0 && blockColumn >= 0 {
+		scoped = make([]any, len(fields))
+		scoped[0], scoped[bodyColumn], scoped[blockColumn] = &commentID, &body, &block
 	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
@@ -871,25 +884,20 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 			return nil, err
 		}
 		switch {
-		case isMention == nil:
-			if bodyColumn < 0 || blockColumn < 0 {
+		case !isMention.Valid:
+			if scoped == nil {
 				return nil, errors.New("read comment side tables: a row of scopes, and no column is named body_scope or block_scope")
 			}
-			var commentID string
-			var body, block *string
-			scoped := make([]any, len(fields))
-			scoped[0], scoped[bodyColumn], scoped[blockColumn] = &commentID, &body, &block
+			commentID, body, block = "", nil, nil
 			if err := rows.Scan(scoped...); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]
 			side.scopes = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
 			sides[commentID] = side
-		case *isMention:
-			var commentID string
-			var mention model.Mention
-			if err := rows.Scan(append([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil}, afterDelivery...)...); err != nil {
+		case isMention.Bool:
+			commentID, mention = "", model.Mention{}
+			if err := rows.Scan(mentioned...); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]

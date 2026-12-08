@@ -184,7 +184,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	t.Helper()
 	want, found := baseline.Cases[name]
 	if !found {
-		t.Fatalf("pre-change baseline has no case %q", name)
+		t.Fatalf("baseline has no case %q", name)
 	}
 	// Replace only the captured fixture's named string values. The live body is never
 	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
@@ -213,7 +213,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 			at++
 		}
 		start := max(0, at-40)
-		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
+		t.Errorf("response differs from baseline %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
 			baseline.Head, at, len(got), len(want), got[start:], want[start:])
 	}
 }

@@ -1329,43 +1329,37 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 	return s.loadAskFor(ctx, q, nil, id)
 }
 
-// loadAskQuery is loadAsk's statement: the ask $1 names as every ask read reads it, with the id of
-// the event that opened it at the cut ctx carries, or at the present, as its last column
-// (events.AskOpenedEventIDSQL), null where no event did. The event's column depends on ctx, so the
-// statement is built for each read.
-func loadAskQuery(ctx context.Context) string {
+// loadAskQuery is loadAskFor's statement: the ask $1 names as every ask read reads it, with the id
+// of the event that opened it at the cut ctx carries, or at the present, as its next column
+// (events.AskOpenedEventIDSQL), null where no event did, and where scoped the ask's scope for the
+// reader bound at $2 as its last column (askReaderScopeColumn), after the opening event's id. The
+// event's column depends on ctx, so the statement is built for each read.
+func loadAskQuery(ctx context.Context, scoped bool) string {
+	scope := ``
+	if scoped {
+		scope = `, ` + askReaderScopeColumn(2)
+	}
 	return `
-		select ` + askReadColumns + `, ` + events.AskOpenedEventIDSQL(ctx) + `
-		` + askReadFrom + `
-		where a.id = $1
-	`
-}
-
-// scopedLoadAskQuery is loadAskQuery with the ask's scope for the reader bound at $2 as its last
-// column (askReaderScopeColumn), after the opening event's id.
-func scopedLoadAskQuery(ctx context.Context) string {
-	return `
-		select ` + askReadColumns + `, ` + events.AskOpenedEventIDSQL(ctx) + `, ` + askReaderScopeColumn(2) + `
+		select ` + askReadColumns + `, ` + events.AskOpenedEventIDSQL(ctx) + scope + `
 		` + askReadFrom + `
 		where a.id = $1
 	`
 }
 
 // loadAskFor is loadAsk for the read of one ask that answers scopeFor: the same statement with the
-// ask's scope for that reader as its last column (scopedLoadAskQuery), set as the ask's Scope. A
+// ask's scope for that reader as its last column (loadAskQuery, scoped), set as the ask's Scope. A
 // nil scopeFor reads loadAsk's statement, as a write's read does. Either statement reads the id of
 // the event that opened the ask beside its row, and an ask no event opened is refused
 // (missingAskOpenedEvent).
 func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
 	var openedEventID *int64
 	var scope *string
-	statement, arguments, extra := loadAskQuery, []any{id}, []any{&openedEventID}
+	arguments, extra := []any{id}, []any{&openedEventID}
 	if scopeFor != nil {
-		statement = scopedLoadAskQuery
 		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
 		extra = append(extra, &scope)
 	}
-	ask, _, err := scanAskRead(q.QueryRow(ctx, statement(ctx), arguments...), extra...)
+	ask, _, err := scanAskRead(q.QueryRow(ctx, loadAskQuery(ctx, scopeFor != nil), arguments...), extra...)
 	if err != nil {
 		return model.Ask{}, err
 	}
