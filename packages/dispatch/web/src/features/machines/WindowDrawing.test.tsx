@@ -6,7 +6,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Agent } from "../../api/types";
+import releaseCaptures from "./fixtures/tmux-3.8-release-captures.json";
 import type { MachinePane, MachineWindow } from "./machine-model";
+import { capturedLayout, capturedPanes } from "./tmux-capture-fixture";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
 
 /** A viewer who is owed nothing by any session: the drawing takes the counts, it never reads
@@ -202,6 +204,52 @@ test("a zoomed pane is marked, and a pane two sessions name says how many", () =
   }
 });
 
+test("a zoomed pane is marked in the complete saved JSON tiled layout", () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const capture = releaseCaptures["zoomed-saved-tiled"];
+  // The capture's `zoomed` is its window's flag, and every session in that window reports it.
+  const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
+    const reported = session(String(index).repeat(16), `Zoomed window pane ${paneIndex}`);
+    return pane(cell.paneId, paneIndex, reported, { zoomed: capture.zoomed });
+  });
+  const view = draw(
+    <WindowDrawing
+      counts={NOTHING_OWED}
+      now={NOW}
+      width={1440}
+      window={window(panes, capturedLayout(capture))}
+    />
+  );
+  try {
+    expect(screen.getByTestId("window-drawing").getAttribute("data-drawn")).toBe("layout");
+    expect(screen.queryByTestId("window-pane-list")).toBeNull();
+    const layout = screen.getByTestId("window-layout");
+    expect([layout.getAttribute("data-columns"), layout.getAttribute("data-rows")]).toEqual([
+      "200",
+      "60",
+    ]);
+    const drawn = boxes();
+    expect(drawn.map((box) => box.getAttribute("data-pane"))).toEqual(
+      panes.map((reported) => reported.paneId)
+    );
+    // The saved boxes, where `list-panes` gave the zoomed pane the whole window.
+    const places = drawn.map(({ style }) => [style.left, style.top, style.width, style.height]);
+    expect(places).toEqual([
+      ["0%", "0%", "50%", "100%"],
+      [`${(101 / 200) * 100}%`, "0%", `${(99 / 200) * 100}%`, "100%"],
+    ]);
+    expect(drawn.map((box) => box.getAttribute("data-zoomed"))).toEqual(["true", "true"]);
+    for (const [index, reported] of panes.entries()) {
+      expect(within(drawn[index]).getByTestId("window-pane-zoomed").textContent).toBe("Zoomed");
+      const link = { name: reported.session.title };
+      expect(within(drawn[index]).getAllByRole("link", link)).toHaveLength(1);
+    }
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("a pane box too narrow or too short to read draws the window as a list, and says why", () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const panes = [pane("%0", 0, session("a".repeat(16), "Planner"))];
@@ -283,58 +331,54 @@ test("a window with no layout, and one whose layout will not read, are lists wit
   }
 });
 
-test("a float before a tiled sibling lists every reported pane instead of drawing boxes", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const panes = [
-    pane("%0", 0, session("a".repeat(16), "Planner")),
-    pane("%1", 1, session("b".repeat(16), "Builder")),
-    pane("%2", 2, session("c".repeat(16), "Floating")),
-    pane("%7", 3, session("d".repeat(16), "Just split")),
-  ];
-  // Constructed: the float overlaps both tiled panes, but precedes the right tile in layout
-  // order. Its positive offsets and readable size would otherwise let it reach the drawing.
-  const layout = JSON.stringify({
-    L: {
-      c: [
-        { t: "p", w: 100, h: 60, x: 0, y: 0, I: "%0" },
-        { t: "p", w: 80, h: 20, x: 60, y: 10, z: 0, I: "%2" },
-        { t: "p", w: 99, h: 60, x: 101, y: 0, I: "%1" },
-      ],
-      h: 60,
-      t: "h",
-      w: 200,
-      x: 0,
-      y: 0,
-    },
-    V: 2,
-  });
-  const view = draw(
-    <WindowDrawing counts={NOTHING_OWED} now={NOW} width={1440} window={window(panes, layout)} />
-  );
-  try {
-    expect(screen.getByTestId("window-drawing").getAttribute("data-drawn")).toBe("list");
-    expect(screen.queryByTestId("window-layout")).toBeNull();
-    expect(screen.queryByTestId("window-pane")).toBeNull();
-    const list = screen.getByTestId("window-pane-list");
-    expect(list.getAttribute("data-reason")).toBe("unreadable-layout");
-    expect(within(list).getByTestId("window-pane-list-reason").textContent).toBe(
-      "This window's layout could not be read, so its panes are listed by pane index instead."
+test.each(["positive-mixed", "negative-offset"] as const)(
+  "a floating layout lists every reported session instead of drawing a tiled subset: %s",
+  (arrangement) => {
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const capture = releaseCaptures[arrangement];
+    const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
+      const reported = session(String(index).repeat(16), `${arrangement} pane ${paneIndex}`);
+      return pane(cell.paneId, paneIndex, reported);
+    });
+    // A later report can name a pane the captured layout has not heard of yet.
+    panes.push(pane("%7", 3, session("d".repeat(16), "Just split")));
+    const view = draw(
+      <WindowDrawing
+        counts={NOTHING_OWED}
+        now={NOW}
+        width={1440}
+        window={window(panes, capturedLayout(capture))}
+      />
     );
-    const rows = within(list).getAllByTestId("window-pane-row");
-    expect(rows.map((row) => row.getAttribute("data-pane"))).toEqual(["%0", "%1", "%2", "%7"]);
-    expect(rows.map((row) => row.getAttribute("data-pane-index"))).toEqual(["0", "1", "2", "3"]);
-    expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual(
-      panes.map((pane) => pane.session.session_id)
-    );
-    for (const [index, title] of ["Planner", "Builder", "Floating", "Just split"].entries()) {
-      expect(within(rows[index]).getByRole("link", { name: title })).toBeDefined();
+    try {
+      const drawing = screen.getByTestId("window-drawing");
+      expect(drawing.getAttribute("data-drawn")).toBe("list");
+      expect(screen.queryByTestId("window-layout")).toBeNull();
+      expect(screen.queryByTestId("window-pane")).toBeNull();
+      const list = screen.getByTestId("window-pane-list");
+      expect(list.getAttribute("data-reason")).toBe("unreadable-layout");
+      const rows = within(list).getAllByTestId("window-pane-row");
+      expect(rows.map((row) => row.getAttribute("data-pane"))).toEqual(
+        panes.map((pane) => pane.paneId)
+      );
+      expect(rows.map((row) => row.getAttribute("data-pane-index"))).toEqual(
+        panes.map((pane) => String(pane.paneIndex))
+      );
+      expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual(
+        panes.map((pane) => pane.session.session_id)
+      );
+      for (const [index, reported] of panes.entries()) {
+        const link = { name: reported.session.title };
+        expect(within(rows[index]).getAllByRole("link", link)).toHaveLength(1);
+        expect(within(drawing).getAllByRole("link", link)).toHaveLength(1);
+      }
+      expect(screen.queryByTestId("window-unnamed-panes")).toBeNull();
+    } finally {
+      view.unmount();
+      agents.mockRestore();
     }
-    expect(screen.queryByTestId("window-unnamed-panes")).toBeNull();
-  } finally {
-    view.unmount();
-    agents.mockRestore();
   }
-});
+);
 
 test("a pane whose session holds an open ask waiting on the viewer needs them", () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
