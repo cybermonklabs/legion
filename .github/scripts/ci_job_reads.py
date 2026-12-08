@@ -346,8 +346,11 @@ WORKSPACES = root_workspaces()
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
-    installs the workspace's dependencies. The one job on this read without bun_job below is
-    sessions-script, whose test and the script it spawns import node: builtins and bun alone."""
+    installs the workspace's dependencies. Three jobs are on this read without bun_job below:
+    sessions-script, whose test and the script it spawns import node: builtins and bun alone;
+    formal-models' legs whose model sets `bun`; and text-checks, for the tools module's tests,
+    where legion-carry's specifier pass installs its own TypeScript from
+    tools/moves/internal/tsbridge/bun.lock."""
     return reads(
         (".github/actions/setup-bun/**", at(job, "./.github/actions/setup-bun", workflow)),
         (".bun-version", "`.github/actions/setup-bun/action.yml#bun-version-file`, `.github/actions/setup-bun/action.yml#bun-already-here` and `.github/actions/setup-bun/action.yml#bun-second-source`: "
