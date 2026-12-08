@@ -32,18 +32,19 @@ never their values, once before it starts the binary and, when that run read a s
 it reaps it. pg-counters is GO_CPU_PG_COUNTERS, else $RUNNER_TEMP/pg-counters, the first that is
 an executable file. It runs with the binary's environment less DATABASE_COST_DIR and RUNNER_TEMP,
 with which testdbcost, which it links, would write a span file of its own, its stderr dropped,
-and within 10 s: its own bound of 5 s for each server, and room for its start. A binary whose
-environment sets none of the four, or that is no test binary or lists its tests, gets no reading
-and its row no `postgres`.
+and within 10 s: its own bound of 5 s for each server, and room for its start. A test binary that
+runs tests with none configured records `postgres: []`. A non-test binary or a run that only
+lists tests gets no reading and no `postgres` key.
 
 The row's `postgres` then holds one entry for each server the reading before the binary named,
 and one for each variable it named none for: `var`, its first variable, `vars`, all of them, and
 `read_s`, the seconds its two readings took as pg-counters timed them (for a run that gave no line
 for it, the seconds the wrapper waited for that run). A server both runs read has `server` (its
 system identifier), `instance_id`, `server_version_num` and `source`, and `before` and `after`,
-each its line less var, vars, server and read_s, so a server started again between them shows
-as two instance ids. Any other has `unread`, the first reason either run gave: `no reader` when
-there is no pg-counters, it cannot start, exits non-zero, or prints no line for the server or a
+each its line less var, vars, server and read_s, with the wrapper's actual wall-clock `read_start`
+and `read_end`. These bracket the reader run, not the binary or the reader's duration. A server
+started again between them shows as two instance ids. Any other has `unread`, the first reason either run gave:
+`no reader` when there is no pg-counters, it cannot start, exits non-zero, or prints no line for the server or a
 line that is not one of its lines; `timeout` when it ran past its 10 s; else the reason its line
 gave (`connect failed`, `timeout`, `no pg_stat_checkpointer`). A reading never changes the
 binary's run, its exit or its output.
@@ -59,6 +60,7 @@ Standard library only. Linux only: it reads /proc and uses waitid and PR_SET_PDE
 import contextlib
 import ctypes
 import json
+import math
 import os
 import signal
 import subprocess
@@ -218,14 +220,15 @@ def write_row(directory: str, row_id: str, row: dict) -> None:
         raise
 
 
+def runs_tests(argv: list[str]) -> bool:
+    """Whether this .test binary runs tests rather than only listing them."""
+    return os.path.basename(argv[0]).endswith(".test") and not any(
+        arg.lstrip("-").partition("=")[0] == "test.list" for arg in argv[1:] if arg.startswith("-"))
+
+
 def postgres_names(argv: list[str], environment: dict[bytes, bytes]) -> list[str]:
-    """The PG_VARS the binary's environment sets, when it is a test binary that runs its tests: its
-    basename ends `.test` and no argument is -test.list, under which it lists them and runs none.
-    None otherwise."""
-    if not os.path.basename(argv[0]).endswith(".test"):
-        return []
-    flags = [arg.lstrip("-").partition("=")[0] for arg in argv[1:] if arg.startswith("-")]
-    if "test.list" in flags:
+    """The configured PG_VARS for a test run; [] for a non-test binary or a -test.list invocation."""
+    if not runs_tests(argv):
         return []
     return [name for name in PG_VARS if environment.get(name.encode())]
 
@@ -245,6 +248,7 @@ def counters_lines(out: bytes) -> list[dict] | None:
     """pg-counters' lines, or None when one is no such line: a JSON object whose vars are names,
     its var the first of them, with read_s seconds and either unread or what names its server."""
     lines = []
+    seen = set()
     for text in out.splitlines():
         try:
             line = json.loads(text)
@@ -257,9 +261,14 @@ def counters_lines(out: bytes) -> list[dict] | None:
             and all(isinstance(name, str) for name in line["vars"])
             and line.get("var") == line["vars"][0]
             and isinstance(line.get("read_s"), (int, float))
+            and not isinstance(line["read_s"], bool)
+            and math.isfinite(line["read_s"]) and line["read_s"] >= 0
             and (isinstance(line.get("unread"), str) or all(f in line for f in SERVER_FIELDS))
         ):
             return None
+        if len(set(line["vars"])) != len(line["vars"]) or seen.intersection(line["vars"]):
+            return None
+        seen.update(line["vars"])
         lines.append(line)
     return lines
 
@@ -289,7 +298,9 @@ def run_counters(
 
 def read_counters(reader: str | None, names: list[str], environment: dict[bytes, bytes]) -> dict:
     """One reading of the servers names name: pg-counters' `lines`, `unread`, the reason the run
-    gave none or None, and `seconds`, the wall seconds the run took."""
+    gave none or None, `seconds`, its duration, and the actual wall-clock read_start/read_end.
+    The times bracket the whole invocation, including a failed reader."""
+    read_start = time.time()
     started = time.monotonic()
     try:
         lines, unread = run_counters(reader, names, environment)
@@ -297,7 +308,8 @@ def read_counters(reader: str | None, names: list[str], environment: dict[bytes,
         # A reader that cannot start, or fails in any other way, is no reading, and no reading may
         # stop the binary's run.
         lines, unread = [], NO_READER
-    return {"lines": lines, "unread": unread, "seconds": time.monotonic() - started}
+    return {"lines": lines, "unread": unread, "seconds": time.monotonic() - started,
+            "read_start": read_start, "read_end": time.time()}
 
 
 def postgres_field(names: list[str], before: dict, after: dict) -> list[dict]:
@@ -321,17 +333,26 @@ def postgres_field(names: list[str], before: dict, after: dict) -> list[dict]:
     before_of, after_of = by_name(before), by_name(after)
     groups = [line["vars"] for line in before["lines"]]
     groups += [[name] for name in names if name not in before_of]
+    covered = {name for group in groups for name in group}
+    groups += [[name] for name in after_of if name not in covered]
     entries = []
     for group in groups:
         first, then = before_of.get(group[0]), after_of.get(group[0])
         entry = {"var": group[0], "vars": group}
+        # Keep both windows even for an unread server. No timestamp is invented for a reader
+        # invocation that did not happen.
+        for phase, reading, line in (("before", before, first), ("after", after, then)):
+            entry[phase] = {k: v for k, v in (line or {}).items() if k not in LINE_ONLY}
+            for key in ("read_start", "read_end"):
+                if key in reading:
+                    entry[phase][key] = reading[key]
         reason = unread(before, first) or unread(after, then)
+        if not reason and set(first["vars"]) != set(then["vars"]):
+            reason = "server variable groups changed"
         if reason:
             entry["unread"] = reason
         else:
             entry.update({field: first[field] for field in SERVER_FIELDS})
-            entry["before"] = {k: v for k, v in first.items() if k not in LINE_ONLY}
-            entry["after"] = {k: v for k, v in then.items() if k not in LINE_ONLY}
         entry["read_s"] = round(read_s(before, first) + read_s(after, then), 6)
         entries.append(entry)
     return entries
@@ -442,8 +463,8 @@ def run_and_record(argv: list[str], directory: str) -> None:
             "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
             "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
         }
-        if names:
-            row["postgres"] = postgres_field(names, before, after)
+        if runs_tests(argv):
+            row["postgres"] = postgres_field(names, before, after) if names else []
         write_row(directory, row_id, row)
     except Exception:
         # Dropped in silence: no test result may depend on the record.

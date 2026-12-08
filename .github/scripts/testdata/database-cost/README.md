@@ -1,6 +1,6 @@
-# The fixtures of database_cost.py and test_assertions.go
+# The fixtures of database_cost.py
 
-These files are the inputs of the harness rows M5 of the db-cost plan of #7215 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
+These files are the inputs of the harness rows M5 of the db-cost plan of #7215 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds.
 Each section below names a directory, where its files came from, the exact command that made them, and what was cut or changed.
 The last section lists every file.
 
@@ -25,13 +25,77 @@ Each archive contains only the inputs that the `Repo` class and its callers read
 
 The action.yml members were added on 2026-12-08, each `git show <the archive's commit>:.github/actions/<name>/action.yml`, byte for byte, beside the members already there, which are unchanged: 24 in the first archive (architecture-check, bun-test-reports-upload, ci-ok-report, go-cpu-report, go-cpu-start, go-test-events-check, go-test-events-upload, harness-times-upload, install-changie, install-claude-code, install-crane, install-docker-plugin, install-elan, install-gotestsum, install-helm, install-jj, install-model-tools, install-omp, install-pulumi, install-uv, private-names-packed-plugin, pull-test-images, setup-bun, spec-check), 26 in the second (those and install-tmux and install-zsh), and 2 in b14-exact's (ci-ok-report and setup-bun). Each is every local action its workflows reach, but those that `ci-job-tool-fallback.yaml` uses as `./base/.github/actions/<name>`: they name a second checkout the job makes at run time, which no tree holds, so the reader reads them as unknown local actions.
 
-The coherent fixture is deliberately a combination of historical job metadata and instrumented pod captures, as the harness header describes. Only its scratch copy of the first tree overlays `packages/envoy/internal/dispatch/legionfacts/plans_test.go` with the existing `test-assertions/plans_test.seed-spans.go.txt`: source commit `1bc551a4be300810e9be52a76733701d20704421`, Git blob `c5eae32198ac91a048d7eaa3fbe3052e73d5ca6b`. This preserves the eight seed rows measured by the pod captures. The untouched historical-run cases keep the file from `f3f6e061`; neither archive contains the overlay.
+The coherent fixture is deliberately a combination of historical job metadata and instrumented pod captures, as the harness header describes. Only its scratch copy of the first tree overlays `packages/envoy/internal/dispatch/legionfacts/plans_test.go` with the existing `plans_test.seed-spans.go.txt`: source commit `1bc551a4be300810e9be52a76733701d20704421`, Git blob `c5eae32198ac91a048d7eaa3fbe3052e73d5ca6b`. This preserves the eight seed rows measured by the pod captures. The untouched historical-run cases keep the file from `f3f6e061`; neither archive contains the overlay.
 
 Archive members have their source bytes, sorted by path, with uid/gid 0 and mtime `2026-12-05 00:00:00Z`; GNU tar format and `gzip -n -9` make the packing reproducible. They are packed so checks over the current tree do not interpret historical workflow citations and module files as current code.
+
+The full `golden/database-cost.md` is a historical output, not the current reader's expected output.
+Its missing counter windows and failed-envelope assumptions do not establish completed measurements.
+The harness checks its retained inputs through current consumer-visible assertions instead of re-pinning old prose.
+For `golden/database-cost-m5ak.md`, the harness compares tables, not incidental wording.
+`bash .github/scripts/database_cost.test.sh --historical-reader-controls` replays M5au and M5ak using retained inputs without the native harnesses.
+M5ak compares every parsed table cell, column and row order with the immutable golden, including numeric cost shares and S6 outcomes.
+Both historical checks still fail on missing evidence.
+The controls require exact agreement with their `Lacks` tables.
+They also require explicit witnesses for missing jobs, restores, actual counter windows and request/outcome gaps.
+The historical mode also runs M5au's actual basic-regex job/step matcher and a different-leg negative control.
 
 The graph regression is in the called workflows: #7113 removed the trailing `private-names` jobs and their `needs` edges from `docs-site.yaml` and `ci-job-claude-envoy.yaml`.
 Replacing only the fixture's caller `ci.yaml` does not replace those called workflows.
 Historical reports must use the pinned called workflows too, or their work paths lose those jobs.
+
+## Constructed statement and window controls
+
+`database_cost.test.sh`'s embedded `tools.py` constructs current rows, ordered statement arrays and actual-shaped read windows through its existing `synth` helper.
+These values are constructed control data, never additions to a retained capture.
+The unfiltered harness includes the `retained-controls` command.
+It can also be run without the native harness dependencies.
+The producer base already contains `pod-b3/pg16.2-nonzero.json` and `pod-b3/pg17.5-nonzero.json`:
+
+```sh
+bash .github/scripts/database_cost.test.sh --retained-controls
+```
+
+The controls exercise helper failure after a successful CREATE, two refused DROPs followed by success, not-run and nonreturning statements, known and unknown strategies, renames and absent lifetimes.
+Every one of the 44 source-bound sites is checked on both supported exact build strings, with an adjacent-line negative control.
+Unknown builds, missing or mismatched file/routine/line, post-checkpoint locations and unverified package builds remain gaps.
+Other controls cover finite request bounds, union de-duplication, two-server attribution, per-server overlaps, disjoint counter sums, resets, wrong instances, regressions, invalid/non-finite values, missing read windows and explicit empty server sets.
+The own-server controls use the producer's `attrs.reading.read_start` and `read_end` fields, including attempted readings marked `unread`.
+They refuse a copy that retains only the later span `start`, while preserving known attempted intervals in diagnostics.
+The phase controls isolate API leg 3, seed unions and complete migration-test windows.
+The WAL controls retain names missing from either side.
+Historical B15 stays unchanged: its invocation rows neither overlap nor identify their servers.
+The separate two-server overlap control is constructed and proves reader behavior only.
+
+The same command also runs `diagnostic-cut-controls` through the existing reader's `report` and `check` commands.
+Run that group alone with `bash .github/scripts/database_cost.test.sh --diagnostic-cut-controls`.
+It accepts an ordinary cut recorded as unmeasured and a valid one-attempt comparison without inventing second-run times.
+It still refuses fabricated figures, missing source metadata, failed measured jobs and lost tests.
+Design trials keep their matched two-run requirement, and one-attempt diagnosis supplies no replacement for R2's paired work-selection evidence.
+
+The retained command also includes `--phase-peer-controls` and `--reader-correction-controls`, each available on its own.
+The phase group ingests no-test-files and cached siblings without inventing peer binaries, while actually-run siblings with missing rows, missing spans or unknown servers still refuse phase credit.
+The correction group reads actual resolved service plans and rows with no invented image field, checks malformed physical outcomes, and exercises R2 work selection across 480 seconds using a complete paired measurement.
+Wrong, ambiguous, remote or unpinned service sources remain gaps.
+The unfiltered harness records a failed group through its normal summary and continues to the independent corpus group.
+
+`--population-peer-controls` is also included in the retained command and is available alone.
+It checks a non-database peer with real-shaped wrapper readings and no recorder/open file, while preserving its overlap count.
+The full-population files in these controls are constructed inputs for synthetic heads, not generated R1 snapshots of this checkout.
+Filtered cohorts, wrong source heads, lost user spans, missing rows and omitted `postgres` fields remain negative controls.
+Real trial records require the operator's complete R1 population at each source pin.
+The reader records that provenance without inventing or generating it.
+
+`--enumeration-controls` is included in the retained command and is available alone.
+It places a second service on each binary explicitly, reverses CPU-row creation order, and compares the reader's per-binary/per-server tables, physical overlaps and logical request bounds.
+Unnamed work on two services still refuses attribution.
+The shared retained fixture's row mutation selects the first row by filename, matching the reader's existing row order rather than depending on filesystem enumeration.
+
+`database_cost_pg_sites.json`, beside the reader, is the small runtime projection of the source companion table.
+Its source artifact digest and package-source bindings are retained separately from its three runtime observations.
+The source-established build entries are admitted by exact build or pinned-image identity; excluded candidates are not promoted.
+The inferred 18.6 spelling is labelled as inferred.
+All 44 rows match the ereport start line, never `errcode_line` or `end_line`.
 
 
 ## run-47304795518
@@ -351,16 +415,16 @@ The span file of a template's stock (Appendix B item 10), which row M5al reads: 
 
 The span file of a scratch Dispatch's first start (Appendix B item 11), which row M5am reads: database-cost/none-44491.jsonl, as `go test -count=1 -run '^TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone$' ./internal/daemon/`, run in packages/daemon on 2026-12-05 on the pod's PostgreSQL server with DATABASE_COST_DIR set, wrote it, copied whole. It holds the test process's open line, and for each of the test's two subtests the create of the scratch Dispatch's database, the `migrate` span of key `daemon scratch dispatch` (process=child) around the child's first start, and the drop; the span of the first start that fails holds its error. Between the first subtest's create and its child's launch lie 9 s in which the test builds the Dispatch binary. The run kept no go test events, so database_cost.test.sh writes them around the file's lines, each test and subtest from just before its first span to just after its last.
 
-## test-assertions
+## plans_test.seed-spans.go.txt
 
-The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which commits the first into a scratch git repository and writes the second, or a scratch copy of it, as the head:
-
-- plans_test.f3f6e061.go.txt: packages/envoy/internal/dispatch/legionfacts/plans_test.go at the merge base, `git show f3f6e061f920ef824361ed5f8a89dcd0a8d0f435:packages/envoy/internal/dispatch/legionfacts/plans_test.go`.
-- plans_test.seed-spans.go.txt: the same file at commit 1bc551a4be300810e9be52a76733701d20704421 of #7215, which only adds the seed spans.
+The coherent reader tree's instrumented `packages/envoy/internal/dispatch/legionfacts/plans_test.go`, read by M5g, from commit `1bc551a4be300810e9be52a76733701d20704421` of #7215, which only adds the seed spans.
+Its source is `git show 1bc551a4be300810e9be52a76733701d20704421:packages/envoy/internal/dispatch/legionfacts/plans_test.go`, kept byte-for-byte as Git blob `c5eae32198ac91a048d7eaa3fbe3052e73d5ca6b`.
 
 ## golden
 
-- database-cost.md: the golden file of row M5a, the document `.github/scripts/database_cost.py report` writes over the coherent run that database_cost.test.sh puts together from the files above (its header says which), made by that report command, which the header gives too. It changes whenever the reader's document does, and is written again by the same command.
+- database-cost.md: immutable historical output of row M5a over the coherent run assembled from the files above.
+  It is retained evidence of that reader version, not a regenerated expectation for the current reader.
+  Current controls read its inputs and check their retained facts.
 - database-cost-m5ak.md: the golden file of row M5ak, the section "Suites over 8 minutes and each cost on them" of the document `database_cost.py report --into <attempt 2> --users run-47502597145/users.txt --run 47502597145 --second <attempt 1> --dispositions run-47502597145/dispositions.tsv --detail <dir>/m5ak-detail.txt` writes over run-47502597145, cut from the document as database_cost.test.sh cuts it.
 
 ## Every file
@@ -377,6 +441,7 @@ The size of each file in bytes.
 - golden/database-cost.md (73797)
 - main-tip/checkout-600918f7.txt (1622)
 - main-tip/checkout-other-tip.txt (1622)
+- plans_test.seed-spans.go.txt (39448)
 - pod-b3/pg16.2-bgwriter.tsv (60)
 - pod-b3/pg16.2-nonzero.json (199)
 - pod-b3/pg16.2-pg-counters.jsonl (378)
@@ -700,5 +765,3 @@ The size of each file in bytes.
 - run-47502597145/dispositions.tsv (3724)
 - run-47502597145/tree.tar.gz (378929)
 - run-47502597145/users.txt (1989)
-- test-assertions/plans_test.f3f6e061.go.txt (38842)
-- test-assertions/plans_test.seed-spans.go.txt (39448)

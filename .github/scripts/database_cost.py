@@ -5,10 +5,12 @@ that document to the run's artifacts.
     database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>] [--log <job>]...
     database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>] [--second <dir>]
         [--users-head <sha>] [--cut <name> <package> <job> --before <dir> --after <dir>]...
+        [--full-users <source-head-sha> <full-users.txt>]...
         [--wal-trial <name>]... [--trial <name>]... [--dispositions <file>] [--carried <file>]
         [--detail <file>] > database-cost.md
     database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--second <dir>]
         [--users-head <sha>] [--cut <name> <package> <job> --before <dir> --after <dir>]...
+        [--full-users <source-head-sha> <full-users.txt>]...
         [--wal-trial <name>]... [--trial <name>]... [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
@@ -65,6 +67,11 @@ directory the tree holds, and a job without one is listed as not collected. Its 
     an input error (exit 2) naming its number; the document names the SHA-256 of its bytes and the
     commit --users-head states it was made at (`not read` without one: the file names none), and
     check holds both to the file and the flag it is given;
+  * optional --full-users <source-head-sha> <file> inputs, each an operator-provided complete
+    database-users.sh --rule population, separate from the reporting cohort. The reader records
+    their digests and stated provenance, not verified generation or completeness. Only a job
+    whose recorded head matches an input can use it to establish a peer as a non-user; repeat
+    the flag for different source heads. Without it, cohort absence proves nothing;
   * the bun test report of the pi-legion job, and the log of each job whose log the run holds: the
     skip counter's case lines, each job's checkout and its cache restores.
 
@@ -117,23 +124,24 @@ the test's whose create made its database, or whose take took it. A row that a t
 of its own package, writes is that test's own time. A migration that a Dispatch or daemon process
 started by a test runs is that process's, and is in the test's time only.
 
-Checkpoints requested: two for each create that copies a database by file copy, none for a create
-that copies it through the log, and one for each database lifetime's drop that succeeds. A create
-span's `strategy` attribute says which, `file_copy` or `wal_log` as CREATE DATABASE's STRATEGY
-names them; a span with none is a file copy, since every create of the helpers names strategy
-file_copy (each module's internal/textcheck holds them to it), and one of any other strategy
-leaves the figure `not read`. A create with reused=true or that failed copies none, and a take is
-no create. A lifetime runs from a create of a name to the next drop of it that succeeds, kept per
-server across every binary of the job, a rename carrying it to its new name; PostgreSQL requests no
-checkpoint for a drop that fails or for `drop database if exists` of a database already gone. A
-span's server is its own `server` attribute (a server the test started itself, own:<instance
-id>), else, for a span of a test that read an own server's counters, that server where the span
-starts inside its two readings, else the server of the row's postgres entry. The server
-checkpoints during a binary are the deltas of its row's readings (num_done, num_requested, write
-and sync milliseconds) and of the readings each own server's test took
-(testdbcost.ServerReading), beside the number of other binaries of the job on the same server
-whose windows overlap its own; binaries that overlap share those deltas, so no total sums them,
-while totals do sum the checkpoints requested.
+Checkpoint requests come from each ordered attrs.statements entry, never the helper's error or
+attempts attribute. A successful file_copy CREATE requests two, wal_log zero; it opens a
+lifetime even when migration or JIT later fails. Each successful DROP that ends that lifetime
+requests one. Renames carry lifetimes on the same established server. No Statement call is
+not run, not a failed attempt. A failed statement is zero only when its exact recorded build
+or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START line match
+database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
+Historical successful envelopes remain readable; historical failed envelopes establish no zero.
+
+Explicit span servers, unique own-server windows, or a single established service identify
+the server. Ambiguity never selects the first service or a lifetime on another server.
+Other binaries' requests are finite L–U: operations wholly inside the union window contribute
+to L and U; edge-straddling operations only to U. Each physical statement counts once across
+that union. Equal bounds are labelled exact. PostgreSQL records no internal request instant,
+so a straddling operation cannot supply a point. Unknown relevant work remains a gap.
+Raw server counter deltas and actual read_start/read_end windows are separate observations.
+They are coalesced whole-server counters, never requests or time caused by one binary.
+Counter windows that overlap are never added; the total stays not summed.
 
 The server log during a binary is the same: the bytes between the WAL insertion positions
 (wal_insert_lsn, a pg_lsn's text) of the two readings of one server, which the whole server wrote
@@ -145,11 +153,11 @@ server (two instance ids), and an after position below the one before.
 
 Each job's own service over its tests: pg-service-readings.py reads the servers the job's
 variables name right before the job's first test and right after its last, so the two readings
-span its test steps and none of its setup. For each server the reading before names, the job's
-figure is the bytes of log between its position then and its position after, the after line found
-by the server's first variable, and `not read: <why>` as for a binary, and where the run holds no
-artifact of the job, the artifact holds no pg-service/ reading of a phase (a run from before the
-readings), or a reading names no server. The jobs listed are those whose workflow job has a
+span its test steps and none of its setup. Every server named on either side or in either record's
+names is required on both sides. The figure is the bytes of log between its positions; a missing
+name, a reading not taken, a missing pg-service/ file or an invalid record is `not read: <why>`.
+Servers are joined by variable coverage and validated instance identity, never by first position.
+The jobs listed are those whose workflow job has a
 Postgres service, a services: entry whose key or image holds postgres or pgvector, as
 check-workflow-files.sh's rule 7 tells one. It is the server's log over the whole test phase, so
 it overlaps every binary window of the job and is added to none of them.
@@ -177,7 +185,7 @@ their elapsed; the cuts, with their whole-suite trials and each run's method fac
 costs. A completed observation of no work is 0; missing
 evidence is `not read: <reason>`, never 0.
 
-The three phase rows: (1) the parallel phase of internal/dispatch/api in envoy-go-race-api; (2)
+The three phase rows: (1) internal/dispatch/api's parallel phase in envoy-go-race-api leg 3 alone; (2)
 the seed spans of the tests of internal/dispatch/legionfacts's plans_test.go that call its seed
 helper (read from that file at --repo), with each test's own figure; (3) the top-level tests of
 internal/dispatch/store that migrated a database they created, each test once and each second
@@ -207,7 +215,7 @@ of that cost that has no line of its own. A disposition that starts with `carrie
 an open pull request, one that starts with `what the test checks` is the tests' subject, and
 each other one that is not TBD was taken. The outcomes: a carried cost is `carried part` and the
 tests' subject `the tests' subject`, passed over on both kinds. On a job that database work
-decides, the time that decides is the job's after time at the last kept cut on it, with every
+decides, the time that decides is the job's after time at the last measured cut on it, with every
 cost taken before it counted in it, else its time; the other costs, the taken ones first, are
 each `take` while that time, less the carried wall share and the wall share of the costs taken
 after it, passes 480 s, and `no cost needed` after. On a job that other work holds, each other
@@ -222,9 +230,12 @@ though its database is the test's that took or made it.
 
 A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
-two of them (the run and its re-run). A side's time is the slower of its runs, for the package's
-binary elapsed in that job and for the job's work time; the four package times are listed, and a
-cut whose after time is not lower is `saves nothing`. The two sides of a cut are pull requests
+two of them (the run and its re-run). A side's time is the slower of its recorded runs, for the
+package's binary elapsed in that job and for the job's work time. An ordinary diagnostic cut may
+have one run per side. Record a cut with no timing run in prose as unmeasured, without measurement
+flags or invented timing cells. Design trials still need two distinct attempts per side; only a
+complete two-attempt observation supplies an after time to R2 work selection.
+No timing figure awards merge permission. The two sides of a measured cut are pull requests
 opened at one moment, so that each run tests its head merged with the same `main` tip: a run's
 main tip is the first parent of the merge commit it checked out, the <base> of the `HEAD is now
 at <sha> Merge <head> into <base>` line that actions/checkout prints in each job-*.log of the run
@@ -234,8 +245,8 @@ cuts names the one main tip of each cut's runs. report and check fail, naming th
 log of a run shows such a line, the logs of one run name two tips, or the cut's runs name more
 than one tip, each run listed with its tip.
 Each selected job must be a measurement (Job.measurable: status `completed` and conclusion
-`success`), including for a preview.
-report and check refuse any other or missing value before they produce a cut verdict.
+`success`), including for an ordinary diagnostic comparison.
+report and check refuse any other or missing value before they report a measurement.
 The refusal names the cut, side, run, attempt, job, status and conclusion.
 They refuse too, naming the attempt and the job, a selected job that lacks any evidence its own
 steps and executions call for (job_evidence: the lacks check names, listed below, as one reading
@@ -248,11 +259,11 @@ Diagnostic reports without cuts still read failed and unfinished jobs.
 Each attempt directory is read once, by its canonical path, however many cuts name it: its jobs
 pages, and the artifacts of the jobs those cuts select there and of no other job (of every job,
 where a whole-suite trial names it).
-A cut's tests are part of its verdict: kept's comparison (kept_names, kept_differences) of each
+A cut's tests are required evidence: kept's comparison (kept_names, kept_differences) of each
 before attempt with each after attempt over the cut's package in its job (for a whole-suite trial,
 over each package of users.txt in each affected job, each test named after its package's
 directory) must find nothing; a cut where it finds a lost occurrence, a new skip or failure or a
-changed result is `not a measurement`, never `saves nothing`, and check names each difference. A
+changed result is `not a measurement`, and check names each difference. A
 new passing test is free.
 `--trial <name>` declares the cut a whole-suite trial: a trial that changes every test database, as
 the plan's WAL_LOG and tmpfs trials do. The reader takes that declaration as given, never proves it
@@ -261,12 +272,10 @@ that ran one (trial_jobs) is affected, each measured as the cut's job is, over e
 and a job that ran with no artifact while another run shows it affected, or whose steps call for
 evidence its run lacks, refuses the trial rather than leave the sum; each side's time of a job is
 the slower of its work times (Job.work, its first step's start to its last step's end) on the
-side's two runs. It is kept only where the sum over the affected jobs of after less before is
-below 0 and no job newly crosses 480 s (at most 480 s before, over it after), both decided on the
-unrounded work times; a side with other than two runs, a run with no measured run of an affected
-job, or a job whose steps have no times refuses. The cut's own package and job give its row of
-Cuts, as an ordinary cut's do.
-An ordinary cut keeps its package rule.
+side's two runs. A side with other than two runs, a run with no measured run of an affected
+job, or a job whose steps have no times refuses. The per-job figures and their sum are
+diagnostic only; neither a positive saving nor a new 480 s crossing decides acceptance.
+The cut's own package and job also give its row of Cuts.
 A cut that `--wal-trial <name>` names is a WAL trial, whose record is each side's log: for each
 run of each side, the cut job's own service log over its tests (as above), and each binary of the
 cut's package in that job with each of its servers' log during its window and the number of other
@@ -288,7 +297,7 @@ as a Markdown document and the listings as a file beside it. `check --detail` re
 given to it, read as report reads them) and exits 1 naming: each package of users.txt with no row,
 or that no job read ran; each figure that differs, and each row of a table the document holds that
 the artifacts do not give, or lacks, or holds in another order. The table of cuts is measured
-again from those runs, each cut's package, job, main tip, times and verdict; a cut the document
+again from those runs, each cut's package, job, main tip, times and evidence; a cut the document
 holds with no --cut of its name fails as a cut with no evidence, and so does each side of a cut
 that is not finished evidence: two distinct attempts of CI (each its run id and attempt number)
 whose measured job names one head_sha, the plan's two runs of one commit (report measures a side
@@ -367,6 +376,7 @@ import bisect
 import calendar
 import hashlib
 import json
+import math
 import os
 import posixpath
 import re
@@ -376,6 +386,7 @@ import time
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # No __pycache__ beside the scripts this one loads: it writes nothing but collect's files.
 sys.dont_write_bytecode = True
@@ -528,6 +539,7 @@ COLUMNS = (
     "drops on a test's path", "drop s", "background drops", "background drop s",
     "checkpoints requested", "servers", "server num_done delta", "server num_requested delta",
     "server write ms", "server sync ms", "other binaries on the server",
+    "other binaries' checkpoint requests", "counter read windows",
     "elapsed s", "database wall s",
 )
 COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "clones from template",
@@ -539,6 +551,8 @@ SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "backgro
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
 SERVER_COLUMNS = ("server num_done delta", "server num_requested delta", "server write ms", "server sync ms")
+# What a server whose version has no num_done gives for it (Counters.NumDone is nil before 18).
+NO_NUM_DONE = "not read: no num_done before PostgreSQL 18"
 # A pg_lsn's text: its high and its low 32 bits, each in hexadecimal, joined by a slash.
 LSN = re.compile(r"([0-9A-Fa-f]{1,8})/([0-9A-Fa-f]{1,8})")
 # The column of a binary's server log during its window (wal_window), in the table of each binary's
@@ -585,7 +599,10 @@ def parse_time(text: object) -> float | None:
 
 
 def number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def read_json(path: Path) -> object:
@@ -907,6 +924,7 @@ class JobPlan:
 
     def __init__(self, repo: Repo, name: str):
         self.name = name
+        self.repo = repo
         self.workflow, self.job_id, self.job = None, None, {}
         ci_jobs = repo.ci().get("jobs") or {}
         caller, sep, callee = name.partition(" / ")
@@ -968,6 +986,65 @@ class JobPlan:
             if any(word in text for word in POSTGRES_WORDS):
                 return True
         return False
+
+    def postgres_image(self, row: dict | None, key: str) -> str | None:
+        """An exact image digest bound by the resolved plan and recorded variable coverage.
+        Missing or conflicting endpoints, multiple Postgres services and unpinned images prove
+        no build. A reading's unproduced service_image field is not a source binding."""
+        if not self.resolved or row_service(row) != key:
+            return None
+        services = self.job.get("services")
+        if not isinstance(services, dict) or any(not isinstance(value, dict) for value in services.values()):
+            return None
+        candidates = [(name, service) for name, service in services.items()
+                      if any(word in f"{name} {service.get('image', '')}".lower() for word in POSTGRES_WORDS)]
+        if len(candidates) != 1:
+            return None
+        name, service = candidates[0]
+        image = service.get("image")
+        metadata = self.repo.workflow(".github/ci-images.yaml")
+        registry = metadata.get("registry")
+        if not isinstance(image, str) or not isinstance(registry, str) or not image.startswith(registry + "@"):
+            return None
+        digest = image[len(registry) + 1:]
+        if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or
+                sum(isinstance(entry, dict) and entry.get("digest") == digest for entry in metadata.get("images") or []) != 1):
+            return None
+        environment = {}
+        for holder in (self.repo.workflow(self.workflow), self.job):
+            fields = holder.get("env") or {}
+            if not isinstance(fields, dict):
+                return None
+            environment.update(fields)
+        entry = row["postgres"][0]
+        variables = entry.get("vars")
+        if not isinstance(variables, list) or not variables or any(var not in DB_VARS for var in variables):
+            return None
+        for variable in variables:
+            values = [environment.get(variable)]
+            for step in self.steps():
+                fields = step.get("env") or {}
+                if not isinstance(fields, dict):
+                    return None
+                if variable in fields:
+                    values.append(fields[variable])
+            for value in values:
+                if not isinstance(value, str) or "${{" in value:
+                    return None
+                try:
+                    url = urlsplit(value)
+                    port = url.port or 5432
+                except ValueError:
+                    return None
+                if url.scheme not in ("postgres", "postgresql") or url.query and any(
+                        part.partition("=")[0] in ("host", "hostaddr", "port", "service") for part in url.query.split("&")):
+                    return None
+                if self.job.get("container"):
+                    if url.hostname != name or port != 5432:
+                        return None
+                elif url.hostname not in ("localhost", "127.0.0.1", "::1") or f"{port}:5432" not in (service.get("ports") or []):
+                    return None
+        return digest
 
 
 def api_step_of(job_steps: list[dict], step: dict) -> dict | None:
@@ -1572,6 +1649,9 @@ class Execution:
         self.binary_db: float = 0.0
         # Each (cost kind, part) of the execution's database work: its seconds and wall share.
         self.costs: dict[tuple[str, str], dict] = {}
+        # Each physical statement, in recorder order, with one shared request attribution.
+        self.operations: list[dict] = []
+        self.operation_hull: tuple[float, float] | None = None
 
     @property
     def ran_binary(self) -> bool:
@@ -1634,9 +1714,10 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[l
                     execution.failed_build = True
                 if test:
                     entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
-                                                              "elapsed": None, "end": None, "occurrences": Counter()})
+                                                              "elapsed": None, "start": None, "end": None, "occurrences": Counter()})
                     if action == "run":
                         entry["ran"] = True
+                        entry["start"] = moment
                         entry["occurrences"]["unfinished"] += 1
                         execution.running.add(test)
                     elif action == "pause":
@@ -1695,8 +1776,13 @@ def read_spans(directory: Path, base: Path) -> tuple[list[dict], set[str], list[
                         continue
                     if isinstance(span, dict) and number(span.get("start")):
                         span["_file"] = path.name
+                        span["_line"] = number_
+                        span["_identity"] = (rel, span.get("pid"), number_)
                         span["_index"] = len(spans) + len(kept)
                         span.setdefault("seconds", 0)
+                        if not number(span["seconds"]) or span["seconds"] < 0:
+                            lacks.append(f"{rel} record {number_}: invalid span seconds")
+                            span["seconds"] = 0
                         kept.append(span)
         except OSError:
             continue
@@ -1867,12 +1953,8 @@ class Run:
     # ------------------------------------------------------------------------------- the join
 
     def package_of_cwd(self, cwd: str) -> str | None:
-        if os.path.isabs(cwd):
-            cut = max(cwd.rfind("/packages/"), cwd.rfind("/tools/"))
-            if cut < 0:
-                return None
-            cwd = cwd[cut + 1:]
-        return self.repo.import_path(cwd)
+        directory = package_directory(cwd)
+        return self.repo.import_path(directory) if directory is not None else None
 
     def wrapped(self, job: Job) -> bool:
         return job.artifact is not None and (job.artifact / "cpu").is_dir()
@@ -1951,20 +2033,35 @@ class Run:
 # ------------------------------------------------------------------------------------- figures
 
 
+def package_directory(cwd: str) -> str | None:
+    """The same repository-relative directory for wrapper rows and full-population scope checks."""
+    if os.path.isabs(cwd):
+        cut = max(cwd.rfind("/packages/"), cwd.rfind("/tools/"))
+        if cut < 0:
+            return None
+        cwd = cwd[cut + 1:]
+    return cwd
+
+
 class Users:
     """users.txt, as .github/scripts/database-users.sh --rule writes it: each line a package's
     directory and the rule that lists it (USER_RULES), and the SHA-256 of the file's bytes, which the
     document names (Document.method) so that check holds it to the file it was written with."""
 
-    def __init__(self, path: str, repo: Repo):
+    def __init__(self, path: str, repo: Repo, flag: str = "--users"):
+        self.repo = repo
+        self.full_populations: dict[str, "Users"] = {}
+        # Read only the existing inventory generator's declared module scope, never run it.
+        scope = re.search(r"(?m)^modules=\(([\w./ -]+)\)$", repo.text(".github/scripts/database-users.sh") or "")
+        self.inventory_scope = set(scope[1].split()) if scope else set()
         try:
             data = Path(path).read_bytes()
         except OSError as error:
-            raise Failure(f"--users {path} cannot be read: {error}") from error
+            raise Failure(f"{flag} {path} cannot be read: {error}") from error
         try:
             lines = data.decode("utf-8").split("\n")
         except UnicodeDecodeError as error:
-            raise Failure(f"--users {path} is no UTF-8 text: {error}") from error
+            raise Failure(f"{flag} {path} is no UTF-8 text: {error}") from error
         self.digest = hashlib.sha256(data).hexdigest()
         self.dirs: list[str] = []
         self.rule: dict[str, str] = {}
@@ -1975,7 +2072,7 @@ class Users:
             if not parts:
                 continue
             if len(parts) != 2 or parts[1] not in USER_RULES:
-                raise Failure(f"--users {path} line {number_}: {line.strip()!r} is no package directory and rule: each "
+                raise Failure(f"{flag} {path} line {number_}: {line.strip()!r} is no package directory and rule: each "
                               f"line names a directory and one of {', '.join(USER_RULES)}, as database-users.sh --rule "
                               f"writes it")
             directory = parts[0].strip("/")
@@ -1986,11 +2083,28 @@ class Users:
                 self.path_of[directory] = path_
                 self.dir_of[path_] = directory
         if not self.dirs:
-            raise Failure(f"--users {path} names no package")
+            raise Failure(f"{flag} {path} names no package")
         self.dirs = sorted(set(self.dirs))
 
     def wants_spans(self, package: str) -> bool:
         return self.rule.get(self.dir_of.get(package, ""), "") in ("deps", "both")
+
+    def known_nonuser(self, execution: Execution) -> bool:
+        """Only an explicitly supplied complete R1 population at this job's recorded head can
+        establish a non-user. A reporting cohort is not a closed-world inventory."""
+        head = execution.job.head_sha
+        population = self.full_populations.get(head) if isinstance(head, str) else None
+        if population is None or execution.package in self.dir_of or execution.package in population.dir_of:
+            return False
+        row = execution.row
+        if not row or not isinstance(row.get("postgres"), list):
+            return False
+        cwd = row.get("cwd")
+        directory = package_directory(cwd) if isinstance(cwd, str) else None
+        if directory is None:
+            return False
+        module = self.repo.module(directory)
+        return bool(module and module[0] in self.inventory_scope and self.repo.import_path(directory) == execution.package)
 
 
 def span_end(span: dict) -> float:
@@ -2003,9 +2117,9 @@ def made_ahead(span: dict) -> bool:
     return span.get("kind") == "create" and bool((span.get("attrs") or {}).get("background")) and not span.get("test")
 
 
-def database_owners(spans: list[dict]) -> tuple[dict[str, str], dict[str, float]]:
-    """Each test database's test, and the moment that test came to hold it: those of its create,
-    or, for a clone made ahead, of the take that took it, whatever the order of their lines."""
+def database_owners(spans: list[dict], by_span: dict[int, list[dict]]) -> tuple[dict[str, str], dict[str, float]]:
+    """Each test database's test and handoff time, from the same ordered CREATE outcomes as counts,
+    or from the take of a clone made ahead, whatever the order of their lines."""
     owner: dict[str, str] = {}
     held: dict[str, float] = {}
     takes = []
@@ -2013,7 +2127,8 @@ def database_owners(spans: list[dict]) -> tuple[dict[str, str], dict[str, float]
         attrs = span.get("attrs") or {}
         if not attrs.get("db"):
             continue
-        if span.get("kind") == "create" and attrs.get("database") == "test":
+        count = created_count(by_span.get(span["_index"], [])) if span.get("kind") == "create" else 0
+        if span.get("kind") == "create" and attrs.get("database") == "test" and number(count) and count > 0:
             owner[attrs["db"]] = top_test(span.get("test") or "")
             held[attrs["db"]] = span_end(span)
         elif span.get("kind") == "take":
@@ -2024,11 +2139,8 @@ def database_owners(spans: list[dict]) -> tuple[dict[str, str], dict[str, float]
     return owner, held
 
 
-def self_seconds(spans: list[dict]) -> dict[int, float]:
-    """Rule 4: each span's seconds less the union of the spans inside it of the same process
-    and of the same test and key or of the same database; a clone made ahead runs beside the
-    tests' and the template's other work, so it holds and lies inside only spans of its own
-    database."""
+def span_intervals(spans: list[dict]) -> dict[int, list[tuple[float, float]]]:
+    """Rule 4's exclusive intervals: nested work is removed once, on its process and database."""
     timed = [span for span in spans if span.get("kind") not in ("open", "child", "server_reading")]
     by_pid: dict[object, list[dict]] = defaultdict(list)
     for span in timed:
@@ -2056,86 +2168,245 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
                     and other.get("test") == outer.get("test") and other.get("key") == outer.get("key"))
                 if same:
                     inner.append((other["start"], span_end(other)))
-            out[outer["_index"]] = max(0.0, (outer.get("seconds") or 0) - union_length(inner))
+            out[outer["_index"]] = subtract_intervals([(a, b)], inner)
     return out
 
 
-def server_of_spans(execution: Execution) -> dict[int, str]:
-    """Each span's server key, as the header says."""
-    windows: dict[str, list] = defaultdict(list)
-    readings = [span for span in execution.spans if span.get("kind") == "server_reading"]
-    for span in readings:
-        attrs = span.get("attrs") or {}
-        windows[str(attrs.get("server"))].append((attrs.get("phase"), span["start"], top_test(span.get("test") or "")))
-    own = {}
-    for server, marks in windows.items():
-        befores = [mark for mark in marks if mark[0] == "before"]
-        afters = [mark for mark in marks if mark[0] == "after"]
-        if len(befores) == 1 and len(afters) == 1:
-            own[server] = (befores[0][1], afters[0][1], befores[0][2])
-    service = row_service(execution.row)
-    out = {}
-    for span in execution.spans:
-        attrs = span.get("attrs") or {}
-        if attrs.get("server"):
-            out[span["_index"]] = str(attrs["server"])
+def self_seconds(spans: list[dict]) -> dict[int, float]:
+    return {index: union_length(parts) for index, parts in span_intervals(spans).items()}
+
+
+def service_keys(row: dict | None) -> list[str]:
+    """Established instances in the binary's service readings, never a first-entry fallback."""
+    keys = []
+    for entry in (row or {}).get("postgres") or []:
+        if not isinstance(entry, dict):
             continue
-        test = top_test(span.get("test") or "")
-        if test:
-            found = [server for server, (a, b, owner) in own.items() if owner == test and a <= span["start"] <= b]
-        else:
-            found = [server for server, (a, b, owner) in own.items() if a <= span["start"] <= b]
-        out[span["_index"]] = found[0] if len(found) == 1 else service
-    return out
+        before, after = entry.get("before") or {}, entry.get("after") or {}
+        instance = before.get("instance_id")
+        if instance and instance == after.get("instance_id") and entry.get("instance_id", instance) == instance:
+            key = f"service:{instance}"
+            if key not in keys:
+                keys.append(key)
+    return keys
 
 
 def row_service(row: dict | None) -> str:
-    for entry in (row or {}).get("postgres") or []:
-        if isinstance(entry, dict) and entry.get("instance_id"):
-            return f"service:{entry['instance_id']}"
-    return "service"
+    entries = (row or {}).get("postgres")
+    keys = service_keys(row)
+    if isinstance(entries, list) and len(entries) == 1 and len(keys) == 1:
+        return keys[0]
+    return "not read: ambiguous server" if entries and len(entries) > 1 else "not read: no established server"
+
+
+def server_of_spans(execution: Execution) -> dict[int, str]:
+    """Use actual own-read intervals, not the later server_reading line's start."""
+    windows: dict[str, list] = defaultdict(list)
+    owners: dict[str, set[str]] = defaultdict(set)
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        test = top_test(span.get("test") or "")
+        if attrs.get("db") and test:
+            owners[attrs["db"]].add(test)
+        if span.get("kind") == "server_reading" and attrs.get("server"):
+            phase = attrs.get("phase")
+            interval = read_interval(attrs.get("reading") or {})
+            boundary = (interval[1] if phase == "before" else interval[0]) if interval and not span.get("error") else None
+            windows[str(attrs["server"])].append((phase, boundary, test))
+    own = {}
+    own_tests = {owner for marks in windows.values() for _, _, owner in marks}
+    for server, marks in windows.items():
+        befores, afters = ([mark for mark in marks if mark[0] == phase] for phase in SERVICE_PHASES)
+        if (len(befores) == len(afters) == 1 and number(befores[0][1]) and number(afters[0][1])
+                and befores[0][1] <= afters[0][1] and server != "own:unread"):
+            own[server] = (befores[0][1], afters[0][1], befores[0][2])
+    service, out = row_service(execution.row), {}
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        if attrs.get("server"):
+            key = str(attrs["server"])
+            out[span["_index"]] = (key if (key.startswith("own:") and key != "own:unread") or key in service_keys(execution.row)
+                                   else "not read: explicit server has no matching identity")
+            continue
+        candidates = owners.get(attrs.get("db") or attrs.get("old_db"), set())
+        test = top_test(span.get("test") or "") or (next(iter(candidates)) if len(candidates) == 1 else "")
+        found = [server for server, (a, b, owner) in own.items()
+                 if (not test or owner == test) and a <= span["start"] and span_end(span) <= b]
+        if len(found) > 1 or (not test and found and not service.startswith("not read")):
+            key = "not read: ambiguous own/service server"
+        elif len(found) == 1:
+            key = found[0]
+        elif (test and test in own_tests) or (not test and len(own) != len(windows)):
+            key = "not read: no established own-server read window"
+        else:
+            key = service
+        out[span["_index"]] = key
+    return out
+
+
+def statement_operations(execution: Execution, servers: dict[int, str] | None = None) -> list[dict]:
+    """Consume ordered Statement entries without letting a helper's later error erase an outcome."""
+    operations = []
+    servers = server_of_spans(execution) if servers is None else servers
+    for span in execution.spans:
+        if span.get("kind") not in ("create", "drop"):
+            continue
+        attrs = span.get("attrs") or {}
+        outcome = "created" if span["kind"] == "create" else "dropped"
+        entries = attrs.get("statements")
+        state = attrs.get("statement")
+        if entries == [] and state == "not run":
+            continue
+        if "statements" in attrs:
+            if not isinstance(entries, list) or not entries or state != "ran":
+                entries = [{"_gap": "inconsistent statements array and statement marker"}]
+        elif state == "not run":
+            continue
+        elif state is not None:
+            entries = [{"_gap": "statement marker has no ordered statements array"}]
+        elif attrs.get("reused"):
+            continue
+        else:
+            # Historical success records remain useful. A failed envelope establishes no
+            # statement outcome, and no helper attempts count can supply one.
+            entries = [{outcome: True}] if span.get("error") is False else [
+                {"_gap": "historical helper failure has no statement outcome"}]
+        legacy = "statements" not in attrs and state is None
+        for index, entry in enumerate(entries):
+            entry = entry if isinstance(entry, dict) else {"_gap": "statement entry is no object"}
+            a, duration = entry.get("stmt_start"), entry.get("stmt_seconds")
+            timing_gap = None
+            if legacy:
+                a, b = span["start"], span_end(span)
+            elif number(a) and number(duration) and duration >= 0 and span["start"] - EPS <= a and a + duration <= span_end(span) + EPS:
+                b = a + duration
+            else:
+                a, b = span["start"], span_end(span)
+                timing_gap = "missing or invalid statement interval"
+            success = entry.get(outcome)
+            gap = entry.get("_gap") or (None if type(success) is bool else f"no {outcome} outcome")
+            operations.append({"id": (span.get("_identity", (span.get("_file"), span.get("pid"), span["_index"])), index),
+                               "span": span, "index": index, "kind": span["kind"], "entry": entry,
+                               "server": servers[span["_index"]], "start": a, "end": b,
+                               "success": success if type(success) is bool else None,
+                               "gap": gap, "timing_gap": timing_gap, "requests": None})
+    return operations
+
+
+PG_SITES = json.loads(Path(__file__).with_name("database_cost_pg_sites.json").read_text(encoding="utf-8"))
+PRE_CHECKPOINT_SITES = {tuple(row[1:]): row[0] for row in PG_SITES["sites"]}
+
+
+def pre_checkpoint_site(execution: Execution, operation: dict) -> str | None:
+    """A source-bound refusal, not a SQLSTATE whitelist or an upstream-version guess."""
+    key, entry = operation["server"], operation["entry"]
+    readings = []
+    if key.startswith("service:"):
+        readings = [side for server in (execution.row or {}).get("postgres") or []
+                    if isinstance(server, dict) and f"service:{server.get('instance_id')}" == key
+                    for side in (server.get("before") or {}, server.get("after") or {})]
+    elif key.startswith("own:"):
+        readings = [(span.get("attrs") or {}).get("reading") or {} for span in execution.spans
+                    if span.get("kind") == "server_reading" and (span.get("attrs") or {}).get("server") == key]
+    if len(readings) != 2 or any(not isinstance(reading, dict) for reading in readings) or reading_pair_gap(*readings):
+        return None
+    if any(reading.get("instance_id") != key.partition(":")[2] for reading in readings):
+        return None
+    if any(reading.get("server_version") is not None and not isinstance(reading["server_version"], str) for reading in readings):
+        return None
+    versions = {reading.get("server_version") for reading in readings}
+    image = execution.job.plan.postgres_image(execution.row, key) if key.startswith("service:") and versions <= {None, ""} else None
+    build = next((candidate for candidate in PG_SITES["builds"]
+                  if candidate.get("status", "").startswith("accepted") and
+                  (versions == {candidate.get("server_version")} or image and image in candidate.get("images", []))), None)
+    version_num = build.get("server_version_num") if build else None
+    if type(version_num) is not int or any(type(reading.get("server_version_num")) is not int or
+                                          reading["server_version_num"] != version_num for reading in readings):
+        return None
+    location = entry.get("pg_line")
+    if not isinstance(location, int) or isinstance(location, bool):
+        return None
+    return PRE_CHECKPOINT_SITES.get((operation["kind"], entry.get("sqlstate"), entry.get("pg_file"),
+                                     entry.get("pg_routine"), location))
+
+
+def operation_gap(operation: dict, reason: str) -> str:
+    span = operation["span"]
+    return (f"not read: {span.get('_file', 'span')} line {span.get('_line', span['_index'])} "
+            f"{operation['kind']} statement {operation['index']}: {reason}")
+
+
+def request_sum(operations: list[dict]) -> int | str:
+    gaps = [operation["requests"] for operation in operations if not number(operation["requests"])]
+    return "; ".join(dict.fromkeys(gaps)) if gaps else sum(operation["requests"] for operation in operations)
+
+
+def server_instance(key: str | None) -> str | None:
+    return key.partition(":")[2] if key and key.startswith(("service:", "own:")) else None
+
+
+def same_server(first: str | None, second: str | None) -> bool:
+    return first == second or bool(server_instance(first) and server_instance(first) == server_instance(second))
 
 
 def compute_job_lifetimes(executions: list[Execution]) -> None:
-    """The checkpoints each execution's drops request, by the lifetimes of the job's databases,
-    each counted on the server whose lifetime it ends. A rename or a drop whose server holds no
-    lifetime of its name ends the one lifetime of that name on another server, if there is one."""
+    """One attribution for every statement across the job, on its established server only."""
     events = []
     for execution in executions:
         servers = server_of_spans(execution)
-        execution.figures["_servers_of_spans"] = servers
-        execution.figures["_drop_checkpoints"] = 0
-        execution.figures["_drops_by_server"] = defaultdict(int)
+        execution.operations = statement_operations(execution, servers)
+        execution.operation_hull = ((min(op["start"] for op in execution.operations), max(op["end"] for op in execution.operations))
+                                    if execution.operations else None)
+        for operation in execution.operations:
+            events.append((operation["end"], operation["span"]["_index"], operation["index"], execution, operation))
         for span in execution.spans:
-            if span.get("kind") in ("create", "drop", "rename") and not span.get("error"):
-                events.append((span_end(span), span["_index"], execution, span, servers.get(span["_index"], "service")))
-    events.sort(key=lambda item: (item[0], item[1]))
-    open_lifetimes: set[tuple[str, str]] = set()
-
-    def lifetime(server: str, name: object) -> tuple[str, str] | None:
-        if (server, name) in open_lifetimes:
-            return (server, name)
-        others = [key for key in open_lifetimes if key[1] == name]
-        return others[0] if len(others) == 1 else None
-
-    for _, _, execution, span, server in events:
+            if span.get("kind") == "rename":
+                events.append((span_end(span), span["_index"], -1, execution,
+                               {"span": span, "kind": "rename", "server": servers[span["_index"]]}))
+    events.sort(key=lambda event: event[:3])
+    # True means a live database, False an established absent name. Uncertain outcomes erase
+    # either fact. Never move a lifetime to another server just because its name is unique.
+    lifetimes: dict[tuple[str, str], bool] = {}
+    for _, _, _, execution, operation in events:
+        span = operation["span"]
         attrs = span.get("attrs") or {}
-        kind = span.get("kind")
-        if kind == "create":
-            if attrs.get("reused") or not attrs.get("db"):
-                continue
-            open_lifetimes.add((server, attrs["db"]))
-        elif kind == "rename":
-            key = lifetime(server, attrs.get("old_db"))
-            if key:
-                open_lifetimes.discard(key)
-                open_lifetimes.add((key[0], attrs.get("new_db")))
-        elif kind == "drop":
-            key = lifetime(server, attrs.get("db"))
-            if key:
-                open_lifetimes.discard(key)
-                execution.figures["_drop_checkpoints"] += 1
-                execution.figures["_drops_by_server"][key[0]] += 1
+        server = operation["server"]
+        if operation["kind"] == "rename":
+            old, new = (server_instance(server), attrs.get("old_db")), (server_instance(server), attrs.get("new_db"))
+            live = lifetimes.pop(old, None)
+            if span.get("error") is False and live is not None and not server.startswith("not read"):
+                lifetimes[new] = live
+            else:
+                lifetimes.pop(new, None)
+            continue
+        name = attrs.get("db")
+        key = (server_instance(server), name)
+        gap = operation["gap"] or operation["timing_gap"]
+        if server.startswith("not read"):
+            gap = gap or server[10:]
+        site = pre_checkpoint_site(execution, operation) if operation["success"] is False and not gap else None
+        if gap:
+            operation["requests"] = operation_gap(operation, gap)
+            lifetimes.pop(key, None)
+        elif operation["success"] is False:
+            if site:
+                operation["requests"] = 0
+                operation["site"] = site
+                if site == "createdb-55006-source-in-use":
+                    lifetimes[key] = False
+            else:
+                operation["requests"] = operation_gap(operation, "failed outcome has no verified build and pre-checkpoint location")
+                lifetimes.pop(key, None)
+        elif operation["kind"] == "create":
+            strategy = str(attrs.get("strategy", DEFAULT_STRATEGY)).lower()
+            operation["requests"] = CREATE_REQUESTS.get(strategy, operation_gap(operation, f"unknown strategy {strategy!r}"))
+            if name:
+                lifetimes[key] = True
+        elif not name or key not in lifetimes:
+            operation["requests"] = operation_gap(operation, "successful drop has no established lifetime or absent name")
+        else:
+            operation["requests"] = int(lifetimes[key])
+            lifetimes[key] = False
 
 
 def compute_figures(execution: Execution, users: Users, has_server: bool) -> None:
@@ -2159,37 +2430,57 @@ def compute_figures(execution: Execution, users: Users, has_server: bool) -> Non
     server_figures(execution, has_server)
 
 
-def create_requests(span: dict) -> int | None:
-    """The checkpoints a create span's statement requested, as the header's "Checkpoints requested"
-    says: none for a create that reused a database or failed, else CREATE_REQUESTS of the strategy
-    its `strategy` attribute names (DEFAULT_STRATEGY where it names none); None for a strategy the
-    reader does not know."""
-    attrs = span.get("attrs") or {}
-    if attrs.get("reused") or span.get("error"):
-        return 0
-    return CREATE_REQUESTS.get(str(attrs.get("strategy", DEFAULT_STRATEGY)).lower())
+def created_count(operations: list[dict]) -> int | str:
+    """Successful physical creates, from ordered outcomes even if the helper later failed."""
+    if any(op["gap"] or op["success"] is None for op in operations):
+        return "not read: no create outcome"
+    return sum(op["success"] is True for op in operations)
 
 
-def unknown_strategy(span: dict) -> str:
-    """The figure of checkpoints requested where a create's strategy is none the reader knows."""
-    return f"not read: a create of strategy {(span.get('attrs') or {}).get('strategy')!r}"
+def drop_count(operations: list[dict]) -> int | str:
+    """Recorded DROP attempts, including refusals, but not a malformed outcome marker."""
+    return ("not read: no drop outcome" if any(op["gap"] or op["success"] is None for op in operations)
+            else len(operations))
+
+
+class SpanWork:
+    """Fresh accounting shared by the windows and figures of one computation, never a stale cache."""
+
+    def __init__(self, execution: Execution):
+        self.by_span: dict[int, list[dict]] = defaultdict(list)
+        for operation in execution.operations:
+            self.by_span[operation["span"]["_index"]].append(operation)
+        self.owners, self.held = database_owners(execution.spans, self.by_span)
+        self.exclusive = span_intervals(execution.spans)
+        self.first_migration: dict[str, float] = {}
+        for span in execution.spans:
+            if span.get("kind") == "migrate" and span.get("key") != SCRATCH_BOOT_KEY:
+                database = (span.get("attrs") or {}).get("db")
+                self.first_migration[database] = min(self.first_migration.get(database, span["start"]), span["start"])
+
+
+def add_figure(figures: dict, column: str, value: int | float | str) -> None:
+    """Propagate a gap rather than turn an absent count into zero."""
+    if isinstance(value, str):
+        figures[column] = value
+    elif not isinstance(figures.get(column), str):
+        figures[column] = figures.get(column, 0) + value
 
 
 def span_figures(execution: Execution) -> None:
     figures = execution.figures
     spans = execution.spans
-    selfs = self_seconds(spans)
+    work = SpanWork(execution)
+    selfs = {index: union_length(parts) for index, parts in work.exclusive.items()}
     for column in SPAN_COLUMNS:
         figures[column] = 0
-    creator, create_end = database_owners(spans)
-    first_migration: dict[str, float] = {}
+    creator, create_end = work.owners, work.held
     migrated: dict[str, dict] = {}
     test_db: dict[str, float] = defaultdict(float)
     test_spans: dict[str, float] = defaultdict(float)
-    costs: dict[tuple[str, str], dict] = defaultdict(lambda: {"serial": 0.0, "parallel": 0.0, "seconds": 0.0})
+    costs: dict[tuple[str, str], dict] = defaultdict(lambda: {"seconds": 0.0, "by_test": defaultdict(float)})
     paused = {name for name, entry in execution.tests.items() if "/" not in name and entry["paused"]}
     binary_db = 0.0
-    unknown = None
 
     def owner(span: dict) -> str:
         test = top_test(span.get("test") or "")
@@ -2213,7 +2504,7 @@ def span_figures(execution: Execution) -> None:
             binary_db += seconds
         cost = costs[(kind, span_part(span, execution.job))]
         cost["seconds"] += seconds
-        cost["parallel" if test in paused else "serial"] += seconds
+        cost["by_test"][test] += seconds
 
     for span in spans:
         kind = span.get("kind")
@@ -2221,23 +2512,15 @@ def span_figures(execution: Execution) -> None:
         seconds = selfs.get(span["_index"], 0.0)
         if kind == "create":
             if attrs.get("database") == "template":
-                if not attrs.get("reused") and not span.get("error"):
-                    figures["templates made"] += 1
+                add_figure(figures, "templates made", created_count(work.by_span[span["_index"]]))
                 add("templates", "template s", span, seconds)
             elif made_ahead(span):
-                figures["background clones"] += 1
+                add_figure(figures, "background clones", created_count(work.by_span[span["_index"]]))
                 add("background clones", "background clone s", span, seconds, on_path=False)
             else:
-                if attrs.get("from") == "empty":
-                    figures["clones from empty"] += 1
-                else:
-                    figures["clones from template"] += 1
+                add_figure(figures, "clones from empty" if attrs.get("from") == "empty" else "clones from template",
+                           created_count(work.by_span[span["_index"]]))
                 add("clones", "clone s", span, seconds)
-            requested = create_requests(span)
-            if requested is None:
-                unknown = unknown_strategy(span)
-            else:
-                figures["checkpoints requested"] += requested
         elif kind == "take":
             add("clones", "clone s", span, seconds)
         elif kind in ("prepare", "rename"):
@@ -2251,18 +2534,19 @@ def span_figures(execution: Execution) -> None:
             add("migrations", "migration s", span, seconds)
             database = attrs.get("db")
             if database in creator:
-                first_migration[database] = min(first_migration.get(database, span["start"]), span["start"])
                 test = creator[database]
                 entry = migrated.setdefault(test, {"seed": 0.0, "migration": 0.0})
                 entry["migration"] += seconds
         elif kind == "drop":
             if attrs.get("background"):
-                figures["background drops"] += 1
+                add_figure(figures, "background drops", drop_count(work.by_span[span["_index"]]))
                 add("background drops", "background drop s", span, seconds, on_path=False)
             else:
-                figures["drops on a test's path"] += 1
+                add_figure(figures, "drops on a test's path", drop_count(work.by_span[span["_index"]]))
                 add("drops", "drop s", span, seconds)
-    for database, start in first_migration.items():
+    for database, start in work.first_migration.items():
+        if database not in creator:
+            continue
         gap = start - create_end.get(database, start)
         if gap > 0:
             test = creator[database]
@@ -2272,21 +2556,20 @@ def span_figures(execution: Execution) -> None:
             migrated[test]["seed"] += gap
             cost = costs[("seeds", span_part({"attrs": {"db": database}}, execution.job))]
             cost["seconds"] += gap
-            cost["parallel" if test in paused else "serial"] += gap
+            cost["by_test"][test] += gap
     figures["tests that migrated their own database"] = len([test for test in migrated if test])
-    figures["checkpoints requested"] += figures.get("_drop_checkpoints", 0)
-    if unknown:
-        figures["checkpoints requested"] = unknown
+    figures["checkpoints requested"] = request_sum(execution.operations)
     execution.test_db, execution.test_spans = test_db, test_spans
     execution.migrated_tests = migrated
     execution.binary_db = binary_db
     phase, parallel_elapsed = parallel_phase(execution)
     factor = min(1.0, phase / parallel_elapsed) if parallel_elapsed > 0 else 0.0
-    serial = binary_db + sum(seconds for test, seconds in test_db.items() if test not in paused)
-    parallel = sum(seconds for test, seconds in test_db.items() if test in paused)
-    figures["database wall s"] = serial + parallel * factor
-    execution.costs = {key: {"seconds": cost["seconds"], "wall": cost["serial"] + cost["parallel"] * factor}
+
+    execution.costs = {key: {"seconds": cost["seconds"],
+                             "wall": sum(seconds * (factor if test in paused else 1.0)
+                                         for test, seconds in cost["by_test"].items())}
                        for key, cost in costs.items()}
+    figures["database wall s"] = sum(cost["wall"] for cost in execution.costs.values())
 
 
 def template_databases(spans: list[dict]) -> tuple[set[str], set[str]]:
@@ -2335,7 +2618,7 @@ def own_servers(execution: Execution) -> list[dict]:
         attrs = span.get("attrs") or {}
         if span.get("kind") == "server_reading" and attrs.get("phase") in ("before", "after"):
             readings[str(attrs.get("server"))][attrs["phase"]].append(span)
-        elif attrs.get("server"):
+        elif str(attrs.get("server") or "").startswith("own:"):
             readings[str(attrs["server"])]
     servers = []
     for server in sorted(readings):
@@ -2344,94 +2627,193 @@ def own_servers(execution: Execution) -> list[dict]:
         if len(good["before"]) == 1 and len(good["after"]) == 1:
             before = (good["before"][0].get("attrs") or {}).get("reading") or {}
             after = (good["after"][0].get("attrs") or {}).get("reading") or {}
+            if before.get("instance_id") != server.partition(":")[2] or after.get("instance_id") != server.partition(":")[2]:
+                servers.append({"server": server, "key": server, "missing": True, "own": True,
+                                "before": before, "after": after,
+                                "why": f"not read: {server} disagrees with its readings' instance_id"})
+                continue
             servers.append({"server": server, "key": server, "before": before, "after": after,
                             "source": before.get("source"), "missing": False, "own": True})
         else:
             lacks = []
             for phase in ("before", "after"):
                 if len(good[phase]) != 1:
-                    lacks.append(f"{len(good[phase])} {phase} readings")
+                    if not good[phase] and marks[phase]:
+                        reasons = [str(((span.get("attrs") or {}).get("reading") or {}).get("unread") or "failed")
+                                   for span in marks[phase]]
+                        lacks.append(f"0 successful {phase} readings ({', '.join(reasons)})")
+                    else:
+                        lacks.append(f"{len(good[phase])} {phase} readings")
+            recorded = {phase: ((marks[phase][0].get("attrs") or {}).get("reading") or {}) if len(marks[phase]) == 1 else {}
+                        for phase in SERVICE_PHASES}
             servers.append({"server": server, "key": server, "missing": True, "own": True,
+                            "before": recorded["before"], "after": recorded["after"],
                             "why": f"not read: {server} has {' and '.join(lacks)}"})
     return servers
 
 
+def reading_pair_gap(before: dict, after: dict) -> str | None:
+    """The two observations must be of the same uninterrupted counter epoch."""
+    for reading in (before, after):
+        if reading.get("unread"):
+            return f"not read: {reading['unread']}"
+    if not isinstance(before.get("instance_id"), str) or not before["instance_id"] or before["instance_id"] != after.get("instance_id"):
+        return "not read: the readings are of two runs of the server"
+    for field in ("system_identifier", "server_version_num", "server_version", "source"):
+        if before.get(field) != after.get(field):
+            return f"not read: {field} changed between readings"
+    if not isinstance(before.get("stats_reset"), str) or not isinstance(after.get("stats_reset"), str):
+        return "not read: no stats_reset in both readings"
+    if before["stats_reset"] != after["stats_reset"]:
+        return "not read: stats_reset changed between readings"
+    return None
+
+
+def deltas(before: dict, after: dict) -> dict:
+    gap = reading_pair_gap(before, after)
+    for field in ("num_timed", "buffers_written"):
+        a, b = before.get(field), after.get(field)
+        if not gap and (not number(a) or not number(b) or a < 0 or b < 0 or int(a) != a or int(b) != b):
+            gap = f"not read: missing or invalid {field}"
+        elif not gap and b < a:
+            gap = f"not read: {field} went back"
+
+    def delta(name: str) -> int | float | str:
+        if gap:
+            return gap
+        a, b = before.get(name), after.get(name)
+        if name == "num_done" and number(before.get("server_version_num")) and before["server_version_num"] < 180000:
+            return NO_NUM_DONE
+        if not number(a) or not number(b) or a < 0 or b < 0:
+            return f"not read: missing or invalid {name}"
+        if name.startswith("num_") and (int(a) != a or int(b) != b):
+            return f"not read: invalid non-integer {name}"
+        if b < a:
+            return f"not read: {name} went back"
+        return b - a
+
+    return {label: delta(field) for label, field in
+            (("done", "num_done"), ("requested", "num_requested"), ("write", "write_time"), ("sync", "sync_time"))}
+
+
+def read_interval(reading: dict) -> tuple[float, float] | None:
+    a, b = reading.get("read_start"), reading.get("read_end")
+    return (a, b) if number(a) and number(b) and a <= b else None
+
+
+def counter_window(server: dict) -> tuple[float, float] | None:
+    before, after = read_interval(server.get("before") or {}), read_interval(server.get("after") or {})
+    return (before[0], after[1]) if before and after and before[1] <= after[0] else None
+
+
+def windows_text(windows: list[tuple[float, float]]) -> str:
+    return ", ".join(f"{a:.6f}..{b:.6f}" for a, b in windows)
+
+
+def counter_times(server: dict) -> str:
+    if server.get("none"):
+        return "not applicable: no server"
+    if server.get("attribution"):
+        return "not applicable: a statement attribution gap, no counter reading"
+    before, after = read_interval(server.get("before") or {}), read_interval(server.get("after") or {})
+    if not before or not after:
+        return "; ".join(f"{phase} {windows_text([interval])}" if interval else
+                         f"{phase} not read: no actual counter read_start/read_end"
+                         for phase, interval in zip(SERVICE_PHASES, (before, after), strict=True))
+    if before[1] > after[0]:
+        return f"not read: reversed/overlapping counter readings; before {windows_text([before])}; after {windows_text([after])}"
+    for a, b in server.get("binary_window", []):
+        if before[1] > a + EPS or after[0] < b - EPS:
+            return "not read: counter readings do not enclose the binary"
+    return f"before {windows_text([before])}; after {windows_text([after])}"
+
+
+def counter_totals(servers: list[dict]) -> dict:
+    """One subtraction/sum policy for binary and package figures, on physical server instances. A
+    statement whose server is not established is a request-attribution gap, not a counter reading,
+    so it leaves the counters to the readings. The first refusal names a figure; a later one never
+    replaces it, and a server version's unavailable num_done never masks a refusal."""
+    totals = {column: 0 for column in SERVER_COLUMNS}
+    windows: dict[str, list[tuple[float, float] | None]] = defaultdict(list)
+    unsummed = None
+    for server in servers:
+        if server.get("none") or server.get("attribution"):
+            continue
+        for column, key in zip(SERVER_COLUMNS, ("done", "requested", "write", "sync"), strict=True):
+            value = (server.get("deltas") or {}).get(key, "not read: no counter delta")
+            current = totals[column]
+            if isinstance(value, str):
+                if not isinstance(current, str) or current == NO_NUM_DONE:
+                    totals[column] = value
+            elif not isinstance(current, str):
+                totals[column] = current + value
+                if not number(totals[column]):
+                    totals[column] = "not read: non-finite counter sum"
+        instance = server_instance(server.get("key"))
+        if not instance or server.get("missing"):
+            continue
+        window = counter_window(server)
+        previous = windows[instance]
+        if previous and (window is None or any(part is None for part in previous)):
+            unsummed = f"not summed: no counter read windows on {server['server']}"
+        elif window and any(intersects(*window, [part]) for part in previous):
+            unsummed = f"not summed: overlapping windows on {server['server']}"
+        previous.append(window)
+    if unsummed:
+        for column in SERVER_COLUMNS:
+            if not (isinstance(totals[column], str) and "not read" in totals[column]):
+                totals[column] = unsummed
+    return totals
+
+
 def server_figures(execution: Execution, has_server: bool) -> None:
-    figures = execution.figures
-    servers = []
-    row = execution.row
+    figures, servers, row = execution.figures, [], execution.row
     if row is not None:
-        if "pid" not in row and "postgres" not in row:
-            servers.append({"server": "not read: a row written before the checkpoint reader", "missing": True})
-        for entry in row.get("postgres") or []:
-            if not isinstance(entry, dict):
-                continue
-            label = f"service {entry.get('var')} {entry.get('instance_id') or entry.get('server') or ''}".strip()
-            if entry.get("unread") or not (isinstance(entry.get("before"), dict) and isinstance(entry.get("after"), dict)):
-                servers.append({"server": label, "missing": True,
-                                "why": f"not read: {entry.get('unread') or 'no before and after reading'}"})
-                continue
-            servers.append({"server": label, "key": f"service:{entry.get('instance_id')}",
-                            "before": entry["before"], "after": entry["after"],
-                            "source": entry.get("source"), "missing": False})
+        if "postgres" not in row:
+            servers.append({"server": "not read: no reading recorded" if "pid" in row else
+                            "not read: a row written before the checkpoint reader", "missing": True})
+        elif not isinstance(row["postgres"], list):
+            servers.append({"server": "not read: postgres is no server list", "missing": True})
+        else:
+            for entry in row["postgres"]:
+                if not isinstance(entry, dict):
+                    servers.append({"server": "not read: invalid postgres entry", "missing": True})
+                    continue
+                label = f"service {entry.get('var')} {entry.get('instance_id') or entry.get('server') or ''}".strip()
+                before, after = entry.get("before"), entry.get("after")
+                why = entry.get("unread")
+                if isinstance(before, dict) and isinstance(after, dict) and entry.get("instance_id") != before.get("instance_id"):
+                    why = "entry and reading instance_id disagree"
+                if why or not isinstance(before, dict) or not isinstance(after, dict):
+                    servers.append({"server": label, "missing": True, "why": f"not read: {why or 'no before and after reading'}",
+                                    "before": before or {}, "after": after or {}})
+                    continue
+                servers.append({"server": label, "key": f"service:{entry.get('instance_id')}",
+                                "before": before, "after": after, "source": entry.get("source"), "missing": False})
     servers.extend(own_servers(execution))
     if not servers:
         if row is None and has_server:
             servers.append({"server": "not read: the job runs no wrapper", "missing": True})
         else:
             servers.append({"server": "observed, no server", "none": True, "missing": False})
+    unknown_servers = sorted({op["server"] for op in execution.operations if op["server"].startswith("not read")})
+    servers.extend({"server": key, "key": key, "missing": True, "why": key, "attribution": True}
+                   for key in unknown_servers)
     execution.servers = servers
     for server in servers:
-        if not server.get("missing") and not server.get("none"):
+        server["requested"] = (server.get("why", server["server"]) if server.get("missing") else
+                               request_sum([op for op in execution.operations if same_server(op["server"], server.get("key"))]))
+        if server.get("missing"):
+            server["deltas"] = {key: server.get("why", server["server"]) for key in ("done", "requested", "write", "sync")}
+        elif not server.get("none"):
             server["wal"] = wal_window(server["before"], server["after"])
-    requested_on: dict[str, int] = defaultdict(int, execution.figures.get("_drops_by_server") or {})
-    unknown: dict[str, str] = {}
-    keys = execution.figures.get("_servers_of_spans", {})
-    for span in execution.spans:
-        if span.get("kind") != "create":
-            continue
-        key = keys.get(span["_index"], "service")
-        requested = create_requests(span)
-        if requested is None:
-            unknown[key] = unknown_strategy(span)
-        else:
-            requested_on[key] += requested
-    for server in servers:
-        key = server.get("key", "")
-        server["requested"] = unknown.get(key, requested_on.get(key, 0))
-    missing = [server for server in servers if server.get("missing")]
-    figures["servers"] = "; ".join(server.get("why", server["server"]) if server.get("missing") and server.get("why")
-                                   else server["server"] for server in servers)
-    if missing:
-        why = missing[0].get("why") or missing[0]["server"]
-        for column in SERVER_COLUMNS:
-            figures[column] = why
-        return
-    totals = {"server num_done delta": 0, "server num_requested delta": 0, "server write ms": 0.0, "server sync ms": 0.0}
-    done_unread = False
-    for server in servers:
-        if server.get("none"):
-            continue
-        before, after = server["before"], server["after"]
-        server["deltas"] = deltas(before, after)
-        if server["deltas"]["done"] is None:
-            done_unread = True
-        else:
-            totals["server num_done delta"] += server["deltas"]["done"]
-        totals["server num_requested delta"] += server["deltas"]["requested"] or 0
-        totals["server write ms"] += server["deltas"]["write"] or 0
-        totals["server sync ms"] += server["deltas"]["sync"] or 0
-    figures.update(totals)
-    if done_unread:
-        figures["server num_done delta"] = "not read: no num_done before PostgreSQL 18"
-
-
-def deltas(before: dict, after: dict) -> dict:
-    def delta(name: str):
-        a, b = before.get(name), after.get(name)
-        return b - a if number(a) and number(b) else None
-    return {"done": delta("num_done"), "requested": delta("num_requested"),
-            "write": delta("write_time"), "sync": delta("sync_time")}
+            server["deltas"] = deltas(server["before"], server["after"])
+            server["binary_window"] = binary_window(execution) if not server.get("own") else []
+    figures["servers"] = "; ".join(server_label(server) for server in servers)
+    figures["counter read windows"] = ("; ".join(f"{server_label(server)}: {counter_times(server)}"
+                                                for server in servers if not (server.get("none") or server.get("attribution")))
+                                      or "observed, no server")
+    figures.update(counter_totals(servers))
 
 
 def wal_position(reading: dict) -> int | str:
@@ -2457,81 +2839,232 @@ def wal_window(before: dict, after: dict) -> int | str:
     for value in (first, last):
         if isinstance(value, str):
             return value
-    if not before.get("instance_id") or before.get("instance_id") != after.get("instance_id"):
-        return "not read: the readings are of two runs of the server"
+    gap = reading_pair_gap(before, after)
+    if gap:
+        return gap
     if last < first:
         return "not read: the WAL position went back"
     return last - first
 
 
 def service_wal(job: Job) -> list[tuple[str, int | str]]:
-    """The log the job's own service wrote over the job's tests, as the header's "Each job's own
-    service over its tests" says: (server, bytes or `not read: <why>`) for each server its reading
-    before the tests names, or one ("", why) where there is none to name."""
+    """Cover named services on both sides, including servers that appeared or disappeared."""
     if job.artifact is None:
         return [("", "not read: the run holds no go test events of this job")]
-    before, after = job.service.get("before"), job.service.get("after")
-    for phase, record in zip(SERVICE_PHASES, (before, after), strict=True):
-        if record is None:
-            return [("", f"not read: the artifact holds no {SERVICE_DIR}/{phase}.json")]
-        if isinstance(record, str):
-            return [("", record)]
-    if before.get("unread"):
-        return [("", f"not read: {before['unread']} before the tests")]
-    after_of: dict[str, dict] = {}
-    for line in after["lines"]:
-        for name in line["vars"]:
-            after_of.setdefault(name, line)
-    out: list[tuple[str, int | str]] = []
-    for line in before["lines"]:
-        if line.get("unread"):
-            out.append((f"service {line['var']}", f"not read: {line['unread']} before the tests"))
+    records = [job.service.get(phase) for phase in SERVICE_PHASES]
+    for phase, record in zip(SERVICE_PHASES, records, strict=True):
+        if record is None or isinstance(record, str):
+            return [("", record if isinstance(record, str) else f"not read: the artifact holds no {SERVICE_DIR}/{phase}.json")]
+    names = list(dict.fromkeys(name for record in records for name in
+                              list(record.get("names") or []) + [name for line in record["lines"] for name in line["vars"]]))
+    maps = [{name: [line for line in record["lines"] if name in line["vars"]] for name in names} for record in records]
+    out, seen = [], set()
+    for name in names:
+        first, last = (mapping[name] for mapping in maps)
+        pair = (id(first[0]) if len(first) == 1 else name, id(last[0]) if len(last) == 1 else name)
+        if pair in seen:
             continue
-        label = f"service {line['var']} {line.get('instance_id') or ''}".strip()
-        then = after_of.get(line["var"])
-        if then is None:
-            out.append((label, f"not read: {after.get('unread') or 'the reading after the tests names no such server'}"))
-        elif then.get("unread"):
-            out.append((label, f"not read: {then['unread']} after the tests"))
+        seen.add(pair)
+        label = f"service {name} {first[0].get('instance_id', '') if len(first) == 1 else ''}".strip()
+        reason = None
+        for phase, record, lines in zip(SERVICE_PHASES, records, (first, last), strict=True):
+            if record.get("unread") or len(lines) != 1:
+                reason = f"not read: {record.get('unread') or str(len(lines)) + ' readings for ' + name} {phase} the tests"
+                break
+            if lines[0].get("unread"):
+                reason = f"not read: {lines[0]['unread']} {phase} the tests"
+                break
+        if not reason and set(first[0]["vars"]) != set(last[0]["vars"]):
+            reason = "not read: server variable groups changed between readings"
+        out.append((label, reason or wal_window(first[0], last[0])))
+    return out or [("", "not read: the readings name no server")]
+
+
+def merged_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out = []
+    for a, b in sorted(intervals):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
         else:
-            out.append((label, wal_window(line, then)))
-    return out or [("", "not read: the reading before the tests names no server")]
+            out.append((a, b))
+    return out
 
 
-def overlaps(run: Run) -> None:
-    """For each execution, the other binaries of its job on one of its servers whose windows
-    overlap its own."""
+def intersects(a: float, b: float, windows: list[tuple[float, float]]) -> bool:
+    return any((a < y and b > x) or (a == b and x <= a <= y) for x, y in windows)
+
+
+def request_bounds(operations: list[dict], windows: list[tuple[float, float]]) -> tuple[int, int] | str:
+    """Finite logical-request L–U, once per physical operation across the merged union."""
+    low = high = 0
+    seen = set()
+    windows = merged_intervals(windows)
+    for op in operations:
+        if op["id"] in seen or not intersects(op["start"], op["end"], windows):
+            continue
+        seen.add(op["id"])
+        if isinstance(op["requests"], str):
+            return op["requests"]
+        high += op["requests"]
+        if any(a <= op["start"] and op["end"] <= b for a, b in windows):
+            low += op["requests"]
+    return low, high
+
+
+def requests_in(operations: list[dict], windows: list[tuple[float, float]]) -> str:
+    bounds = request_bounds(operations, windows)
+    if isinstance(bounds, str):
+        return bounds
+    low, high = bounds
+    return f"{low} (exact)" if low == high else f"{low}–{high} (bound: straddling statements)"
+
+
+def binary_window(execution: Execution) -> list[tuple[float, float]]:
+    row = execution.row
+    if row and number(row.get("start")) and number(row.get("wall_s")) and row["wall_s"] >= 0:
+        return [(row["start"], row["start"] + row["wall_s"])]
+    return []
+
+
+def other_requests(execution: Execution, key: str, windows: list[tuple[float, float]], others: list[Execution],
+                   excluded: set[Execution] | None = None, users: Users | None = None) -> str:
+    if not windows:
+        return "not read: no binary window"
+    operations = []
+    excluded = {execution} if excluded is None else excluded
+    for other in others:
+        if other in excluded:
+            continue
+        # A missing span file is unknown work unless a complete, head-matched R1 population
+        # establishes this peer as a non-user. Its wrapper observation is still required.
+        window = binary_window(other)
+        if not window or any(intersects(a, b, windows) for a, b in window):
+            full_context = users is not None and bool(users.full_populations)
+            if full_context and (not other.row or "postgres" not in other.row):
+                return f"not read: {other.label} has no wrapper server observation"
+            if not other.span_file and not (users is not None and users.known_nonuser(other)):
+                if full_context or not other.row or other.row.get("postgres") != []:
+                    return f"not read: {other.label} has no request evidence"
+        hull = other.operation_hull
+        if hull is None or not any(hull[0] <= b and a <= hull[1] for a, b in windows):
+            continue
+        for operation in other.operations:
+            if same_server(operation["server"], key) or operation["server"].startswith("not read"):
+                operations.append(operation)
+    return requests_in(operations, windows)
+
+
+def overlap_count(key: str, windows: list[tuple[float, float]], peers: list[Execution],
+                  excluded: set[Execution]) -> int | str:
+    """Count each other binary once on this server; unknown identity/window is not zero."""
+    count = 0
+    for peer in peers:
+        if peer in excluded:
+            continue
+        matching = any(same_server(server.get("key"), key) for server in peer.servers)
+        ambiguous = any(server.get("missing") and not server.get("attribution") and not server_instance(server.get("key"))
+                        for server in peer.servers)
+        window = binary_window(peer)
+        if not window:
+            if matching or ambiguous:
+                return f"not read: {peer.label} has no established overlap window"
+        elif any(intersects(a, b, windows) for a, b in window):
+            if matching:
+                count += 1
+            elif ambiguous:
+                return f"not read: {peer.label} has no established overlap server"
+    return count
+
+
+def first_gap_or_max(values: list) -> int | float | str:
+    """Preserve the first concrete refusal, otherwise the largest numeric observation."""
+    return next((value for value in values if isinstance(value, str)),
+                max((value for value in values if number(value)), default=0))
+
+
+def overlaps(run: Run, users: Users | None = None) -> None:
+    """Request bounds and overlaps are separate, each computed on the established server."""
     by_job: dict[int, list[Execution]] = defaultdict(list)
     for execution in run.executions:
-        if execution.row is not None and number(execution.row.get("start")):
+        if execution.ran_binary:
             by_job[execution.job.id].append(execution)
     for execution in run.executions:
-        if execution.row is None or not number(execution.row.get("start")):
-            execution.figures["other binaries on the server"] = (
-                execution.figures["servers"] if execution.figures.get("servers") == "observed, no server"
-                else "not read: no row")
-            continue
-        mine = {server.get("key") for server in execution.servers if server.get("key")}
-        if not mine:
-            execution.figures["other binaries on the server"] = 0
-            continue
-        a = execution.row["start"]
-        b = a + execution.row["wall_s"]
-        count = 0
-        for other in by_job[execution.job.id]:
-            if other is execution:
-                continue
-            theirs = {server.get("key") for server in other.servers if server.get("key")}
-            oa = other.row["start"]
-            ob = oa + other.row["wall_s"]
-            if mine & theirs and oa < b and ob > a:
-                count += 1
-        execution.figures["other binaries on the server"] = count
+        windows = binary_window(execution)
+        counts, bounds = [], []
         for server in execution.servers:
-            server["others"] = count
+            if server.get("none"):
+                continue
+            if server.get("attribution"):
+                # Its statements already make the binary's own request figure a gap; it names no
+                # server whose binaries could overlap.
+                server["others"] = server["other_requests"] = server["why"]
+                continue
+            key = server.get("key")
+            if not key or key.startswith("not read") or not windows:
+                server["others"] = "not read: no established server and binary window"
+                server["other_requests"] = server["others"]
+            else:
+                server["others"] = overlap_count(key, windows, by_job[execution.job.id], {execution})
+                server["other_requests"] = other_requests(execution, key, windows, by_job[execution.job.id], users=users)
+            counts.append(server["others"])
+            bounds.append(f"{server_label(server)}: {server['other_requests']}")
+        execution.figures["other binaries on the server"] = first_gap_or_max(counts)
+        execution.figures["other binaries' checkpoint requests"] = "; ".join(bounds) or "0 (exact: no server)"
 
 
 # ------------------------------------------------------------------------------ a job's evidence
+
+
+def phase_kind(execution: Execution, repo: Repo) -> str | None:
+    """The same completed, actually-run executions define R2's rows and their evidence."""
+    if execution.case is not None or execution.end is None or not execution.ran_binary:
+        return None
+    if (execution.package == repo.import_path(API_PACKAGE_DIR) and execution.job.suite == RACE_API_SUITE
+            and re.search(r"\(leg 3\)$", execution.job.name)):
+        return "parallel"
+    if execution.package == repo.import_path(LEGIONFACTS_DIR):
+        return "plans"
+    if execution.package == repo.import_path(STORE_PACKAGE_DIR):
+        return "migrated"
+    return None
+
+
+def phase_tests(execution: Execution, which: str, seeds: list[str]) -> set[str]:
+    tops = {name for name in execution.tests if "/" not in name}
+    if which == "parallel":
+        return {name for name in tops if execution.tests[name]["paused"]}
+    if which == "plans":
+        return tops & set(seeds)
+    return {name for name in execution.migrated_tests if name}
+
+
+def phase_accounting(execution: Execution, tests: set[str], which: str, peers: list[Execution],
+                     users: Users | None = None) -> tuple:
+    """Shared phase figures, windows and per-server peer bounds for evidence and reporting."""
+    work = SpanWork(execution)
+    windows = phase_windows(execution, tests, which, work)
+    figures = phase_figures(execution, tests, which, windows, work)
+    window_gap = figures["elapsed s"] if isinstance(figures["elapsed s"], str) else None
+    server_rows, bounds, counts = [], [], []
+    for server in execution.servers:
+        if server.get("none") or server.get("attribution"):
+            continue
+        key = server.get("key")
+        if window_gap:
+            bound = count = window_gap
+        elif key and not key.startswith("not read"):
+            bound = other_requests(execution, key, windows, peers, users=users) if windows else "0 (exact: no phase work)"
+            count = overlap_count(key, windows, peers, {execution}) if windows else 0
+        else:
+            bound = count = "not read: no established phase server"
+        counts.append(count)
+        bounds.append(f"{server_label(server)}: {bound}")
+        server_rows.append((server, bound, count))
+    figures["other binaries' checkpoint requests"] = next(
+        (bound for _, bound, _ in server_rows if "not read" in bound),
+        "; ".join(bounds) or "0 (exact: no server)")
+    figures["other binaries on the server"] = first_gap_or_max(counts)
+    return figures, windows, server_rows, work
 
 
 def job_evidence(run: Run, job: Job, users: Users, repo: Repo) -> list[str]:
@@ -2548,6 +3081,7 @@ def job_evidence(run: Run, job: Job, users: Users, repo: Repo) -> list[str]:
     plans_test.go's seed that ran with no seed span. Another job's lacks are never this job's."""
     lacks = list(run.lacks.get(job.id, ()))
     executions = [ex for ex in run.executions if ex.job is job]
+    peers = [execution for execution in executions if execution.ran_binary]
     if job.ran:
         ran_steps = [step for step in job.plan.steps() if step_ran(job.steps, step)]
         if job.suite == PI_LEGION_SUITE and any("bun_test_run" in str(step.get("run") or "") or
@@ -2563,6 +3097,13 @@ def job_evidence(run: Run, job: Job, users: Users, repo: Repo) -> list[str]:
         if users.wants_spans(execution.package) and not execution.span_file:
             lacks.append(f"{where}{users.dir_of[execution.package]} ({execution.label}): an execution of "
                          f"a deps-rule package with no span file")
+        if execution.package in users.dir_of:
+            lacks.extend(f"{where}{execution.package} ({execution.label}): {gap}" for gap in figure_gaps(execution.figures))
+            which = phase_kind(execution, repo)
+            if which:
+                tests = phase_tests(execution, which, repo.plans_seeds())
+                sub, _, _, _ = phase_accounting(execution, tests, which, peers, users)
+                lacks.extend(f"{where}{execution.package} ({execution.label}) {which} phase: {gap}" for gap in figure_gaps(sub))
         for name in execution.missing_files:
             lacks.append(f"{where}{execution.package} ({execution.label}): a child line names a copy "
                          f"of the test binary whose span file {name} is missing")
@@ -2696,6 +3237,32 @@ def skip_counter_lacks(run: Run, job: Job, repo: Repo) -> list[str]:
     return lacks
 
 
+def prepare_figures(run: Run, users: Users) -> None:
+    by_job: dict[int, list[Execution]] = defaultdict(list)
+    for execution in run.executions:
+        by_job[execution.job.id].append(execution)
+    for job in run.jobs:
+        job.templates, job.corpora = template_databases(run.spans.get(job.id, []))
+        compute_job_lifetimes(by_job.get(job.id, []))
+    for execution in run.executions:
+        compute_figures(execution, users, execution.job.plan.has_server())
+    overlaps(run, users)
+
+
+def figure_gaps(figures: dict, required: tuple[str, ...] | None = None) -> list[str]:
+    """Each required figure that is not read. num_done is the one counter a server version may lack:
+    Counters.NumDone is nil before PostgreSQL 18 by contract (pg_stat_bgwriter and PostgreSQL 17's
+    pg_stat_checkpointer have none), and deltas gives that reason only for a same-epoch pair whose
+    other counters are validated, so it stays labelled but refuses no credit."""
+    if required is None:
+        required = SPAN_COLUMNS + SERVER_COLUMNS + ("elapsed s", "database wall s", "other binaries on the server",
+                                                   "other binaries' checkpoint requests", "counter read windows")
+    return [f"figure {column}: {figures.get(column, 'not read: no figure recorded')}" for column in required
+            if column not in figures or figures[column] is None or
+            (isinstance(figures[column], str) and "not read" in figures[column]
+             and not (column == "server num_done delta" and figures[column] == NO_NUM_DONE))]
+
+
 class Model:
     """Everything the document says, computed from one collected run (and the work times of a
     second attempt of it)."""
@@ -2703,15 +3270,7 @@ class Model:
     def __init__(self, run: Run, users: Users, repo: Repo, second: SecondAttempt | None = None):
         self.run, self.users, self.repo, self.second = run, users, repo, second
         self.problems: list[str] = []
-        by_job: dict[int, list[Execution]] = defaultdict(list)
-        for execution in run.executions:
-            by_job[execution.job.id].append(execution)
-        for job in run.jobs:
-            job.templates, job.corpora = template_databases(run.spans.get(job.id, []))
-            compute_job_lifetimes(by_job.get(job.id, []))
-        for execution in run.executions:
-            compute_figures(execution, users, execution.job.plan.has_server())
-        overlaps(run)
+        prepare_figures(run, users)
         self.user_executions = [ex for ex in run.executions if ex.package in users.dir_of and ex.end is not None]
         self.evidence()
         self.bar()
@@ -2883,14 +3442,11 @@ def wal_cell(server: dict) -> str:
 def summed(executions: list[Execution]) -> dict:
     out: dict = {}
     for column in COLUMNS:
+        if column in SERVER_COLUMNS:
+            continue
         values = [ex.figures.get(column) for ex in executions]
-        if column == "servers":
-            seen = []
-            for value in values:
-                for part in str(value).split("; "):
-                    if part not in seen:
-                        seen.append(part)
-            out[column] = "; ".join(seen)
+        if column in ("servers", "counter read windows", "other binaries' checkpoint requests"):
+            out[column] = "; ".join(dict.fromkeys(str(value) for value in values))
             continue
         missing = [value for value in values if isinstance(value, str) or value is None]
         if missing:
@@ -2899,6 +3455,7 @@ def summed(executions: list[Execution]) -> dict:
             out[column] = max(values) if values else 0
         else:
             out[column] = sum(values)
+    out.update(counter_totals([server for ex in executions for server in ex.servers]))
     return out
 
 
@@ -2913,7 +3470,8 @@ def is_detail(title: str) -> bool:
     return title in DETAIL_TABLES or title.startswith("Tests on ")
 
 
-DETAIL_TABLES = ("Each binary", "Each binary's servers", "Phase 3: the dispatch/store tests that migrated their own database")
+DETAIL_TABLES = ("Each binary", "Each binary's servers", "Each database statement",
+                 "Phase 3: the dispatch/store tests that migrated their own database")
 COSTS_TITLE = "Database costs on "
 COST_COLUMNS = ["package", "cost", "part", "seconds", "wall share s", "S6 outcome", "disposition"]
 JOB_COLUMNS = ["job", "this run s", "second run s", "time s", "database wall share s", "without database work s",
@@ -2923,7 +3481,7 @@ JOB_COLUMNS = ["job", "this run s", "second run s", "time s", "database wall sha
 RESTORE_COLUMNS = ["job", "step", "key", "restore keys", "fail on miss", "outcome"]
 RUN_RESTORE_COLUMNS = RESTORE_COLUMNS[:2] + ["required"] + RESTORE_COLUMNS[2:]
 TRIAL_COLUMNS = ["cut", "job", "before run 1 s", "before run 2 s", "after run 1 s", "after run 2 s", "before s",
-                 "after s", "after less before s", "crosses 480 s"]
+                 "after s", "after less before s"]
 # The row of a whole-suite trial's table that sums its jobs.
 TRIAL_SUM = "every affected job"
 
@@ -2933,7 +3491,7 @@ def r2(value: float) -> float:
     return float(f"{value:.2f}")
 
 
-def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, float]) -> dict:
+def judge_job(model: Model, job: Job, dispositions: dict, measured_after: dict[str, float]) -> dict:
     """S6 over one job over the bar: its row of the jobs over the bar (its runs, time, database
     wall share, kind and line), its costs largest first, each with its outcome and disposition,
     and the note under them."""
@@ -2974,7 +3532,7 @@ def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, 
             else None)
     carried = r2(sum(c["wall"] for c in costs if c["class"] == "carried"))
     subject = r2(sum(c["wall"] for c in costs if c["class"] == "subject"))
-    measured = kept_after.get(job.name)
+    measured = measured_after.get(job.name)
     decide = measured if measured is not None else time_
     for c in costs:
         c["outcome"] = {"carried": "carried part", "subject": "the tests' subject"}.get(c["class"], "not read")
@@ -3018,7 +3576,7 @@ def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, 
     runs += f", so its time is {time_:.2f} s"
     out = []
     if kind == DATABASE_KIND:
-        basis = (f"its after time at the last kept cut, {measured:.2f} s" if measured is not None
+        basis = (f"its after time at the last measured cut, {measured:.2f} s" if measured is not None
                  else f"its chain in this run, {time_:.2f} s" if model.second is None
                  else f"the slower of its chains in the two runs, {time_:.2f} s")
         start = r2(decide - carried)
@@ -3075,6 +3633,9 @@ class Document:
 
     def build(self) -> None:
         run = self.run
+        self.phase_server_rows: list[list[str]] = []
+        self.phase_outside_rows: list[list[str]] = []
+        self.phase_cache = self.phase_rows()
         self.lines += [f"# Database cost of run {run.run_id}, attempt {run.attempt}", ""]
         self.method()
         self.package_table()
@@ -3113,6 +3674,7 @@ class Document:
             ["the wrapper's checkpoint readings", str(run.recorder["readings"])],
             ["the wrapper's seconds reading them", f"{run.recorder['read_s']:.2f}"],
             ["span lines", str(run.recorder["span_lines"])],
+            ["evidence status", "incomplete diagnostic record" if self.model.problems else "complete observed record"],
         ]
         second = self.model.second
         if second is None:
@@ -3132,6 +3694,15 @@ class Document:
             "",
         ])
         self.add(Table("The run", ["fact", "value"], 1, facts))
+        if self.users.full_populations:
+            self.add(Table("Full database-user populations",
+                           ["stated source head", "SHA-256", "packages", "jobs with matching head metadata",
+                            "inventory module scope", "provenance"], 1,
+                           [[head, population.digest, str(len(population.dirs)),
+                             str(sum(job.head_sha == head for job in run.jobs)),
+                             ", ".join(sorted(self.users.inventory_scope)) or "unavailable",
+                             "operator-provided as complete; generation and source head not verified"]
+                            for head, population in sorted(self.users.full_populations.items())]))
         checkouts = []
         for job in run.jobs:
             if job.log is None:
@@ -3167,6 +3738,20 @@ class Document:
                   "page does not show and a local action whose steps the reader cannot read all read `not read`, a "
                   "lack where the restore is required. Each measured job whose workflow job has no restore step is "
                   "listed too.", ""])
+        self.lines += [
+            "Logical checkpoint requests come from each ordered statement outcome, independent of the helper's "
+            "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
+            "`database_cost_pg_sites.json`. Its source binding is separate from the three runtime refusal observations.",
+            "",
+            "Other binaries' requests are L–U over each server's union window: wholly inside contributes to both "
+            "bounds, edge-straddling only to U, once per statement. Equal bounds are exact. PostgreSQL records no "
+            "internal request instant. Unknown relevant work is a gap, never zero.",
+            "",
+            "Counter deltas are whole-server observations over the actual read_start/read_end envelope, distinct "
+            "from binary runtime and read duration. Overlapping counter windows are not summed. The phase tables "
+            "separate in-phase work, outside work, union parts and raw untrimmed server counter envelopes.",
+            "",
+        ]
         self.lines += [
             "Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test "
             "binary, with the Postgres checkpoint counters it read before and after the binary; the span lines "
@@ -3241,56 +3826,114 @@ class Document:
             "them.",
             "",
         ])
-        phases = self.phase_rows()
+        phases = self.phase_cache
         rows, groups = self.package_rows()
         total_execs = [ex for executions in groups.values() for ex in executions]
         total = summed(total_execs) if total_execs else {column: 0 for column in COLUMNS}
         total_row = ["total", "", ""] + [shown(total[column], column) for column in COLUMNS]
         for index, column in enumerate(COLUMNS):
-            if column in SERVER_COLUMNS or column in ("servers", "other binaries on the server"):
+            if column in SERVER_COLUMNS or column in ("servers", "other binaries on the server", "other binaries' checkpoint requests", "counter read windows"):
                 total_row[3 + index] = "not summed"
         self.add(Table("Database cost by package and job", ["package", "job", "legs"] + list(COLUMNS), 2,
                        phases + rows + [total_row]))
 
     def phase_rows(self) -> list[list[str]]:
         model = self.model
-        api = self.users.path_of.get(API_PACKAGE_DIR) or self.repo.import_path(API_PACKAGE_DIR)
-        store = self.users.path_of.get(STORE_PACKAGE_DIR) or self.repo.import_path(STORE_PACKAGE_DIR)
-        legionfacts = self.users.path_of.get(LEGIONFACTS_DIR) or self.repo.import_path(LEGIONFACTS_DIR)
+        groups: dict[str, list[Execution]] = defaultdict(list)
+        for execution in model.run.executions:
+            which = phase_kind(execution, self.repo)
+            if which:
+                groups[which].append(execution)
         rows = []
-        api_execs = [ex for ex in model.run.executions if ex.package == api and ex.job.suite == RACE_API_SUITE
-                     and ex.end is not None and any(e["paused"] for n, e in ex.tests.items() if "/" not in n)]
+        api_execs = groups["parallel"]
         rows.append(self.phase_row("phase 1: the API's parallel phase", api_execs, "parallel"))
-        facts_execs = [ex for ex in model.run.executions if ex.package == legionfacts and ex.end is not None
-                       and ex.case is None]
+        facts_execs = groups["plans"]
         rows.append(self.phase_row("phase 2: the legionfacts seed", facts_execs, "plans"))
-        store_execs = [ex for ex in model.run.executions if ex.package == store and ex.end is not None and ex.case is None]
+        store_execs = groups["migrated"]
         rows.append(self.phase_row("phase 3: the dispatch/store migration tests", store_execs, "migrated"))
+        for directory, executions, label in ((API_PACKAGE_DIR, api_execs, "API race leg 3 parallel phase"),
+                                             (LEGIONFACTS_DIR, facts_execs, "legionfacts seed phase"),
+                                             (STORE_PACKAGE_DIR, store_execs, "dispatch/store migration-test phase")):
+            if directory in self.users.dirs and not executions:
+                model.problems.append(f"{label}: not read: no applicable execution recorded")
         return rows
 
-    def phase_tests(self, ex: Execution, which: str) -> set[str]:
-        tops = {name for name in ex.tests if "/" not in name}
-        if which == "parallel":
-            return {name for name in tops if ex.tests[name]["paused"]}
-        if which == "plans":
-            return {name for name in tops if name in self.model.plans_seeds}
-        return {name for name in ex.migrated_tests if name}
 
     def phase_row(self, label: str, executions: list[Execution], which: str) -> list[str]:
         if not executions:
             return [label, "not read: no job read ran it", ""] + ["not read: no job read ran it"] * len(COLUMNS)
         figures: dict = {column: 0 for column in COLUMNS}
+        domains: dict[int, list[tuple[float, float]]] = defaultdict(list)
+        database_domains: dict[int, list[tuple[float, float]]] = defaultdict(list)
         missing = None
         for ex in executions:
-            tests = self.phase_tests(ex, which)
+            tests = phase_tests(ex, which, self.model.plans_seeds)
             if isinstance(ex.figures.get("clone s"), str):
                 missing = ex.figures["clone s"]
-            sub = phase_figures(ex, tests, which)
-            for column, value in sub.items():
-                if isinstance(value, str):
-                    figures[column] = value
-                elif not isinstance(figures[column], str):
-                    figures[column] = figures[column] + value
+            peers = [other for other in self.model.run.executions if other.job is ex.job and other.ran_binary]
+            sub, windows, server_rows, work = phase_accounting(ex, tests, which, peers, self.users)
+            window_gap = sub["elapsed s"] if isinstance(sub["elapsed s"], str) else None
+            if window_gap:
+                missing = window_gap
+            domains[ex.job.id].extend(windows)
+            database_domains[ex.job.id].extend(sub["_wall_intervals"])
+            outside = subtract_intervals(binary_window(ex), windows)
+            outside_figures = phase_figures(ex, {name for name in ex.tests if "/" not in name} | {""}, "outside", outside, work)
+            if window_gap:
+                for column in SPAN_COLUMNS + ("database wall s",):
+                    outside_figures[column] = window_gap
+            self.phase_outside_rows.append([label, ex.job.name, ex.label, windows_text(outside)] +
+                                           [shown(outside_figures[column], column)
+                                            for column in SPAN_COLUMNS + ("database wall s",)])
+            for server, bound, count in server_rows:
+                own = [op for op in ex.operations if same_server(op["server"], server.get("key"))]
+                self.phase_server_rows.append([label, ex.job.name, ex.label, server_label(server),
+                                               window_gap or windows_text(windows),
+                                               window_gap or requests_in(own, windows),
+                                               window_gap or requests_in(own, outside), bound, shown(count, "other binaries on the server"),
+                                               counter_times(server)])
+            for column in COLUMNS:
+                value = sub[column]
+                if column in SERVER_COLUMNS:
+                    value = f"{ex.label}: {value}"
+                if column in SERVER_COLUMNS or column in ("servers", "counter read windows", "other binaries' checkpoint requests"):
+                    figures[column] = value if figures[column] == 0 else f"{figures[column]}; {value}"
+                else:
+                    add_figure(figures, column, value)
+            self.model.problems.extend(f"{label} / {ex.job.name} / {ex.label}: {gap}" for gap in figure_gaps(sub))
+        # A phase can contain several executions in one job. Attribute the union once, not a
+        # sum of each execution's bounds (which would count another operation repeatedly).
+        low = high = 0
+        own_gap = None
+        grouped_others = []
+        grouped_counts = []
+        for job_id, parts in domains.items():
+            selected = [ex for ex in executions if ex.job.id == job_id]
+            peers = [ex for ex in self.model.run.executions if ex.job.id == job_id and ex.ran_binary]
+            bounds = request_bounds([op for ex in selected for op in ex.operations], parts)
+            if isinstance(bounds, str):
+                own_gap = bounds
+            else:
+                low += bounds[0]
+                high += bounds[1]
+            keys = sorted({server["key"] for ex in selected for server in ex.servers
+                           if server.get("key") and not server["key"].startswith("not read")})
+            for key in keys:
+                context = selected[0]
+                bound = other_requests(context, key, parts, peers, set(selected), users=self.users) if parts else "0 (exact: no phase work)"
+                grouped_counts.append(overlap_count(key, parts, peers, set(selected)) if parts else 0)
+                grouped_others.append(f"{context.job.name} {key}: {bound}")
+        if not missing:
+            figures["checkpoints requested"] = own_gap or (low if low == high else f"{low}–{high} (bound: straddling statements)")
+        if grouped_others:
+            prior = figures["other binaries' checkpoint requests"]
+            if isinstance(prior, str) and "not read" in prior:
+                grouped_others.append(prior)
+            figures["other binaries' checkpoint requests"] = "; ".join(grouped_others)
+        if grouped_counts:
+            prior_count = figures["other binaries on the server"]
+            figures["other binaries on the server"] = (prior_count if isinstance(prior_count, str)
+                                                       else first_gap_or_max(grouped_counts))
         if missing:
             # Phase 3's tests are those the spans show migrating their own database, so without the
             # spans not even its tests are known.
@@ -3298,25 +3941,39 @@ class Document:
             for column in columns:
                 if column != "servers":
                     figures[column] = missing
+        if not isinstance(figures["elapsed s"], str):
+            figures["elapsed s"] = sum(union_length(parts) for parts in domains.values())
+        if which != "parallel" and not isinstance(figures["database wall s"], str):
+            figures["database wall s"] = min(figures["database wall s"], sum(union_length(parts) for parts in database_domains.values()))
         suites = sorted({ex.job.suite for ex in executions})
         legs = ", ".join(sorted({short_leg(ex.job) for ex in executions}))
+        aggregate_columns = SPAN_COLUMNS + ("elapsed s", "database wall s", "other binaries on the server",
+                                           "other binaries' checkpoint requests")
+        self.model.problems.extend(f"{label}: {gap}" for gap in figure_gaps(figures, aggregate_columns))
         return [label, ", ".join(suites), legs] + [shown(figures[column], column) for column in COLUMNS]
 
     def phase_details(self) -> None:
         model = self.model
         self.section("The phase rows in detail")
+        self.add(Table("Each phase's windows and servers",
+                       ["phase", "job", "binary", "server", "phase window parts", "own requests inside",
+                        "own requests outside", "other binaries' requests", "overlapping binaries", "counter read windows"],
+                       4, self.phase_server_rows))
+        self.add(Table("Work outside each phase",
+                       ["phase", "job", "binary", "outside window parts"] + list(SPAN_COLUMNS) + ["database wall s"],
+                       3, self.phase_outside_rows))
         legionfacts = self.users.path_of.get(LEGIONFACTS_DIR) or self.repo.import_path(LEGIONFACTS_DIR)
         rows = []
         for ex in model.run.executions:
             if ex.package != legionfacts or ex.end is None or ex.case is not None:
                 continue
+            selfs = self_seconds(ex.spans)
             for test in model.plans_seeds:
                 entry = ex.tests.get(test)
                 if not entry or not entry["ran"]:
                     rows.append([ex.job.name, test, "did not run", "", ""])
                     continue
                 seeds = [span for span in ex.spans if span.get("kind") == "seed" and top_test(span.get("test") or "") == test]
-                selfs = self_seconds(ex.spans) if seeds else {}
                 rows.append([ex.job.name, test, shown(entry["elapsed"]),
                              str(len(seeds)), shown(sum(selfs.get(span["_index"], 0.0) for span in seeds))
                              if seeds else "not read: no seed span"])
@@ -3361,11 +4018,26 @@ class Document:
                                 shown(d.get("sync")) if "deltas" in server else "",
                                 str(server.get("requested", 0)),
                                 wal_cell(server),
-                                shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server")])
+                                shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server"),
+                                server.get("other_requests", "0 (exact: no server)" if server.get("none") else "not read: no request window"),
+                                windows_text(binary_window(ex)), counter_times(server)])
         self.add(Table("Each binary", ["job", "package", "binary"] + list(COLUMNS), 3, rows))
         self.add(Table("Each binary's servers", ["job", "package", "binary", "server", "source", "num_done delta",
                                                  "num_requested delta", "write ms", "sync ms", "checkpoints requested",
-                                                 WAL_COLUMN, "other binaries on it"], 4, servers))
+                                                 WAL_COLUMN, "other binaries on it", "other binaries' checkpoint requests",
+                                                 "binary window", "counter read windows"], 4, servers))
+        operations = []
+        for ex in self.model.user_executions:
+            for op in ex.operations:
+                span = op["span"]
+                operations.append([ex.job.name, self.users.dir_of[ex.package], ex.label, span.get("_file", ""),
+                                   str(span.get("pid")), str(span.get("_line", span["_index"])), str(op["index"]),
+                                   op["kind"], op["server"], windows_text([(op["start"], op["end"])]),
+                                   "unknown" if op["success"] is None else "success" if op["success"] else "failure",
+                                   shown(op["requests"], "checkpoints requested"), op.get("site", "")])
+        self.add(Table("Each database statement",
+                       ["job", "package", "binary", "file", "pid", "line", "statement", "kind", "server",
+                        "statement window", "outcome", "requests", "source-established refusal site"], 7, operations))
 
     def service(self) -> None:
         self.section("Each job's own service over its tests", [
@@ -3394,7 +4066,7 @@ class Document:
             "",
             "Each job over the bar that holds database work is one of two kinds. Database work decides it when its "
             "time less its whole database wall share, carried costs included, is at most 480 s: its other costs are "
-            "taken largest first while the time that decides (its time, or its after time at the last kept cut), "
+            "taken largest first while the time that decides (its time, or its after time at the last measured cut), "
             "less the wall share that open pull requests carry and the costs taken since, passes 480 s. Otherwise "
             "other work holds it over the bar: each other cost whose wall share is at least its line, the larger of "
             "15 s and the difference between its two runs, is taken, and each smaller one is below its run-to-run "
@@ -3429,8 +4101,8 @@ class Document:
         dispositions = getattr(self.args, "document_dispositions", None)
         if dispositions is None:
             dispositions = read_dispositions(self.args.dispositions)
-        kept_after = kept_cut_times(self.cut_results())
-        judged = {job.id: judge_job(model, job, dispositions, kept_after)
+        measured_after = measured_cut_times(self.cut_results())
+        judged = {job.id: judge_job(model, job, dispositions, measured_after)
                   for _, _, above in model.over for job in above if model.database_job(job)}
         self.add(Table("Jobs over the bar", JOB_COLUMNS, 1, [verdict["row"] for verdict in judged.values()]))
         for suite, jobs, above in model.over:
@@ -3473,9 +4145,11 @@ class Document:
 
     def cuts(self) -> None:
         self.section("Cuts", [
-            "Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main "
-            "tip is the first parent of the merge commit each of its runs checked out: every run, before and after, "
-            "merged its head into that commit of main.", "",
+            "Each side's time is the slower of its recorded runs. These figures are diagnostic and decide no merge. "
+            "An ordinary cut may have one run per side; a design trial still needs two distinct attempts per side. "
+            "Record an ordinary cut with no timing run in prose as unmeasured, without --cut/--before/--after flags "
+            "or invented timing cells. Its main tip, when measured, is the first parent of the merge commit each "
+            "of its runs checked out: every run, before and after, merged its head into that commit of main.", "",
             "A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists "
             "the cut job's own service log over its tests where its resolved workflow and job give it a Postgres "
             "service. When both resolve and give it no Postgres service, the server cell names `not applicable` and "
@@ -3485,20 +4159,19 @@ class Document:
             "package in that job with each of its servers' log during its window and the number of the job's other "
             "binaries on that server. Every binary window still needs its server's WAL readings, including for a job "
             "with no own Postgres service. Each figure is the whole server's log, and none is summed with another "
-            "window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.", "",
+            "window or with the job's figure. Historical missing readings remain incomplete diagnostics.", "",
             "A cut measures a job only where it is a measurement, the run lacks none of the evidence its steps and "
             "executions call for, and each of its executions of the package ran its binary (not cached, no `[no "
-            "test files]`, a build that did not fail): report and check refuse any other. Its verdict counts only "
+            "test files]`, a build that did not fail): report and check refuse any other. Its evidence counts only "
             "where kept's comparison of each before attempt with each after attempt finds no lost test, new skip or "
             "failure or changed result; otherwise the cut is not a measurement, and check names each difference.", "",
             "A cut that --trial names is declared a whole-suite trial, one that changes every test database (the "
             "plan's WAL_LOG and tmpfs trials); the reader takes the declaration as given and does not read which "
             "packages the change reaches. Every job of its runs that ran a package of users.txt is affected, each "
             "measured as the cut's job is over every such package and read on both runs of each side by its work "
-            "time, from its first step's start to its last step's end, the slower run a side's. It is kept only where "
-            "the affected jobs' after less before sums to below 0 and no job newly crosses 480 s (at most 480 s "
-            "before, over it after), both decided on the unrounded times the table shows to two decimals; a side with "
-            "one run, or a run with no measured run, or no go test events, of an affected job, refuses.", "",
+            "time, from its first step's start to its last step's end, the slower run a side's. Neither a positive "
+            "saving nor a new crossing of 480 s decides acceptance. A side with one run, or a run with no measured "
+            "run, or no go test events, of an affected job, refuses.", "",
             "The attempts of the cuts give each run's event and head and, for a whole re-run, the jobs it ran that no "
             "cut reads there and their runner-minutes, by the same work time; the measured jobs give each job's "
             "workload for that run's event and the tests and subtests of the packages it measures that reached a "
@@ -3510,7 +4183,7 @@ class Document:
             times += [shown(value) for value in cut["after"]] + [""] * (2 - len(cut["after"]))
             rows.append([cut["name"], cut["package"], cut["job"], cut["tip"]] + times +
                         [shown(cut["before_s"]), shown(cut["after_s"]), shown(cut["job_before_s"]),
-                         shown(cut["job_after_s"]), cut["verdict"]])
+                         shown(cut["job_after_s"]), shown(cut["after_s"] - cut["before_s"]), cut["evidence"]])
             for side in ("before", "after"):
                 for record in cut["wal"][side]:
                     head = [cut["name"], side, record["run"]]
@@ -3523,7 +4196,7 @@ class Document:
             jobs.extend(cut["method"]["jobs"])
             restores.extend(cut["method"]["restores"])
         self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
-                                "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
+                                "after run 2 s", "before s", "after s", "job before s", "job after s", "after less before s", "evidence"],
                        1, rows))
         self.add(Table("Whole-suite trials", TRIAL_COLUMNS, 2, trials))
         self.add(Table("WAL trial job totals", ["cut", "side", "run", "server", SERVICE_WAL_COLUMN], 4, totals))
@@ -3554,80 +4227,125 @@ class Document:
         return "\n".join(self.lines).rstrip("\n") + "\n"
 
 
-def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
-    """The COLUMNS of the given tests of one execution, for a phase row."""
-    out: dict = {column: 0 for column in COLUMNS}
-    for name in tests:
-        entry = ex.tests.get(name, {})
-        if entry.get("result") == "pass":
-            out["tests passed"] += 1
-        elif entry.get("result") == "fail":
-            out["tests failed"] += 1
-        elif entry.get("result") == "skip":
-            out["tests skipped"] += 1
-    out["subtests"] = sum(1 for name, entry in ex.tests.items() if "/" in name and top_test(name) in tests and entry["result"])
-    selfs = self_seconds(ex.spans)
-    creator, _ = database_owners(ex.spans)
-    for span in ex.spans:
-        attrs = span.get("attrs") or {}
-        test = top_test(span.get("test") or "") or creator.get(attrs.get("db") or "", "")
-        if test not in tests:
-            continue
-        if which == "plans" and span.get("kind") != "seed":
-            continue
-        seconds = selfs.get(span["_index"], 0.0)
-        kind = span.get("kind")
-        if kind == "create":
-            if attrs.get("database") == "template":
-                out["template s"] += seconds
-                if not attrs.get("reused") and not span.get("error"):
-                    out["templates made"] += 1
-            elif made_ahead(span):
-                out["background clones"] += 1
-                out["background clone s"] += seconds
-            else:
-                out["clones from empty" if attrs.get("from") == "empty" else "clones from template"] += 1
-                out["clone s"] += seconds
-            requested = create_requests(span)
-            if requested is None:
-                out["checkpoints requested"] = unknown_strategy(span)
-            elif not isinstance(out["checkpoints requested"], str):
-                out["checkpoints requested"] += requested
-        elif kind == "take":
-            out["clone s"] += seconds
-        elif kind in ("prepare", "rename"):
-            out["template s"] += seconds
-        elif kind == "seed":
-            out["seed s"] += seconds
-        elif kind == "migrate" and span.get("key") == SCRATCH_BOOT_KEY:
-            out["scratch boot s"] += seconds
-        elif kind == "migrate" and which != "plans":
-            out["migration s"] += seconds
-        elif kind == "drop":
-            if attrs.get("background"):
-                out["background drops"] += 1
-                out["background drop s"] += seconds
-            else:
-                out["drops on a test's path"] += 1
-                out["drop s"] += seconds
-    for test in tests:
-        migrated = ex.migrated_tests.get(test)
-        if migrated and which != "plans":
-            out["seed s"] += migrated["seed"]
-    out["tests that migrated their own database"] = len([t for t in tests if t in ex.migrated_tests])
-    elapsed = [ex.tests[t]["elapsed"] or 0.0 for t in tests if t in ex.tests]
+def subtract_intervals(windows: list[tuple[float, float]], removed: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out = []
+    removed = merged_intervals(removed)
+    for a, b in merged_intervals(windows):
+        for x, y in removed:
+            if y <= a:
+                continue
+            if x >= b:
+                break
+            if a < x:
+                out.append((a, x))
+            a = max(a, y)
+            if a >= b:
+                break
+        if a < b:
+            out.append((a, b))
+    return out
+
+
+def phase_windows(ex: Execution, tests: set[str], which: str, work: SpanWork | None = None) -> list[tuple[float, float]]:
     if which == "parallel":
-        phase, parallel_elapsed = parallel_phase(ex)
-        out["elapsed s"] = phase
-        db = sum(ex.test_db.get(t, 0.0) for t in tests)
-        out["database wall s"] = db * phase / parallel_elapsed if parallel_elapsed > 0 else 0.0
+        phase, _ = parallel_phase(ex)
+        return [(ex.first_cont, ex.first_cont + phase)] if ex.first_cont is not None and phase > 0 else []
+    creator = (work or SpanWork(ex)).owners
+    spans = [span for span in ex.spans
+             if (top_test(span.get("test") or "") or creator.get((span.get("attrs") or {}).get("db"), "")) in tests
+             and span.get("kind") not in ("open", "child", "server_reading")
+             and (which != "plans" or span.get("kind") == "seed")]
+    windows = [(span["start"], span_end(span)) for span in spans]
+    if which == "migrated":
+        windows.extend((entry["start"], entry["end"]) for test in tests
+                       if (entry := ex.tests.get(test)) and number(entry.get("start")) and number(entry.get("end")))
+    return merged_intervals(windows)
+
+
+def phase_figures(ex: Execution, tests: set[str], which: str,
+                  windows: list[tuple[float, float]] | None = None, work: SpanWork | None = None) -> dict:
+    """Phase-only work; complete binary counter observations remain labelled as envelopes."""
+    out: dict = {column: 0 for column in COLUMNS}
+    work = work or SpanWork(ex)
+    windows = phase_windows(ex, tests, which, work) if windows is None else windows
+    for test in tests:
+        result = ex.tests.get(test, {}).get("result")
+        if result in ("pass", "fail", "skip"):
+            out[{"pass": "tests passed", "fail": "tests failed", "skip": "tests skipped"}[result]] += 1
+    out["subtests"] = sum("/" in name and top_test(name) in tests and bool(entry["result"])
+                          for name, entry in ex.tests.items())
+    creator, exclusive = work.owners, work.exclusive
+    by_test: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for span in ex.spans:
+        attrs, kind = span.get("attrs") or {}, span.get("kind")
+        if kind in ("open", "child", "server_reading"):
+            continue
+        test = top_test(span.get("test") or "") or creator.get(attrs.get("db"), "")
+        if test not in tests or (which == "plans" and kind != "seed"):
+            continue
+        own = [(max(a, x), min(b, y)) for a, b in windows for x, y in exclusive.get(span["_index"], [])
+               if a < y and b > x]
+        seconds = union_length(own)
+        if not intersects(span["start"], span_end(span), windows):
+            continue
+        column = {"take": "clone s", "prepare": "template s", "rename": "template s", "seed": "seed s",
+                  "migrate": "scratch boot s" if span.get("key") == SCRATCH_BOOT_KEY else "migration s"}.get(kind)
+        if kind == "create":
+            column = "template s" if attrs.get("database") == "template" else "background clone s" if made_ahead(span) else "clone s"
+            count_column = ("templates made" if attrs.get("database") == "template" else "background clones" if made_ahead(span)
+                            else "clones from empty" if attrs.get("from") == "empty" else "clones from template")
+            ops = [op for op in work.by_span[span["_index"]] if intersects(op["start"], op["end"], windows)]
+            add_figure(out, count_column, created_count(ops))
+        elif kind == "drop":
+            column = "background drop s" if attrs.get("background") else "drop s"
+            ops = [op for op in work.by_span[span["_index"]] if intersects(op["start"], op["end"], windows)]
+            add_figure(out, "background drops" if attrs.get("background") else "drops on a test's path", drop_count(ops))
+        if column:
+            out[column] += seconds
+            if not made_ahead(span) and not (kind == "drop" and attrs.get("background")):
+                by_test[test].extend(own)
+    if which != "plans":
+        for database, held in work.held.items():
+            test = creator.get(database, "")
+            start = work.first_migration.get(database)
+            if test in tests and start is not None and held < start:
+                parts = [(max(a, held), min(b, start)) for a, b in windows if a < start and b > held]
+                out["seed s"] += union_length(parts)
+                by_test[test].extend(parts)
+    out["tests that migrated their own database"] = len(tests & ex.migrated_tests.keys())
+    selected = [op for op in ex.operations if intersects(op["start"], op["end"], windows)]
+    out["checkpoints requested"] = request_sum(selected)
+    if any(not any(a <= op["start"] and op["end"] <= b for a, b in windows) and op["requests"] != 0 for op in selected):
+        out["checkpoints requested"] = requests_in(selected, windows)
+    elapsed = union_length(windows)
+    out["elapsed s"] = elapsed
+    if which == "parallel":
+        _, parallel_elapsed = parallel_phase(ex)
+        db = sum(min(union_length(parts), ex.tests.get(test, {}).get("elapsed") or 0.0) for test, parts in by_test.items())
+        out["database wall s"] = min(elapsed, db * min(1.0, elapsed / parallel_elapsed)) if parallel_elapsed > 0 else 0.0
     else:
-        out["elapsed s"] = sum(elapsed)
-        out["database wall s"] = sum(ex.test_db.get(t, 0.0) for t in tests)
-    for column in SERVER_COLUMNS:
-        out[column] = "not read: a phase holds no binary of its own"
+        wall = union_length([part for parts in by_test.values() for part in parts])
+        cap = sum(min(union_length(parts), value) if number(value := ex.tests.get(test, {}).get("elapsed"))
+                  else union_length(parts) for test, parts in by_test.items())
+        out["database wall s"] = min(wall, cap)
+    out["_wall_intervals"] = [part for parts in by_test.values() for part in parts]
+    reason = None
+    if which == "parallel" and (not tests or not windows or any(not number(ex.tests.get(test, {}).get("end")) for test in tests)):
+        reason = "not read: no complete API parallel cont/terminal window"
+    if which == "migrated" and any(not number(ex.tests.get(test, {}).get("start")) or
+                                  not number(ex.tests.get(test, {}).get("end")) for test in tests):
+        reason = "not read: migration test has no complete run/terminal interval"
+    if which in ("parallel", "migrated", "plans") and any(not number(ex.tests.get(test, {}).get("elapsed")) for test in tests):
+        reason = "not read: a phase test has no finite elapsed time"
+    if reason:
+        out["elapsed s"] = out["database wall s"] = reason
+        for column in SPAN_COLUMNS:
+            out[column] = reason
     out["servers"] = ex.figures.get("servers", "")
-    out["other binaries on the server"] = "not read: a phase holds no binary of its own"
+    out["counter read windows"] = ex.figures.get("counter read windows", "not read: no counter windows")
+    for column in SERVER_COLUMNS:
+        value = ex.figures.get(column, "not read: no server counters")
+        out[column] = value if isinstance(value, str) else f"{shown(value, column)} (whole recorded server counter envelope)"
     return out
 
 
@@ -3791,10 +4509,8 @@ def wal_trial_run(run: Run, job: Job, package: str) -> dict:
     and job give it no Postgres service, the source reason it is then not applicable, and each
     window of each binary of the package in that job: its table cells (the binary, each of its
     servers, that server's log during the window and the job's other binaries on that server)
-    and the gap that keeps it out of the trial's record, None where it has none."""
-    for execution in run.executions:
-        server_figures(execution, execution.job.plan.has_server())
-    overlaps(run)
+    and the gap that keeps it out of the trial's record, None where it has none. Its sole caller,
+    measure_cuts, already prepared the run's figures and overlaps."""
     windows = []
     for ex in sorted((ex for ex in run.executions if ex.job is job and ex.package == package and ex.case is None),
                      key=lambda ex: ex.start):
@@ -3887,29 +4603,18 @@ def unread_work(facts: dict, read: set[str]) -> tuple[str, str]:
     return str(len(unread)), f"{sum(work for _, work, _ in unread) / 60:.2f}"
 
 
-def trial_verdict(name: str, jobs: list[str], records: dict) -> tuple[list[list[str]], str]:
-    """A whole-suite trial's table and verdict: for each affected job, its work time on each run of
-    each side, each side's time the slower of its two, and after less before; then their sum. It is
-    kept only where the sum is below 0 and no job newly crosses BAR_S (before at most, after above).
-    Both are decided on the work times as read, unrounded; the table rounds them only to show them,
-    so a job 0.004 s over BAR_S crosses it, and a sum of -0.004 s is below 0, though both show 0."""
-    rows, total, crossed = [], 0.0, []
+def trial_figures(name: str, jobs: list[str], records: dict) -> list[list[str]]:
+    """Diagnostic per-job times and total; no saving or crossing confers permission."""
+    rows, total = [], 0.0
     for job_name in jobs:
         times = {side: [record["jobs"][job_name]["work"] for record in records[side]] for side in ("before", "after")}
         before, after = max(times["before"]), max(times["after"])
         change = after - before
         total += change
-        crosses = before <= BAR_S < after
-        if crosses:
-            crossed.append(f"{job_name} newly crosses {BAR_S:.0f} s ({before:.3f} s before, {after:.3f} s after)")
         rows.append([name, job_name] + [shown(value) for value in times["before"] + times["after"]] +
-                    [shown(before), shown(after), shown(change), "newly" if crosses else "no"])
-    rows.append([name, TRIAL_SUM, "", "", "", "", "", "", shown(total), f"{len(crossed)} newly"])
-    if crossed:
-        return rows, "not kept: " + "; ".join(crossed)
-    if total < 0:
-        return rows, f"kept: the affected jobs' after less before sums to {total:.3f} s, and none newly crosses {BAR_S:.0f} s"
-    return rows, f"not kept: the affected jobs' after less before sums to {total:.3f} s, not below 0"
+                    [shown(before), shown(after), shown(change)])
+    rows.append([name, TRIAL_SUM, "", "", "", "", "", "", shown(total)])
+    return rows
 
 
 def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
@@ -3919,7 +4624,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
     no other job (of every job, where a whole-suite trial names it, since events and workflow
     expectations identify its required jobs), serves each of those cuts and is dropped after the last of them. A cut
     measures a job only where it is a measurement, job_evidence finds it lacks nothing and each of its
-    executions of the package ran its binary; its verdict counts only where kept's comparison of each
+    executions of the package ran its binary; its evidence counts only where kept's comparison of each
     before attempt with each after attempt finds no difference."""
     cuts = args.cut or []
     befores, afters = args.before or [], args.after or []
@@ -3961,6 +4666,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                 run = loaded.get(key)
                 if run is None:
                     run = loaded[key] = Run(str(directory), repo, None, selected[key])
+                    prepare_figures(run, users)
                     facts[key] = attempt_jobs(run)
                 uses[key] -= 1
                 if not uses[key]:
@@ -4040,13 +4746,8 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                        for before in samples["before"] for after in samples["after"]
                        for line in kept_differences(before["tests"], after["tests"])]
         before_s, after_s = max(times["before"]), max(times["after"])
-        trial_rows: list[list[str]] = []
-        if trial:
-            trial_rows, verdict = trial_verdict(name, cut_jobs, records)
-        else:
-            verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
-        if differences:
-            verdict = "not a measurement: its tests differ between its runs"
+        trial_rows = trial_figures(name, cut_jobs, records) if trial else []
+        evidence = "not a measurement: its tests differ between its runs" if differences else "diagnostic"
         method: dict[str, list] = {"attempts": [], "jobs": [], "restores": []}
         gaps = []
         for side in ("before", "after"):
@@ -4072,7 +4773,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
         out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": times["before"],
                     "after": times["after"], "before_s": before_s, "after_s": after_s,
                     "job_before_s": max(job_times["before"]), "job_after_s": max(job_times["after"]),
-                    "verdict": verdict, "wal_trial": name in wal_trials, "wal": wal, "trial": trial_rows,
+                    "evidence": evidence, "wal_trial": name in wal_trials, "wal": wal, "trial": trial_rows,
                     "attempts": {side: [(record["directory"], record["run_id"], record["attempt"],
                                          record["jobs"][job_name]["head"]) for record in records[side]]
                                  for side in ("before", "after")},
@@ -4089,33 +4790,32 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
             head = record["jobs"][cut["job"]]["head"]
             rows.append([cut["name"], side, label, event, head or "not read", jobs_cell, minutes])
         cut["method"]["attempts"] = rows
+        if not cut["differences"] and unfinished_cut(cut):
+            cut["evidence"] = "incomplete diagnostic record"
     return out
 
 
 def unfinished_cut(cut: dict) -> list[str]:
-    """What keeps a measured cut from being finished evidence, which check holds each cut to: each
-    side is two distinct attempts of CI (two pairs of run id and attempt number) whose measured job
-    names one head_sha, the plan's two runs of one commit; each difference kept's comparison finds
-    between a before attempt and an after attempt (a test that ran before and not after, a new skip
-    or failure, a changed result), which makes the cut no measurement; each method fact of its runs
-    that is not read (a cache restore of a measured job, the runner-minutes of a re-run's unread
-    jobs); and, for a WAL trial, each run of each side holds its job's own service log unless its
-    resolved workflow and job give it no Postgres service, and every window's server log
-    (wal_trial_run). report reads a side of one run too, as a preview."""
+    """Integrity gaps in recorded cut evidence. Ordinary diagnostic cuts need no second attempt;
+    design trials (--trial or --wal-trial) still need two distinct attempts per side at one head.
+    Every supplied attempt needs its source identity, method facts, test occurrences and required
+    WAL readings, regardless of how many attempts the cut supplies."""
     problems = []
     for side in ("before", "after"):
         where = f"cut {cut['name']}: its {side} side"
         runs = cut["attempts"][side]
-        if len(runs) != 2:
+        if (cut["trial"] or cut["wal_trial"]) and len(runs) != 2:
             problems.append(f"{where} holds {len(runs)} run ({', '.join(str(run[0]) for run in runs)}), and a "
                             f"finished cut holds two attempts of one head")
             continue
-        (dir_a, run_a, attempt_a, head_a), (dir_b, run_b, attempt_b, head_b) = runs
-        if None in (run_a, attempt_a, run_b, attempt_b) or (run_a, attempt_a) == (run_b, attempt_b):
-            problems.append(f"{where} holds no two distinct attempts: {dir_a} is run {run_a} attempt {attempt_a}, "
-                            f"{dir_b} is run {run_b} attempt {attempt_b}")
-        if not head_a or head_a != head_b:
-            problems.append(f"{where}'s runs name no one head: {dir_a} {head_a}, {dir_b} {head_b}")
+        identities = [(run, attempt) for _, run, attempt, _ in runs]
+        if any(run is None or attempt is None for run, attempt in identities) or len(set(identities)) != len(runs):
+            details = ", ".join(f"{directory} is run {run} attempt {attempt}" for directory, run, attempt, _ in runs)
+            reason = "no two distinct attempts" if len(runs) == 2 else "no recorded run and attempt"
+            problems.append(f"{where} holds {reason}: {details}")
+        if not runs or any(not head for _, _, _, head in runs) or len({head for _, _, _, head in runs}) != 1:
+            details = ", ".join(f"{directory} {head}" for directory, _, _, head in runs)
+            problems.append(f"{where}'s runs name no one head: {details}")
     problems.extend(f"cut {cut['name']}: its tests differ, before {before} against after {after}: {line}"
                     for before, after, line in cut["differences"])
     problems.extend(cut["gaps"])
@@ -4133,12 +4833,11 @@ def unfinished_cut(cut: dict) -> list[str]:
     return problems
 
 
-def kept_cut_times(cuts: list[dict]) -> dict[str, float]:
-    """The after time of the last kept cut on each job, to two decimals as the table of cuts
-    shows it."""
+def measured_cut_times(cuts: list[dict]) -> dict[str, float]:
+    """The last complete two-attempt observation for R2 work selection, not a diagnostic-cut gate."""
     out = {}
     for cut in cuts:
-        if cut["verdict"].startswith("kept"):
+        if all(len(cut["attempts"][side]) == 2 for side in ("before", "after")) and not unfinished_cut(cut):
             out[cut["job"]] = r2(cut["job_after_s"])
     return out
 
@@ -4149,6 +4848,16 @@ def kept_cut_times(cuts: list[dict]) -> dict[str, float]:
 def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
     repo = Repo(args.repo)
     users = Users(args.users, repo)
+    for head, path in getattr(args, "full_users", None) or []:
+        if not SHA.fullmatch(head):
+            raise Failure(f"--full-users {head!r}: source head is no commit: forty lowercase hexadecimal digits")
+        if head in users.full_populations:
+            raise Failure(f"--full-users gives more than one complete population for {head}")
+        population = Users(path, repo, "--full-users")
+        omitted = sorted(set(users.dirs) - set(population.dirs))
+        if omitted:
+            raise Failure(f"--full-users {head} omits reporting-cohort users: {', '.join(omitted)}")
+        users.full_populations[head] = population
     run = Run(args.into, repo, None)
     model = Model(run, users, repo, SecondAttempt(args.second, repo) if args.second else None)
     document = Document(model, args)
@@ -4209,6 +4918,8 @@ def check_command(args: argparse.Namespace) -> int:
     args.document_dispositions = document_dispositions(found)
     document, model = build_document(args)
     failures = []
+    if "Full database-user populations" in found and not model.users.full_populations:
+        failures.append("table \"Full database-user populations\": check was given no --full-users inputs")
     if not model.unmeasured:
         for row in found.get("Jobs whose run is no measurement", ([], []))[1]:
             failures.append(f"table \"Jobs whose run is no measurement\": the document's row "
@@ -4617,6 +5328,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     for measured in (report, check):
         # The commit the --users file was made at, as the one who made it states it (Document.method).
         measured.add_argument("--users-head", type=commit, metavar="SHA")
+        measured.add_argument("--full-users", nargs=2, action="append", metavar=("SOURCE_HEAD_SHA", "FILE"),
+                              help="operator-provided complete database-users.sh --rule population at this source head; repeat per head")
         # Each cut and its runs, the i-th --cut taking the i-th --before and --after (measure_cuts).
         measured.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
         measured.add_argument("--before", action="append")
@@ -4625,7 +5338,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
         measured.add_argument("--wal-trial", action="append", metavar="NAME")
         # The cuts declared whole-suite trials, each named as its --cut is: a trial that changes every
         # test database (the plan's WAL_LOG and tmpfs), whose affected jobs are every job that ran a
-        # package of users.txt, as declared and not proved (measure_cuts, trial_jobs, trial_verdict).
+        # package of users.txt, as declared and not proved (measure_cuts, trial_jobs, trial_figures).
         measured.add_argument("--trial", action="append", metavar="NAME")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)

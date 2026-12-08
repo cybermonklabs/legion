@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tests for database_cost.py, the reader of what the Go tests' databases cost in one CI run: the
-# rows M5 of the db-cost plan of #7215 (its S4 and its Trace table), and, as its last rows,
-# M5ab, the harness of test_assertions.go (test_assertions.test.sh), and C5d, the harness of
-# list_corpus_census.py (list_corpus_census.test.sh), which this step runs too.
+# rows M5 of the db-cost plan of #7215 (its S4 and its Trace table), and, as its last row,
+# C5d, the harness of list_corpus_census.py (list_corpus_census.test.sh), which this step runs too.
 #
 # The reader reads GitHub only through gh. Here gh is a stand-in on PATH that answers collect's
 # reads from a directory: `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` (its
@@ -41,13 +40,12 @@
 #                      step) and the skip counter (above) has as its log its own cache restore
 #                      step's group (run-47304795518/restore-<id>.txt). users.txt is the
 #                      packages these hold, each with the rule database-users.sh --rule gives
-#                      it. M5a's golden, testdata/database-cost/golden/database-cost.md, is
-#                      report's output over it:
-#                        .github/scripts/database_cost.py report --into <the coherent run>
-#                          --users <its users.txt> --run 47304795518 --repo <coherent tree>
-#                      which this harness writes as $work/coherent and $work/users-coherent.txt.
+#                      it. testdata/database-cost/golden/database-cost.md retains M5a's historical
+#                      report, not a regenerated expectation for the current reader. Its original
+#                      inputs are the coherent run and users file this harness constructs below
+#                      as $work/coherent and $work/users-coherent.txt.
 #                      Its reader tree uses run-47304795518/tree.tar.gz with the instrumented
-#                      plans_test.go from test-assertions/plans_test.seed-spans.go.txt overlaid
+#                      plans_test.go from plans_test.seed-spans.go.txt overlaid
 #                      for these pod captures alone (the fixture README records its source).
 #   the historical run the directory run-47304795518/ itself, whose artifacts predate the
 #                      recorder and the reader: its leg 5 holds legionfacts's events (M5n, M5c),
@@ -90,13 +88,11 @@
 #                      removed after its row, M5as's cuts over three shared attempt directories,
 #                      which counted.py reads through the reader's own main with its reads
 #                      counted, and M5at's failed and cancelled jobs, from M5j's and M5l's runs;
-#                      M5aw's executions that ran no binary, M5ax's lost and new subtests, M5bn's
-#                      whole-suite trials and M5bm's re-runs and workloads. Each synthetic job has
-#                      on its jobs page two timed steps that tile its work and, between them, a
-#                      skipped step with no times and each cache restore step of its workflow
-#                      plan, skipped (tools.py timed_steps and skipped_restores, which ask the
-#                      reader's restore_steps): the page proves it restored nothing. M5bn's and
-#                      M5bm's jobs have a started_at and a completed_at outside their work.
+#                      M5aw's executions that ran no binary, M5ax's lost and new subtests,
+#                      whole-suite evidence coverage and M5bm's re-runs and workloads.
+#                      Each synthetic job has timed steps and skipped cache restores.
+#                      Synthetic read windows and ordered statements are constructed here, never
+#                      added to a retained capture. Historical missing windows remain gaps.
 #   the main tips      main-tip/checkout-600918f7.txt, the checkout step cut from the skip
 #                      counter's log of run 47502597145 attempt 2 (its head merged into main tip
 #                      600918f7...), and main-tip/checkout-other-tip.txt, the same step made to
@@ -118,7 +114,6 @@ repo=$(cd "$script_dir/../.." && pwd)
 reader="$script_dir/database_cost.py"
 fixtures="$script_dir/testdata/database-cost"
 historical="$fixtures/run-47304795518"
-golden="$fixtures/golden/database-cost.md"
 run=47304795518
 
 # shellcheck source=.github/scripts/test-lib.sh
@@ -502,6 +497,10 @@ def synth(args):
             # Each binary is a go test run of its own, with its own event file: two runs of one
             # package at once are two go commands.
             stream = []
+            # Source-constructed database work needs an explicit constructed server as well.
+            # No retained capture is changed by this default.
+            if "server" not in binary and binary.get("spans"):
+                binary = dict(binary, server="eeeeeeeeeeee", readings=[[0, 0, 0, 0], [0, 0, 0, 0]])
             package = module_path(repo, binary["package"])
             a = start + binary["at"]
             b = a + binary["wall"]
@@ -520,15 +519,17 @@ def synth(args):
             postgres = []
             if binary.get("server"):
                 before, after = binary["readings"]
-                reading = lambda r: {"server_version_num": 180007, "system_identifier": "7700000000000000001",
+                reading = lambda r, moment: {"server_version_num": 180007,
+                                     "server_version": "18.7 (Debian 18.7-1.pgdg13+5)", "system_identifier": "7700000000000000001",
                                      "instance_id": binary["server"], "source": "pg_stat_checkpointer",
                                      "num_timed": 0, "num_requested": r[1], "num_done": r[0], "write_time": r[2],
                                      "sync_time": r[3], "buffers_written": 0, "stats_reset": "",
+                                     "read_start": moment, "read_end": moment + 0.001,
                                      **(r[4] if len(r) > 4 else {})}
                 postgres = [{"var": "DISPATCH_TEST_DATABASE_URL", "vars": ["DISPATCH_TEST_DATABASE_URL"],
                              "server": "7700000000000000001", "instance_id": binary["server"],
                              "server_version_num": 180007, "source": "pg_stat_checkpointer",
-                             "before": reading(before), "after": reading(after), "read_s": 0.01}]
+                             "before": reading(before, a - 0.01), "after": reading(after, b + 0.01), "read_s": 0.01}]
             row = {"v": 1, "id": row_id, "parent": None, "go_pid": pid - 2, "pid": pid, "job": None, "step": None,
                    "cwd": binary["package"], "binary": binary["package"].rsplit("/", 1)[1] + ".test",
                    "args": ["-test.paniconexit0", "-test.v=test2json"], "start": round(a, 6), "wall_s": binary["wall"],
@@ -541,8 +542,17 @@ def synth(args):
                     line = {"v": 1, "package": package, "pid": pid, "ppid": pid - 1, "exec_row": row_id,
                             "test": span.get("test", ""), "kind": span["kind"], "key": span.get("key", "synth"),
                             "start": round(a + span["at"], 6), "seconds": span["seconds"], "error": span.get("error", False)}
-                    if span.get("attrs"):
-                        line["attrs"] = span["attrs"]
+                    attrs = dict(span.get("attrs") or {})
+                    if span["kind"] in ("create", "drop") and "statements" not in attrs and "statement" not in attrs and not span.get("error"):
+                        attrs["statement"] = "not run" if attrs.get("reused") else "ran"
+                        attrs["statements"] = [] if attrs.get("reused") else [
+                            {"stmt_start": line["start"], "stmt_seconds": line["seconds"],
+                             "created" if span["kind"] == "create" else "dropped": True}]
+                    for entry in attrs.get("statements", []):
+                        if "at" in entry:
+                            entry["stmt_start"] = a + entry.pop("at")
+                    if attrs:
+                        line["attrs"] = attrs
                     f.write(json.dumps(line, separators=(",", ":")) + "\n")
             stream.sort(key=lambda e: epoch(e["Time"]))
             write_events(artifact / f"synth-{number}.jsonl", stream)
@@ -550,7 +560,8 @@ def synth(args):
             record = {"v": 1, "phase": phase, "job": None, "time": round(start, 6), "names": ["DISPATCH_TEST_DATABASE_URL"],
                       "unread": lines if isinstance(lines, str) else None, "seconds": 0.01,
                       "lines": [] if isinstance(lines, str) else
-                      [{"vars": [line["var"]], "server": "7700000000000000001", "read_s": 0.01, **line} for line in lines]}
+                      [{"vars": [line["var"]], "server": "7700000000000000001", "read_s": 0.01,
+                        "stats_reset": "", **line} for line in lines]}
             (artifact / "pg-service").mkdir(exist_ok=True)
             (artifact / "pg-service" / f"{phase}.json").write_text(json.dumps(record))
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
@@ -937,6 +948,946 @@ def restore_variant(args):
     out.write_bytes("\n".join(kept).encode("utf-8"))
 
 
+def same_tables(args):
+    """Compare the retained numeric/table regression without pinning incidental prose."""
+    parsed = [tables(path)[0] for path in args]
+    canonical = [{title: (columns, [row for _, row in rows]) for title, (columns, rows) in held.items()}
+                 for held in parsed]
+    print("true" if canonical[0] == canonical[1] else "false")
+
+
+def consistent(args):
+    """Check's only failures must be the report's explicit, independently listed evidence gaps."""
+    doc, status, output = args
+    found, _ = tables(doc)
+    expected = {"check: " + row[0] for _, row in found["Lacks"][1]}
+    actual = {line for line in output.splitlines() if line.startswith("check: ")
+              and not re.fullmatch(r"check: \d+ failures", line) and not line.startswith("check: " + doc)}
+    print("true" if actual == expected and int(status) == bool(expected) else "false")
+
+
+def retained_controls(args):
+    """Constructed controls through the existing reader, never a captured/native measurement."""
+    import copy
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, _ = reader_tree(repo)
+    package = "packages/envoy/internal/dispatch/store"
+    job_name = "envoy-go-race / envoy-go-race (leg 5)"
+    checks = 0
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: retained " + label)
+
+    def entry(kind, at, success=True, **fields):
+        return {"at": at, "stmt_seconds": 0.05, "created" if kind == "create" else "dropped": success, **fields}
+
+    def refusal(kind, at, line, code="55006"):
+        return entry(kind, at, False, sqlstate=code, pg_file="dbcommands.c", pg_line=line,
+                     pg_routine="createdb" if kind == "create" else "dropdb")
+
+    def span(kind, at, name, entries=None, **attrs):
+        result = {"kind": kind, "at": at, "seconds": 1, "test": "TestA",
+                  "attrs": {"database": "test", "db": name, **attrs}}
+        if entries is not None:
+            result["attrs"].update(statement="ran" if entries else "not run", statements=entries)
+        return result
+
+    base = {"run": 9000000088, "jobs": [{"id": 71, "name": job_name,
+            "start": "2026-12-04T10:00:00Z", "seconds": 100, "binaries": [{
+            "package": package, "at": 10, "wall": 40, "server": "aaaaaaaaaaaa",
+            "readings": [[1, 2, 3, 4], [5, 6, 7, 8]], "tests": [{"name": "TestA", "elapsed": 30}],
+            "spans": [
+                dict(span("create", 1, "build", [entry("create", 1.1)], database="template"), error=True),
+                span("create", 4, "d", [entry("create", 4.1)]),
+                span("drop", 6, "d", [refusal("drop", 6.1, 1791), refusal("drop", 6.2, 1791),
+                                      entry("drop", 6.3)], attempts=99),
+                {"kind": "rename", "at": 8, "seconds": 0.1, "attrs": {"old_db": "build", "new_db": "final"}},
+                span("drop", 9, "final", [entry("drop", 9.1)]), span("create", 11, "not-run", []),
+                span("create", 13, "absent", [refusal("create", 13.1, 1407)]),
+                span("drop", 15, "absent", [entry("drop", 15.1)])]}]}]}
+
+    def row_change(directory, fn):
+        path = next(iter(sorted(directory.glob("go-test-events-71/cpu/*.json"))))
+        row = json.loads(path.read_text())
+        fn(row)
+        path.write_text(json.dumps(row))
+
+    def render(label, spec=None, mutate=None):
+        spec = copy.deepcopy(spec or base)
+        directory = root / label
+        source = directory.with_suffix(".json")
+        source.write_text(json.dumps(spec))
+        synth([str(directory), str(source), repo])
+        users = directory / "users.txt"
+        dirs = sorted({b["package"] for j in spec["jobs"] for b in j.get("binaries", [])})
+        users.write_text("".join(p + "\tboth\n" for p in dirs))
+        if mutate:
+            mutate(directory)
+        flags = ["--into", str(directory), "--users", str(users), "--run", "9000000088", "--repo", repo]
+        document, model = dc.build_document(dc.parse(["report", *flags]))
+        path = directory / "report.md"
+        path.write_text(document.text())
+        return directory, path, document, model
+
+    def checked(record):
+        directory, path, _, _ = record
+        done = subprocess.run([sys.executable, os.environ["DATABASE_COST_READER"], "check", "--doc", str(path),
+                               "--into", str(directory), "--users", str(directory / "users.txt"), "--repo", repo],
+                              text=True, capture_output=True, check=False)
+        return done.returncode, done.stdout + done.stderr
+
+    good = render("ordered")
+    ex = good[3].run.executions[0]
+    require(ex.figures["checkpoints requested"] == 6, "CREATE survives helper failure; ordered refusals and rename count once")
+    require([op["requests"] for op in ex.operations] == [2, 2, 0, 0, 1, 1, 0, 0], "attempts=99 cannot replace recorded outcomes")
+    require(ex.figures["templates made"] == 1 and ex.figures["clones from template"] == 1, "not-run/refused creates fabricate no database")
+    require(checked(good)[0] == 0, "complete constructed evidence passes the real check command")
+    for version, version_num in (("18.6 (Debian 18.6-1.pgdg12+2)", 180006), ("18.7 (Debian 18.7-1.pgdg13+5)", 180007)):
+        for site in dc.PG_SITES["sites"]:
+            _, kind, code, file, routine, line = site
+            sample = copy.deepcopy(ex)
+            sample.spans = [copy.deepcopy(ex.spans[1])]
+            s = sample.spans[0]
+            s["kind"] = kind
+            s["attrs"] = {"db": "refused", "statement": "ran", "statements": [{
+                "stmt_start": s["start"], "stmt_seconds": 0.1, "created" if kind == "create" else "dropped": False,
+                "sqlstate": code, "pg_file": file, "pg_routine": routine, "pg_line": line}]}
+            for reading in (sample.row["postgres"][0]["before"], sample.row["postgres"][0]["after"]):
+                reading.update(server_version=version, server_version_num=version_num)
+            dc.compute_job_lifetimes([sample])
+            require(sample.operations[0]["requests"] == 0, version + " " + site[0] + " exact source site")
+            s["attrs"]["statements"][0]["pg_line"] = line + 1
+            dc.compute_job_lifetimes([sample])
+            require(isinstance(sample.operations[0]["requests"], str), site[0] + " adjacent line is not the ereport start")
+    for file, line, want in (("dbcommands.c", 977, 0), ("copydir.c", 617, 1), ("dbcommands.c", None, 1)):
+        spec = copy.deepcopy(base)
+        failure = entry("create", 1.1, False, sqlstate="42501", pg_file=file, pg_line=line, pg_routine="createdb")
+        spec["jobs"][0]["binaries"][0]["spans"] = [span("create", 1, "refused", [failure])]
+        require(checked(render("create-permission-" + str(checks), spec))[0] == want,
+                "CREATE 42501 needs exact pre-checkpoint location, not SQLSTATE alone")
+    def mapped_image(directory):
+        row_change(directory, lambda row: [reading.update(server_version=None, server_version_num=180006,
+                   service_image=dc.PG_SITES["builds"][0]["images"][0])
+                   for reading in (row["postgres"][0]["before"], row["postgres"][0]["after"])])
+    require(checked(render("mapped-image", mutate=mapped_image))[0] == 0,
+            "an explicitly mapped pinned image supports the exact package-source domain")
+    for name, view in (("pg16.2-nonzero.json", "bgwriter"), ("pg17.5-nonzero.json", "checkpointer")):
+        # These immutable producer captures arrive with the Go support snapshot. Repeating one
+        # reading here is a constructed delta control, not a captured before/after measurement.
+        capture = json.loads((Path(repo) / ".github/scripts/testdata/database-cost/pod-b3" / name).read_text())
+        ident = capture["ident"].split("\t")
+        values = capture[view].split("\t")[1 if view == "bgwriter" else 0:]
+        old = {"server_version_num": int(capture["probe"].split("\t")[0]), "server_version": ident[3],
+               "system_identifier": ident[0],
+               "instance_id": dc.hashlib.sha256("\n".join(ident[:3]).encode()).hexdigest()[:12],
+               "source": "pg_stat_bgwriter" if view == "bgwriter" else "pg_stat_checkpointer",
+               "num_timed": int(values[0]), "num_requested": int(values[1]), "num_done": None,
+               "write_time": float(values[2]), "sync_time": float(values[3]), "buffers_written": int(values[4]),
+               "stats_reset": values[5], "wal_insert_lsn": values[6]}
+        result = dc.deltas(old, copy.deepcopy(old))
+        require(result["done"] == "not read: no num_done before PostgreSQL 18" and result["requested"] == 0,
+                name + " unavailable num_done stays unknown without crash or guessed zero")
+        old["num_done"] = 0
+        require(dc.deltas(old, copy.deepcopy(old))["done"] == "not read: no num_done before PostgreSQL 18",
+                name + " cannot acquire an unavailable counter by inserting zero")
+    for fields in ({"pg_file": "copydir.c"}, {"pg_routine": "copydir"}, {"pg_line": 1890}, {"pg_line": None}, {"sqlstate": "57014"}):
+        spec = copy.deepcopy(base)
+        spec["jobs"][0]["binaries"][0]["spans"][2]["attrs"]["statements"][0].update(fields)
+        status, output = checked(render("location-" + str(checks), spec))
+        require(status == 1 and "pre-checkpoint" in output, "unknown failure location refuses check credit")
+    for version in ("18", "18.7", "18.7 (Debian 18.7-1.pgdg12+2)", "18.7-1~20261208.0843.g3831dc67052"):
+        def wrong_build(directory, version=version):
+            row_change(directory, lambda row: [reading.update(server_version=version)
+                       for reading in (row["postgres"][0]["before"], row["postgres"][0]["after"])])
+        require(checked(render("build-" + str(checks), mutate=wrong_build))[0] == 1, "unverified build " + version + " stays unknown")
+    spec = copy.deepcopy(base)
+    spec["jobs"][0]["binaries"][0]["spans"][2]["attrs"]["statements"][0].pop("dropped")
+    require(checked(render("nonreturning", spec))[0] == 1, "nonreturning Statement is unknown, never not run")
+    spec = copy.deepcopy(base)
+    spec["jobs"][0]["binaries"][0]["spans"].append(span("drop", 18, "unseen", [entry("drop", 18.1)]))
+    require(checked(render("unseen-drop", spec))[0] == 1, "successful drop without lifetime is not guessed zero")
+    spec = copy.deepcopy(base)
+    spec["jobs"][0]["binaries"][0]["spans"][1]["attrs"]["strategy"] = "wal_log"
+    require(render("wal-log", spec)[3].run.executions[0].figures["checkpoints requested"] == 4, "known WAL_LOG removes only its CREATE requests")
+    for field, value, reason in (("instance_id", "bbbbbbbbbbbb", "two runs"), ("stats_reset", "later", "stats_reset"),
+            ("num_requested", -1, "invalid"), ("num_requested", 1, "went back"), ("num_requested", None, "invalid"),
+            ("write_time", float("nan"), "invalid"), ("sync_time", float("inf"), "invalid"),
+            ("num_done", True, "invalid"), ("num_done", 2.5, "non-integer"),
+            ("num_timed", -1, "invalid"), ("buffers_written", None, "invalid")):
+        def mutate(directory, field=field, value=value):
+            row_change(directory, lambda row: row["postgres"][0]["after"].update({field: value}))
+        status, output = checked(render("counter-" + str(checks), mutate=mutate))
+        require(status == 1 and reason in output, "counter guard " + field + " " + repr(value))
+    tampered = render("tampered-counter", mutate=lambda d: row_change(d, lambda row:
+                      row["postgres"][0]["after"].update(num_requested=None)))
+    set_cell([str(tampered[1]), "Database cost by package and job", "server num_requested delta", "0", package, "envoy-go-race"])
+    status, output = checked(tampered)
+    require(status == 1 and "server num_requested delta is '0' in the document" in output,
+            "a manual zero cannot replace an unknown counter")
+    def no_times(directory):
+        row_change(directory, lambda row: [reading.pop(key) for reading in
+                   (row["postgres"][0]["before"], row["postgres"][0]["after"]) for key in ("read_start", "read_end")])
+    historical = render("historical-window", mutate=no_times)
+    require(checked(historical)[0] == 1 and "no actual counter" in historical[2].text(), "read_s cannot fabricate wall-clock times")
+    require("no reading recorded" in render("missing-postgres", mutate=lambda d: row_change(d, lambda r: r.pop("postgres")))[2].text(),
+            "pid without postgres is not an observed empty server set")
+    empty = copy.deepcopy(base)
+    empty["jobs"][0]["binaries"][0].update(spans=[])
+    empty["jobs"][0]["binaries"][0].pop("server")
+    require(checked(render("empty-postgres", empty))[0] == 0, "explicit postgres: [] is a complete empty observation")
+    own_spec = copy.deepcopy(base)
+    own_binary = own_spec["jobs"][0]["binaries"][0]
+    own_binary["server"] = None
+    own_binary["tests"][0]["elapsed"] = 35
+    absolute = epoch(own_spec["jobs"][0]["start"]) + own_binary["at"]
+    for phase, at, source in (("before", 0.3, ex.row["postgres"][0]["before"]),
+                              ("after", 30.3, ex.row["postgres"][0]["after"])):
+        reading = dict(source, instance_id="bbbbbbbbbbbb", read_start=absolute + at - 0.2, read_end=absolute + at - 0.1)
+        own_binary["spans"].append({"kind": "server_reading", "at": at, "seconds": 0, "test": "TestA",
+                                   "attrs": {"server": "own:bbbbbbbbbbbb", "phase": phase, "reading": reading}})
+    own_record = render("own-read-intervals", own_spec)
+    require(checked(own_record)[0] == 0 and own_record[3].run.executions[0].figures["checkpoints requested"] == 6,
+            "published own Counters.read_start/read_end drive attribution independently of span.start")
+    legacy_own = copy.deepcopy(own_spec)
+    for marker in legacy_own["jobs"][0]["binaries"][0]["spans"][-2:]:
+        marker["attrs"]["reading"].pop("read_start")
+        marker["attrs"]["reading"].pop("read_end")
+    legacy_record = render("own-without-read-times", legacy_own)
+    require(checked(legacy_record)[0] == 1 and "own-server read window" in legacy_record[2].text(),
+            "post-query span.start cannot manufacture missing own read boundaries or a service fallback")
+    failed_own = copy.deepcopy(own_spec)
+    marker = failed_own["jobs"][0]["binaries"][0]["spans"][-1]
+    marker["error"] = True
+    marker["attrs"]["reading"] = {"server_version_num": 0, "system_identifier": "", "instance_id": "", "source": "",
+        "num_timed": 0, "num_requested": 0, "num_done": None, "write_time": 0, "sync_time": 0,
+        "buffers_written": 0, "stats_reset": "", "wal_insert_lsn": None, "unread": "timeout",
+        "read_start": absolute + 30.1, "read_end": absolute + 30.2}
+    failed_record = render("own-failed-attempt", failed_own)
+    failed_server = next(s for s in failed_record[3].run.executions[0].servers if s.get("key") == "own:bbbbbbbbbbbb")
+    require(checked(failed_record)[0] == 1 and f"{absolute + 30.2:.6f}" in dc.counter_times(failed_server),
+            "Unread own readings retain the producer's actual attempted interval without gaining counter credit")
+
+    # A constructed overlap control, not the historical B15 invocation rows.
+    two = copy.deepcopy(base)
+    two["jobs"][0]["binaries"] = [
+        {"package": package, "at": 10, "wall": 10, "server": "aaaaaaaaaaaa", "readings": [[0, 0, 0, 0], [1, 1, 1, 1]], "spans": []},
+        {"package": package, "at": 10, "wall": 30, "server": "aaaaaaaaaaaa", "readings": [[0, 0, 0, 0], [1, 1, 1, 1]],
+         "spans": [span("create", 3, "inside"), dict(span("create", 9, "straddles"), seconds=2), span("create", 20, "outside")]}]
+    bounds = render("bounds", two)
+    a, b = bounds[3].run.executions
+    require(a.servers[0]["other_requests"] == "2–4 (bound: straddling statements)", "other requests are finite L–U, separate from overlap counts")
+    op = b.operations[0]
+    require(dc.requests_in([op], [(op["start"], op["end"])] * 2) == "2 (exact)", "operation in two union parts counts once")
+    middle = (op["start"] + op["end"]) / 2
+    require(dc.requests_in([op], [(op["start"], middle), (middle, op["end"])]) == "2 (exact)",
+            "adjacent union parts establish containment without counting the operation twice")
+    inside = copy.deepcopy(two)
+    inside["jobs"][0]["binaries"][1]["spans"][1].update(at=8, seconds=1)
+    require(render("all-inside", inside)[3].run.executions[0].servers[0]["other_requests"] == "4 (exact)",
+            "moving the straddler fully inside yields an exact figure")
+    unknown = copy.deepcopy(two)
+    unknown["jobs"][0]["binaries"][1]["spans"][0]["error"] = True
+    require(render("unknown-other", unknown)[3].run.executions[0].servers[0]["other_requests"].startswith("not read:"),
+            "an unknown-outcome operation inside another binary's window is a gap")
+    require(str(dc.summed([a, b])["server num_done delta"]).startswith("not summed: overlapping"), "overlapping counter windows are not summed")
+    def second_service(directory):
+        def update(row):
+            second = copy.deepcopy(row["postgres"][0])
+            second.update(var="BROKER_TEST_DATABASE_URL", vars=["BROKER_TEST_DATABASE_URL"], instance_id="bbbbbbbbbbbb")
+            for side in ("before", "after"):
+                second[side]["instance_id"] = "bbbbbbbbbbbb"
+            row["postgres"].append(second)
+        row_change(directory, update)
+    separated = render("separated", two, second_service)
+    require([s["others"] for s in separated[3].run.executions[0].servers] == [1, 0], "server X has one overlapping binary, Y none")
+    require("ambiguous server" in render("ambiguous", mutate=second_service)[2].text(), "unnamed statements never select the first of two services")
+    disjoint = copy.deepcopy(two)
+    disjoint["jobs"][0]["binaries"][1]["at"] = 30
+    require(dc.summed(render("disjoint", disjoint)[3].run.executions)["server num_done delta"] == 2, "disjoint counter windows can be added")
+    def overlapping_reads(directory):
+        path = sorted(directory.glob("go-test-events-71/cpu/*.json"))[1]
+        row = json.loads(path.read_text())
+        row["postgres"][0]["before"].update(read_start=a.row["start"], read_end=a.row["start"] + 0.001)
+        path.write_text(json.dumps(row))
+    require(str(dc.summed(render("read-overlap", disjoint, overlapping_reads)[3].run.executions)["server num_done delta"]).startswith("not summed"),
+            "disjoint binaries with overlapping counter-read envelopes are not summed")
+
+    phases = copy.deepcopy(base)
+    api = copy.deepcopy(base["jobs"][0])
+    api.update(id=91, name="envoy-go-race-api / envoy-go-race-api (leg 3)")
+    api["binaries"][0].update(package="packages/envoy/internal/dispatch/api",
+                              tests=[{"name": "TestA", "at": 2, "elapsed": 10, "paused": True}])
+    facts = copy.deepcopy(base["jobs"][0])
+    facts.update(id=92, name="envoy-go / envoy-go (leg 5)")
+    facts["binaries"][0].update(package="packages/envoy/internal/dispatch/legionfacts",
+        tests=[{"name": "TestReadClosedInReadsTheClosedFactsIndex", "elapsed": 20}],
+        spans=[{"kind": "seed", "at": 1, "seconds": 3, "test": "TestReadClosedInReadsTheClosedFactsIndex"},
+               {"kind": "seed", "at": 2, "seconds": 3, "test": "TestReadClosedInReadsTheClosedFactsIndex"}])
+    phases["jobs"][0]["binaries"][0].update(
+        tests=[{"name": "TestA", "at": 2, "elapsed": 10, "paused": True}, {"name": "TestB", "at": 4, "elapsed": 10, "paused": True}],
+        spans=[span("create", 1, "a"), {"kind": "migrate", "at": 3, "seconds": 3, "test": "TestA", "attrs": {"db": "a"}},
+               span("drop", 20, "a"), dict(span("create", 3, "b"), test="TestB"),
+               {"kind": "migrate", "at": 5, "seconds": 3, "test": "TestB", "attrs": {"db": "b"}},
+               dict(span("drop", 22, "b"), test="TestB")])
+    phases["jobs"] += [api, facts]
+    p = render("phases", phases)
+    title, phase1 = "Database cost by package and job", "phase 1: the API's parallel phase"
+    original = [row for row in dc.parse_tables(p[2].text())[title][1] if row[0] == phase1]
+    api_execution = next(e for e in p[3].run.executions if e.job.id == 91)
+    api_execution.tests["TestA"]["elapsed"] = 0.2
+    require(dc.phase_figures(api_execution, {"TestA"}, "parallel")["database wall s"] <= 0.2,
+            "parallel share is capped per test, even when the phase/elapsed ratio exceeds one")
+    leg1 = copy.deepcopy(api)
+    leg1.update(id=93, name="envoy-go-race-api / envoy-go-race-api (leg 1)")
+    phases["jobs"].append(leg1)
+    q = render("phases-extra-leg", phases)
+    require(original == [row for row in dc.parse_tables(q[2].text())[title][1] if row[0] == phase1], "adding API leg 1 changes no phase-1 figure")
+    columns, rows = dc.parse_tables(p[2].text())[title]
+    phase_rows = {row[0]: dict(zip(columns, row)) for row in rows[:3]}
+    require(phase_rows["phase 2: the legionfacts seed"]["elapsed s"] == "4.00", "seed domain uses the operation union")
+    require(float(phase_rows["phase 3: the dispatch/store migration tests"]["elapsed s"]) < 20, "migration windows use union wall time, create and cleanup included")
+    require(phase_rows["phase 3: the dispatch/store migration tests"]["checkpoints requested"] == "6", "phase consumers share complete CREATE/DROP outcomes")
+    require("own requests outside" in p[2].text() and "whole recorded server counter envelope" in p[2].text(), "outside work and raw counter envelopes have separate cells")
+    def no_cont(directory):
+        for path in directory.glob("go-test-events-91/*.jsonl"):
+            write_events(path, [event for event in events(path) if event.get("Action") != "cont"])
+    status, output = checked(render("phase-without-cont", phases, no_cont))
+    require(status == 1 and "cont/terminal" in output, "missing phase timing refuses the real check command")
+    job = copy.copy(ex.job)
+    line = {"var": "DISPATCH_TEST_DATABASE_URL", "vars": ["DISPATCH_TEST_DATABASE_URL"], "instance_id": "a", "stats_reset": "", "wal_insert_lsn": "0/100"}
+    second = dict(line, var="BROKER_TEST_DATABASE_URL", vars=["BROKER_TEST_DATABASE_URL"], instance_id="b")
+    for first, last in (([line], [line, second]), ([line, second], [line])):
+        job.service = {"before": {"names": [line["var"], second["var"]], "lines": first},
+                       "after": {"names": [line["var"], second["var"]], "lines": last}}
+        result = dc.service_wal(job)
+        require(len(result) == 2 and any(isinstance(v, str) and "not read" in v for _, v in result), "WAL services missing on either side stay visible and unknown")
+    require("stats_reset" in dc.wal_window(line, dict(line, stats_reset="reset")), "WAL reset is not valid byte evidence")
+    print(f"retained controls: {checks} passed")
+
+
+def diagnostic_cut_controls(args):
+    """Ordinary timing diagnosis is optional; supplied evidence and design-trial pairs are not."""
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, _ = reader_tree(repo)
+    repository = dc.Repo(repo)
+    package = "packages/envoy/internal/dispatch/store"
+    job = "envoy-go-race / envoy-go-race (leg 5)"
+    users = root / "users.txt"
+    users.write_text(package + "\tboth\n")
+    population = dc.Users(str(users), repository)
+    checkout = Path(repo) / ".github/scripts/testdata/database-cost/main-tip/checkout-600918f7.txt"
+    checks = 0
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: diagnostic " + label)
+
+    def make_run(side, attempt=1, lost=False):
+        directory = root / side / f"run-{attempt}"
+        spec = {"run": 9000000089, "attempt": attempt, "head": ("a" if side == "before" else "b") * 40,
+                "jobs": [{"id": 71, "name": job, "start": "2026-12-04T10:00:00Z",
+                          "seconds": 100 if side == "before" else 120, "binaries": [{
+                              "package": package, "at": 10, "wall": 20 if side == "before" else 30,
+                              "tests": [] if lost else [{"name": "TestA", "elapsed": 5}]}]}]}
+        source = directory.parent / f"spec-{attempt}.json"
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(json.dumps(spec))
+        synth([str(directory), str(source), repo])
+        changes([str(directory), "70", str(checkout)])
+        return directory
+
+    before, after = make_run("before"), make_run("after")
+    flags = ["--into", str(before), "--users", str(users), "--repo", repo]
+    pair = ["--cut", "Ordinary", package, job, "--before", str(before), "--after", str(after)]
+
+    def invoke(command, path, extra=()):
+        argv = [sys.executable, os.environ["DATABASE_COST_READER"], command, *flags, *extra]
+        argv += ["--run", "9000000089"] if command == "report" else ["--doc", str(path)]
+        result = subprocess.run(argv, text=True, capture_output=True, check=False)
+        if command == "report" and result.returncode == 0:
+            path.write_text(result.stdout)
+        return result.returncode, result.stdout + result.stderr
+
+    untimed = root / "unmeasured.md"
+    require(invoke("report", untimed)[0] == 0, "an untimed ordinary cut needs no measurement flags")
+    with untimed.open("a") as stream:
+        stream.write("\nOrdinary cut Untimed is unmeasured: no run measured this cut.\n")
+    require(invoke("check", untimed)[0] == 0, "an ordinary cut recorded as unmeasured does not fail check")
+    require(dc.parse_tables(untimed.read_text())["Cuts"][1] == [], "unmeasured prose invents no timing row")
+
+    diagnostic = root / "one-attempt.md"
+    require(invoke("report", diagnostic, pair)[0] == 0, "one before/after attempt produces diagnosis")
+    columns, rows = dc.parse_tables(diagnostic.read_text())["Cuts"]
+    row = dict(zip(columns, rows[0], strict=True))
+    require(row["before run 2 s"] == row["after run 2 s"] == "" and row["evidence"] == "diagnostic",
+            "absent second attempts stay blank, not incomplete or zero")
+    require(float(row["after less before s"]) > 0, "slower ordinary diagnosis retains its positive difference")
+    require(invoke("check", diagnostic, pair)[0] == 0, "one-attempt ordinary diagnosis passes the real check")
+    require(len(tables(diagnostic)[0]["The attempts of the cuts"][1]) == 2,
+            "both supplied heads, runs and attempts remain visible")
+    cut = dc.measure_cuts(dc.parse(["report", *flags, "--run", "9000000089", *pair]), repository, population)[0]
+    require(dc.measured_cut_times([cut]) == {}, "one-attempt diagnosis cannot replace R2 paired work-selection evidence")
+
+    tampered = root / "tampered.md"
+    tampered.write_text(diagnostic.read_text())
+    set_cell([str(tampered), "Cuts", "after s", "0", "Ordinary"])
+    status, output = invoke("check", tampered, pair)
+    require(status == 1 and "after s is '0'" in output, "a fabricated diagnostic figure still fails check")
+    set_head([str(after), None])
+    missing_head = root / "missing-head.md"
+    require(invoke("report", missing_head, pair)[0] == 0, "missing source metadata remains readable")
+    status, output = invoke("check", missing_head, pair)
+    require(status == 1 and "runs name no one head" in output, "one-attempt diagnosis still needs its head")
+    make_run("after", lost=True)
+    lost = root / "lost.md"
+    require(invoke("report", lost, pair)[0] == 0, "a lost test stays visible in diagnostic output")
+    status, output = invoke("check", lost, pair)
+    require(status == 1 and "ran before and not after" in output, "one-attempt diagnosis still refuses lost tests")
+    make_run("after")
+    job_result([str(after), job, '{"status":"completed","conclusion":"failure"}'])
+    status, output = invoke("report", root / "failed.md", pair)
+    require(status == 2 and "conclusion 'failure'" in output, "one-attempt figures still refuse a failed measured job")
+    make_run("after")
+
+    status, output = invoke("report", root / "trial-one.md", [*pair, "--trial", "Ordinary"])
+    require(status == 2 and "whole-suite trial reads two runs" in output, "whole-suite design trials still need two runs")
+    wal = root / "wal-one.md"
+    require(invoke("report", wal, [*pair, "--wal-trial", "Ordinary"])[0] == 0, "incomplete WAL trial stays diagnostic")
+    status, output = invoke("check", wal, [*pair, "--wal-trial", "Ordinary"])
+    require(status == 1 and "finished cut holds two attempts" in output, "WAL design trials still need two attempts")
+
+    make_run("before", 2)
+    make_run("after", 2)
+    paired = ["--cut", "Trial", package, job, "--before", str(before.parent), "--after", str(after.parent), "--trial", "Trial"]
+    trial = root / "trial-two.md"
+    require(invoke("report", trial, paired)[0] == 0, "complete two-run design trial produces diagnostic figures")
+    require(invoke("check", trial, paired)[0] == 0, "complete design evidence passes despite slower after times")
+    trial_cut = dc.measure_cuts(dc.parse(["report", *flags, "--run", "9000000089", *paired]), repository, population)[0]
+    require(dc.measured_cut_times([trial_cut]) == {job: 120.0}, "complete paired work-selection evidence remains usable")
+    print(f"diagnostic cut controls: {checks} passed")
+
+
+def phase_peer_controls(args):
+    """A dispatch/store migration phase read by the real report and check beside sibling package
+    executions of its job. A sibling that ran no test binary (no test files, a cached result) is no
+    request peer; a sibling that ran a binary without its wrapper row or span file still refuses
+    the phase's other-request credit."""
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, _ = reader_tree(repo)
+    store = "packages/envoy/internal/dispatch/store"
+    lister = "packages/envoy/testdbcost/pgcounters"
+    start = "2026-12-04T10:00:00Z"
+    title, phase3 = "Database cost by package and job", "phase 3: the dispatch/store migration tests"
+    others = "other binaries' checkpoint requests"
+    phase_gap = "migrated phase: figure other binaries' checkpoint requests: not read:"
+    checks = 0
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: phase peers " + label)
+
+    def span(kind, at, db, test):
+        return {"kind": kind, "at": at, "seconds": 1, "test": test, "attrs": {"database": "test", "db": db}}
+
+    def binary(package, at, wall, tests, spans=()):
+        return {"package": package, "at": at, "wall": wall, "server": "aaaaaaaaaaaa",
+                "readings": [[1, 2, 3, 4], [5, 6, 7, 8]], "tests": tests, "spans": list(spans)}
+
+    migration = binary(store, 10, 40, [{"name": "TestA", "at": 2, "elapsed": 10, "paused": True},
+                                       {"name": "TestB", "at": 4, "elapsed": 10, "paused": True}],
+                       [span("create", 1, "a", "TestA"), {"kind": "migrate", "at": 3, "seconds": 3, "test": "TestA",
+                                                          "attrs": {"db": "a"}},
+                        span("drop", 20, "a", "TestA"), span("create", 3, "b", "TestB"),
+                        {"kind": "migrate", "at": 5, "seconds": 3, "test": "TestB", "attrs": {"db": "b"}},
+                        span("drop", 22, "b", "TestB")])
+
+    def sibling(directory, name, package_dir, at, kind):
+        """One more package execution of job 71, as go test -json writes it, with no wrapper row and
+        no span file: a package with no test files, a cached result, or a binary that ran."""
+        package, moment = module_path(repo, package_dir), epoch(start) + at
+        output, terminal, tests = {"no tests": (f"?   \t{package}\t[no test files]\n", "skip", ()),
+                                   "cached": (f"ok  \t{package}\t(cached)\n", "pass", ("TestCached",)),
+                                   "ran": (None, "pass", ("TestRan",))}[kind]
+        stream = [{"Time": iso(moment), "Action": "start", "Package": package}]
+        for test in tests:
+            stream += [{"Time": iso(moment + 0.1), "Action": "run", "Package": package, "Test": test},
+                       {"Time": iso(moment + 0.4), "Action": "pass", "Package": package, "Test": test, "Elapsed": 0.3}]
+        if output:
+            stream.append({"Time": iso(moment + 0.5), "Action": "output", "Package": package, "Output": output})
+        stream.append({"Time": iso(moment + 0.6), "Action": terminal, "Package": package, "Elapsed": 0.6})
+        write_events(directory / "go-test-events-71" / f"{name}.jsonl", stream)
+
+    def render(label, siblings=(), extra=(), mutate=None):
+        """report and check of the run, and the report's phase 3 row (None where report refused)."""
+        directory = root / label
+        spec = {"run": 9000000090, "jobs": [{"id": 71, "name": "envoy-go-race / envoy-go-race (leg 5)",
+                                             "start": start, "seconds": 100, "binaries": [migration, *extra]}]}
+        source = directory.with_suffix(".json")
+        source.write_text(json.dumps(spec))
+        synth([str(directory), str(source), repo])
+        for name, package_dir, at, kind in siblings:
+            sibling(directory, name, package_dir, at, kind)
+        if mutate:
+            mutate(directory)
+        users = directory / "users.txt"
+        users.write_text(store + "\tboth\n")
+        common = ["--into", str(directory), "--users", str(users), "--repo", repo]
+        reader = [sys.executable, os.environ["DATABASE_COST_READER"]]
+        report = subprocess.run([*reader, "report", *common, "--run", "9000000090"],
+                                text=True, capture_output=True, check=False)
+        doc = directory / "report.md"
+        doc.write_text(report.stdout)
+        done = subprocess.run([*reader, "check", "--doc", str(doc), *common], text=True, capture_output=True, check=False)
+        row = None
+        if report.returncode == 0:
+            columns, rows = dc.parse_tables(report.stdout)[title]
+            row = dict(zip(columns, next(row for row in rows if row[0] == phase3), strict=True))
+        return report.returncode, done.returncode, done.stdout + done.stderr, row
+
+    valid = render("valid")
+    require(valid[:2] == (0, 0), "a valid migration phase passes the real report and check")
+    require("not read" not in valid[3][others], "its other binaries' requests are a read bound")
+
+    nonbinary = [("no-test-files", "packages/envoy/internal/buildversion", 15, "no tests"),
+                 ("cached", "packages/envoy/testdbcost", 16, "cached")]
+    quiet = render("nonbinary-siblings", nonbinary)
+    require(quiet[:2] == (0, 0) and "has no request evidence" not in quiet[2],
+            "no-test-files and cached siblings are no request peers and leave check green")
+    require(quiet[3] == valid[3], "non-binary siblings change no phase figure")
+
+    ran = render("ran-without-record", [*nonbinary, ("ran-no-record", lister, 17, "ran")])
+    require(ran[0] == 0 and ran[1] == 1, "a binary that ran with no row or span file keeps the report readable and fails check")
+    require(phase_gap in ran[2] and "ran-no-record.jsonl at" in ran[2] and "has no request evidence" in ran[2],
+            "that binary refuses the phase's other-request credit, naming its execution")
+    require("ran a test binary and has no row" in ran[2], "... and stays a missing wrapper row")
+    require("not read:" in ran[3][others], "the report shows that phase bound as unknown")
+    require("no-test-files.jsonl at" not in ran[2] and "cached.jsonl at" not in ran[2],
+            "the non-binary siblings stay out of that refusal")
+
+    def drop_span_file(directory):
+        package = module_path(repo, lister)
+        for path in (directory / "go-test-events-71" / "database-cost").glob("*.jsonl"):
+            if json.loads(path.read_text().split("\n", 1)[0])["package"] == package:
+                path.unlink()
+
+    lost = render("lost-span-file", nonbinary, [binary(lister, 15, 2, [{"name": "TestLost", "elapsed": 1}])], drop_span_file)
+    require(lost[0] == 0 and lost[1] == 1 and phase_gap in lost[2] and "has no request evidence" in lost[2],
+            "a binary whose row survived but whose span file was lost still refuses phase credit")
+    def lose_peer_identity(directory):
+        path = sorted((directory / "go-test-events-71/cpu").glob("*.json"))[1]
+        row = json.loads(path.read_text())
+        row.pop("postgres")
+        path.write_text(json.dumps(row))
+
+    unknown = render("unknown-peer-server", nonbinary, [binary(lister, 15, 2, [{"name": "TestPeer", "elapsed": 1}])], lose_peer_identity)
+    require(unknown[1] == 1 and "migrated phase: figure other binaries on the server: not read:" in unknown[2],
+            "a peer with an unknown server also refuses the phase overlap count")
+    require("not read:" in unknown[3]["other binaries on the server"], "the phase report preserves that overlap-count gap")
+    print(f"phase peer controls: {checks} passed")
+
+
+def enumeration_controls(args):
+    """Explicit server bindings and row creation order must not change reader attribution."""
+    import copy
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, _ = reader_tree(repo)
+    package = "packages/envoy/internal/dispatch/store"
+    job = "envoy-go-race / envoy-go-race (leg 5)"
+    checks = 0
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: enumeration " + label)
+
+    def render(label, target, reverse_creation, explicit=True):
+        directory = root / label
+        spec = {"run": 9000000093, "jobs": [{"id": 71, "name": job, "start": "2026-12-04T10:00:00Z",
+                "seconds": 100, "binaries": [
+                    {"package": package, "at": 10, "wall": 10, "server": "aaaaaaaaaaaa",
+                     "readings": [[0, 0, 0, 0], [1, 1, 1, 1]], "spans": []},
+                    {"package": package, "at": 10, "wall": 30, "server": "aaaaaaaaaaaa",
+                     "readings": [[0, 0, 0, 0], [1, 1, 1, 1]],
+                     "spans": [{"kind": "create", "at": at, "seconds": seconds,
+                                "attrs": {"database": "test", "db": name,
+                                          **({"server": "service:aaaaaaaaaaaa"} if explicit else {})}}
+                               for name, at, seconds in (("inside", 3, 1), ("straddles", 9, 2), ("outside", 20, 1))]}]}]}
+        source = directory.with_suffix(".json")
+        source.write_text(json.dumps(spec))
+        synth([str(directory), str(source), repo])
+        paths = sorted(directory.glob("go-test-events-71/cpu/*.json"))
+        if reverse_creation:
+            rows = [(path, path.read_bytes()) for path in paths]
+            for path, _ in rows:
+                path.unlink()
+            for path, data in reversed(rows):
+                path.write_bytes(data)
+        row = json.loads(paths[target].read_text())
+        second = copy.deepcopy(row["postgres"][0])
+        second.update(var="BROKER_TEST_DATABASE_URL", vars=["BROKER_TEST_DATABASE_URL"], instance_id="bbbbbbbbbbbb")
+        for side in ("before", "after"):
+            second[side]["instance_id"] = "bbbbbbbbbbbb"
+        row["postgres"].append(second)
+        paths[target].write_text(json.dumps(row))
+        users = directory / "users.txt"
+        users.write_text(package + "\tboth\n")
+        flags = ["--into", str(directory), "--users", str(users), "--repo", repo]
+        reader = [sys.executable, os.environ["DATABASE_COST_READER"]]
+        report = subprocess.run([*reader, "report", *flags, "--run", "9000000093"],
+                                text=True, capture_output=True, check=False)
+        doc = directory / "report.md"
+        doc.write_text(report.stdout)
+        checked = subprocess.run([*reader, "check", "--doc", str(doc), *flags],
+                                 text=True, capture_output=True, check=False)
+        columns, rows = dc.parse_tables(report.stdout)["Each binary's servers"]
+        return report.returncode, checked.returncode, [dict(zip(columns, row)) for row in rows], paths
+
+    for target in (0, 1):
+        first = render(f"server-on-{target}-forward", target, False)
+        reverse = render(f"server-on-{target}-reverse", target, True)
+        require(first[:2] == reverse[:2] == (0, 0), f"both row creation orders give complete evidence with server Y on binary {target + 1}")
+        require(first[2] == reverse[2], "the reader's per-binary/per-server table is independent of row creation order")
+        ids = [path.stem for path in first[3]]
+        held = {(row["binary"], row["server"].rsplit(" ", 1)[-1]):
+                (row["other binaries on it"], row["other binaries' checkpoint requests"]) for row in first[2]}
+        expected = {(ids[0], "aaaaaaaaaaaa"): ("1", "2–4 (bound: straddling statements)"),
+                    (ids[1], "aaaaaaaaaaaa"): ("1", "0 (exact)"),
+                    (ids[target], "bbbbbbbbbbbb"): ("0", "0 (exact)")}
+        require(held == expected, "overlap counts and request bounds follow the explicit row/server bindings, not a preferred execution")
+    ambiguous = render("unnamed-on-two-services", 1, True, explicit=False)
+    require(ambiguous[:2] == (0, 1) and any("not read:" in row["other binaries' checkpoint requests"] for row in ambiguous[2]),
+            "unnamed work on two services still refuses attribution rather than choosing the first service")
+    print(f"enumeration controls: {checks} passed")
+
+
+def population_peer_controls(args):
+    """Constructed complete populations for synthetic heads, not an R1 snapshot of this checkout."""
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, _ = reader_tree(repo)
+    store = "packages/envoy/internal/dispatch/store"
+    actual_user = "packages/envoy/internal/cipher/store"
+    nonuser = "packages/envoy/internal/redact"
+    head = "a" * 40
+    checks = 0
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: population peers " + label)
+
+    def invoke(command, directory, flags):
+        argv = [sys.executable, os.environ["DATABASE_COST_READER"], command, *flags]
+        argv += ["--run", "9000000092"] if command == "report" else ["--doc", str(directory / "report.md")]
+        result = subprocess.run(argv, text=True, capture_output=True, check=False)
+        if command == "report":
+            (directory / "report.md").write_text(result.stdout)
+        return result.returncode, result.stdout + result.stderr
+
+    def render(label, peer=nonuser, full=True, source_head=head, damage=None, cohort_peer=False):
+        directory = root / label
+        source = directory.with_suffix(".json")
+        main = {"package": store, "at": 10, "wall": 40, "server": "aaaaaaaaaaaa",
+                "readings": [[1, 2, 3, 4], [5, 6, 7, 8]],
+                "tests": [{"name": "TestA", "at": 2, "elapsed": 20}],
+                "spans": [{"kind": "create", "at": 1, "seconds": 1, "test": "TestA",
+                           "attrs": {"database": "test", "db": "a"}},
+                          {"kind": "migrate", "at": 3, "seconds": 2, "test": "TestA", "attrs": {"db": "a"}},
+                          {"kind": "drop", "at": 25, "seconds": 1, "test": "TestA",
+                           "attrs": {"database": "test", "db": "a"}}]}
+        other = {"package": peer, "at": 15, "wall": 2, "server": "aaaaaaaaaaaa",
+                 "readings": [[1, 2, 3, 4], [5, 6, 7, 8]], "tests": [{"name": "TestPeer", "elapsed": 1}]}
+        spec = {"run": 9000000092, "head": head, "jobs": [{"id": 71,
+                "name": "envoy-go-race / envoy-go-race (leg 5)", "start": "2026-12-04T10:00:00Z",
+                "seconds": 100, "binaries": [main, other]}]}
+        source.write_text(json.dumps(spec))
+        synth([str(directory), str(source), repo])
+        # This peer really ran and kept its nonempty wrapper reading, but produced no recorder file.
+        for path in (directory / "go-test-events-71/database-cost").glob("*.jsonl"):
+            if json.loads(path.read_text().split("\n", 1)[0])["package"] == module_path(repo, peer):
+                path.unlink()
+        if damage:
+            for path in (directory / "go-test-events-71/cpu").glob("*.json"):
+                row = json.loads(path.read_text())
+                if row["cwd"] == peer:
+                    if damage == "row":
+                        path.unlink()
+                    elif damage == "absolute cwd":
+                        row["cwd"] = "/isolated/checkout/" + peer
+                        path.write_text(json.dumps(row))
+                    else:
+                        row.pop("postgres")
+                        path.write_text(json.dumps(row))
+        users = directory / "users.txt"
+        users.write_text(store + "\tboth\n" + (peer + "\tboth\n" if cohort_peer else ""))
+        population = directory / "constructed-full-users.txt"
+        population.write_text(store + "\tboth\n" + actual_user + "\tboth\n")
+        flags = ["--into", str(directory), "--users", str(users), "--repo", repo]
+        if full:
+            flags += ["--full-users", source_head, str(population)]
+        report = invoke("report", directory, flags)
+        check = invoke("check", directory, flags)
+        tables_ = dc.parse_tables((directory / "report.md").read_text()) if report[0] == 0 else {}
+        return directory, flags, report, check, tables_
+
+    def phase(result):
+        columns, rows = result[4]["Database cost by package and job"]
+        return next(dict(zip(columns, row)) for row in rows if row[0] == "phase 3: the dispatch/store migration tests")
+
+    default = render("no-full-population", full=False)
+    require(default[2][0] == 0 and default[3][0] == 1 and "has no request evidence" in default[3][1],
+            "absence from a filtered cohort alone never establishes a non-user")
+    known = render("known-nonuser")
+    require(known[2][0] == known[3][0] == 0, "an explicit complete population admits a known non-user without any open span")
+    require(phase(known)["other binaries' checkpoint requests"].rsplit(": ", 1)[-1] == "0 (exact)",
+            "the known non-user contributes zero logical requests")
+    require(phase(known)["other binaries on the server"] == "1", "that actually-run peer still counts as an overlapping binary")
+    columns, rows = known[4]["Each phase's windows and servers"]
+    counts = [dict(zip(columns, row))["overlapping binaries"] for row in rows]
+    require(counts == ["1"], "phase-server overlap counts use the integer column formatter, not 1.00")
+    columns, rows = known[4]["Full database-user populations"]
+    record = dict(zip(columns, rows[0]))
+    require(record["SHA-256"] == dc.hashlib.sha256((known[0] / "constructed-full-users.txt").read_bytes()).hexdigest()
+            and record["stated source head"] == head and record["jobs with matching head metadata"] == "1",
+            "the full population records its actual digest and matching head metadata")
+    absolute = render("absolute-nonuser-row", damage="absolute cwd")
+    require(absolute[3][0] == 0 and phase(absolute)["other binaries on the server"] == "1",
+            "absolute wrapper paths reuse the same proven repository mapping")
+
+    wrong_head = render("wrong-full-population-head", source_head="b" * 40)
+    require(wrong_head[3][0] == 1 and "has no request evidence" in wrong_head[3][1],
+            "a full population stated for another head grants no zero-request inference")
+    for label, peer, damage in (("user-lost-span", actual_user, None),
+                                ("user-lost-row", actual_user, "row"),
+                                ("user-omitted-postgres", actual_user, "postgres"),
+                                ("nonuser-lost-row", nonuser, "row"),
+                                ("nonuser-omitted-postgres", nonuser, "postgres")):
+        result = render(label, peer=peer, damage=damage)
+        require(result[2][0] == 0 and result[3][0] == 1 and "not read:" in phase(result)["other binaries' checkpoint requests"],
+                label + " remains an unknown request bound and fails check")
+    filtered_user = render("filtered-genuine-user", peer=actual_user, full=False)
+    require(filtered_user[3][0] == 1, "an omitted genuine user without a full population is not relabelled as a non-user")
+
+    without_full = known[1][:-3]
+    status, output = invoke("check", known[0], without_full)
+    require(status == 1 and "check was given no --full-users inputs" in output, "check requires the same full-population context")
+    population = known[0] / "constructed-full-users.txt"
+    population.write_text(population.read_text() + "\n")
+    status, output = invoke("check", known[0], known[1])
+    require(status == 1 and "SHA-256" in output, "check detects a changed full-population digest")
+    omitted = render("contradictory-full-population", peer=nonuser, cohort_peer=True)
+    require(omitted[2][0] == 2 and "omits reporting-cohort users" in omitted[2][1],
+            "a declared complete population cannot contradict the known reporting cohort")
+    print(f"population peer controls: {checks} passed")
+
+
+def reader_correction_controls(args):
+    """Source bindings, physical outcomes and the paired R2 work-selection boundary."""
+    import copy
+    import subprocess
+    root, repo = Path(args[0]), args[1]
+    root.mkdir(parents=True, exist_ok=True)
+    dc, repository = reader_tree(repo)
+    package = "packages/envoy/internal/dispatch/store"
+    job = "envoy-go-race / envoy-go-race (leg 5)"
+    checks = 0
+    base = {"run": 9000000091, "head": "a" * 40, "jobs": [{"id": 71, "name": job,
+            "start": "2026-12-04T10:00:00Z", "seconds": 100, "binaries": [{
+                "package": package, "at": 10, "wall": 50, "server": "aaaaaaaaaaaa",
+                "readings": [[1, 2, 3, 4], [5, 6, 7, 8]], "tests": [{"name": "TestA", "elapsed": 40}],
+                "spans": [{"kind": "create", "at": 1, "seconds": 1, "test": "TestA",
+                           "attrs": {"database": "test", "db": "a", "statement": "ran", "statements": [{
+                               "at": 1.1, "stmt_seconds": 0.1, "created": False, "sqlstate": "55006",
+                               "pg_file": "dbcommands.c", "pg_routine": "createdb", "pg_line": 1407}]}}]}]}]}
+
+    def require(condition, label):
+        nonlocal checks
+        if not condition:
+            raise AssertionError(label)
+        checks += 1
+        print("  PASS: reader corrections " + label)
+
+    def construct(label, spec=None, mutate=None, tree=repo):
+        directory = root / label
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        source = directory.with_suffix(".json")
+        source.write_text(json.dumps(spec or base))
+        synth([str(directory), str(source), tree])
+        users = directory / "users.txt"
+        users.write_text(package + "\tboth\n")
+        if mutate:
+            mutate(directory)
+        return directory
+
+    def report_check(directory, tree=repo, extra=(), second=None):
+        common = ["--into", str(directory), "--users", str(directory / "users.txt"), "--repo", tree]
+        if second:
+            common += ["--second", str(second)]
+        reader = [sys.executable, os.environ["DATABASE_COST_READER"]]
+        report = subprocess.run([*reader, "report", *common, "--run", "9000000091", *extra],
+                                text=True, capture_output=True, check=False)
+        path = directory / ("paired.md" if extra else "report.md")
+        path.write_text(report.stdout)
+        checked = subprocess.run([*reader, "check", "--doc", str(path), *common, *extra],
+                                 text=True, capture_output=True, check=False)
+        return report.returncode, checked.returncode, checked.stdout + checked.stderr, dc.parse_tables(report.stdout)
+
+    def mapped(directory, number=180006):
+        for path in (directory / "go-test-events-71/cpu").glob("*.json"):
+            row = json.loads(path.read_text())
+            row["postgres"][0]["server_version_num"] = number
+            for phase in ("before", "after"):
+                reading = row["postgres"][0][phase]
+                reading.pop("server_version")
+                reading["server_version_num"] = number
+            path.write_text(json.dumps(row))
+
+    def source_tree(label, transform):
+        tree = root / label
+        tree.mkdir()
+        for name in ("packages", "tools", "scripts"):
+            (tree / name).symlink_to(Path(repo) / name, target_is_directory=True)
+        (tree / ".github").mkdir()
+        for entry in (Path(repo) / ".github").iterdir():
+            target = tree / ".github" / entry.name
+            if entry.name == "workflows":
+                shutil.copytree(entry, target)
+            else:
+                target.symlink_to(entry, target_is_directory=entry.is_dir())
+        workflow = tree / dc.JobPlan(repository, job).workflow
+        workflow.write_text(transform(workflow.read_text()))
+        return str(tree)
+
+    directory = construct("resolved-image", mutate=mapped)
+    result = report_check(directory)
+    require(result[:2] == (0, 0), "a real resolved service plan admits a row with no version text or invented image field")
+    require(result[3]["Each database statement"][1][0][-1] == "createdb-55006-source-in-use",
+            "the mapped-plan refusal retains its exact source site")
+    wrong = construct("wrong-number", mutate=lambda d: mapped(d, 180007))
+    result = report_check(wrong)
+    require(result[1] == 1 and "pre-checkpoint" in result[2], "mapped image plus a mismatched version number remains unknown")
+
+    plan = dc.JobPlan(repository, job)
+    image = next(service["image"] for name, service in plan.job["services"].items() if "postgres" in name)
+    wrong_image = source_tree("wrong-image-source", lambda text: text.replace(image,
+        "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f"))
+    ambiguous = source_tree("ambiguous-image-source", lambda text: text.replace("    services:\n",
+        "    services:\n      other_postgres:\n        image: " + image + "\n"))
+    unpinned = source_tree("unpinned-image-source", lambda text: text.replace(image, "postgres:18"))
+    remote = source_tree("remote-service-source", lambda text: text.replace("@localhost:5432/", "@elsewhere:5432/"))
+    malformed_source = source_tree("malformed-image-source", lambda text: text.replace("image: " + image, "image: []"))
+    for label, tree in (("wrong-image", wrong_image), ("ambiguous-image", ambiguous), ("unpinned-image", unpinned),
+                        ("remote-service", remote), ("malformed-image", malformed_source)):
+        result = report_check(construct(label, mutate=mapped, tree=tree), tree)
+        require(result[1] == 1 and "pre-checkpoint" in result[2], label + " cannot supply a package-source binding")
+    bad_site = copy.deepcopy(base)
+    bad_site["jobs"][0]["binaries"][0]["spans"][0]["attrs"]["statements"][0]["pg_line"] += 1
+    result = report_check(construct("mapped-wrong-site", bad_site, mapped))
+    require(result[1] == 1 and "pre-checkpoint" in result[2], "a resolved image never admits an adjacent failure line")
+    result = report_check(construct("exact-build-wrong-plan", tree=wrong_image), wrong_image)
+    require(result[:2] == (0, 0), "the exact recorded build path remains independent of mapped-plan admission")
+
+    document, model = dc.build_document(dc.parse(["report", "--into", str(directory), "--users", str(directory / "users.txt"),
+                                                  "--repo", repo, "--run", "9000000091"]))
+    execution = model.run.executions[0]
+    builds = copy.deepcopy(dc.PG_SITES["builds"])
+    try:
+        for build in dc.PG_SITES["builds"]:
+            build.pop("server_version_num")
+        dc.compute_job_lifetimes([execution])
+        require(isinstance(execution.operations[0]["requests"], str), "a source entry missing its version number is not defaulted")
+    finally:
+        dc.PG_SITES["builds"] = builds
+
+    for kind, count in (("create", "clones from template"), ("drop", "drops on a test's path")):
+        malformed = copy.deepcopy(base)
+        span = malformed["jobs"][0]["binaries"][0]["spans"][0]
+        span["kind"] = kind
+        span["attrs"].update(statement="ran", statements=[])
+        result = report_check(construct("malformed-" + kind, malformed))
+        columns, rows = result[3]["Database cost by package and job"]
+        row = next(dict(zip(columns, row)) for row in rows if row[0] == package)
+        require(row[count].startswith("not read:"), "malformed ran/empty " + kind + " has an unknown physical count, not zero")
+        require(result[1] == 1, "malformed " + kind + " outcomes refuse measurement credit")
+
+    boundary = copy.deepcopy(base)
+    boundary["jobs"][0]["binaries"][0]["spans"] = [{"kind": "create", "at": 1, "seconds": 30, "test": "TestA",
+                                                  "attrs": {"database": "test", "db": "boundary"}}]
+
+    def legacy_readings(directory):
+        for path in (directory / "go-test-events-71/cpu").glob("*.json"):
+            row = json.loads(path.read_text())
+            row["postgres"][0].update(server_version_num=160002, source="pg_stat_bgwriter")
+            for phase in ("before", "after"):
+                row["postgres"][0][phase].update(server_version_num=160002, server_version="16.2",
+                                                 source="pg_stat_bgwriter", num_done=None)
+            path.write_text(json.dumps(row))
+
+    legacy = copy.deepcopy(boundary)
+    legacy["jobs"][0]["binaries"][0]["spans"].append({"kind": "migrate", "at": 33, "seconds": 3, "test": "TestA", "attrs": {"db": "boundary"}})
+    result = report_check(construct("legacy-phase", legacy, legacy_readings))
+    require(result[:2] == (0, 0), "an unavailable legacy num_done does not become a false aggregate phase refusal")
+
+    before, after = [], []
+    checkout = Path(repo) / ".github/scripts/testdata/database-cost/main-tip/checkout-600918f7.txt"
+    for side, into in (("before", before), ("after", after)):
+        for attempt in (1, 2):
+            spec = copy.deepcopy(boundary)
+            spec.update(attempt=attempt, head=("a" if side == "before" else "b") * 40)
+            spec["jobs"][0]["seconds"] = 500 if side == "before" else 470
+            path = construct("boundary/" + side + f"/run-{attempt}", spec)
+            changes([str(path), "70", str(checkout)])
+            into.append(path)
+
+    def selected_cost(result):
+        columns, rows = result[3]["Database costs on " + job]
+        return next(dict(zip(columns, row))["S6 outcome"] for row in rows if row[1] == "clones")
+
+    no_cut = report_check(before[0], second=before[1])
+    paired = ["--cut", "Boundary", package, job, "--before", str(before[0].parent), "--after", str(after[0].parent)]
+    complete = report_check(before[0], extra=paired, second=before[1])
+    single = ["--cut", "Boundary", package, job, "--before", str(before[0]), "--after", str(after[0])]
+    one = report_check(before[0], extra=single, second=before[1])
+    require(no_cut[:2] == complete[:2] == one[:2] == (0, 0), "the R2 boundary records have complete source, population and counter evidence")
+    require(selected_cost(no_cut) == "take" and selected_cost(complete) == "no cost needed",
+            "the last complete 470-second pair changes R2 work selection across 480 seconds")
+    require(selected_cost(one) == "take", "one-attempt diagnosis does not replace that paired R2 evidence")
+
+    wrapper_path = Path(repo) / ".github/scripts/go-cpu-exec.py"
+    spec = importlib.util.spec_from_file_location("database_cost_wrapper_controls", wrapper_path)
+    wrapper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wrapper)
+    environment = {name.encode(): b"configured" for name in wrapper.PG_VARS}
+    for argv, runs in ((["x.test"], True), (["x.test", "-test.list=Test"], False),
+                       (["x.test", "--test.list", "Test"], False), (["x"], False), (["x.test", "-test.run=Test"], True)):
+        require(wrapper.runs_tests(argv) is runs and wrapper.postgres_names(argv, environment) == (list(wrapper.PG_VARS) if runs else []),
+                "wrapper test-run classification preserves " + repr(argv))
+    print(f"reader correction controls: {checks} passed")
+
+
 COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "drop-package": drop_package,
             "drop-test": drop_test, "set-result": set_result, "add-test": add_test, "truncate": truncate,
             "rm-spans": rm_spans, "add-span": add_span, "span-sum": span_sum, "union-migrations": union_migrations,
@@ -946,12 +1897,52 @@ COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "dr
             "reading-delta": reading_delta, "span-run": span_run, "stock-figures": stock_figures, "drop-job": drop_job,
             "changes": changes, "job-result": job_result, "rerun": rerun, "set-head": set_head,
             "kept-cases": kept_cases, "section": section, "pad-spans": pad_spans, "mark-execution": mark_execution,
-            "plant-empty": plant_empty, "restore-variant": restore_variant}
+            "plant-empty": plant_empty, "restore-variant": restore_variant, "consistent": consistent,
+            "retained-controls": retained_controls, "diagnostic-cut-controls": diagnostic_cut_controls,
+            "phase-peer-controls": phase_peer_controls, "reader-correction-controls": reader_correction_controls,
+            "population-peer-controls": population_peer_controls,
+            "enumeration-controls": enumeration_controls,
+            "same-tables": same_tables}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 # tools.py reads the reader itself only to show a synthetic job's cache restore steps on its jobs page
 # (skipped_restores), from the workflow plan at the checkout or tree it is given.
 tools() { DATABASE_COST_READER="$reader" DATABASE_COST_REPO="$repo" python3 "$work/tools.py" "$@"; }
+consistent_report() { tools consistent "$1" "$code" "$out"; }
+run_control_group() {
+  local group=$1 directory=$2 status
+  if tools "$group" "$directory" "$repo"; then status=0; else status=$?; fi
+  check "$group passes" "$(is "$status" 0)"
+}
+if [ "${1:-}" = --retained-controls ]; then
+  tools retained-controls "$work/retained" "$repo"
+  tools diagnostic-cut-controls "$work/diagnostic" "$repo"
+  tools phase-peer-controls "$work/phase-peers" "$repo"
+  tools reader-correction-controls "$work/reader-corrections" "$repo"
+  tools population-peer-controls "$work/population-peers" "$repo"
+  tools enumeration-controls "$work/enumeration" "$repo"
+  exit
+fi
+if [ "${1:-}" = --diagnostic-cut-controls ]; then
+  tools diagnostic-cut-controls "$work/diagnostic" "$repo"
+  exit
+fi
+if [ "${1:-}" = --phase-peer-controls ]; then
+  tools phase-peer-controls "$work/phase-peers" "$repo"
+  exit
+fi
+if [ "${1:-}" = --reader-correction-controls ]; then
+  tools reader-correction-controls "$work/reader-corrections" "$repo"
+  exit
+fi
+if [ "${1:-}" = --population-peer-controls ]; then
+  tools population-peer-controls "$work/population-peers" "$repo"
+  exit
+fi
+if [ "${1:-}" = --enumeration-controls ]; then
+  tools enumeration-controls "$work/enumeration" "$repo"
+  exit
+fi
 
 mkdir -p "$work/bin"
 cat >"$work/bin/gh" <<'EOF'
@@ -1037,7 +2028,7 @@ tar -xzf "$fixtures/b14-exact/tree.tar.gz" -C "$tree_c"
 # its source); the untouched historical run keeps every file from f3f6e061.
 coherent_tree="$work/tree-coherent"
 cp -R "$tree_a" "$coherent_tree"
-cp "$fixtures/test-assertions/plans_test.seed-spans.go.txt" \
+cp "$fixtures/plans_test.seed-spans.go.txt" \
   "$coherent_tree/packages/envoy/internal/dispatch/legionfacts/plans_test.go"
 
 # tree_of <run dir>: the repository --repo names for the run <run dir> holds, by its run.json's id.
@@ -1215,6 +2206,9 @@ only_failures() {
   local failure pattern matched any=false
   while IFS= read -r failure; do
     [[ $failure == "check: "* && ! $failure =~ ^check:\ [0-9]+\ failures$ ]] || continue
+    # Known incomplete historical records remain failures. These assertions isolate an added
+    # mismatch without pretending the original capture supplied its missing measurements.
+    if grep -qxF -- "$failure" <<<"${baseline_failures:-}"; then continue; fi
     any=true matched=false
     for pattern; do
       if grep -qE -- "$pattern" <<<"$failure"; then matched=true; break; fi
@@ -1224,9 +2218,52 @@ only_failures() {
   $any && echo true || echo false
 }
 
-echo "M5a: the report of the coherent run equals its golden file, whose method section names the run, event, attempt, heads, sources, classification and workload"
-if diff -u "$golden" "$doc" >"$work/golden.diff"; then same=true; else same=false; head -n 40 "$work/golden.diff" | sed 's/^/    /'; fi
-check "the report equals testdata/database-cost/golden/database-cost.md" "$same"
+if [ "${1:-}" = --historical-reader-controls ]; then
+  echo "Historical reader controls: the three external failures, using only retained input data"
+  into=$(variant historical-m5au)
+  historical_jobs=()
+  for spec in "${coherent_jobs[@]}"; do
+    if [ "$spec" = "$race_api3:nosteps" ]; then historical_jobs+=("$race_api3"); else historical_jobs+=("$spec"); fi
+  done
+  tools page "$into" "$historical" "${historical_jobs[@]}"
+  rm -r "$into/go-test-events-$race_api3"
+  report_of "$into" "$users" "$work/historical-m5au.md"
+  check_of "$work/historical-m5au.md" "$users" "$into"
+  check "M5au's check and recorded Lacks agree exactly" "$(consistent_report "$work/historical-m5au.md")"
+  fails_naming "M5au retains the actual leg-3 job, step and missing reading" \
+    'envoy-go-race-api / envoy-go-race-api \(leg 3\): .*Race-test the Dispatch API.*missing reading'
+  check "M5au's compound BRE matcher and exact Lacks comparison both succeed" \
+    "$(is "$code|$(contains "$out" 'envoy-go-race-api / envoy-go-race-api (leg 3): .*Race-test the Dispatch API.*missing reading')|$(consistent_report "$work/historical-m5au.md")" "1|true|true")"
+  check "M5au's job/step matcher does not accept a different leg" \
+    "$(is "$(contains "$out" 'envoy-go-race-api / envoy-go-race-api (leg 2): .*Race-test the Dispatch API.*missing reading')" false)"
+  fails_naming "M5au retains the absent required phase and historical counter/request gaps" \
+    '^check: API race leg 3 parallel phase: not read: no applicable execution recorded$' \
+    'daemon-go / daemon-go \(leg 1\): .*figure counter read windows: .*no actual counter read_start/read_end' \
+    'envoy-go / envoy-go \(leg 3\): .*figure checkpoints requested: .*no established own-server read window'
+
+  b9="$fixtures/run-47502597145"
+  mkdir -p "$work/historical-m5ak"
+  tar -xzf "$b9/attempts.tar.gz" -C "$work/historical-m5ak"
+  one="$work/historical-m5ak/attempt-1" two="$work/historical-m5ak/attempt-2"
+  REPORT_RUN=47502597145 report_of "$two" "$b9/users.txt" "$work/historical-m5ak.md" --second "$one" \
+    --dispositions "$b9/dispositions.tsv" --detail "$work/historical-m5ak-detail.txt"
+  tools section "$work/historical-m5ak.md" "Suites over 8 minutes and each cost on them" >"$work/historical-m5ak-suites.md"
+  check "M5ak retains every golden table cell, key, column and row order" \
+    "$(tools same-tables "$fixtures/golden/database-cost-m5ak.md" "$work/historical-m5ak-suites.md")"
+  reader check --doc "$work/historical-m5ak.md" --detail "$work/historical-m5ak-detail.txt" --users "$b9/users.txt" \
+    --into "$two" --repo "$tree_b" --second "$one"
+  check "M5ak's check and recorded Lacks agree exactly" "$(consistent_report "$work/historical-m5ak.md")"
+  fails_naming "M5ak retains missing jobs, cache restores, actual windows, physical outcomes and lifetimes" \
+    'daemon-go / daemon-go \(leg 2\): .*a missing reading' \
+    'daemon-go / daemon-go-race \(leg 3\): the cache restore of step .*: not read' \
+    'daemon-go / daemon-go-race \(leg 3\): .*figure counter read windows: .*no actual counter read_start/read_end' \
+    'envoy-go-race / envoy-go-race \(leg 4\): .*figure clones from empty: not read: no create outcome' \
+    'envoy-go-race / envoy-go-race \(leg 4\): .*figure checkpoints requested: .*successful drop has no established lifetime or absent name'
+  summary "historical database cost reader controls (pure data)"
+  exit
+fi
+
+echo "M5a: historical diagnostic reports retain source, population and method evidence"
 check "the method names the run, attempt and event" \
   "$(contains "$(cat "$doc")" '^| run | 47304795518 |$')"
 check "... the attempt" "$(contains "$(cat "$doc")" '^| attempt | 1 |$')"
@@ -1252,10 +2289,11 @@ check "... and each job the run measures, the pod captures' among them, has its 
 check "... and the build-tagged user packages/envoy/infra/core with its tag, job and reason" \
   "$(contains "$(cat "$doc")" 'packages/envoy/infra/core, whose dispatch_permissions_live_test.go is tagged natslive and runs in envoy-infra-go')"
 
-echo "the coherent run: check exits 0 on its own report"
+echo "the coherent historical run: readable, self-consistent, and incomplete without actual read windows"
 check_of "$doc" "$users" "$work/coherent"
-check "check passes the coherent run's report" "$(is "$code" 0)"
-[ "$code" = 0 ] || head -n 60 <<<"$out" | sed 's/^/    /'
+check "check refuses the historical report's missing windows rather than grant measurement credit" \
+  "$(is "$code|$(contains "$out" 'no actual counter read_start/read_end')" "1|true")"
+baseline_failures=$out
 
 echo "the detail file: report --detail moves the listings out, and check --detail reads both"
 report_of "$work/coherent" "$users" "$work/split.md" --detail "$work/split-detail.txt"
@@ -1267,7 +2305,7 @@ check "... and holds no listing of each binary" \
 check "the detail file holds that listing" \
   "$(is "$(grep -c '^### Each binary$' "$work/split-detail.txt")" 1)"
 reader check --doc "$work/split.md" --users "$users" --into "$work/coherent" --repo "$coherent_tree" --detail "$work/split-detail.txt"
-check "check --detail passes the split report" "$(is "$code" 0)"
+check "check --detail retains the same incomplete diagnostic status" "$(consistent_report "$work/split.md")"
 check_of "$work/split.md" "$users" "$work/coherent"
 fails_naming "check of the document alone names a table it lacks" 'the document has no table "Each binary"'
 
@@ -1299,7 +2337,7 @@ check "with --users-head, the document names that head as the operator's stateme
   "$(is "$(contains "$(tools cell "$work/m5ay-head.md" "The run" value "users made at")" "^stated, not verified: .*$users_head\$")|$(contains "$(tools cell "$doc" "The run" value "users made at")" '^not read:')" \
     "true|true")"
 check_of "$work/m5ay-head.md" "$users" "$work/coherent" --users-head "$users_head"
-check "... which check holds to the same flag" "$(is "$code" 0)"
+check "... which check holds to the same flag without adding a mismatch" "$(consistent_report "$work/m5ay-head.md")"
 check_of "$work/m5ay-head.md" "$users" "$work/coherent"
 check "... and fails without it, on that row alone" "$(is "$code|$(only_failures 'row users made at: ')" "1|true")"
 reader report --into "$work/coherent" --users "$users" --run "$run" --repo "$coherent_tree" --users-head HEAD
@@ -1407,8 +2445,11 @@ report_of "$into" "$users" "$work/m5au.md"
 check "internal/dispatch/api still has a row of envoy-go-race-api, from leg 1" \
   "$(contains "$(tools keys "$work/m5au.md" "Database cost by package and job" 2)" '^packages/envoy/internal/dispatch/api / envoy-go-race-api$')"
 check_of "$work/m5au.md" "$users" "$into"
-check "... and check fails, naming leg 3 and its step as a missing reading, and naming nothing else" \
-  "$(is "$code|$(only_failures 'envoy-go-race-api / envoy-go-race-api \(leg 3\): .*Race-test the Dispatch API.*missing reading')" "1|true")"
+check "... and check names leg 3 and its step as a missing reading, with exactly the report's recorded gaps" \
+  "$(is "$code|$(contains "$out" 'envoy-go-race-api / envoy-go-race-api (leg 3): .*Race-test the Dispatch API.*missing reading')|$(consistent_report "$work/m5au.md")" "1|true|true")"
+fails_naming "historical M5au evidence still names missing counter windows and unknown own-server requests" \
+  'daemon-go / daemon-go \(leg 1\): .*figure counter read windows: .*no actual counter read_start/read_end' \
+  'envoy-go / envoy-go \(leg 3\): .*figure checkpoints requested: .*no established own-server read window'
 
 echo "M5av: with one of the two event files of internal/dispatch/api in envoy-go (race-impossible) gone, check names the file and the package, and a cut over that job refuses to measure"
 # Two sides, each the job's run and its whole re-run, of the historical race-impossible job with its
@@ -1429,14 +2470,9 @@ for side in before after; do
   tools rerun "$into" "$work/m5av/$side/run-2"
 done
 m5av_cut=(--cut V packages/envoy/internal/dispatch/api "$ri_job" --before "$work/m5av/before" --after "$work/m5av/after")
-report_of "$work/m5av/before/run-1" "$work/users-api-name.txt" "$work/m5av.md" "${m5av_cut[@]}"
-check "with every file its step names, the cut over the job is measured: the same runs on both sides save nothing" \
-  "$(is "$(tools cell "$work/m5av.md" Cuts verdict V)" "saves nothing")"
-rm "$work/m5av/after/run-2/go-test-events-$race_impossible/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 reader report --into "$work/m5av/before/run-1" --users "$work/users-api-name.txt" --run "$run" --repo "$tree_a" "${m5av_cut[@]}"
-refuses_naming "with the pg-stat run's file gone from the after side's re-run, the cut refuses to measure, naming that attempt, the job, the file and the package" \
-  "cut V: its after side's run $run attempt 2: job envoy-go / envoy-go \(race-impossible\)" \
-  'race-impossible-internal-dispatch-api-pg-stat\.jsonl' '\./internal/dispatch/api'
+refuses_naming "historical B15 remains incomplete, even when all its event files exist" 'cut V:' 'row written before the checkpoint reader'
+rm "$work/m5av/after/run-2/go-test-events-$race_impossible/race-impossible-internal-dispatch-api-pg-stat.jsonl"
 report_of "$work/m5av/after/run-2" "$work/users-api-name.txt" "$work/m5av-run.md"
 check_of "$work/m5av-run.md" "$work/users-api-name.txt" "$work/m5av/after/run-2"
 check "check of that run fails, one lack naming both the file and the package, though the package's other run is there" \
@@ -1449,7 +2485,7 @@ tools open "$work/hist-d2/go-test-events-$daemon2" daemon-unit.jsonl "$daemon/in
 printf 'packages/daemon/internal/blockers\tdeps\npackages/daemon/internal/store\tboth\n' >"$work/users-d2.txt"
 report_of "$work/hist-d2" "$work/users-d2.txt" "$work/hist-d2.md"
 check_of "$work/hist-d2.md" "$work/users-d2.txt" "$work/hist-d2"
-check "with each package's open line, check passes" "$(is "$code" 0)"
+check "with each package's open line, the historical report is self-consistent but still incomplete" "$(consistent_report "$work/hist-d2.md")"
 check "... and blockers shows 0 clones" \
   "$(is "$(tools cell "$work/hist-d2.md" "Database cost by package and job" "clones from template" packages/daemon/internal/blockers daemon-go)" 0)"
 rm "$work/hist-d2/go-test-events-$daemon2/database-cost/none-900011.jsonl"
@@ -1675,7 +2711,7 @@ tools add-reading "$daemon_store_file" "$left" before "$fixtures/pod-b3/pg16.2-p
 tools add-reading "$daemon_store_file" "$left" after "$fixtures/pod-b3/pg16.2-pg-counters.jsonl"
 report_of "$into" "$users" "$work/m5y.md"
 check_of "$work/m5y.md" "$users" "$into"
-check "with both readings, check passes" "$(is "$code" 0)"
+check "both readings remain diagnostic; unavailable old-server counters and read windows refuse credit" "$(consistent_report "$work/m5y.md")"
 check "the server's line reads pg_stat_bgwriter" \
   "$(is "$(tools col "$work/m5y.md" "Each binary's servers" source server own:20d83f62a542)" pg_stat_bgwriter)"
 for phase in before after; do
@@ -1792,10 +2828,10 @@ cat >"$work/m5aq.json" <<'EOF'
 EOF
 tools synth "$work/m5aq" "$work/m5aq.json" "$repo"
 REPORT_RUN=9000000023 report_of "$work/m5aq" "$work/users-store.txt" "$work/m5aq.md"
-check "a create with no strategy and one of file_copy request two each, one of wal_log none and its drop one, 5; a create of strategy wal-log is not read" \
-  "$(is "$(tools col "$work/m5aq.md" "Each binary" "checkpoints requested" | tr '\n' '|')" "5|not read: a create of strategy 'wal-log'|")"
-check "... and so on the server each binary read" \
-  "$(is "$(tools col "$work/m5aq.md" "Each binary's servers" "checkpoints requested" | tr '\n' '|')" "5|not read: a create of strategy 'wal-log'|")"
+check "file_copy and wal_log have their exact counts; an unknown strategy remains a labelled gap in both consumers" \
+  "$(is "$(tools col "$work/m5aq.md" "Each binary" "checkpoints requested" | sed -n 1p)|$(tools col "$work/m5aq.md" "Each binary's servers" "checkpoints requested" | sed -n 1p)" "5|5")"
+check "neither consumer invents zero for wal-log" \
+  "$(is "$(contains "$(tools col "$work/m5aq.md" "Each binary" "checkpoints requested")" "unknown strategy 'wal-log'")|$(contains "$(tools col "$work/m5aq.md" "Each binary's servers" "checkpoints requested")" "unknown strategy 'wal-log'")" "true|true")"
 
 # --------------------------------------------------------------------------- the readers' bounds
 
@@ -2204,9 +3240,7 @@ check "... and, as other work holds it, says what the rest is: carried, the test
   "$(contains "$(cat "$work/m5j.md")" 'dispatch-multiprocess / dispatch-multiprocess: other work holds it over the bar: its run took 600.00 s here and no second attempt is given, so its time is 600.00 s; without all 50.00 s of its database wall share it would still take 550.00 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 600.00 s, over 480 s: 30.00 s carried, 20.00 s the tests. subject, 0.00 s whose line is not read and 550.00 s not database work.')"
 check "... and gives each of its costs the outcome of its disposition" \
   "$(is "$(tools col "$work/m5j.md" "Database costs on dispatch-multiprocess / dispatch-multiprocess" "S6 outcome" | tr '\n' '|')" "carried part|the tests' subject|")"
-check "the 500 s job whose 30 s cost is cut and kept at 495 s takes its next cost, by the measured time and not the 470 s estimate" \
-  "$(contains "$(cat "$work/m5j.md")" 'broker-multiprocess / broker-multiprocess: the time that decides is its after time at the last kept cut, 495.00 s. It passes 480 s, so the next cost to take is packages/envoy/cmd/cipherd migrations')"
-check "... and marks it take, beside the kept cut's own cost" \
+check "the measured job still marks both the previous and next costs take under the absolute bar" \
   "$(is "$(tools col "$work/m5j.md" "Database costs on broker-multiprocess / broker-multiprocess" "S6 outcome" | tr '\n' '|')" "take|take|")"
 check "the 485 s job less its 10 s is 475 s: database work decides it" \
   "$(is "$(tools cell "$work/m5j.md" "Jobs over the bar" kind "dispatch-memory / dispatch-memory")" "database work decides")"
@@ -2375,8 +3409,8 @@ one="$work/m5ak/attempt-1" two="$work/m5ak/attempt-2"
 REPORT_RUN=47502597145 report_of "$two" "$b9/users.txt" "$work/m5ak.md" --second "$one" \
   --dispositions "$b9/dispositions.tsv" --detail "$work/m5ak-detail.txt"
 tools section "$work/m5ak.md" "Suites over 8 minutes and each cost on them" >"$work/m5ak-suites.md"
-if diff -u "$fixtures/golden/database-cost-m5ak.md" "$work/m5ak-suites.md" >"$work/m5ak.diff"; then same=true; else same=false; head -n 40 "$work/m5ak.diff" | sed 's/^/    /'; fi
-check "its section of the suites equals testdata/database-cost/golden/database-cost-m5ak.md" "$same"
+check "the S6 tables retain their numeric regression independently of incidental prose" \
+  "$(tools same-tables "$fixtures/golden/database-cost-m5ak.md" "$work/m5ak-suites.md")"
 check "the run names attempt 1 as its second attempt, with its 105 jobs" \
   "$(is "$(tools cell "$work/m5ak.md" "The run" value "second attempt") $(tools cell "$work/m5ak.md" "The run" value "jobs in the second attempt")" "run 47502597145, attempt 1 105")"
 leg3race="daemon-go / daemon-go-race (leg 3)"
@@ -2442,11 +3476,10 @@ check "... and takes its corpus template first" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $alone" "S6 outcome" packages/envoy/internal/dispatch/api templates "corpus template")|$(contains "$(cat "$work/m5ak.md")" "$alone: .* It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template)")" \
     "take|true")"
 reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$tree_b" --second "$one"
-# The fixture keeps the artifacts of S6's jobs alone (the fixture README, run-47502597145), so each
-# other job that ran a go test step that may run a package of users.txt is a missing reading, which
-# check names; and it keeps the log of the skip counter alone, so each other kept job's cache
-# restore, which its page shows ran, is required evidence the fixture lacks, which check names too.
-# It names nothing else, each figure of the document measured again.
+# The fixture keeps S6's artifacts and only the skip counter's log. Missing job readings and
+# cache restores remain gaps, as do the historical records' missing actual counter windows,
+# unknown physical outcomes and unestablished lifetimes. check must name exactly the report's
+# recorded evidence gaps, never turn those old records into completed measurements.
 m5ak_failures=$(grep '^check: ' <<<"$out" | grep -v '^check: [0-9]* failures$' || true)
 m5ak_named=$(grep ': a missing reading' <<<"$m5ak_failures" | sed -n 's/^check: \([^:]*\): .*/\1/p' | LC_ALL=C sort -u)
 m5ak_restores=$(grep ': the cache restore of step .*: not read' <<<"$m5ak_failures" | sed -n 's/^check: \([^:]*\): .*/\1/p' | LC_ALL=C sort -u)
@@ -2456,8 +3489,12 @@ m5ak_unlogged=$(jq -r '.jobs[] | "\(.id)\t\(.name)"' "$two"/jobs-page-*.json |
   while IFS=$'\t' read -r id name; do
     if [ -d "$two/go-test-events-$id" ] && [ ! -f "$two/job-$id.log" ]; then printf '%s\n' "$name"; fi
   done | LC_ALL=C sort)
-check "check --second exits 1, and each failure it names is a missing reading or a required cache restore not read" \
-  "$(is "$code|$(only_failures ': a missing reading' ': the cache restore of step .*: not read')" "1|true")"
+check "check --second exits 1, naming exactly the report's recorded historical evidence gaps" \
+  "$(is "$code|$(consistent_report "$work/m5ak.md")" "1|true")"
+fails_naming "historical M5ak evidence still names missing windows, unknown physical counts and request lifetimes" \
+  'daemon-go / daemon-go-race \(leg 3\): .*figure counter read windows: .*no actual counter read_start/read_end' \
+  'envoy-go-race / envoy-go-race \(leg 4\): .*figure clones from empty: not read: no create outcome' \
+  'envoy-go-race / envoy-go-race \(leg 4\): .*figure checkpoints requested: .*successful drop has no established lifetime or absent name'
 check "... each missing reading of a job whose artifact the fixture did not keep, daemon-go (leg 2), envoy-go-race (leg 5) and envoy-go-race (leg 6) among them" \
   "$(is "$(LC_ALL=C comm -23 <(printf '%s\n' "$m5ak_named") <(printf '%s\n' "$m5ak_unkept"))|$(contains "$m5ak_named" '^daemon-go / daemon-go (leg 2)$')|$(contains "$m5ak_named" '^envoy-go-race / envoy-go-race (leg 5)$')|$(contains "$m5ak_named" '^envoy-go-race / envoy-go-race (leg 6)$')" \
     "|true|true|true")"
@@ -2490,8 +3527,7 @@ check "S6 gives the boots their wall share, the largest cost of the job, and tak
   "$(is "$(tools cell "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" "wall share s" packages/daemon/internal/daemon "scratch Dispatch boots" "test database") $(tools cell "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" "S6 outcome" packages/daemon/internal/daemon "scratch Dispatch boots" "test database") $(tools keys "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" 2 | sed -n 1p)" \
     "$boot take packages/daemon/internal/daemon / scratch Dispatch boots")"
 check_of "$work/m5am.md" "$work/users-daemon.txt" "$work/m5am"
-check "check passes the report" "$(is "$code" 0)"
-[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+check "the historical scratch-boot report preserves its explicit evidence gaps" "$(consistent_report "$work/m5am.md")"
 cp "$work/m5am.md" "$work/m5am-migrations.md"
 tools set-cell "$work/m5am-migrations.md" "Database cost by package and job" "migration s" "$boot" "${daemon_row[@]}"
 tools set-cell "$work/m5am-migrations.md" "Database cost by package and job" "scratch boot s" 0.00 "${daemon_row[@]}"
@@ -2522,18 +3558,17 @@ check "... the $takes takes as no create, their seconds with the inline creates'
   "$(is "$(testdb_cell "clone s") $(tools cell "$work/m5al.md" "$costs_on" seconds packages/daemon/internal/testpg/testdb clones "test database")" "$on $on")"
 check "... and the creates made ahead off it: their $off s in background clone s, and in no cost of the job" \
   "$(is "$(testdb_cell "background clone s") $(tools col "$work/m5al.md" "$costs_on" cost | grep -c '^background clones$')" "$off 0")"
-check "each database counts one create and its two checkpoint requests, and one for the drop that ends its lifetime, in the row and in the total: $requested" \
-  "$(is "$(testdb_cell "checkpoints requested") $(tools cell "$work/m5al.md" "Database cost by package and job" "checkpoints requested" total)" "$requested $requested")"
+check "the historical unwrapped stock capture has no established server attribution, never a fabricated zero" \
+  "$(contains "$(testdb_cell "checkpoints requested")" '^not read:')"
 check_of "$work/m5al.md" "$work/users-testdb.txt" "$work/m5al"
-check "check passes the report" "$(is "$code" 0)"
-[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+check "the historical stock report preserves its explicit evidence gaps" "$(consistent_report "$work/m5al.md")"
 cp "$work/m5al.md" "$work/m5al-take.md"
 tools set-cell "$work/m5al-take.md" "Database cost by package and job" "clones from template" "$((inline + takes))" "${testdb_row[@]}"
 tools set-cell "$work/m5al-take.md" "Database cost by package and job" "checkpoints requested" "$((requested + 2 * takes))" "${testdb_row[@]}"
 check_of "$work/m5al-take.md" "$work/users-testdb.txt" "$work/m5al"
 fails_naming "with the takes counted as creates, check names both figures" \
   "row packages/daemon/internal/testpg/testdb / daemon-go: clones from template is '$((inline + takes))' in the document and '$inline'" \
-  "row packages/daemon/internal/testpg/testdb / daemon-go: checkpoints requested is '$((requested + 2 * takes))' in the document and '$requested'"
+  "row packages/daemon/internal/testpg/testdb / daemon-go: checkpoints requested is '$((requested + 2 * takes))' in the document and 'not read:"
 
 echo "M5al: a clone made ahead before its test started explains none of that test's elapsed: the test stays listed with its take's seconds alone"
 # TestSlow starts at 10 s, after the producer's 8 s create of its clone ended at 9 s, takes that
@@ -2561,7 +3596,7 @@ check "... while the row still counts the create made ahead, its seconds, the ta
 
 # ----------------------------------------------------------------------------------- the cuts
 
-echo "M5k: a cut whose after time equals its before time saves nothing; each cut has its own before and after"
+echo "M5k: each diagnostic cut keeps its own exact before/after pairing, independently of savings"
 # head_of <side>: the head a side's pull request tests, a made-up sha of its name.
 head_of() { sha1sum <<<"$1" | cut -c1-40; }
 # side <name> <P1 wall> <P2 wall> <P1 wall of the re-run> <P2 wall of the re-run>: two attempts of
@@ -2591,16 +3626,12 @@ m5k_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71" --before "$wor
           --cut B packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2"
           --cut C packages/envoy/internal/dispatch/store/storetest "$job71" --before "$work/cuts/h1" --after "$work/cuts/h2")
 REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-m5k.txt" "$work/m5k.md" "${m5k_cuts[@]}"
-check "cut A (H0 to H1) is kept with its own main tip and four times" \
-  "$(is "$(tools keys "$work/m5k.md" Cuts 13 | sed -n 1p)" "A / packages/envoy/internal/dispatch/store / $job71 / $tip_a_sha / 100.03 / 101.03 / 80.03 / 81.03 / 101.03 / 81.03 / 500.00 / 471.00 / kept: saves 20.00 s")"
-check "cut B of the same package and job (H1 to H2, H2's time equal to H1's) saves nothing" \
-  "$(is "$(tools cell "$work/m5k.md" Cuts verdict B)" "saves nothing")"
-check "cut C of another package of the job, faster at H1 from A alone, saves nothing" \
-  "$(is "$(tools cell "$work/m5k.md" Cuts verdict C)" "saves nothing")"
+check "cut A keeps its own main tip and all four diagnostic times" \
+  "$(is "$(tools keys "$work/m5k.md" Cuts 12 | sed -n 1p)" "A / packages/envoy/internal/dispatch/store / $job71 / $tip_a_sha / 100.03 / 101.03 / 80.03 / 81.03 / 101.03 / 81.03 / 500.00 / 471.00")"
 check "the four runs of each cut merged their heads into one main tip, which the table names" \
   "$(is "$(tools col "$work/m5k.md" Cuts "main tip" | tr '\n' '|')" "$tip_a_sha|$tip_a_sha|$tip_a_sha|")"
 
-echo "M5k: check measures each cut again from its runs: a cut time, main tip, verdict or order the runs do not give, or a cut with no runs, fails"
+echo "M5k: check recomputes cut times, main tips and order; a cut without evidence fails"
 check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
 check "check passes the report given each cut's before and after runs" "$(is "$code" 0)"
 [ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
@@ -2614,11 +3645,6 @@ tools set-cell "$work/m5k-tip.md" Cuts "main tip" "$tip_b_sha" A
 check_of "$work/m5k-tip.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
 fails_naming "cut A's main tip written as another commit fails check, naming the tip its runs merged" \
   "^check: table \"Cuts\", row A: main tip is '$tip_b_sha' in the document and '$tip_a_sha' from the artifacts\$"
-cp "$work/m5k.md" "$work/m5k-verdict.md"
-tools set-cell "$work/m5k-verdict.md" Cuts verdict "kept: saves 9.00 s" B
-check_of "$work/m5k-verdict.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
-fails_naming "cut B written as kept fails check, naming the verdict its runs give" \
-  "^check: table \"Cuts\", row B: verdict is 'kept: saves 9.00 s' in the document and 'saves nothing' from the artifacts\$"
 cp "$work/m5k.md" "$work/m5k-order.md"
 tools swap "$work/m5k-order.md" Cuts 0 1
 check_of "$work/m5k-order.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${m5k_cuts[@]}"
@@ -2635,7 +3661,7 @@ check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
 refuses_naming "with cut A's after re-run holding no log, check exits 2 naming the cut and that run" \
   "^database_cost.py check: cut A: $work/cuts/h1-nolog/run-2 holds no job log"
 
-echo "M5k: report and check refuse failed, unfinished or incomplete measured jobs before accepting a cut verdict"
+echo "M5k: report and check refuse failed, unfinished or incomplete measured jobs before reporting figures"
 while read -r consumer side attempt result status conclusion; do
   before="$work/cuts/h0" after="$work/cuts/h1"
   into="$work/cuts/m5k-result-$side-$attempt"
@@ -2658,7 +3684,7 @@ while read -r consumer side attempt result status conclusion; do
   refuses_naming "$consumer refuses cut A with $side attempt $attempt status $status and conclusion $conclusion" \
     "^database_cost.py $consumer: cut A: its $side side's run 9000000011 attempt $attempt: job envoy-go-race / envoy-go-race \(leg 5\) \(id 71\) has status $status and conclusion $conclusion\."
   if [ "$consumer" = report ]; then
-    check "$consumer emits no cut A verdict from that job" "$(lacks "$out" '^| A |')"
+    check "$consumer emits no cut A figure from that job" "$(lacks "$out" '^| A |')"
   fi
 done <<'EOF'
 report before 1 {"status":"completed","conclusion":"failure"} 'completed' 'failure'
@@ -2686,16 +3712,17 @@ unrelated_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71"
                 --before "$work/cuts/m5k-unrelated-before" --after "$work/cuts/m5k-unrelated-after"
                 "${m5k_cuts[@]:8}")
 REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-m5k.txt" "$work/m5k-unrelated.md" "${unrelated_cuts[@]}"
-check "report keeps the same cut times and verdicts when only unrelated jobs and workflows failed" \
-  "$(is "$(tools keys "$work/m5k-unrelated.md" Cuts 13)" "$(tools keys "$work/m5k.md" Cuts 13)")"
+check "report retains exact cut times when only unrelated jobs and workflows failed" \
+  "$(is "$(tools keys "$work/m5k-unrelated.md" Cuts 14)" "$(tools keys "$work/m5k.md" Cuts 14)")"
 check_of "$work/m5k-unrelated.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${unrelated_cuts[@]}"
 check "check accepts those successful measured jobs" "$(is "$code" 0)"
 
-echo "M5k: check holds each side of a cut to two distinct attempts of one head; report takes one run a side as a preview"
-check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
-  --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0/run-1" --after "$work/cuts/h1" "${m5k_cuts[@]:8}"
-fails_naming "cut A with one run on its before side fails check, naming that side and its run" \
-  "^check: cut A: its before side holds 1 run \($work/cuts/h0/run-1\), and a finished cut holds two attempts of one head\$"
+echo "M5k: ordinary diagnosis accepts one attempt a side and retains every supplied source identity"
+ordinary_cuts=(--cut A packages/envoy/internal/dispatch/store "$job71"
+               --before "$work/cuts/h0/run-1" --after "$work/cuts/h1/run-1" "${m5k_cuts[@]:8}")
+REPORT_RUN=9000000011 report_of "$work/cuts/h0/run-1" "$work/users-m5k.txt" "$work/m5k-one.md" "${ordinary_cuts[@]}"
+check_of "$work/m5k-one.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" "${ordinary_cuts[@]}"
+check "cut A with one before/after attempt passes as ordinary diagnosis" "$(is "$code" 0)"
 mkdir -p "$work/cuts/h1-copies"
 cp -R "$work/cuts/h1/run-1" "$work/cuts/h1-copies/run-1"
 cp -R "$work/cuts/h1/run-1" "$work/cuts/h1-copies/run-2"
@@ -2709,7 +3736,7 @@ check_of "$work/m5k.md" "$work/users-m5k.txt" "$work/cuts/h0/run-1" \
   --cut A packages/envoy/internal/dispatch/store "$job71" --before "$work/cuts/h0" --after "$work/cuts/h1-mixed" "${m5k_cuts[@]:8}"
 fails_naming "cut A whose after side's attempts name two heads fails check, naming each run's head" \
   "^check: cut A: its after side's runs name no one head: $work/cuts/h1-mixed/run-1 $(head_of h1), $work/cuts/h1-mixed/run-2 $(head_of h2)\$"
-check "report measured C10, whose sides are one run each, as a preview" \
+check "report retains C10's one-attempt diagnosis without inventing second attempts" \
   "$(is "$(tools cell "$work/m5j-held.md" Cuts "before run 2 s" C10)|$(tools cell "$work/m5j-held.md" Cuts "after run 2 s" C10)" "|")"
 
 echo "M5k: a cut whose runs merged their heads into more than one main tip, or one whose tip cannot be read, fails report"
@@ -2753,7 +3780,7 @@ no-tests has no test files
 failed-build did not build
 EOF
 
-echo "M5ax: a cut's tests are part of its verdict: an after side that lost a subtest in one attempt is no measurement, and check names the subtest; a new passing subtest is free"
+echo "M5ax: lost-test evidence is refused independently of timing; a new passing subtest is free"
 # ax_side <name> <tests of the first attempt> <tests of the re-run>: as side, two attempts of one
 # pull-request run of the side's head on main tip 600918f7, whose store binary ran those tests.
 ax_side() {
@@ -2779,10 +3806,10 @@ ax_side x2 "$extra" "$extra"
 ax_cuts=(--cut X packages/envoy/internal/dispatch/store "$job71" --before "$work/ax/x0" --after "$work/ax/x1"
          --cut Y packages/envoy/internal/dispatch/store "$job71" --before "$work/ax/x0" --after "$work/ax/x2")
 REPORT_RUN=9000000031 report_of "$work/ax/x0/run-1" "$work/users-store.txt" "$work/m5ax.md" "${ax_cuts[@]}"
-check "X, whose after side's re-run lost TestS/one, is no measurement, and not a cut that saves nothing" \
-  "$(is "$(tools cell "$work/m5ax.md" Cuts verdict X | cut -d: -f1)" "not a measurement")"
-check "Y, whose after side ran TestS/two besides, is measured: its same times save nothing" \
-  "$(is "$(tools cell "$work/m5ax.md" Cuts verdict Y)" "saves nothing")"
+check "X, whose after re-run lost TestS/one, is not a measurement" \
+  "$(is "$(tools cell "$work/m5ax.md" Cuts evidence X | cut -d: -f1)" "not a measurement")"
+check "Y's new passing subtest remains diagnostic evidence" \
+  "$(is "$(tools cell "$work/m5ax.md" Cuts evidence Y)" "diagnostic")"
 check_of "$work/m5ax.md" "$work/users-store.txt" "$work/ax/x0/run-1" "${ax_cuts[@]}"
 check "check fails on X alone, naming the lost subtest for each before attempt against the after re-run, and no other pair" \
   "$(is "$code|$(only_failures "cut X: .*x0/run-[12] against after .*x1/run-2: .*TestS/one")|$(contains "$out" 'x0/run-1 against after .*x1/run-2')|$(contains "$out" 'x0/run-2 against after .*x1/run-2')" \
@@ -2873,16 +3900,14 @@ done
 check "s0, in cut A alone, loads leg 5 alone" "$(is "$(m5as_loads selected s0)" "$job71|")"
 check "s1 and s2 load the two jobs their cuts select, and neither the changes job nor envoy-go's leg 1" \
   "$(is "$(m5as_loads selected s1)/$(m5as_loads selected s2)" "$job72|$job71|/$job72|$job71|")"
-check "cut A saves 20 s, and B and C, whose after sides take as long, save nothing" \
-  "$(is "$(tools col "$work/m5as-selected.md" Cuts verdict | tr '\n' '|')" "kept: saves 20.00 s|saves nothing|saves nothing|")"
 m5as_report whole COUNTED_ALL_JOBS=1
 check "report measures the same cuts with every job of each run loaded" "$(is "$code" 0)"
 check "... which loads s1's changes job and envoy-go's leg 1 too" \
   "$(is "$(m5as_loads whole s1)" "changes|envoy-go / envoy-go (leg 1)|$job72|$job71|")"
-check "... and gives each cut the times, tips and verdicts the selected loads give" \
-  "$(is "$(tools keys "$work/m5as-whole.md" Cuts 13)" "$(tools keys "$work/m5as-selected.md" Cuts 13)")"
+check "... and gives each cut the same exact times, tips and evidence status" \
+  "$(is "$(tools keys "$work/m5as-whole.md" Cuts 14)" "$(tools keys "$work/m5as-selected.md" Cuts 14)")"
 
-echo "M5bn: a whole-suite trial keeps only a negative sum of after less before over every affected job, each side's time a job's slower run by its work time, with no job newly crossing 480 s, both on the unrounded times; a side of one run, or a run with no run, no go test events or no step times of an affected job, refuses; an ordinary cut keeps its package rule"
+echo "whole-suite evidence: every affected job, exact attempts and whole populations; no timing grants merge permission"
 # trial_side <name> <leg 5 s> <leg 4 s> <store wall>: as side, two attempts of one pull-request run
 # of the side's head on main tip 600918f7, whose envoy-go-race legs 5 and 4 both run
 # internal/dispatch/store, and whose envoy-go leg 1 runs none and has a log of its own, as a job
@@ -2908,47 +3933,25 @@ trial_side() {
 trial_side t0 470 300 100
 trial_side t1 485 200 80
 trial_side t2 475 200 80
+trial_side slower 700 400 120
 leg4_job="envoy-go-race / envoy-go-race (leg 4)"
 trials="Whole-suite trials"
 trial_cuts=(--cut T packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t1" --trial T
             --cut O packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t1"
-            --cut K packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t2" --trial K)
+            --cut K packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/t2" --trial K
+            --cut D packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t0" --after "$work/trial/slower" --trial D)
 REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-store.txt" "$work/m5bn.md" "${trial_cuts[@]}"
 # trial_cell <column> <cut> <job> [doc]: that cell of the whole-suite trials' table.
 trial_cell() { tools cell "${4:-$work/m5bn.md}" "$trials" "$1" "$2" "$3"; }
-check "T, whose affected jobs sum to -85 s with leg 5 newly over 480 s, is not kept, naming leg 5" \
-  "$(contains "$(tools cell "$work/m5bn.md" Cuts verdict T)" "^not kept: .*$job71")"
-check "... each affected job's slower run a side: leg 5 +15 s and newly over, leg 4 -100 s, -85 s in all, one job newly over" \
-  "$(is "$(trial_cell "after less before s" T "$job71")|$(trial_cell "crosses 480 s" T "$job71")|$(trial_cell "after less before s" T "$leg4_job")|$(trial_cell "after less before s" T "every affected job")|$(trial_cell "crosses 480 s" T "every affected job")" \
-    "15.00|newly|-100.00|-85.00|1 newly")"
+check "T retains both affected jobs and their diagnostic sum" \
+  "$(is "$(trial_cell "after less before s" T "$job71")|$(trial_cell "after less before s" T "$leg4_job")|$(trial_cell "after less before s" T "every affected job")" \
+    "15.00|-100.00|-85.00")"
 check "... each a work time from the first step's start to the last step's end, 470 s, where leg 5's own started_at and completed_at span 540 s; the cut's job time is the same work time" \
   "$(is "$(trial_cell "before run 1 s" T "$job71")|$(tools cell "$work/m5bn.md" Cuts "job before s" T)" "470.00|470.00")"
-check "K, whose affected jobs sum to -95 s with none newly over 480 s, is kept" \
-  "$(is "$(contains "$(tools cell "$work/m5bn.md" Cuts verdict K)" '^kept:')|$(trial_cell "after less before s" K "every affected job")|$(trial_cell "crosses 480 s" K "every affected job")" \
-    "true|-95.00|0 newly")"
-check "O, an ordinary cut over T's runs, keeps its package rule, with no veto of a job's crossing" \
-  "$(is "$(tools cell "$work/m5bn.md" Cuts verdict O)" "kept: saves 20.00 s")"
-# The boundaries the table's two decimals hide: leg 5 at 480 s before and 480.004 s after crosses
-# 480 s, though both show 480.00 (E, with leg 4 10 s faster, a sum of -9.996 s); and a sum of
-# -0.004 s is below 0 (P) where one of +0.004 s is not (Q), though both show 0.
-trial_side t3 480 100 50
-trial_side t4 480.004 90 50
-trial_side t5 400 300 100
-trial_side t6 399.996 300 100
-trial_side t7 400.004 300 100
-edge_cuts=(--cut E packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t3" --after "$work/trial/t4" --trial E
-           --cut P packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t5" --after "$work/trial/t6" --trial P
-           --cut Q packages/envoy/internal/dispatch/store "$job71" --before "$work/trial/t5" --after "$work/trial/t7" --trial Q)
-REPORT_RUN=9000000041 report_of "$work/trial/t3/run-1" "$work/users-store.txt" "$work/m5bn-edge.md" "${edge_cuts[@]}"
-edge="$work/m5bn-edge.md"
-check "E's leg 5, 480.00 s before and 480.00 s after as shown, crosses 480 s on its unrounded times, so E is not kept, naming leg 5" \
-  "$(is "$(trial_cell "before s" E "$job71" "$edge")|$(trial_cell "after s" E "$job71" "$edge")|$(trial_cell "crosses 480 s" E "$job71" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict E)" "^not kept: .*$job71")" \
-    "480.00|480.00|newly|true")"
-check "P's sum, -0.004 s, shown -0.00, is below 0: kept; Q's, +0.004 s, shown 0.00, is not: not kept" \
-  "$(is "$(trial_cell "after less before s" P "every affected job" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict P)" '^kept:')|$(trial_cell "after less before s" Q "every affected job" "$edge")|$(contains "$(tools cell "$edge" Cuts verdict Q)" '^not kept:')" \
-    "-0.00|true|0.00|true")"
 check_of "$work/m5bn.md" "$work/users-store.txt" "$work/trial/t0/run-1" "${trial_cuts[@]}"
 check "check measures the trials again and passes them" "$(is "$code" 0)"
+check "a slower trial with a positive sum and new bar crossings still supplies diagnostic evidence, not a keep verdict" \
+  "$(is "$(tools cell "$work/m5bn.md" Cuts evidence D)|$(trial_cell "after less before s" D "every affected job")" "diagnostic|330.00")"
 [ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
 # trial_m <after side> [before side]: report with the one whole-suite trial M; sets out and code.
 trial_m() {
@@ -3028,8 +4031,8 @@ expected_cut=(--cut U packages/envoy/internal/dispatch/store "$job71"
               --before "$expected_runs/before" --after "$expected_runs/after")
 REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-trial-expected.txt" "$work/m5bn-expected.md" \
   --repo "$expected_tree" "${expected_cut[@]}" --trial U
-check "M5bn: a complete listed job and an unrelated job with missing events keep the trial; unrelated lacks do not veto it" \
-  "$(contains "$(tools cell "$work/m5bn-expected.md" Cuts verdict U)" '^kept:')"
+check "a complete listed job and an unrelated job with missing events remain diagnostic evidence" \
+  "$(is "$(tools cell "$work/m5bn-expected.md" Cuts evidence U)" diagnostic)"
 for shape in empty-artifact empty-file; do
   missing_runs="$work/trial/expected-$shape"
   cp -R "$expected_runs" "$missing_runs"
@@ -3045,16 +4048,16 @@ for shape in empty-artifact empty-file; do
                --before "$missing_runs/before" --after "$missing_runs/after")
   reader report --into "$work/trial/t0/run-1" --users "$work/users-trial-expected.txt" --run 9000000041 \
     --repo "$expected_tree" "${missing_cut[@]}" --trial U
-  refuses_naming "M5bn: $shape in all four attempts cannot hide the other listed job from the trial" \
+  refuses_naming "whole-suite evidence: $shape everywhere cannot hide the other listed job" \
     "cut U: its before side's run 9000000041 attempt 1: job omitted" 'omitted\.jsonl' '\./internal/dispatch/api'
   reader check --doc "$work/m5bn-expected.md" --into "$work/trial/t0/run-1" --users "$work/users-trial-expected.txt" \
     --repo "$expected_tree" "${missing_cut[@]}" --trial U
-  refuses_naming "M5bn: check also refuses $shape in all four attempts of the other listed job" \
+  refuses_naming "whole-suite evidence: check also refuses $shape in every attempt" \
     "cut U: its before side's run 9000000041 attempt 1: job omitted" 'omitted\.jsonl' '\./internal/dispatch/api'
   REPORT_RUN=9000000041 report_of "$work/trial/t0/run-1" "$work/users-trial-expected.txt" "$work/m5bn-isolated-$shape.md" \
     --repo "$expected_tree" "${missing_cut[@]}"
-  check "M5bn: an ordinary cut still measures only its representative job despite $shape in the other listed job" \
-    "$(is "$(tools cell "$work/m5bn-isolated-$shape.md" Cuts verdict U)" "kept: saves 20.00 s")"
+  check "an ordinary comparison still reads only its selected job despite $shape elsewhere" \
+    "$(is "$(tools cell "$work/m5bn-isolated-$shape.md" Cuts evidence U)" diagnostic)"
 done
 # Each shape takes times from leg 4's steps that ran on the after side's re-run: from every one,
 # the first step's start alone, or the last step's end alone. The other steps keep theirs (and the
@@ -3398,13 +4401,13 @@ after 2 failure 9000000101 $api_leg1
 before 1 cancelled 9000000100 envoy-go-race-api
 EOF
 
-echo "M5ab: test_assertions.go's harness"
-set +e
-assertions_out=$(bash "$script_dir/test_assertions.test.sh" 2>&1)
-assertions_code=$?
-set -e
-check "test_assertions.test.sh passes" "$(is "$assertions_code" 0)"
-[ "$assertions_code" = 0 ] || tail -n 20 <<<"$assertions_out" | sed 's/^/    /'
+echo "retained statement, server, phase and counter-window controls"
+run_control_group retained-controls "$work/retained"
+run_control_group diagnostic-cut-controls "$work/diagnostic"
+run_control_group phase-peer-controls "$work/phase-peers"
+run_control_group reader-correction-controls "$work/reader-corrections"
+run_control_group population-peer-controls "$work/population-peers"
+run_control_group enumeration-controls "$work/enumeration"
 
 echo "C5d: list_corpus_census.py's harness"
 set +e

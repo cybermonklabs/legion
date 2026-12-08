@@ -670,8 +670,8 @@ second_dsn="postgres://m4user:$m4_password${at}127.0.0.1:5433/m4?sslmode=disable
 # standin <dir> <mode>: writes a stand-in pg-counters to <dir>/pg-counters, with <mode> in
 # <dir>/mode and M4e's line in <dir>/line. Each call appends one JSON line to <dir>/calls: its
 # arguments, whether each one's variable is set in its environment, the names its environment
-# holds, its pid, and whether <dir>/pid, which the M4 binary writes first, was there yet. Then, by
-# mode:
+# holds, its pid, its wall-clock time, and whether <dir>/pid, which the M4 binary writes first,
+# was there yet. Then, by mode:
 #   read          for each server its arguments' variables name (the host and port after a value's
 #                 @), M4e's line, its var the server's first argument and its vars all of them, a
 #                 second server's identifiers its own, and num_requested and num_done higher by
@@ -686,7 +686,7 @@ standin() {
   printf '%s' "$m4_line" > "$1/line"
   program "$1/pg-counters" << 'EOF'
 #!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 here = os.path.dirname(os.path.abspath(sys.argv[0]))
 def text(name):
     with open(os.path.join(here, name), encoding="utf-8") as f:
@@ -698,7 +698,8 @@ except OSError:
     call = 0
 with open(os.path.join(here, "calls"), "a", encoding="utf-8") as f:
     f.write(json.dumps({"argv": names, "set": [bool(os.environ.get(n)) for n in names], "environ": sorted(os.environ),
-                        "pid": os.getpid(), "binary_started": os.path.exists(os.path.join(here, "pid"))}) + "\n")
+                        "pid": os.getpid(), "time": time.time(),
+                        "binary_started": os.path.exists(os.path.join(here, "pid"))}) + "\n")
 if mode == "fail" or (mode == "garbled" and call > 0):
     print("not a line")
     print("pg-counters failed", file=sys.stderr)
@@ -718,6 +719,12 @@ for n, group in enumerate(servers.values()):
             line["instance_id"] = "%012x" % n
         line["num_requested"] += call
         line["num_done"] += call
+    if mode == "invalid-time":
+        line["read_s"] = float("nan")
+    if mode == "duplicate-vars":
+        print(json.dumps(line))
+    if mode == "build-version":
+        line["server_version"] = "18.7 (Debian 18.7-1.pgdg13+5)"
     print(json.dumps(line))
 EOF
 }
@@ -764,7 +771,7 @@ server_standin() {
 
 # The fields of a postgres entry of a server read before and after, and of one not read.
 read_fields='["after", "before", "instance_id", "read_s", "server", "server_version_num", "source", "var", "vars"]'
-unread_fields='["read_s", "unread", "var", "vars"]'
+unread_fields='["after", "before", "read_s", "unread", "var", "vars"]'
 
 echo "case M4a: a .test binary whose environment names Postgres servers gets its pid, and for each server a reading before it starts and one after it ends"
 d="$work/m4a"
@@ -781,10 +788,21 @@ check "once before the binary started and once after it" "$(is "$(called "$d/bin
 check "the row's postgres holds one entry for each of the two servers, named by their first variable, with every variable of each" "$(is "$(row "$d/rows" '[[e["var"], e["vars"]] for e in r["postgres"]]')" '[["DISPATCH_TEST_DATABASE_URL", ["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"]], ["LEGION_TEST_PG_DSN", ["LEGION_TEST_PG_DSN"]]]')"
 check "each entry's fields are var, vars, server, instance_id, server_version_num, source, before, after and read_s" "$(row "$d/rows" 'len(r["postgres"]) == 2 and all(sorted(e) == json.loads(a[0]) for e in r["postgres"])' "$read_fields")"
 check "the first server is M4e's: its system identifier, instance id, version and view" "$(is "$(row "$d/rows" '[r["postgres"][0][k] for k in ("server", "instance_id", "server_version_num", "source")]')" '["7715521568005943328", "fe7181c7d3a2", 180007, "pg_stat_checkpointer"]')"
-check "its before is M4e's reading, less var, vars, server and read_s" "$(row "$d/rows" 'r["postgres"][0]["before"] == json.loads(a[0])' "$m4_reading")"
-check "and its after is the second call's reading, a requested checkpoint later" "$(row "$d/rows" 'r["postgres"][0]["after"] == dict(json.loads(a[0]), num_requested=286, num_done=292)' "$m4_reading")"
+check "its before is M4e's reading, apart from the actual wrapper read timestamps" "$(row "$d/rows" '{k:v for k,v in r["postgres"][0]["before"].items() if k not in ("read_start", "read_end")} == json.loads(a[0])' "$m4_reading")"
+check "and its after is the second call's reading, a requested checkpoint later" "$(row "$d/rows" '{k:v for k,v in r["postgres"][0]["after"].items() if k not in ("read_start", "read_end")} == dict(json.loads(a[0]), num_requested=286, num_done=292)' "$m4_reading")"
 check "its read_s is the two readings' read_s added up" "$(is "$(row "$d/rows" 'r["postgres"][0]["read_s"]')" 0.040224)"
 check "the second server has its own identifiers and both readings" "$(row "$d/rows" '[r["postgres"][1][k] for k in ("server", "instance_id")] == ["7715521568005943329", "000000000001"] and r["postgres"][1]["after"]["num_requested"] == r["postgres"][1]["before"]["num_requested"] + 1')"
+echo "case M4k: counter read windows are actual wall-clock boundaries outside the binary, not read_s or binary runtime"
+check "both servers keep both invocation windows, ordered around the binary window" \
+  "$(row "$d/rows" 'all(0 < e["before"]["read_start"] <= e["before"]["read_end"] <= r["start"] + 0.001 and r["start"] + r["wall_s"] <= e["after"]["read_start"] + 0.001 <= e["after"]["read_end"] + 0.001 for e in r["postgres"])')"
+check "the shared reader invocation gives both services the same actual boundaries" \
+  "$(row "$d/rows" 'all(r["postgres"][0][phase][key] == r["postgres"][1][phase][key] for phase in ("before", "after") for key in ("read_start", "read_end"))')"
+# A constructed current-interface variation; the captured historical m4_line stays unchanged.
+standin "$d/version" build-version
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/version-rows" GO_CPU_PG_COUNTERS="$d/version/pg-counters" \
+  LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/version/pid" 0
+check "the producer's optional exact server_version survives in both nested readings" \
+  "$(is "$status:$(row "$d/version-rows" 'all(r["postgres"][0][phase]["server_version"] == "18.7 (Debian 18.7-1.pgdg13+5)" for phase in ("before", "after"))')" 0:true)"
 
 echo "case M4b: a binary whose environment names no Postgres server, a binary that is no .test, and a -test.list run get no reading"
 d="$work/m4b"
@@ -792,10 +810,10 @@ standin "$d/bin" read
 m4_binary "$d/x.test"
 cp "$d/x.test" "$d/xtool"
 run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-none" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" "$wrapper" "$d/x.test" "$d/pid" 0
-check "with none of the four variables set, the wrapper exits 0 and the row has its pid and no postgres" "$(is "$status:$(row "$d/rows-none" '"pid" in r and "postgres" not in r')" 0:true)"
+check "M4l: with none of the four variables set, the binary exits 0 and explicitly records postgres: []" "$(is "$status:$(row "$d/rows-none" '"pid" in r and r.get("postgres") == []')" 0:true)"
 run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-empty" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
   DISPATCH_TEST_DATABASE_URL= BROKER_TEST_DATABASE_URL= LEGION_TEST_PG_DSN= DISPATCH_BENCH_DATABASE_URL= "$wrapper" "$d/x.test" "$d/pid" 0
-check "with all four set and empty, the same" "$(is "$status:$(row "$d/rows-empty" '"postgres" not in r')" 0:true)"
+check "M4l: with all four set and empty, the same explicit empty observation" "$(is "$status:$(row "$d/rows-empty" 'r.get("postgres") == []')" 0:true)"
 run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-tool" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/xtool" "$d/pid" 0
 check "xtool, no .test binary, with LEGION_TEST_PG_DSN set: no postgres" "$(is "$status:$(row "$d/rows-tool" '"postgres" not in r')" 0:true)"
 run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-list" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/pid" 0 -test.list=.
@@ -819,11 +837,17 @@ standin "$d/connect-failed" "unread:connect failed"
 standin "$d/timeout" unread:timeout
 standin "$d/hang" hang
 standin "$d/garbled" garbled
+standin "$d/invalid-time" invalid-time
+standin "$d/duplicate-vars" duplicate-vars
 # m4c <name> <reader> <reason> <what>: runs x.test through the wrapper with LEGION_TEST_PG_DSN
 # set and GO_CPU_PG_COUNTERS naming <reader>, its row under rows-<name>, and checks that the
 # binary's run is as it is alone and the row's one entry unread <reason>.
+# m4c_us keeps the elapsed microseconds of the wrapper call, excluding these checks.
 m4c() {
+  local started
+  started=$(now_us)
   run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-$1" GO_CPU_PG_COUNTERS="$2" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/pid" 3
+  m4c_us=$(($(now_us) - started))
   check "$4: the wrapper exits 3, the binary's status" "$(is "$status" 3)"
   check "and its stdout and stderr are the binary's bytes, with none of pg-counters'" "$(is "$(same "$work/stdout" "$d/direct.out"):$(same "$work/stderr" "$d/direct.err")" true:true)"
   check "and the row's exit is 3 and its postgres one entry for LEGION_TEST_PG_DSN, unread \"$3\" and no reading" "$(row "$d/rows-$1" 'r["exit"] == 3 and len(r["postgres"]) == 1 and sorted(r["postgres"][0]) == json.loads(a[0]) and [r["postgres"][0][k] for k in ("var", "vars", "unread")] == ["LEGION_TEST_PG_DSN", ["LEGION_TEST_PG_DSN"], a[1]]' "$unread_fields" "$3")"
@@ -833,13 +857,19 @@ m4c not-executable "$d/not-executable" "no reader" "with GO_CPU_PG_COUNTERS nami
 m4c missing-interpreter "$d/missing-interpreter" "no reader" "with GO_CPU_PG_COUNTERS naming an executable file whose #! interpreter does not exist, so it cannot start"
 m4c fail "$d/fail/pg-counters" "no reader" "with a pg-counters that prints no line and exits 1"
 check "which ran once: a reading after the binary is of no use with none before it" "$(is "$(called "$d/fail" 'len(calls)')" 1)"
+m4c invalid-time "$d/invalid-time/pg-counters" "no reader" "with a non-finite reader duration"
+m4c duplicate-vars "$d/duplicate-vars/pg-counters" "no reader" "with two lines claiming the same variable"
 m4c garbled "$d/garbled/pg-counters" "no reader" "with a pg-counters whose second call prints no line"
 check "which ran twice" "$(is "$(called "$d/garbled" 'len(calls)')" 2)"
 m4c connect-failed "$d/connect-failed/pg-counters" "connect failed" "with a pg-counters that could not connect"
 check "which ran once" "$(is "$(called "$d/connect-failed" 'len(calls)')" 1)"
 m4c timeout "$d/timeout/pg-counters" "timeout" "with a pg-counters whose reading ran out of time"
 m4c hang "$d/hang/pg-counters" "timeout" "with a pg-counters that hangs, which the wrapper stops at its 10 s bound"
+check "the hanging-reader call finishes within its 10 s bound plus 2 s (elapsed ${m4c_us} us)" \
+  "$([ "$m4c_us" -le 12000000 ] && echo true || echo false)"
 check "and the pg-counters that hung is gone" "$(hung=$(called "$d/hang" 'calls[0]["pid"] if calls else 0'); [ "$hung" != 0 ] && gone "$hung" && echo true || echo false)"
+check "a failed reader still records its attempted before window, but no invented after window" \
+  "$(row "$d/rows-fail" '0 < r["postgres"][0]["before"]["read_start"] <= r["postgres"][0]["before"]["read_end"] and "read_start" not in r["postgres"][0]["after"]')"
 
 echo "case M4d: no argument pg-counters is given holds a URL, a DSN or a password, and its environment holds no DATABASE_COST_DIR or RUNNER_TEMP"
 d="$work/m4d"
@@ -922,12 +952,32 @@ for phase in before after; do
   check "$phase: it exits 0 and prints the server's first variable and instance id, and no ://, @ or password" \
     "$(is "$status:$(contains "$(cat "$work/stdout")" "^pg-service $phase: DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 "):$(grep -c -e '://' -e '@' -e "$m4_password" "$work/stdout" || true)" 0:true:0)"
 done
+check "before.json and after.json keep the stand-in's complete lines, grouped variables and distinct per-call counters" \
+  "$(row "$d/runner/go-test-events/pg-service" '
+names == ["after.json", "before.json"] and len(rows) == 2 and all(
+    r["phase"] == phase and r["names"] == ["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"]
+    and r["unread"] is None
+    and r["lines"] == [dict(json.loads(a[0]), var="DISPATCH_TEST_DATABASE_URL",
+                            vars=["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"],
+                            num_requested=285 + call, num_done=291 + call)]
+    for r, phase, call in zip(rows, ("after", "before"), (1, 0)))
+' "$m4_line")"
+check "each service record keeps the actual reader boundaries around its stand-in invocation" \
+  "$(row "$d/runner/go-test-events/pg-service" '
+(len(rows) == 2 and len(json.loads(a[0])) == 2 and all(
+    0 < r["read_start"] <= observed <= r["read_end"]
+    and r["time"] <= r["read_start"] + 0.000001
+    for r, observed in zip(rows, json.loads(a[0])))
+and rows[1]["read_end"] <= rows[0]["read_start"])
+' "$(called "$d/bin" '[c["time"] for c in reversed(calls)]')")"
 run env -u GO_CPU_DIR RUNNER_TEMP="$d/no-reader" GO_CPU_PG_COUNTERS="$d/absent/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$service_readings" before
 check "with no pg-counters it exits 0 and writes the reading with the reason no reader and no line" \
   "$(is "$status:$(row "$d/no-reader/go-test-events/pg-service" '[r["names"], r["unread"], r["lines"]] == [["LEGION_TEST_PG_DSN"], "no reader", []]')" 0:true)"
 run env -u GO_CPU_DIR RUNNER_TEMP="$d/no-variable" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" "$service_readings" after
 check "with none of the four variables set it exits 0, writes the reason no variable, and runs no pg-counters" \
   "$(is "$status:$(row "$d/no-variable/go-test-events/pg-service" '[r["phase"], r["names"], r["unread"], r["lines"]] == ["after", [], "no variable", []]'):$(called "$d/bin" 'len(calls)')" 0:true:2)"
+check "with no variable there is no invented reader window" \
+  "$(row "$d/no-variable/go-test-events/pg-service" '"read_start" not in r and "read_end" not in r')"
 run env RUNNER_TEMP="$d/usage" "$service_readings" during
 check "a phase that is neither before nor after is a usage error, exit 2, and writes nothing" \
   "$(is "$status:$([ -e "$d/usage" ] && echo wrote || echo none)" 2:none)"

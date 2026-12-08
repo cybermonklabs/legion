@@ -51,7 +51,7 @@ Every other call, on a database that holds a relation or whose catalog changed, 
 A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from the nearest template below it by the migrations between, and the package's `TestMain` drops them when the run ends, each through `testdb.DropTemplate`, the bounded, retrying drop of `testdb.Drop`.
 On the pod's PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through migration 1 and 12.0 MB through the newest of 235, and the tests named at most 136 versions in their first `migrateThrough` call, so a run's templates held at most 1.64 GB (1.52 GiB).
 `TestMigrateThroughAnEmptyStoreGivesTheSchemaItsMigrationsGive` checks that a copy has the schema, the rows and the versions that migrations 1 to N give when applied one by one.
-A copy keeps its template's `applied_at` for each version, so each is earlier than the test's start.
+A copy keeps its template's `applied_at` for each version, set before the template is copied into the test's database.
 `testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>`, `legion_store_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
@@ -151,7 +151,17 @@ The corpus keeps the rows and computed columns the list tests read.
 The build turns the six on again before `settleSpeedCorpus`, so every clone holds each trigger the migrations made, on.
 `listCorpus.hold` fails each test that reads the corpus when the corpus holds a row that one of the six writes, a computed column that is empty or stale, or a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
 `.github/scripts/list_corpus_census.py --before <path> --after <path>` compares the counts of the census line (`listCorpus.String`) that the runs of two heads logged, and fails on each count that differs or that the after side does not log.
-It fails too on a before side that lacks a field of the census, such as a census line cut short, naming the first field it lacks.
+By default every census record on both sides must contain all 25 comparison fields, including all ten later additions, and the reader checks each record before aggregation.
+An absent field never selects an older schema, and another record cannot supply it.
+An incomplete record exits 1 naming the first field it lacks; a before record cut short after two fields still names `done`.
+Only `--before-admission pre-c5-9da42eed` admits the historical 15-field before capture through a fixed, reviewed declaration in the reader.
+It binds the exact stored bytes of `.github/scripts/testdata/list-corpus-census/before.jsonl` to SHA-256 `fca3a20b469972b4a0830eb88f03b430c7b969b5e3c0babc198e9077f60f77e3` and documented producer `9da42eedda2cb3226218071ddb4382da51a31e6f`.
+The fixture README records that producer's `TestNoListingRequestReadsMoreOnTheGenericPlan` run, the cut from 124 events to three, and the JSON filename-colon escape.
+The producer Git object is absent locally: this is documented provenance, not restored or executed historical source.
+The reader hashes and parses the same stored bytes, not a normalized payload, and requires one file rather than admitting a directory.
+Other captures or transformed representations need their own reviewed byte/source binding; an unknown selector or mismatched binding exits 2.
+With this admission it compares the historical producer's 15 fields and labels the ten after-only additions as not compared, without supplying zeros or claiming equality for those additions.
+The after side still needs all 25 fields in every record.
 It prints the heap and TOAST page counts without comparing them: those counts differed between two runs of the same build.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
@@ -173,7 +183,9 @@ A test that needs another size names it in the DSN or sets MaxConns itself.
 Envoy's `internal/testpg` imports testcontainers.
 
 Every test helper that creates, drops, renames, migrates or seeds a Postgres database records that work as one span of `packages/envoy/testdbcost`.
-It is a public package of the Envoy module that imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn` alone, so the daemon module's tests import it as they import `testpool`; `pgconn`'s typed `*pgconn.PgError` gives a statement's SQLSTATE and the server's source location.
+It is a public package of the Envoy module, so the daemon module's tests import it as they import `testpool`.
+It imports the standard library, `packages/envoy/migrationtime` and pgx's `pgconn`.
+The typed `*pgconn.PgError` supplies a statement's SQLSTATE and the server's source location.
 The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory, or else where `RUNNER_TEMP` is set, under `$RUNNER_TEMP/go-test-events/database-cost`.
 With neither set, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
 A span sends no statement to any server.
@@ -197,6 +209,15 @@ Dispatch's server-template build in `storetest/server_template.go` keeps one cre
 Finding an existing template records a create span marked `reused`; the rename, invalid-template drop, unfinished-build drops and sweep drops each record separate spans.
 A clone or filled-template create that must resolve a missing source ends its failed create span before resolving it, then starts another for the retry, so rebuilding the source counts as template work rather than clone work.
 
+Each physical CREATE or DROP runs through the span's `Statement(func() error) error`.
+The ordered `attrs.statements` array keeps every attempt apart from the helper's overall `error`.
+An entry holds `stmt_start` (Unix wall-clock seconds) and, after return, `stmt_seconds` and `created` or `dropped` as a Boolean.
+A returned `*pgconn.PgError` also supplies `sqlstate`, `pg_file`, `pg_line` and `pg_routine`, each only when present.
+`pg_line` is the server's reported ereport start line.
+A callback that never returns has no outcome; the reader keeps it unknown.
+The span ends with `statement: "ran"` when entries exist, or `statement: "not run"` and an empty array otherwise.
+The helper's `attempts` count is diagnostic and supplies no missing outcomes.
+
 Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
 A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false: only once it answers true does the point read the clock, build its deferred report and evaluate `tx.Conn()`.
 It reports once for each attempt that reaches the report point, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
@@ -207,6 +228,16 @@ A migration that a test applies by its own code, which no store reports, goes th
 A test that starts a Postgres server of its own reads that server's checkpoint counters right after the server starts and again right before the test stops it (each module's `testdb.ServerReading`), so the databases the test makes there are put on that server.
 Each such reading holds when it started and ended (`read_start`, `read_end`), set even where the read failed, and the server's version text (`Counters.ServerVersion`, `server_version`), which names its build.
 Its server's identity comes from `testdbcost.IdentityQuery`, which reads the postmaster's start time as Unix seconds (`extract(epoch from pg_postmaster_start_time())::text`), so two sessions in two time zones give one run of a server one instance id (`TestInstanceIDIsTheSameUnderEverySessionTimeZone`).
+
+Each successful counter reading consumed by the measurement reader needs `server_version_num`, the exact full `server_version`, `instance_id`, `system_identifier`, `source`, `stats_reset`, the typed counters and its WAL position.
+The reader compares a build against the source-bound table, not against its major version.
+The exact `server_version` is the result of `current_setting('server_version')`, not a guessed label.
+The server identity uses a timezone-independent postmaster-start value.
+Each reading also needs actual `read_start` and `read_end` in Unix wall-clock seconds around the reading itself.
+For a wrapper service these fields live inside each `postgres` entry's `before` and `after` objects.
+For an own-server span they live inside `attrs.reading`.
+Neither the span's post-query `start` nor a duration such as `read_s` supplies either missing boundary.
+An older own-server record without them remains an incomplete diagnostic record.
 
 A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
 Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
@@ -329,13 +360,20 @@ In CI, every job that runs a database-using Go package runs each test binary thr
 For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters, version text (`server_version`) and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row, with when each reading started and ended (`read_start`, `read_end`), since a reading lies outside the binary's window.
 A test binary whose environment names no server gets `postgres: []`, which `database_cost.py` reads as observed with no server, while a row with a `pid` and no `postgres` key reads `not read: no reading recorded`, and a row from before the wrapper wrote the reading times reads `not read` for them.
 Those counters and that log belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
-So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them, the server's bytes of log among them, beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
+So a row's two readings give what the server did over the counter envelope, which begins before the binary and ends after it.
+`database_cost.py` shows those actual read windows beside the binary window and the count of other binaries on each server.
+It sums a server's observations only across established disjoint counter windows.
 Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
 A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
 The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy and succeeds, which opens a database's lifetime whatever the helper did after it, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
 A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
-A failed create or drop counts 0 only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) match exactly a check that `createdb` or `dropdb` raises before its first checkpoint request, in `src/backend/commands/dbcommands.c` of the verified source (blob `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302`), on a server whose `server_version` names a verified build, PostgreSQL 18.6-1.pgdg12+2 or 18.7-1.pgdg13+5.
-Every other outcome, an unknown one among them, is a gap with its reason, never 0.
+Each statement outcome is read independently of a helper's later failure.
+A failed create or drop counts zero only where its SQLSTATE and source location (`pg_file`, `pg_line`, `pg_routine`) exactly match an established pre-checkpoint site in `.github/scripts/database_cost_pg_sites.json`, on an accepted recorded or explicitly mapped build.
+The verified `dbcommands.c` source blob is `5eb6caffe6d1aaadc60ce0efb40eb41d50df2302` for the supported PostgreSQL packages 18.6-1.pgdg12+2 and 18.7-1.pgdg13+5.
+Unknown outcomes, locations, builds or strategies remain labelled gaps that refuse measurement credit.
+Other binaries' request figures are finite L–U bounds over union windows, not their overlapping-binary count.
+The first phase covers API race leg 3 alone; the seed phase uses seed-operation unions, and the migration phase includes complete tests with attributed setup and cleanup.
+Work outside a phase has its own table and remains in the complete package record.
 
 `database_cost.py` has four commands.
 `collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
@@ -352,10 +390,12 @@ When the workflow and job both resolve and give the job no Postgres service, its
 Every binary window still needs its server's WAL readings, including for a job with no own Postgres service.
 An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`.
 A job with its own Postgres service still needs valid service readings.
-This changes no historical missing reading or failed run.
+This preserves historical missing readings and failed runs as incomplete diagnostics.
 `kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
 It fails on a lost occurrence, a new skip or failure, or a changed result, and a cut that lost a test is not a measurement.
 The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.
+Before/after timing figures, including whole-suite trial sums, are diagnosis and decide no merge.
+The reader still refuses incomplete evidence and lost-test comparisons.
 
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test

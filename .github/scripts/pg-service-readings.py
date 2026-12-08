@@ -22,6 +22,7 @@ top), a wrapper row (cpu/*.json) or a span file (database-cost/*.jsonl):
 
     {"v": 1, "phase": "before", "job": "<GITHUB_JOB>", "time": <epoch seconds>,
      "names": ["DISPATCH_TEST_DATABASE_URL", ...], "unread": null, "seconds": 0.021,
+     "read_start": <epoch seconds>, "read_end": <epoch seconds>,
      "lines": [<pg-counters' line of each server>]}
 
 time is when the reading started; names the variables that were set, in PG_VARS' order; lines
@@ -29,7 +30,9 @@ pg-counters' lines as it printed them, each a server's identity, its checkpoint 
 WAL insertion position (wal_insert_lsn), or the fixed reason it was not read; unread null, or why
 there are no lines: `no reader` (no pg-counters, or one that cannot start, fails or prints no
 line), `timeout` (it ran past its 10 s) or `no variable` (none of the variables is set, so nothing
-was read); seconds the wall seconds the reading took. It then prints one line for each server,
+was read); seconds the wall seconds the reading took. read_start and read_end keep the reader's
+actual wall-clock boundaries when returned by read_counters; a path with no boundaries supplies
+neither. It then prints one line for each server,
 naming its first variable and its instance id and position, or why it has none, and never a URL.
 .github/scripts/database_cost.py takes, from the two records, the bytes of log each server wrote
 over the job's tests.
@@ -97,6 +100,9 @@ def main(argv: list[str]) -> int:
     record = {"v": 1, "phase": phase, "job": os.environ.get("GITHUB_JOB") or None, "time": round(started, 6),
               "names": names, "unread": reading["unread"], "seconds": round(reading["seconds"], 6),
               "lines": reading["lines"]}
+    for key in ("read_start", "read_end"):
+        if key in reading:
+            record[key] = reading[key]
     try:
         go_cpu_exec.write_row(os.path.join(runner_temp, "go-test-events", DIRECTORY), phase, record)
     except OSError as error:

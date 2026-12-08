@@ -160,8 +160,8 @@ jobs:
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
-      # go-legs.test.sh, database-users.test.sh, database_cost.test.sh, check-go-work-sum.test.sh,
-      # go-cpu.test.sh and red-at-base.test.sh after setup-go.
+      # go-legs.test.sh, database-users.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and
+      # red-at-base.test.sh after setup-go.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -586,10 +586,8 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_users_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/database-users.test.sh .github/scripts/database-users.test.sh
 
-      # After setup-go: its row M5ab runs test_assertions.test.sh, which builds and runs
-      # test_assertions.go with the real go; its other rows run the reader over fixtures that a
-      # stand-in gh serves, and list_corpus_census.py over its fixtures, on bash, Python and jq,
-      # and read no network.
+      # The reader runs over fixtures that a stand-in gh serves, and list_corpus_census.py over
+      # its fixtures, on bash, Python and jq, and reads no network.
       - name: Test the database cost reader
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"database_cost_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/database_cost.test.sh .github/scripts/database_cost.test.sh

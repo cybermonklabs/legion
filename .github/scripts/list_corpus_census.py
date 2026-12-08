@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the census of the priority-list corpus that two heads' Go tests logged.
 
-    list_corpus_census.py --before <path> --after <path>
+    list_corpus_census.py --before <path> --after <path> [--before-admission pre-c5-9da42eed]
 
 It is C5d of the db-cost plan of #7215 (its S7.5 and its Trace table): C5 builds the corpus
 of packages/envoy/internal/dispatch/api/priority_list_corpus_test.go with six side-table
@@ -32,26 +32,31 @@ head logged 14704 TOAST pages in one run and 14708 in another, and the head befo
 with C5's census checks added and its triggers still on, 14704. The two page counts are printed
 with each side's values as not compared, and fail nothing.
 
-Each side must log one value of each of its fields: two census lines of one side that give a
-field two values, or give it in one and not in the other, make it exit 1 naming the field. The
-before side must log every field of the census: each field the head before C5 logs, and, where it
-logs any count that C5's head added to the line (ADDED), each of those too. A before side that
-lacks one, such as a census line cut short, exits 1 naming the first it lacks in the line's
-order, since a field it does not log would otherwise go uncompared. A field the before side logs
-must have the same value on the after side, and a field the after side does not log fails as much
-as a changed one: it exits 1 with one line for each, naming the field and both values. A field
-that only the after side logs (a count the after head added to the line) is printed as not
-compared and fails nothing. With every field of the census on the before side and each equal on
-the after side it exits 0 and says how many it compared. A usage error, a path it cannot read,
-and a side that logs no census line exit 2.
+Every census line on both sides must contain all 25 comparison fields by default. A missing
+field exits 1 naming the first field that line lacks; another line cannot supply it. Two lines
+of one side that give a field different values, including a value in one and none in another,
+also exit 1. Compared fields must have the same values on both sides.
+
+The one historical 15-field capture is admitted only with --before-admission pre-c5-9da42eed.
+HISTORICAL_BEFORE below binds its exact stored bytes to the producer documented in the fixture
+README; the historical source is not restored or executed here. The selector requires a single
+file with that SHA-256, not a directory or a normalized census payload. Those same bytes are
+parsed. Other captures or transformed forms need their own reviewed binding. This admission
+compares only the producer's 15 fields and prints the ten after-only additions as not compared,
+without supplying zeros; every after line still needs all 25 fields. Physical sizes stay outside
+comparison. With complete records and equal compared fields it exits 0 and says how many it
+compared. A usage error, an invalid admission binding, a path it cannot read, and a side that logs
+no census line exit 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 # The start of a census line, which the fields below are read after.
@@ -89,20 +94,41 @@ FIELDS: list[tuple[str, re.Pattern[str]]] = [
     ]
 ]
 
-# The fields of FIELDS that C5's head added to the census line: the head before C5 logs none of
-# them, and every census line logs every other field.
-ADDED = frozenset({
-    "census.issueEmbeddings",
-    "census.issueCoverage",
-    "census.issueSearchItems",
-    "census.issueSearchTerms",
-    "census.artifactCoverage",
-    "census.documentSearchItems",
-    "census.emptyTitleLexemes",
-    "census.searchWithoutA",
-    "census.staleRefKeys",
-    "census.disabledTriggers",
-})
+
+@dataclass(frozen=True)
+class HistoricalAdmission:
+    selector: str
+    sha256: str
+    producer: str
+    fields: tuple[str, ...]
+
+
+# Reviewed interpretation of the stored, trimmed and filename-colon-escaped before.jsonl.
+# testdata/list-corpus-census/README.md documents this producer's
+# TestNoListingRequestReadsMoreOnTheGenericPlan capture: 124 events cut to three.
+# The producer object is absent locally; this binds documented provenance, not re-executed source.
+HISTORICAL_BEFORE = HistoricalAdmission(
+    selector="pre-c5-9da42eed",
+    sha256="fca3a20b469972b4a0830eb88f03b430c7b969b5e3c0babc198e9077f60f77e3",
+    producer="9da42eedda2cb3226218071ddb4382da51a31e6f",
+    fields=(
+        "listCorpusIssues",
+        "listCorpusProjects",
+        "done",
+        "parented",
+        "listCorpusPriorities",
+        "listCorpusAdvancing",
+        "stating",
+        "trees",
+        "depth",
+        "listCorpusLargest",
+        "largestPriority",
+        "listCorpusLargestOpen",
+        "census.primaryArtifacts",
+        "census.searchOver2000",
+        "census.issues",
+    ),
+)
 
 # The physical sizes the census line holds that are printed and not compared: each side's values.
 PAGES: list[tuple[str, re.Pattern[str]]] = [
@@ -124,13 +150,19 @@ def files(path: str) -> list[Path]:
     raise Failure(f"{path} is no file and no directory")
 
 
-def lines_of(path: Path) -> list[str]:
+def lines_of(path: Path, admission: HistoricalAdmission | None = None) -> list[str]:
     """The output lines of one file: each test's event Output joined in order and cut into lines,
-    and each line that is no JSON as it stands."""
+    and each line that is no JSON as it stands. Hash and parse the same stored bytes."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_bytes()
     except OSError as error:
         raise Failure(f"cannot read {path}: {error.strerror}") from error
+    if admission is not None:
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != admission.sha256:
+            raise Failure(f"{path} has SHA-256 {digest}; admission {admission.selector} binds "
+                          f"{admission.sha256} from documented producer {admission.producer}")
+    text = raw.decode("utf-8", errors="replace")
     outputs: dict[tuple[str, str], list[str]] = {}
     own: list[str] = []
     for line in text.splitlines():
@@ -151,11 +183,13 @@ def lines_of(path: Path) -> list[str]:
     return lines
 
 
-def censuses(path: str) -> list[dict[str, str]]:
+def censuses(path: str, admission: HistoricalAdmission | None = None) -> list[dict[str, str]]:
     """Each census line under path, as its fields."""
+    if admission is not None and Path(path).is_dir():
+        raise Failure(f"admission {admission.selector} binds one file's stored bytes, not a directory: {path}")
     found = []
     for file in files(path):
-        for line in lines_of(file):
+        for line in lines_of(file, admission):
             start = CENSUS.search(line)
             if start is None:
                 continue
@@ -171,36 +205,32 @@ def censuses(path: str) -> list[dict[str, str]]:
     return found
 
 
-def one_census(side: str, path: str) -> tuple[dict[str, str], list[str], int, dict[str, str], list[str]]:
-    """The side's one value of each field, the lines naming each field its census lines disagree
-    on, how many census lines it read, each page count's values, smallest first, and the fields
-    any of its census lines logs."""
-    found = censuses(path)
+def one_census(
+    side: str, path: str, admission: HistoricalAdmission | None = None,
+) -> tuple[dict[str, str], list[str], int, dict[str, str]]:
+    """The side's field values, completeness failures and disagreements, number of census lines,
+    and each page count's values, smallest first. Validate each record before aggregation."""
+    found = censuses(path, admission)
+    required = admission.fields if admission is not None else tuple(name for name, _ in FIELDS)
+    problems = []
+    for index, fields in enumerate(found, 1):
+        missing = next((name for name in required if name not in fields), None)
+        if missing is not None:
+            label = f"the {side} side" if len(found) == 1 else f"census line {index} of the {side} side"
+            problems.append(f"{label} logs no {missing}, the first field of the census it lacks")
     names = [name for name, _ in FIELDS if any(name in fields for fields in found)]
     values: dict[str, str] = {}
-    disagreements = []
     for name in names:
         seen = sorted({fields.get(name, "none") for fields in found})
         if len(seen) > 1:
-            disagreements.append(f"the {side} side's census lines give {name} {len(seen)} values: {', '.join(seen)}")
+            problems.append(f"the {side} side's census lines give {name} {len(seen)} values: {', '.join(seen)}")
         else:
             values[name] = seen[0]
     pages: dict[str, str] = {}
     for name, _ in PAGES:
         seen = sorted({int(fields[name]) for fields in found if name in fields})
         pages[name] = "/".join(str(value) for value in seen) or "none"
-    return values, disagreements, len(found), pages, names
-
-
-def first_unlogged(names: list[str]) -> str | None:
-    """The first field of FIELDS, in the census line's order, that a before side logging `names`
-    lacks: any field outside ADDED, and a field of ADDED where the side logs another of them."""
-    logged = set(names)
-    added = not ADDED.isdisjoint(logged)
-    for name, _ in FIELDS:
-        if name not in logged and (added or name not in ADDED):
-            return name
-    return None
+    return values, problems, len(found), pages
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -209,21 +239,24 @@ def parse(argv: list[str]) -> argparse.Namespace:
         description="Compare the list corpus's census that two heads' Go tests logged.")
     parser.add_argument("--before", required=True, help="the before head's go test events, log, or a directory of them")
     parser.add_argument("--after", required=True, help="the after head's go test events, log, or a directory of them")
+    parser.add_argument("--before-admission", choices=(HISTORICAL_BEFORE.selector,),
+                        help="read the before file through this reviewed, exact-byte historical admission")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str]) -> int:
     args = parse(argv)
+    admission = HISTORICAL_BEFORE if args.before_admission is not None else None
     try:
-        before, before_split, before_lines, before_pages, before_names = one_census("before", args.before)
-        after, after_split, after_lines, after_pages, _ = one_census("after", args.after)
+        before, before_split, before_lines, before_pages = one_census("before", args.before, admission)
+        after, after_split, after_lines, after_pages = one_census("after", args.after)
     except Failure as error:
         print(f"list_corpus_census: {error}", file=sys.stderr)
         return 2
     differences = before_split + after_split
-    unlogged = first_unlogged(before_names)
-    if unlogged is not None:
-        differences.insert(0, f"the before side logs no {unlogged}, the first field of the census it lacks")
+    if admission is not None:
+        print(f"list_corpus_census: admitted before {admission.selector}, SHA-256 {admission.sha256}, "
+              f"documented producer {admission.producer}")
     for name, value in before.items():
         if name not in after:
             differences.append(f"{name} differs: before {value}, after none")

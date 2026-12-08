@@ -31,9 +31,26 @@ Each reading also holds when it started and ended (`read_start`, `read_end`, in 
 A `.test` binary that runs its tests and whose environment names none of the four variables gets `postgres: []`, which the reader reads as observed with no server; a row with a `pid` and no `postgres` key reads `not read: no reading recorded`.
 A reading never changes the binary's run, its exit or its output.
 
+Each reading also holds `read_start` and `read_end`, the wrapper's wall-clock times around the reader invocation.
+They are separate from the binary's `start`/`wall_s` and from the duration `read_s`.
+All servers read by one invocation share that invocation's window.
+An invocation that failed still has its attempted window; an after invocation that did not run has none.
+A test binary that runs with none of the four database variables configured records `postgres: []`.
+A row that omits `postgres` is an unknown observation, not evidence of no server.
+
+The reader refuses counter subtraction across different `instance_id` values, a changed or missing `stats_reset`, a regressing counter, or an invalid/non-finite number.
+PostgreSQL 16 and 17 have no `num_done`; that column stays explicitly unknown.
+That unavailable counter alone does not refuse otherwise valid PostgreSQL 16/17 evidence.
+A real counter refusal takes precedence over version unavailability in a package total.
+Package totals add a server's counter observations only when their actual counter windows are disjoint.
+They never add overlapping observations, even when the binaries themselves did not overlap.
+
 The counters and the log belong to the server, and every binary that runs on that server at the same time moves them.
-So a row's two readings give what the server did during the binary's window, not what the binary did: the difference of the two WAL insertion positions is the bytes of log the whole server wrote in that window.
-`.github/scripts/database_cost.py` lists them beside the number of the job's other binaries whose windows on that server overlap, and adds no two binaries' readings together.
+The counter envelope starts before the binary and ends after it.
+Its figures describe the whole server between those readings, not the work one binary owns.
+`.github/scripts/database_cost.py` lists the actual windows beside the binary window and the count of other binaries on each server separately.
+It does not derive logical request counts by subtracting those coalesced counters.
+A statement with an unknown server remains a request-attribution gap, not an extra counter observation.
 
 `database-skips.test.sh` sets GOFLAGS itself at its call sites, each replacing the job's, so it puts the job's `-exec=` entry first in each of them and keeps `GO_CPU_DIR` at the job's directory.
 It writes each control case's events and `testdbcost` spans under `$RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/<case>/`.
@@ -52,20 +69,25 @@ In the Go jobs of `.github/workflows/ci-job-envoy-go.yaml`, two steps around the
 The other jobs that run the wrapper run neither, so their `cpu/` holds the rows alone:
 
 - "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
-  the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
+  the cache restore, runs `go-cpu-runner.py start`.
+  It prints one `go-cpu runner:` line (the CPU
   parts and their counts, the CPUs the job may use, the memory, the kernel, a fixed SHA-256 probe on
   one CPU and on all of them, the Go build cache's entries, GOFLAGS and the CPU model) and the raw
   lscpu and /proc/cpuinfo in a collapsed group, keeps the same under
   `$RUNNER_TEMP/go-test-events/cpu/runner/` with /proc/stat as the job's start, and leaves a sampler
-  appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
+  appending /proc/stat's cpu line there every 2 s.
+  envoy-go-alone starts no sampler
   (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
   be one more process there.
+
 - "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
-  job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
+  job's "Upload the go test events", runs `go-cpu-runner.py report`.
+  It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
   `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
   entries the job added and the CPU of the job's Postgres containers (the service, and
-  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  pg-stat-statements in envoy-go-race-impossible).
+  The upload then carries the rows and the
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
@@ -73,10 +95,13 @@ The other jobs that run the wrapper run neither, so their `cpu/` holds the rows 
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
-`timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
+`timeout-minutes: 2`.
+The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
-from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
+from failing the job or its tests, since no test result may depend on the record.
+Each job's
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3.
+envoy-go-checks, which runs no go
 test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
 Postgres and no upload).
 
@@ -116,12 +141,69 @@ They change no test, no test's selection and no server setting.
 
 `database_cost.py report --cut` and `check --cut` require every selected job to have status `completed` and conclusion `success`.
 This applies to every attempt on both sides, including a report that previews one run per side.
-The reader refuses any other or missing value before it produces a cut verdict.
+The reader refuses any other or missing value before it reports a cut measurement.
 The error names the cut, side, run, attempt, job, status and conclusion.
 A failed workflow or unrelated job does not disqualify a successful selected job.
 Collection and diagnostic reports without cuts still retain failed and unfinished jobs.
 
-A cut's before and after times are diagnostic, never a gate.
-`database-cost.md` gives each cut's times with the runs they come from, or says that no run measured the cut, and no figure, an after side that is not faster among them, fails `check`.
+## Statement outcomes and phase domains
+
+`database_cost.py` consumes the recorder's ordered `attrs.statements` array.
+Each physical CREATE or DROP attempt has its own outcome and interval, independent of the enclosing helper's error.
+An empty array with `statement: "not run"` records no attempt.
+The helper's `attempts` attribute supplies no missing statements.
+A successful CREATE opens a lifetime even when a later migration or JIT statement fails.
+Renames and drops follow that lifetime only on its established server.
+An unnamed span on two services is ambiguous, never attributed to the first service.
+
+The source-bound refusal table is `.github/scripts/database_cost_pg_sites.json`.
+It retains all 44 established sites from the companion source table, with source binding separate from runtime observations.
+It admits only the exact supported server build or an explicitly mapped pinned image, plus SQLSTATE, file, routine and the ereport start line.
+Mapped admission reads the actual resolved job service, its recorded variable coverage and unambiguous configured endpoint, then checks the exact digest against `.github/ci-images.yaml` and the source-bound table.
+No reader-produced `service_image` field is assumed.
+Multiple Postgres services, conflicting endpoints, unpinned images or a mismatched version number supply no package-source binding.
+An errcode line or the end of the statement is not an alternative.
+The full PostgreSQL 18.6 build spelling is inferred, not a runtime observation.
+The two pinned images map to the verified 18.6 package source.
+The exact 18.7 package source supports all 44 sites, but only the three listed refusals were observed at runtime.
+The unverified 18.7 bookworm package and the later snapshot remain excluded.
+Every unknown build, location, outcome or strategy remains a labelled gap.
+
+Other binaries' logical requests use finite L–U bounds on each server and union window.
+An operation wholly inside contributes to both bounds; one that straddles an edge contributes only to U.
+Each statement counts once across the union, and equal bounds are labelled exact.
+No counter records the internal request instant.
+
+The first phase row reads API race leg 3 alone, from its first parallel `cont` to its last matching terminal event.
+The seed row uses the union of the matching seed envelopes.
+The migration row uses complete matching test intervals with attributed setup, CREATE and cleanup DROP envelopes.
+The phase tables list each server, each window part, work outside the phase, and the raw untrimmed server counter envelopes separately.
+Phase database wall shares are capped per test and use union wall time.
+Package and S6 cost shares retain serial work plus parallel work scaled by `min(1, phase wall / parallel elapsed)`.
+They include attributed setup and cleanup outside a test's elapsed interval, rather than clipping that work a second time.
+
+`report` keeps historical incomplete records readable and labels their gaps.
+`check`, and any comparison that claims measured figures, refuse missing required request, counter or phase evidence.
+The cut and whole-suite tables report diagnostic before/after numbers and exact population/source evidence.
+They contain no keep/not-kept saving verdict, positive-saving gate or new-crossing gate.
+
+An ordinary diagnostic cut may supply one valid before/after attempt.
+Missing second attempts leave blank cells and do not fail `check`.
+Record a cut with no timing run in prose as unmeasured, without `--cut`/`--before`/`--after` or invented timing cells.
 No run is started only to make such a figure.
-What `check` does hold a cut to is its evidence: every selected job a measurement, every expected execution, row and span file present, and each test of the cut's package kept on both sides (`kept`).
+Every supplied figure still requires exact heads, runs, attempts, a common main tip, successful complete jobs and preserved test occurrences.
+The two-attempt R2 work-selection evidence and matched design-trial records remain required where their rules apply.
+In particular, `--trial` and `--wal-trial` retain their two-attempt requirements.
+
+## Full population and reporting cohort
+
+`--users` may be a filtered reporting cohort, so a peer missing from it is not proved database-free.
+For each trial pin, the operator can supply `--full-users <source-head-sha> <file>`, using the existing complete `database-users.sh --rule` output.
+Repeat the flag for different source heads in a paired record, and give `check` the same inputs.
+The reader does not run an inventory generator, Go or a database.
+It records each file's computed digest, stated source head and operator-provided completeness.
+It does not claim to verify generation, source ancestry or completeness.
+Zero-request inference applies only to jobs whose head metadata matches the supplied head, within the existing generator's declared module scope.
+A known non-user with a wrapper server observation can contribute zero logical requests without an open span, while still counting as an overlapping binary.
+An actual user missing recorder evidence, a missing wrapper row or an omitted `postgres` field remains unknown.
+Without a full-population input, the previous conservative behavior remains.

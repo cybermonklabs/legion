@@ -7,6 +7,8 @@ body: |-
   Test-only: every pool that a set-and-unset comparison copy opens pings on every acquire in both copies, through `testdb.OpenAdminPoolConfiguredForTest`, `testpool.NewPoolConfiguredForTest` and the broker store's `WithShouldPing` beside the existing Dispatch store opener, and `TestEveryRecorderScenarioIsListedWithThePoolsItOpens` fails on a pool a scenario reaches outside those routes; every other pool keeps its policy.
   `pgmigrate` reads the reporting clock, builds its report and calls `tx.Conn()` for it only where an observer is set, and reports once for each attempt that reaches the report point.
   `storetest`'s Fill close waits at most 15 s for the server to end each connection, and `TestTheHarnessChangesNoSettingOfTheServer` now reads the server's settings around a copy of its test binary that runs the whole harness.
+  Database cost reports distinguish complete source populations from reporting cohorts and retain missing recorder evidence from database-using peers.
+  Corpus comparisons require complete current records and admit a reviewed historical capture only by its exact stored-byte identity.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215
