@@ -13,9 +13,9 @@ import (
 // sentAgainWhileNoStream is what send, one write to a stream (a key's put, create, update, delete
 // or purge, or a publish to the notification stream), answers, sent again while that answer is
 // "no response from stream", a read of the stream after it says the write may still be taken
-// (gone answers false: the stream is there and captures the write's subject), and ctx lasts. Its
-// callers are the bucket handle's writes (writtenOn, writtenWithin) and the stored publish path
-// (sendStored).
+// (willNotTake answers false: the stream is there and captures the write's subject), and ctx
+// lasts. Its callers are the bucket handle's writes (writtenOn, writtenWithin) and the stored
+// publish path (sendStored).
 //
 // That answer is nats.go's for a publish the server answered "no responders":
 // nats.ErrNoStreamResponse from the legacy handle and the stored path (nats.go v1.55.0
@@ -35,14 +35,15 @@ import (
 //
 // A stream that is gone answers the same, and so does a stream whose subjects do not capture the
 // write's subject, as a hub move's quiesce narrows a role's kept lane: sending again cannot be
-// taken by either. So after each such answer the stream is read once (gone), and when the read is
-// answered that the stream is not there, or, on the stored path, with the stream's configuration
-// whose subjects do not capture the publish's subject (streamWillNotTake), the send's answer is
-// returned at once: a write to a deleted stream, or a publish to a subject the stream does not
-// capture, is sent once. During a leader's first moments the stream's configured subjects capture
-// the subject, so the write is sent again. A read that finds the stream capturing the subject, or
-// draws no answer, says nothing against sending again. A bucket write reads only whether its
-// stream is gone (streamGone), since a bucket's stream captures every key's subject.
+// taken by either. So after each such answer the stream is read once (willNotTake), and when the
+// read is answered that the stream is not there, or, on the stored path, with the stream's
+// configuration whose subjects do not capture the publish's subject (streamWillNotTake), the
+// send's answer is returned at once: a write to a deleted stream, or a publish to a subject the
+// stream does not capture, is sent once. During a leader's first moments the stream's configured
+// subjects capture the subject, so the write is sent again. A read that finds the stream
+// capturing the subject, or draws no answer, says nothing against sending again. A bucket write
+// reads only whether its stream is gone (streamGone), since a bucket's stream captures every
+// key's subject.
 //
 // Between two sends it waits noStreamPause, which grows with each send, so the writes of every
 // client a recovering cluster has made wait do not all come back at once. No send again starts
@@ -60,10 +61,10 @@ import (
 // answer is returned at once.
 // A send already in flight when the bound ends is answered by its own wait, which the stored path
 // reads as a send that may have stored the message (sendUnanswered).
-func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), gone func(context.Context) bool) (T, error) {
+func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), willNotTake func(context.Context) bool) (T, error) {
 	for sent := 1; ; sent++ {
 		value, err := send()
-		if !isNoStreamResponse(err) || gone(ctx) {
+		if !isNoStreamResponse(err) || willNotTake(ctx) {
 			return value, err
 		}
 		if nearEnd(ctx) || pause(ctx, noStreamPause(sent, rand.Int64N)) != nil || nearEnd(ctx) {

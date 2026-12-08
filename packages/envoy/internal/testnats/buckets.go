@@ -269,8 +269,8 @@ func (o bucketOpen) String() string {
 // AwaitBucket waits until a lookup of the stream of bucket through every running member of the
 // cluster is answered and each member holds the interest a write to the bucket is routed by, each
 // member until the end of a wait on a server's own fact (testDeadline), read as its wait begins.
-// The lookup is answered by whichever server answers for the stream (the package comment), so it
-// says the stream is there, not that this member has applied it. The member's own part is the
+// The lookup is answered by whichever server answers for the stream (this file's opening comment),
+// so it says the stream is there, not that this member has applied it. The member's own part is the
 // interest: the subscription the bucket's stream holds on its subjects, which reaches a member that
 // does not host the stream over the cluster's routes. A write through a member that holds no such
 // interest yet is answered "no responders", which nats.go gives a caller as `nats: no response from

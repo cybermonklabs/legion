@@ -3835,7 +3835,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 			}
 		}
 	}
-	gone := func(ctx context.Context) bool {
+	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, subject, func() (*nats.StreamInfo, error) {
 			return c.JS().StreamInfo(Stream)
 		})
@@ -3853,7 +3853,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 				first = sentAt
 			}
 			return ack, err
-		}, gone)
+		}, willNotTake)
 		return first, ack, err
 	}
 	sentAt, ack, err := sentAgain()

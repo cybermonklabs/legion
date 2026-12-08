@@ -478,19 +478,13 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 // keeps its subjects, which capture agent notifications, and each stored publish goes where no
 // stream captures it, so it draws "no response from stream" while the stream is there and
 // captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
-// the client, the counting publisher, and a func that turns the switch off, so the next send goes
-// to the publish's own subject, and fails when the switch was off already.
-func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
+// the client and the counting publisher, whose switch a row turns off (counted.off.Store(false))
+// so the next send goes to the publish's own subject.
+func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, counted := countedClient(t)
 	counted.off.Store(true)
-	restore := func() error {
-		if !counted.off.Swap(false) {
-			return errors.New("the publisher sent to the publish's own subject already")
-		}
-		return nil
-	}
-	return client, counted, restore
+	return client, counted
 }
 
 // offSubjectEnvelope is an agent notification, on a subject the notification stream captures
@@ -512,7 +506,7 @@ var offSubjectEnvelope = contracts.Envelope{
 // that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted, _ := offSubjectClient(t)
+	client, counted := offSubjectClient(t)
 	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
 	counted.read = func(sent int) {
@@ -530,21 +524,20 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 }
 
 // A stored publish the server answers "no response from stream" while the stream is there and
-// captures its subject is sent again and stored: here the publisher sends to the publish's own
-// subject again (offSubjectClient's restore) inside the first send that draws that answer.
+// captures its subject is sent again and stored: here the publisher's off switch is turned off
+// inside the first send that draws that answer, so it sends to the publish's own subject again.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted, restore := offSubjectClient(t)
-	var restored error
+	client, counted := offSubjectClient(t)
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
-			restored = restore()
+			counted.off.Store(false)
 		}
 	}
 	ack, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
 	sent := counted.messages()
-	if err != nil || restored != nil {
-		t.Fatalf("a publish no stream took, then sent to its own subject = %v (restore %v, messages a send %v)", err, restored, sent)
+	if err != nil {
+		t.Fatalf("a publish no stream took, then sent to its own subject = %v (messages a send %v)", err, sent)
 	}
 	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
 		t.Fatalf("the publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
@@ -556,7 +549,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 // answer finds no stream, so it is not sent again, and no send of it reached a stream.
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	client, counted, _ := offSubjectClient(t)
+	client, counted := countedClient(t)
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}

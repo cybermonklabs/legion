@@ -115,9 +115,10 @@ func waitClockOf(ctx context.Context) clock.Clock {
 }
 
 // A create a clustered server answers is committed to the JetStream metadata group, not applied
-// by every member yet: a member that has not applied the new stream assignment answers a read of
-// the bucket's stream "stream not found", the member the create was sent through included. A probe
-// over 25 fresh three-member clusters asked every member for a bucket's stream the instant
+// by every member yet: a server that holds the new stream assignment but has not yet created its
+// copy of the stream answers a read of the bucket's stream "stream not found", the member the
+// create was sent through included.
+// A probe over 25 fresh three-member clusters asked every member for a bucket's stream the instant
 // CreateKeyValue answered, and 67 of the 75 member reads still said so, the slowest for 206 ms. So
 // a read of a bucket this start has just created, or that a concurrent start created while this
 // one looked, is taken again every bucketAppliedInterval until the member answers for it, and so
