@@ -515,9 +515,18 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 	return reason
 }
 
+// relayRunIDs numbers the relay runs this process starts (relayRun.id), so each lifecycle line
+// names one run: the line of a registration notice's application (sessionRelays.apply), of a
+// pull ready after the run forgot its earlier pull's frames (relayNATS) and of a run's return
+// (sessionRelays.start). The lines record what the relay did; nothing reads them to decide
+// delivery, cancellation or retry.
+var relayRunIDs atomic.Uint64
+
 // relayRun is one start of a session's relay: it runs until it is stopped or replaced. A run whose
 // session stops answering pauses (relayPaused) and goes on probing it.
 type relayRun struct {
+	// id is the run's number in this process (relayRunIDs), which its lifecycle lines carry.
+	id        uint64
 	sessionID string
 	cancel    context.CancelCauseFunc
 	// done is closed once the run's goroutine has returned.
@@ -931,6 +940,36 @@ func (m *sessionRelays) loop() {
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
+	// A registration's notice, or at the edge a role claim's, is logged once applied when it
+	// carried a new epoch or left another run relaying the session than the one it found, so a
+	// heartbeat that only wakes the running relay writes nothing. The line names the run apply
+	// found (previous_run_id, 0 for none), the run that relays the session now (run_id, 0 for
+	// none), whether apply replaced the one with the other, and the current run's restart mark
+	// (relayRun.restartedAt). A notice that replaced its run is matched by that run's return
+	// line; one that kept it, by a pull-ready line of that run for a restart at or after both the
+	// notice's mark and that restart mark, which comes before this line when that restart did.
+	defer func() {
+		current := m.relays[sessionID]
+		if event&relayResume == 0 || (event&relayRestart == 0 && current == run) {
+			return
+		}
+		var previousID, currentID, restartedAt uint64
+		if run != nil {
+			previousID = run.id
+		}
+		if current != nil {
+			currentID, restartedAt = current.id, current.restartedAt.Load()
+		}
+		m.logger.Info("session relay applied a registration notice",
+			slog.String("session_id", sessionID),
+			slog.Bool("new_epoch", event&relayRestart != 0),
+			slog.Uint64("heard", notice.heard),
+			slog.Uint64("woke", notice.woke),
+			slog.Uint64("previous_run_id", previousID),
+			slog.Uint64("run_id", currentID),
+			slog.Bool("replaced", current != run),
+			slog.Uint64("restarted_at", restartedAt))
+	}()
 	if ours, why := m.wanted(sessionID); !ours {
 		if run != nil {
 			run.cancel(why)
@@ -1033,7 +1072,7 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 // started by the burst of gaining the durable binding takes the session's listed consumer.
 func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
-	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
+	run := &relayRun{id: relayRunIDs.Add(1), sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
 	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
@@ -1044,6 +1083,12 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 			<-previous
 		}
 		m.relay(ctx, run)
+		// The run holds no frame now: every way relay returns forgot its frames or handed them
+		// over (relayNATS, handOver). The line comes before done closes, so a run started in
+		// this one's place logs nothing before it.
+		m.logger.Info("session relay run returned",
+			slog.String("session_id", sessionID),
+			slog.Uint64("run_id", run.id))
 		if heard, woken := run.exit(); woken && ctx.Err() == nil {
 			// The loop heard a registration while the run returned on its own.
 			m.enqueue(sessionID, relayResume, heard)
@@ -1396,6 +1441,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		run.lost.Stop()
 		run.lost = nil
 	}
+	// The run's earlier pull and its frames are forgotten, so a reply to any of them moves
+	// nothing from here on (onReply): the pull-ready line says so for this run and its restart
+	// mark.
+	m.logger.Info("session relay pull ready",
+		slog.String("session_id", sessionID),
+		slog.Uint64("run_id", run.id),
+		slog.Uint64("restarted_at", run.restartedAt.Load()))
 	// A run whose context was cancelled lost its session: the session was deregistered or
 	// reaped, it moved to another listener, the machine's durable binding was lost, the listener
 	// is stopping, or a new epoch replaced the run. Such a run returns everything it holds

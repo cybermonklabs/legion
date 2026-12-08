@@ -2,16 +2,23 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reconnect of the session-consumer connection costs the sessions this listener relays nothing
@@ -158,4 +165,124 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if strings.Contains(since(), interestsUnread) {
 		t.Fatalf("the restart failed reading the session's interests:\n%s", since())
 	}
+}
+
+// relayPullReadyWriter publishes a marker on the relay's own connection when its real logger
+// writes pull-ready. One observer subscription receives that marker and the relay frames in
+// wire order, even if the test or the session callback is scheduled much later.
+type relayPullReadyWriter struct {
+	io.Writer
+	ctx       context.Context
+	consumers *bus.SessionConsumers
+	sessionID string
+	marker    string
+}
+
+func (w relayPullReadyWriter) Write(line []byte) (int, error) {
+	n, err := w.Writer.Write(line)
+	if err != nil {
+		return n, err
+	}
+	var record relayLifecycle
+	if json.Unmarshal(line, &record) == nil && record.Message == relayPullReadyLine && record.SessionID == w.sessionID {
+		if err := w.consumers.Publish(w.ctx, &natsgo.Msg{Subject: w.marker, Data: line}); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// A reconnect ends a real pull with its frame still held. The existing stored-row-read gate
+// observes run.lost on that run's goroutine and holds the restart. On release, the pull-ready
+// marker must precede the successor frame on NATS. The old token must cause no +ACK before a
+// successor token proves itself live with +WPI. The frozen relay clock cannot pause or retry.
+func TestARelayWhosePullWasLostRetiresItsTokensBeforeItsNextDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig.relays.clock = clocktest.New(time.Unix(0, 0))
+	sessionID := "ses_lost_pull_retirement_" + id.New()
+	ctx := testwait.Context(t)
+	observer := rig.harness.client.Conn
+	marker := bus.DeliverSubject("ses_pull_ready_marker_" + id.New())
+	order, err := observer.SubscribeSync(bus.DeliverSubject("*"))
+	if err != nil {
+		t.Fatalf("watch pull-ready and delivery wire order: %v", err)
+	}
+	t.Cleanup(func() { _ = order.Unsubscribe() })
+	acks := watchRelayAcks(t, observer, sessionID)
+	rig.relays.logger = logging.NewWithWriter("test", relayPullReadyWriter{
+		Writer: rig.harness.logs, ctx: ctx, consumers: rig.deps.consumers.consumers,
+		sessionID: sessionID, marker: marker,
+	})
+	var armed atomic.Bool
+	var original atomic.Pointer[relayRun]
+	reached := make(chan bool, 1)
+	release := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	rig.deps.consumers.afterStoredRowRead = func() {
+		if armed.CompareAndSwap(true, false) {
+			run := original.Load()
+			// The callback runs in this run's restart, so lost has no concurrent reader.
+			reached <- run.lost != nil
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string {
+		return []string{relayReplyReceived}
+	})
+	rig.relays.setOwned(true)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	old := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{old}, held)
+	withHeldRelayFrame(t, rig, old, func(frame *relayFrame) { original.Store(frame.run) })
+	requireStillPending(t, rig.consumers, sessionID, seq)
+	awaitSessionConsumerStored(t, observer, sessionID)
+	from := rig.deps.consumers.mark()
+	armed.Store(true)
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the held frame's pull: %v", err)
+	}
+	if !testwait.Receive(t, "the lost pull's restart to reach its stored-row-read gate", reached) {
+		t.Fatal("lost-pull control did not retain the original run's ended pull")
+	}
+	letGo()
+	ready := false
+	for {
+		msg, err := order.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("lost-pull producer ordering: no successor delivery after pull-ready: %v", err)
+		}
+		if msg.Subject == marker {
+			var record relayLifecycle
+			if err := json.Unmarshal(msg.Data, &record); err != nil {
+				t.Fatalf("decode the real pull-ready marker: %v", err)
+			}
+			if record.Run == original.Load().id && record.RestartedAt >= from {
+				ready = true
+			}
+			continue
+		}
+		if msg.Subject != bus.DeliverSubject(sessionID) || msg.Reply == old.msg.Reply {
+			continue
+		}
+		if !ready {
+			t.Fatal("lost-pull producer ordering: successor delivery preceded its run's pull-ready restart mark")
+		}
+		break
+	}
+	current := awaitLiveRelayFrame(t, standIn, acks, []relayedFrame{old}, held)
+	for _, frame := range current {
+		withHeldRelayFrame(t, rig, frame, func(held *relayFrame) {
+			if held.run != original.Load() {
+				t.Fatal("lost-pull control replaced the run instead of restarting its lost pull")
+			}
+		})
+		standIn.reply(frame, relayReplyDone)
+	}
+	awaitAcked(t, rig.consumers, sessionID, seq)
 }
