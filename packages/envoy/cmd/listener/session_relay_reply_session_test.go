@@ -424,11 +424,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	}
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
-	// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
-	// consumer holding the frame s2 never wrote and creates it again, so the row first waits for the
-	// consumer's stored state (awaitSessionConsumerStored); it sends s2 the frame again, and s2's own
-	// done, the control, acknowledges it. The frames of the relay's earlier runs are dropped first
-	// (newest), so the frame answered is this run's.
+	// s2 registers a new epoch after its consumer's state is stored.
+	// The relay restarts at the ack floor and delivers the held event again.
+	// A frame of an earlier run can still reach the stand-in after newest drains its queue.
+	// Its done moves nothing because the relay has forgotten its token.
+	// The control answers each frame of the held event until the consumer holds it acknowledged.
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	newest(heldFrame)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
@@ -450,7 +450,24 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
 	two.reply(again, relayReplyDone)
-	awaitAcked(t, consumers, s2.id, heldFrame.seq)
+	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
+		for {
+			select {
+			case next := <-two.frames:
+				requireFrames(t, []relayedFrame{next}, held)
+				two.reply(next, relayReplyDone)
+			default:
+				info, err := consumers.Info(ctx, s2.id)
+				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					return "no consumer yet", false
+				}
+				if err != nil {
+					t.Fatalf("read the consumer of %s: %v", s2.id, err)
+				}
+				return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
+			}
+		}
+	})
 
 	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
 		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)
