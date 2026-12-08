@@ -2,6 +2,7 @@ package sim
 
 import (
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/signals"
@@ -12,7 +13,8 @@ import (
 // Every value is computed by the signals' own definitions (internal/signals), which the daemon
 // and the simulator share. Idle share and queue waits follow the run's work.
 // Provider tokens and kills replay the record unless Options.Load supplies
-// fitted rates on simulated flight. Asks keep their recorded openings and
+// fitted rates on simulated flight, and a run models only the ones its rule
+// can read (startLoad). Asks keep their recorded openings and
 // share sampled answers with modeled person waits. Recorded coverage and
 // provider limits remain settings. Missing readings hold no start.
 
@@ -66,14 +68,20 @@ type signalsRun struct {
 	// name: a signal the window records nowhere is held nowhere.
 	coverage map[string]signals.Coverage
 	// series is the provider's minutes as the headroom reads them, and through the last moment
-	// they reach.
-	series  signals.Series
-	through time.Time
+	// they reach. modeledProvider says the minutes from the load's start hold the fitted load's
+	// tokens (loadRun.tokensAt) in place of the record's, and changes is, by the location of a
+	// reading's moment, each boundary at which a minute's recorded settings differ from those of
+	// the minute before it there (settingChanges).
+	series          signals.Series
+	through         time.Time
+	modeledProvider bool
+	changes         map[*time.Location][]time.Time
 	// kills is the moment of each kill of the memory guard, in order, which the kills signal
 	// reads.
 	kills []time.Time
 	// load is the causal fitted source, nil for recorded replay or a known
-	// signal-free rule that cannot read either modeled signal.
+	// signal-free rule that cannot read either modeled signal. Its model
+	// leaves out each process the rule cannot read (startLoad).
 	load *loadRun
 	// asks is each event of an ask in time order, read how many of them the fold has applied,
 	// and folded each ask as the events applied so far leave it (signals.NextAsk).
@@ -156,25 +164,8 @@ func newSignalsRun(r *run) *signalsRun {
 		}
 	}
 	slices.SortFunc(s.kills, time.Time.Compare)
-	_, providerLimit := r.rule.limits[signals.Provider]
-	_, killLimit := r.rule.limits[signals.Kills]
-	if r.load != nil && (!r.shaped || r.rule.signals != signals.Off && (providerLimit || killLimit)) {
-		s.load = newLoadRun(*r.load, w.From, r.inFlight, r.draws.of(DrawKill))
-		s.load.kills = s.kills
-		// Include the boundary that first reads beyond the final available
-		// minute. Its missing reading can release a modeled provider hold.
-		// Leave recorded replay's existing deadline reach unchanged.
-		if !s.through.IsZero() {
-			s.through = s.through.Add(2 * time.Minute)
-		}
-		recorded := s.series
-		s.series = func(start time.Time) (signals.Minute, bool) {
-			minute, held := recorded(start)
-			if held && !start.Before(s.load.from) {
-				minute.Uncached = s.load.tokensAt(start, r.flying)
-			}
-			return minute, held
-		}
+	if r.load != nil {
+		s.startLoad(r)
 	}
 	var seen map[string]bool
 	add := func(id, issue, askedOf string, opened, recordedAnswer time.Time) {
@@ -205,6 +196,60 @@ func newSignalsRun(r *run) *signalsRun {
 	}
 	slices.SortStableFunc(s.asks, func(a, b askFact) int { return a.at.Compare(b.at) })
 	return s
+}
+
+// startLoad starts the fitted load of a modeled run for each signal its rule can read
+// (readsLoad). The run's own copy of the model gives a zero rate to a process that no reading
+// of the rule can observe, so that process makes no token bucket or kill draw. The kill draws
+// have a stream of their own (DrawKill), so a kill process left out moves no other draw. The
+// rates a forecast reports read the fitted models, not this copy.
+func (s *signalsRun) startLoad(r *run) {
+	provider, kills := readsLoad(r)
+	if !provider && !kills {
+		return
+	}
+	model := *r.load
+	if !provider {
+		model.Tokens = 0
+	}
+	if !kills {
+		model.Kills = 0
+	}
+	s.load = newLoadRun(model, r.w.From, r.inFlight, r.draws.of(DrawKill))
+	s.load.kills = s.kills
+	if !provider {
+		return
+	}
+	// Include the boundary that first reads beyond the final available
+	// minute. Its missing reading can release a modeled provider hold.
+	// Leave recorded replay's existing deadline reach unchanged.
+	if !s.through.IsZero() {
+		s.through = s.through.Add(2 * time.Minute)
+	}
+	recorded := s.series
+	s.modeledProvider, s.changes = true, settingChanges(r.w.Signals.Provider, recorded)
+	s.series = func(start time.Time) (signals.Minute, bool) {
+		minute, held := recorded(start)
+		if held && !start.Before(s.load.from) {
+			minute.Uncached = s.load.tokensAt(start, r.flying)
+		}
+		return minute, held
+	}
+}
+
+// readsLoad says which modeled signal the run's rule can read. A rule of the simulator's own
+// reads a signal only where it admits by signals and sets a limit on that signal
+// (slotRule.snapshot, NextDeadline). A caller's own rule can read either signal.
+func readsLoad(r *run) (provider, kills bool) {
+	if !r.shaped {
+		return true, true
+	}
+	if r.rule.signals == signals.Off {
+		return false, false
+	}
+	_, provider = r.rule.limits[signals.Provider]
+	_, kills = r.rule.limits[signals.Kills]
+	return provider, kills
 }
 
 // coverageOf is where the window holds a signal, from the spans it records it over: a signal
@@ -250,6 +295,40 @@ func providerSeries(minutes []window.ProviderMinute, coverage signals.Coverage) 
 	}, through
 }
 
+// settingChanges is, for each location a reading's moment can be in, each minute boundary in
+// that location, in order, at which the headroom reads a minute whose recorded settings differ
+// from those of the minute before it: read holds one of the two minutes and not the other, or
+// holds both with different limits. read is the series providerSeries gives, so a missing
+// minute, a minute whose start the coverage does not hold, a removed limit, the later of two
+// entries of one minute and the missing minute after the last one count as the headroom reads
+// them. The series holds a minute only for a start equal to the recorded one, location included
+// (its map compares time.Time values), so a reading whose moment is in one location reads only
+// the minutes recorded in that location, and each location has boundaries of its own. In one
+// location, only a minute the window holds there, or the minute after one, can have other
+// settings than the minute before it.
+func settingChanges(minutes []window.ProviderMinute, read signals.Series) map[*time.Location][]time.Time {
+	starts := map[*time.Location][]time.Time{}
+	for _, minute := range minutes {
+		start := minute.Minute.Truncate(time.Minute)
+		in := start.Location()
+		starts[in] = append(starts[in], start, start.Add(time.Minute))
+	}
+	changes := make(map[*time.Location][]time.Time, len(starts))
+	for in, each := range starts {
+		slices.SortFunc(each, time.Time.Compare)
+		var boundaries []time.Time
+		for _, start := range slices.CompactFunc(each, time.Time.Equal) {
+			before, heldBefore := read(start.Add(-time.Minute))
+			minute, held := read(start)
+			if held != heldBefore || minute.Limit != before.Limit {
+				boundaries = append(boundaries, start.Add(time.Minute))
+			}
+		}
+		changes[in] = boundaries
+	}
+	return changes
+}
+
 // value is the signal name's value at at, over the run's own state and the window's series.
 func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 	coverage := s.coverage[name]
@@ -279,7 +358,8 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 //
 // The queue's crossing stands until a stay begins or ends. The replay provider
 // reads fixed recorded minutes. A modeled provider projects unchanged current
-// flight through ProviderNext, and every flight change invalidates its cached
+// flight and finds ProviderNext's crossing at fewer boundaries
+// (modeledProviderNext), and every flight change invalidates its cached
 // crossing. It never uses a future finish or other future run outcome.
 func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (time.Time, bool) {
 	coverage := s.coverage[name]
@@ -294,13 +374,57 @@ func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (tim
 		moment, due := signals.QueueNext(coverage, s.crossingWaits(at, limit), at, limit)
 		return s.queueNext.keep(at, limit, moment, due)
 	case signals.Provider:
-		if s.providerNext.holds(at, limit) {
+		// The series holds a minute only for a start in the location it was recorded in
+		// (settingChanges), so a crossing read at a moment in one location stands only for a
+		// later moment in that same location.
+		if s.providerNext.holds(at, limit) && s.providerNext.from.Location() == at.Location() {
 			return s.providerNext.at, s.providerNext.due
 		}
-		moment, due := signals.ProviderNext(s.series, at, s.through, limit)
+		var moment time.Time
+		var due bool
+		if s.modeledProvider {
+			moment, due = s.modeledProviderNext(at, limit)
+		} else {
+			moment, due = signals.ProviderNext(s.series, at, s.through, limit)
+		}
 		return s.providerNext.keep(at, limit, moment, due)
 	case signals.Kills:
 		return signals.KillsNext(coverage, s.kills, at, limit)
+	}
+	return time.Time{}, false
+}
+
+// modeledProviderNext is signals.ProviderNext over the modeled series, read at fewer
+// boundaries. Each minute after the one the load's clock stands in holds the projected tokens of
+// a whole minute at the current flight (loadRun.tokensAt). So from steady, the first boundary
+// that reads such a minute, the headroom can change its binding only at a boundary whose minute
+// has other recorded settings than the minute before it (changes). The walk reads each boundary
+// up to steady, which are the first two boundaries after at when the load's clock stands at at.
+// After steady it reads only the boundaries of changes in at's own location: ProviderNext reads
+// each boundary in that location, and a boundary of changes is the same value as the boundary
+// ProviderNext reads at that moment. It stops at through, and it reads and compares each
+// boundary as ProviderNext does (ProviderAt, Value.Binds).
+func (s *signalsRun) modeledProviderNext(at time.Time, limit float64) (time.Time, bool) {
+	now := signals.ProviderAt(s.series, at).Binds(limit)
+	first := at.Truncate(time.Minute).Add(time.Minute)
+	steady := s.load.at.Truncate(time.Minute).Add(2 * time.Minute)
+	if steady.Before(first) {
+		steady = first
+	}
+	for boundary := first; !boundary.After(steady) && !boundary.After(s.through); boundary = boundary.Add(time.Minute) {
+		if signals.ProviderAt(s.series, boundary).Binds(limit) != now {
+			return boundary, true
+		}
+	}
+	changes := s.changes[at.Location()]
+	after := sort.Search(len(changes), func(i int) bool { return changes[i].After(steady) })
+	for _, boundary := range changes[after:] {
+		if boundary.After(s.through) {
+			break
+		}
+		if signals.ProviderAt(s.series, boundary).Binds(limit) != now {
+			return boundary, true
+		}
 	}
 	return time.Time{}, false
 }

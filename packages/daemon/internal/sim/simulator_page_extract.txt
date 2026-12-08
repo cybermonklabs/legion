@@ -217,7 +217,8 @@ to: under the recorded rule and held-out forecasts.
   If it is wrong, `urgent`: The wait of urgent work is read over the issues the record made urgent, and over no other.
   The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
 
-- **16.** Modeled tokens follow a deterministic fitted rate per issue-minute, and random kills follow a seeded Poisson process at the fitted rate per issue-hour.
+- **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.
   Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
   If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
   If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.

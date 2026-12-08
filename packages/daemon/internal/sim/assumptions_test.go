@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // The spec's Design supplies the first eighteen assumptions. Their numbers and
@@ -62,6 +64,45 @@ func TestEveryAssumptionOfTheDesignIsListed(t *testing.T) {
 				t.Errorf("assumption %d gives no direction for the measure %s", assumption.Number, measure)
 			}
 		}
+	}
+}
+
+// Assumption 35 is about a conflicting head that keeps its phase. A run rests on it only where
+// its window holds a repository and the run's own rule keeps such a head in its phase, or is a
+// caller's own rule, whose conflict path is unknown. The rule the run picks decides, not the
+// rule the window was recorded under.
+func TestOnlyARunWhoseRuleCanKeepAConflictInItsPhaseNamesTheMergeForwardAssumption(t *testing.T) {
+	t.Parallel()
+	const mergeForward = 35
+	for _, row := range []struct {
+		name, recorded, admission string
+		noRepository              bool
+		want                      bool
+	}{
+		{name: "w1 under its own rule", recorded: "legion-v20.42.5", admission: "legion-v20.42.5"},
+		{name: "w2 under its own rule", recorded: "legion-v19.57.3", admission: "legion-v19.57.3"},
+		{name: "w3 under its own rule", recorded: "legion-v22.14.1", admission: "legion-v22.14.1", want: true},
+		{name: "w1 under main", recorded: "legion-v20.42.5", admission: "main", want: true},
+		{name: "w3 under the w1 rule", recorded: "legion-v22.14.1", admission: "legion-v20.42.5"},
+		{name: "w1 under a caller's own rule", recorded: "legion-v20.42.5", admission: "test-cap+cap=1", want: true},
+		{name: "no repository under main", recorded: "legion-v22.14.1", admission: "main", noRepository: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := queueFixture(t)
+			if row.noRepository {
+				w = fixtureWindow(t, 1, fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "11:00")))
+			}
+			report, err := RunSeeds(recordedBy(w, row.recorded), Options{
+				Admission: row.admission, Merge: "recorded", Priority: "rank", Seeds: []uint64{1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(report.Assumptions, mergeForward); got != row.want {
+				t.Errorf("the run names the assumptions %v; want assumption %d named %v", report.Assumptions, mergeForward, row.want)
+			}
+		})
 	}
 }
 

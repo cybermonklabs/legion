@@ -703,6 +703,10 @@ It draws no separate segment, turns, send-back or response duration.
 Replay instead keeps the person's recorded piece length and offset when the work moves.
 The approvals signal keeps recorded openings and assignee folding, but closes each modeled ask at that same sampled answer moment.
 Each opening and close schedules its own wait-start or wait-end admission pass, even without periodic ticks.
+Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
+`forecast` refuses models fitted on the held-out window itself, and runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
+The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
+A miss names only assumptions that the forecast's own run rests on.
 
 Both `forecast` and `run --models` take provider tokens and memory-guard kills from the fitted load rates, including a model with zero rates.
 A run without load models replays the recorded tokens and kills.
@@ -729,11 +733,6 @@ A later advance discovers intervening kills and can postpone a tentative release
 Known kill expiries, coverage edges and projected provider crossings can wake admission without periodic ticks.
 A provider projection assumes unchanged current flight, uses no future run outcome, and is discarded when flight changes.
 
-Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
-`forecast` refuses models fitted on the held-out window itself, and runs that window again with recorded lengths and outcomes.
-This separates model errors from errors in the rule's representation.
-The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
-
 `expect` is for the hand-written windows committed with the tool: it runs each under every rule and seed the file names and prints each value that differs from the one its author worked out by hand.
 
 ## What a run's output names
@@ -745,6 +744,7 @@ A run prints, before its measures:
 - the seed or the seeds, the scenario and the slowdown factor.
 
 - the assumptions its measures rest on, by number, which the list below gives.
+  A run names assumption 35 only where its window holds a repository and its own rule keeps a conflicting head in its phase, or is a caller's own rule, whose conflict path is unknown.
 
 - each distribution a length was drawn from, with where those lengths came from and how many draws it made.
 
@@ -991,7 +991,8 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `urgent`: The wait of urgent work is read over the issues the record made urgent, and over no other.
   The reading that would test it: Read how many issues were filed at each priority before and after the release that let P0 start outside the cap.
 
-- **16.** Modeled tokens follow a deterministic fitted rate per issue-minute, and random kills follow a seeded Poisson process at the fitted rate per issue-hour.
+- **16.** The tokens and the kills move with the work in flight at the rates fitted on the other windows.
+  Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.
   Evidence: On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.
   If it is wrong, every measure: A signal modelled too low lets a rule that admits by signals start work the deployment could not have run.
   If it is wrong, `done`: The issues done are overstated under a signal rule whose signal is modelled too low.

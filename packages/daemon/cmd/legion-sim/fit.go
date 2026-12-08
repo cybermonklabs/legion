@@ -67,8 +67,10 @@ func newFitCommand(stdout io.Writer) *cobra.Command {
 // newForecastCommand is `legion-sim forecast --window <held-out> --models <fit> [--seeds
 // 1-100] [--doc <path>] [--commit <sha>]`: it runs the held-out window under the rule its
 // parts name and the settings of its queues in force, taking every length and outcome from the
-// models, runs it once more with its recorded lengths and outcomes, and writes the document of
-// R5.
+// models and the provider's tokens and the memory guard's kills from the fitted load rates on
+// its own work in flight, with the window's recorded coverage, provider limits and state before
+// its start, runs it once more with its recorded lengths and outcomes, and writes the document
+// of R5.
 func newForecastCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	var windowPath, sha256, modelsPath, seeds, docPath, commit string
 	cmd := &cobra.Command{
@@ -78,8 +80,11 @@ func newForecastCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			"in force, taking from it only its arrivals with their priorities and ranks, its\n" +
 			"dependencies, its queues' entries of other projects and the forward phases of each\n" +
 			"issue's work, and every length and outcome, each send-back and its rework among them,\n" +
-			"from the models. It refuses models fitted on the held-out window itself, and runs the\n" +
-			"window once more with its recorded lengths and outcomes.",
+			"from the models. Provider tokens and memory-guard kills come from the fitted load\n" +
+			"rates on the forecast's own work in flight. The window gives only the signals'\n" +
+			"recorded coverage, the provider limits, and the tokens and kills before its start.\n" +
+			"It refuses models fitted on the held-out window itself, and runs the window once\n" +
+			"more with its recorded lengths and outcomes.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			if windowPath == "" {

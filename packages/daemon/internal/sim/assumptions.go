@@ -40,12 +40,15 @@ type Assumption struct {
 	Reading string `json:"reading"`
 	// applies answers whether a run of w rests on the assumption; nil is an assumption every
 	// run of every window rests on. drawn says only a run that draws its outcomes from the
-	// models rests on it (Options.Lengths), load only one given fitted load
-	// rates (Options.Load), and binds a rule that binds slots past review.
+	// models rests on it (Options.Lengths), load only a run given fitted load rates
+	// (Options.Load), binds only a run under a rule that binds a slot past the review to the
+	// approval of the issue's head (slotRule.bindsPastReview), and forward only a run whose rule
+	// can keep a conflicting head in its phase (AssumptionContext.MovesBack).
 	applies func(w window.Window) bool
 	drawn   bool
 	load    bool
 	binds   bool
+	forward bool
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
@@ -205,7 +208,7 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   16,
-		Text:     "Modeled tokens follow a deterministic fitted rate per issue-minute, and random kills follow a seeded Poisson process at the fitted rate per issue-hour.",
+		Text:     "The tokens and the kills move with the work in flight at the rates fitted on the other windows. Modelled tokens follow the fitted rate per issue-minute, and kills arrive as a seeded Poisson process at the fitted rate per issue-hour.",
 		Evidence: "On two recorded windows no model that read only the work in flight met a daily test of the tokens and the kills.",
 		Directions: []Direction{
 			{Measure: EveryMeasure, Moves: "A signal modelled too low lets a rule that admits by signals start work the deployment could not have run."},
@@ -430,6 +433,7 @@ var Assumptions = []Assumption{
 		},
 		Reading: "Read every explicit backward conflict return separately from forward-merge attempts. Compare conflict rounds, loop-hours and completions under the recorded rule and held-out forecasts.",
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+		forward: true,
 	},
 }
 
@@ -496,11 +500,31 @@ func ClassifiedRemovals(w window.Window) int {
 	return classified
 }
 
+// AssumptionContext is what a run brings to the assumptions it rests on, beside its window
+// (AssumptionsOf). The zero value is a run that keeps the record's own outcomes and signals,
+// under a rule that binds no slot past the review and whose conflict path is unknown.
+type AssumptionContext struct {
+	// Drawn says the run draws its outcomes from the models (Options.Lengths).
+	Drawn bool
+	// Load says the run takes fitted load rates (Options.Load).
+	Load bool
+	// Binds says the run's rule binds a slot past the review to the approval of the issue's
+	// head (slotRule.bindsPastReview).
+	Binds bool
+	// MovesBack says the run's rule is one of the simulator's own and moves a head that
+	// conflicts with its base back to implementing (conflictMovesBack, conflictChecksRed).
+	// A rule that keeps such a head in its phase leaves it false, and so does a caller's own
+	// rule, whose conflict path is unknown: a run then rests on the assumptions of that path.
+	MovesBack bool
+}
+
 // AssumptionsOf is the number of each assumption a run of w rests on, in order: every
 // assumption but those whose window holds nothing for them to bear on, those of a run that draws
-// its outcomes for a run that keeps the record's own, drawn being false, those of
-// modeled load when load is false, and those of a binding rule when binds is false.
-func AssumptionsOf(w window.Window, drawn, load, binds bool) []int {
+// its outcomes for a run that keeps the record's own, those of modeled load for a run without
+// it, those of a binding rule where neither the run's rule nor the window's recorded rule binds
+// a slot past the review, and those of a conflicting head kept in its phase for a run whose rule
+// moves it back.
+func AssumptionsOf(w window.Window, given AssumptionContext) []int {
 	numbers := make([]int, 0, len(Assumptions))
 	recordedBinds := false
 	for _, rule := range recordedRules(w, Rules) {
@@ -508,7 +532,8 @@ func AssumptionsOf(w window.Window, drawn, load, binds bool) []int {
 	}
 	for _, assumption := range Assumptions {
 		if (assumption.applies != nil && !assumption.applies(w) && !(assumption.binds && recordedBinds)) ||
-			(assumption.drawn && !drawn) || (assumption.load && !load) || (assumption.binds && !binds && !recordedBinds) {
+			(assumption.drawn && !given.Drawn) || (assumption.load && !given.Load) ||
+			(assumption.binds && !given.Binds && !recordedBinds) || (assumption.forward && given.MovesBack) {
 			continue
 		}
 		numbers = append(numbers, assumption.Number)

@@ -326,7 +326,7 @@ func TestUnknownRecordedBindingHasConservativeDemandAndClippedExposure(t *testin
 			t.Errorf("R3 exposure became an R4 measurement: %+v", measure)
 		}
 	}
-	if !slices.Contains(AssumptionsOf(w, false, false, false), 33) {
+	if !slices.Contains(AssumptionsOf(w, AssumptionContext{}), 33) {
 		t.Error("the recorded binding assumption was hidden when the simulated rule does not bind")
 	}
 }

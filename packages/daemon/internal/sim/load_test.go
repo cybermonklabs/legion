@@ -327,6 +327,271 @@ func TestModeledProviderReleasesBeyondItsLastAvailableMinuteWithoutTicks(t *test
 	}
 }
 
+// The modeled headroom's next crossing, read only at the boundaries where it can change, is the
+// shared definition's on the same modeled series, at each moment a run reads it. Tokens are 25
+// an issue-minute, so a whole minute at f flights holds 25f. The window starts at 08:00:30.
+// Whole minute 07:59 keeps its recorded 100 of a limit of 100. The project's limit is 100 from
+// 08:00 to 08:09, minutes 08:10 and 08:11 are missing, the limit is 50 from 08:12 to 08:19 and
+// removed from 08:20 to 08:24, a second entry of 08:25 sets a limit of 10, and the limit is 100
+// from 08:26 to the last minute, 08:40. The coverage does not hold the starts of 08:34 and 08:35.
+// Every held-out count but 07:59's is 10000, which binds each limit unless fitted tokens
+// replace it. Each step moves the load's clock to its moment under the flight it had, as
+// run.loop does, changes the flight as changeFlight does, and then reads each limit in order.
+func TestModeledProviderCrossingsAreTheSharedDefinitions(t *testing.T) {
+	t.Parallel()
+	w := fixtureWindow(t, 4)
+	w.From, w.To, w.TickInterval = at(t, "08:00:30"), at(t, "10:00"), 0
+	w.Signals.Recorded = map[string][]window.Span{signals.Provider: {
+		{From: at(t, "07:00"), To: at(t, "08:33:20")}, {From: at(t, "08:35:10"), To: w.To},
+	}}
+	hundred, fifty, ten := int64(100), int64(50), int64(10)
+	limited := func(from, to string, limit *int64) {
+		for minute := at(t, from); minute.Before(at(t, to)); minute = minute.Add(time.Minute) {
+			w.Signals.Provider = append(w.Signals.Provider, window.ProviderMinute{Minute: minute, Uncached: 10000, Limit: limit})
+		}
+	}
+	limited("07:58", "08:10", &hundred)
+	limited("08:12", "08:20", &fifty)
+	limited("08:20", "08:25", nil)
+	limited("08:25", "08:41", &hundred)
+	w.Signals.Provider = append(w.Signals.Provider, window.ProviderMinute{Minute: at(t, "08:25"), Uncached: 10000, Limit: &ten})
+	w.Signals.Provider[1].Uncached = 100
+	r, err := prepare(w, Options{Admission: "main+cap=4+signals=ceiling+limit.provider=1",
+		Merge: "recorded", Priority: "rank", Seed: 1, Load: &LoadModel{Tokens: 25}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type crossingOf struct {
+		limit float64
+		want  string
+	}
+	for _, step := range []struct {
+		at    string
+		delta int
+		reads []crossingOf
+	}{
+		// Minute 08:00 holds 30 seconds of four flights, 50, and each later whole minute 100.
+		// The missing 08:10 releases 0.5 at 08:11, and 100 of 10 binds 2.5 at 08:26.
+		{at: "08:00:30", delta: 4, reads: []crossingOf{{1, "08:01"}, {0.5, "08:11"}, {2.5, "08:26"}}},
+		// Minute 08:03 holds 10 seconds of four flights and 50 of two, 58.33, so 58, and each
+		// later whole minute 50.
+		{at: "08:03:10", delta: -2, reads: []crossingOf{{1, "08:04"}, {0.5, "08:11"}, {2.5, "08:26"}}},
+		// 50 of 50 binds 1 from 08:13. The read of 0.5 comes last, so its crossing is kept.
+		{at: "08:05:10", reads: []crossingOf{{1, "08:13"}, {2.5, "08:26"}, {0.5, "08:11"}}},
+		// A dip to one flight for 20 seconds and back to two leaves minute 08:05 at 41.67, so 42,
+		// under 0.5 of 100. The crossing kept at 08:05:10 at the same count would say 08:11.
+		{at: "08:05:20", delta: -1},
+		{at: "08:05:40", delta: 1, reads: []crossingOf{{0.5, "08:06"}, {1, "08:13"}, {2.5, "08:26"}}},
+		// Minute 08:14 holds 15 seconds of two flights and 45 of one, 31.25, so 31, and each
+		// later whole minute 25: 25 of 10 binds 2.5 at exact equality, and the removed limit
+		// releases 0.5 at 08:21.
+		{at: "08:14:15", delta: -1, reads: []crossingOf{{2.5, "08:26"}, {1, "08:15"}, {0.5, "08:21"}}},
+		// Minute 08:26 holds 20 seconds of one flight and 40 of four, 75, and each later whole
+		// minute 100. The uncovered start of 08:34 releases 0.5 at 08:35.
+		{at: "08:26:20", delta: 3, reads: []crossingOf{{1, "08:27"}, {0.5, "08:35"}, {2.5, "08:27"}}},
+		// 100 of 100 reaches 2.5 in no covered minute up to the series' reach, 08:42.
+		{at: "08:34:50", reads: []crossingOf{{1, "08:35"}, {2.5, ""}}},
+		{at: "08:35:30", reads: []crossingOf{{1, "08:37"}}},
+		// The missing minute after the last one, 08:41, releases 1 at 08:42.
+		{at: "08:38:05", reads: []crossingOf{{1, "08:42"}}},
+	} {
+		now := at(t, step.at)
+		r.signals.load.advance(now, r.flying)
+		if step.delta != 0 {
+			r.changeFlight(step.delta)
+		}
+		for _, read := range step.reads {
+			got, due := r.signals.next(r, signals.Provider, now, read.limit)
+			shared, sharedDue := signals.ProviderNext(r.signals.series, now, r.signals.through, read.limit)
+			if due != sharedDue || !got.Equal(shared) {
+				t.Errorf("at %s with %d flights, the crossing of %v is %s; the shared definition gives %s",
+					step.at, r.flying, read.limit, clock(got), clock(shared))
+			}
+			if want := moment(t, read.want); due != !want.IsZero() || !got.Equal(want) {
+				t.Errorf("at %s with %d flights, the crossing of %v is %s; want %s",
+					step.at, r.flying, read.limit, clock(got), clock(want))
+			}
+		}
+	}
+}
+
+// The provider's series holds a minute only for a moment equal to the recorded one, location
+// included, so a reading sees only the minutes recorded in its moment's own location, and the
+// modeled crossing must read the same ones as the shared definition at each reading. Minutes
+// 10:00 to 10:59 UTC are recorded in UTC with a limit of 200. Minutes 11:00 to 11:59 UTC are
+// recorded in east, one hour ahead, with a limit of 50, and the moment of 10:30 UTC is recorded
+// again in east with a limit of 10. otherEast has east's name and offset but is another
+// location, which no minute is recorded in. One flight at 100 tokens an issue-minute holds 100
+// in each minute, so the readings are 0.5 in UTC, and 10 at 10:30 and 2 from 11:00 in east. The
+// clock moves through east, UTC, east, otherEast and UTC, as the location of each reading's
+// moment does.
+func TestModeledProviderCrossingsFollowTheLocationOfEachReading(t *testing.T) {
+	t.Parallel()
+	east, otherEast := time.FixedZone("east", 3600), time.FixedZone("east", 3600)
+	w := fixtureWindow(t, 2)
+	w.From, w.To, w.TickInterval = at(t, "10:00"), at(t, "12:00"), 0
+	w.Signals.Recorded = map[string][]window.Span{signals.Provider: {{From: w.From, To: w.To}}}
+	high, low, lowest := int64(200), int64(50), int64(10)
+	for minute := w.From; minute.Before(w.To); minute = minute.Add(time.Minute) {
+		recorded := window.ProviderMinute{Minute: minute, Limit: &high}
+		if !minute.Before(at(t, "11:00")) {
+			recorded = window.ProviderMinute{Minute: minute.In(east), Limit: &low}
+		}
+		w.Signals.Provider = append(w.Signals.Provider, recorded)
+	}
+	w.Signals.Provider = append(w.Signals.Provider, window.ProviderMinute{Minute: at(t, "10:30").In(east), Limit: &lowest})
+	r, err := prepare(w, Options{Admission: "main+cap=2+signals=ceiling+limit.provider=1",
+		Merge: "recorded", Priority: "rank", Seed: 1, Load: &LoadModel{Tokens: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.changeFlight(1)
+	type crossingOf struct {
+		limit float64
+		want  string
+	}
+	for _, step := range []struct {
+		at    string
+		in    *time.Location
+		reads []crossingOf
+	}{
+		// East reads nothing before its 10:30, whose limit of 10 binds both at 10:31.
+		{at: "10:10", in: east, reads: []crossingOf{{1, "10:31"}, {0.5, "10:31"}}},
+		// UTC reads 0.5 until its last minute, 10:59, and nothing of east's.
+		{at: "10:20:30", in: time.UTC, reads: []crossingOf{{0.5, "11:01"}, {1, ""}}},
+		{at: "10:40:15", in: east, reads: []crossingOf{{1, "11:01"}, {0.5, "11:01"}}},
+		{at: "10:50", in: otherEast, reads: []crossingOf{{1, ""}, {0.5, ""}}},
+		{at: "11:20", in: time.UTC, reads: []crossingOf{{1, ""}, {0.5, ""}}},
+	} {
+		now := at(t, step.at).In(step.in)
+		r.signals.load.advance(now, r.flying)
+		for _, read := range step.reads {
+			got, due := r.signals.modeledProviderNext(now, read.limit)
+			shared, sharedDue := signals.ProviderNext(r.signals.series, now, r.signals.through, read.limit)
+			if due != sharedDue || !got.Equal(shared) || got.Location() != shared.Location() {
+				t.Errorf("at %v the crossing of %v is %v (%v); the shared definition gives %v (%v)",
+					now, read.limit, got, due, shared, sharedDue)
+			}
+			want := moment(t, read.want)
+			if due != !want.IsZero() || !got.Equal(want) || (due && got.Location() != step.in) {
+				t.Errorf("at %v the crossing of %v is %v (%v); want %s in the reading's location",
+					now, read.limit, got, due, clock(want))
+			}
+		}
+	}
+}
+
+// A crossing a rule read stands for a later reading only in the same location, since the
+// provider's series holds each minute only in the location it was recorded in. Each minute
+// holds 100 tokens, recorded or modeled at one flight: 10:00 to 10:59 UTC in UTC with a limit
+// of 200, reading 0.5, and 11:00 to 11:59 UTC in east with a limit of 50, reading 2. The rule
+// reads one limit, 1, through Signals.Next, and neither the flight nor the limit changes. UTC
+// reaches no binding minute, and east's first is 11:00, read at 11:01. The crossing kept from
+// the read before would be wrong at 10:40 in east (UTC's none), at 10:55 in UTC (east's 11:01)
+// and at 10:58 in east (UTC's none). The read at 10:50 in east keeps 10:40's own answer.
+func TestAProviderCrossingStandsOnlyInTheLocationItWasReadIn(t *testing.T) {
+	t.Parallel()
+	east := time.FixedZone("east", 3600)
+	for _, modeled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("modeled %v", modeled), func(t *testing.T) {
+			t.Parallel()
+			w := fixtureWindow(t, 2)
+			w.From, w.To, w.TickInterval = at(t, "10:00"), at(t, "12:00"), 0
+			w.Signals.Recorded = map[string][]window.Span{signals.Provider: {{From: w.From, To: w.To}}}
+			high, low := int64(200), int64(50)
+			for minute := w.From; minute.Before(w.To); minute = minute.Add(time.Minute) {
+				recorded := window.ProviderMinute{Minute: minute, Uncached: 100, Limit: &high}
+				if !minute.Before(at(t, "11:00")) {
+					recorded = window.ProviderMinute{Minute: minute.In(east), Uncached: 100, Limit: &low}
+				}
+				w.Signals.Provider = append(w.Signals.Provider, recorded)
+			}
+			opts := Options{Admission: "main+cap=2+signals=ceiling+limit.provider=1", Merge: "recorded", Priority: "rank", Seed: 1}
+			if modeled {
+				opts.Load = &LoadModel{Tokens: 100}
+			}
+			r, err := prepare(w, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if modeled {
+				r.changeFlight(1)
+			}
+			for _, read := range []struct {
+				at   string
+				in   *time.Location
+				want string
+			}{
+				{at: "10:20", in: time.UTC, want: ""},
+				{at: "10:40", in: east, want: "11:01"},
+				{at: "10:50", in: east, want: "11:01"},
+				{at: "10:55", in: time.UTC, want: ""},
+				{at: "10:58", in: east, want: "11:01"},
+			} {
+				now := at(t, read.at).In(read.in)
+				if modeled {
+					r.signals.load.advance(now, r.flying)
+				}
+				got, due := Signals{run: r, at: now}.Next(signals.Provider, 1)
+				shared, sharedDue := signals.ProviderNext(r.signals.series, now, r.signals.through, 1)
+				if due != sharedDue || !got.Equal(shared) || got.Location() != shared.Location() {
+					t.Errorf("at %v the rule reads the crossing %v (%v); the shared definition gives %v (%v)",
+						now, got, due, shared, sharedDue)
+				}
+				want := moment(t, read.want)
+				if due != !want.IsZero() || !got.Equal(want) || (due && got.Location() != read.in) {
+					t.Errorf("at %v the rule reads the crossing %v (%v); want %s in the reading's location",
+						now, got, due, clock(want))
+				}
+			}
+		})
+	}
+}
+
+// A rule of the simulator's own reads only the signal it sets a limit on, so a rate of the
+// other signal moves no outcome of its run. ACME-8 starts at 10:31 beside a kill rate that would
+// hold it, and generated kills still hold ACME-2 to their last expiry beside a token rate whose
+// minutes would hold it.
+func TestALoadRateTheRuleCannotReadMovesNoOutcome(t *testing.T) {
+	t.Parallel()
+	t.Run("provider", func(t *testing.T) {
+		t.Parallel()
+		w := providerLoadFixture(t, "10:30")
+		w.Signals.Recorded = recordedSpans(t, signals.Provider, signals.Kills)
+		opts := Options{Admission: "main+cap=8+signals=ceiling+limit.provider=1", Merge: "recorded", Priority: "rank",
+			Seed: 1, Load: &LoadModel{Tokens: 17.0 / 7}}
+		without := runFixture(t, w, opts)
+		opts.Load = &LoadModel{Tokens: 17.0 / 7, Kills: 3600}
+		with := runFixture(t, w, opts)
+		if !reflect.DeepEqual(without.Issues, with.Issues) {
+			t.Error("a kill rate moved the work of a rule that reads only the provider")
+		}
+		if started := with.Issues["ACME-8"].FirstStart; !started.Equal(at(t, "10:31")) {
+			t.Errorf("the held issue starts at %s; want 10:31", clock(started))
+		}
+	})
+	t.Run("kills", func(t *testing.T) {
+		t.Parallel()
+		one := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Planning, "10:00", "10:00:01"))
+		two := fixtureIssue(t, "ACME-2", "10:30", work(t, phase.Planning, "10:30", "10:30:01"))
+		w := fixtureWindow(t, 2, one, two)
+		w.From, w.TickInterval = at(t, "10:00"), 0
+		w.Signals.Recorded = recordedSpans(t, signals.Provider, signals.Kills)
+		addProviderLimits(&w, w.From, w.To, 1)
+		opts := Options{Admission: "main+cap=2+signals=ceiling+limit.kills=1", Merge: "recorded", Priority: "rank",
+			Seed: 1, Load: &LoadModel{Kills: 3600000}}
+		without := runFixture(t, w, opts)
+		opts.Load = &LoadModel{Tokens: 1000, Kills: 3600000}
+		with := runFixture(t, w, opts)
+		if !reflect.DeepEqual(without.Issues, with.Issues) {
+			t.Error("a token rate moved the work of a rule that reads only the kills")
+		}
+		if started := with.Issues[two.Key].FirstStart; !started.After(at(t, "11:00")) || started.After(at(t, "11:00:01")) {
+			t.Errorf("the held issue starts at %s; want one hour after the last kill of the first second", started)
+		}
+	})
+}
+
 func TestModeledLoadTracksReopenStoppedWorkAndZeroLengthFlight(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"reopen", "stopped work", "zero length"} {

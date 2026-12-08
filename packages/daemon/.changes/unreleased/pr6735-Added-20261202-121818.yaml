@@ -76,7 +76,9 @@ body: |-
     release held starts without periodic ticks. The numbered assumptions disclose the merge-forward
     bias: same-phase conflict rework opens no backward round, although the record can show explicit
     backward conflict returns. This disclosure changes neither runtime conflict behavior nor the
-    definition of a conflict round.
+    definition of a conflict round. Only a run whose own rule keeps a conflicting head in its
+    phase, or a caller's rule whose conflict path is unknown, names that assumption, and a
+    forecast's miss names only assumptions that the forecast's own run rests on.
     The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
     and renames each over the record the directory held once the write is closed whole, so a
     failed or stopped write leaves the earlier record whole; a failed write tries to remove its

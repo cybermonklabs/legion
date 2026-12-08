@@ -122,9 +122,10 @@ func (l *loadRun) advance(to time.Time, flying int) {
 	l.at = to
 }
 
-// issueExposureFloat converts only at the Poisson comparison boundary. The
-// integer accumulator preserves every input nanosecond across advances. Below
-// the former int64 bound, this is the same conversion as float64(int64).
+// issueExposureFloat converts the 128-bit exposure to float64 only where the
+// Poisson threshold is compared with it. The integer accumulator keeps every
+// issue-nanosecond across advances. An exposure below 2^63 has hi zero, and
+// the result equals float64(int64(lo)).
 func issueExposureFloat(hi, lo uint64) float64 {
 	return math.Ldexp(float64(hi), 64) + float64(lo)
 }

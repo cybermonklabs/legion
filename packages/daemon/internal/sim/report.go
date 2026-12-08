@@ -156,12 +156,13 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("sim: %w", err)
 	}
-	binds := false
+	runContext := AssumptionContext{Drawn: opts.Lengths != nil, Load: opts.Load != nil}
 	if rule, own := admission.(slotRule); own {
 		report.RecordedChoices = rule.recordedChoices()
-		binds = rule.bindsPastReview
+		runContext.Binds = rule.bindsPastReview
+		runContext.MovesBack = rule.conflict == conflictMovesBack || rule.conflict == conflictChecksRed
 	}
-	report.Assumptions = AssumptionsOf(w, opts.Lengths != nil, opts.Load != nil, binds)
+	report.Assumptions = AssumptionsOf(w, runContext)
 
 	// The window's own conflict model and loops are fitted, and its flights read, once for
 	// every seed: each reads the window alone, so each seed would read the same (fitWindow).
