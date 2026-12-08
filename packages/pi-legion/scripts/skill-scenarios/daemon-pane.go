@@ -18,8 +18,8 @@
 //	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
 //	                         the rig's claim on the root issue of its tree or on a child under it,
 //	                         whose repository (`owner/name`) and its default branch are the rig's
-//	                         world (rig-world.json); an architect's addressing goes on with the
-//	                         roles of the rig's deployment (rigRoles, deploymentRolesLine) where
+//	                         world (rig-world.json); an owner's addressing (ownsPlan) goes on with
+//	                         the roles of the rig's deployment (rigRoles, deploymentRolesLine) where
 //	                         the checkout's daemon has the key `roles`, a root architect's then
 //	                         with the design gate steps of a deployment that sets no
 //	                         `gates.design`, and every architect's ends with the production check
@@ -104,9 +104,10 @@ var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
-// ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the deployment's
-// plan guidance: this program's own copy of daemon.OwnsPlan, which a checkout before the plan
-// guidance lacks. daemon-pane_test.go holds it to the daemon's at this checkout.
+// ownsPlan is whether c's launch is an owner's, the launch whose prompt carries the roles of the
+// deployment (deploymentRolesLine) and the deployment's plan guidance: this program's own copy of
+// daemon.OwnsPlan, which a checkout before the plan guidance lacks. daemon-pane_test.go holds it
+// to the daemon's at this checkout.
 func ownsPlan(c supervise.Claim) bool {
 	return c.Role == claim.RoleArchitect
 }
@@ -158,10 +159,13 @@ func readPlanGuidance(path string) ([]byte, error) {
 	return contents, nil
 }
 
-// planGuidanceKeyed is whether this checkout's daemon reads the key plan_guidance
-// (config.ConfigReference), without which no launch of it carries a plan guidance.
-func planGuidanceKeyed() bool {
-	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == "plan_guidance" })
+// daemonHasKey is whether this checkout's daemon has the top-level key name: an entry of its key
+// table (config.ConfigReference) named so. A nested key of that name, such as a hook's `roles`,
+// stands under an entry's Nested and does not count. The program asks it for `roles`, the key a
+// deployment defines roles of its own with, and for `plan_guidance`, without which no launch of
+// that daemon carries a plan guidance.
+func daemonHasKey(name string) bool {
+	return slices.ContainsFunc(config.ConfigReference(), func(key config.ConfigKey) bool { return key.Name == name })
 }
 
 func printPhase(role claim.Role) error {
@@ -228,14 +232,14 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 // printPrompt prints the system prompt a launch of role starts with (guidedPrompt), for the rig's
 // claim on the root issue of its tree (root) or on a child issue under it, in repo (`owner/name`)
 // whose default branch is defaultBranch, and nothing else: no newline is added, so the output is
-// the text of the claim's prompt file. A root architect's prompt ends with the design gate steps
-// of a deployment that leaves `gates.design` unset. A guidanceFile that is not "" is the
-// deployment's plan guidance. It is refused, before the file is read, by a checkout whose daemon
-// has no key plan_guidance, since no launch of that daemon carries one.
+// the text of the claim's prompt file. Its addressing goes on as promptAddressing says, and a
+// guidanceFile that is not "" is the deployment's plan guidance, which an owner's prompt then ends
+// with. It is refused, before the file is read, by a checkout whose daemon has no key
+// plan_guidance, since no launch of that daemon carries one.
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
-		if !planGuidanceKeyed() {
+		if !daemonHasKey("plan_guidance") {
 			return errors.New("this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance")
 		}
 		var err error
@@ -273,7 +277,7 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 // printPrompt prints a role's. A checkout whose daemon has no key `roles` starts no role of a
 // deployment, so the mode refuses there and prints no prompt.
 func printStepPrompt(promptFile string, role claim.Role, repo, defaultBranch string) error {
-	if !definesRoles() {
+	if !daemonHasKey("roles") {
 		return errors.New("this checkout's daemon has no key roles, so no launch of it starts a role of a deployment")
 	}
 	names := make([]string, len(rigRoles))
@@ -287,7 +291,7 @@ func printStepPrompt(promptFile string, role claim.Role, repo, defaultBranch str
 	if err != nil {
 		return err
 	}
-	token, err := claim.NewToken(rigProject, rigChild, role)
+	c, err := rigClaim(role, false)
 	if err != nil {
 		return err
 	}
@@ -303,27 +307,12 @@ func printStepPrompt(promptFile string, role claim.Role, repo, defaultBranch str
 		return err
 	}
 	defer os.RemoveAll(stateDir)
-	prompt, err := stepPrompt(stateDir, rigProject, supervise.Claim{
-		Token: token, Project: rigProject, Tree: rigRoot, Issue: rigChild, Role: role, Generation: 1,
-	}, file, repository, defaultBranch)
+	prompt, err := stepPrompt(stateDir, rigProject, c, file, repository, defaultBranch)
 	if err != nil {
 		return err
 	}
 	_, err = io.WriteString(os.Stdout, prompt)
 	return err
-}
-
-// definesRoles says whether this checkout's daemon has the top-level key `roles`, the key a
-// deployment defines roles of its own with: an entry of its key table (config.ConfigReference)
-// named so. A nested key of that name, such as a hook's `roles`, stands under an entry's Nested
-// and does not count.
-func definesRoles() bool {
-	for _, key := range config.ConfigReference() {
-		if key.Name == "roles" {
-			return true
-		}
-	}
-	return false
 }
 
 // legionStepRoles are Legion's own five roles of a step, each with the type of its step, in the
@@ -358,7 +347,7 @@ func deploymentRolesLine(roles []rigRole) string {
 const rigProductionCheck = claim.RoleTester
 
 // checksProduction says whether this checkout's daemon has the project key `production_check`: a
-// nested key of its key table's entry `projects` (config.ConfigReference), as definesRoles reads
+// nested key of its key table's entry `projects` (config.ConfigReference), where daemonHasKey reads
 // `roles`. Where it has the key, every architect is told the production check last in its
 // addressing (productionCheckLine). The key table holds no sign of that sentence itself, so a
 // checkout whose daemon has the key but tells no such sentence yet is composed here with the
@@ -576,8 +565,8 @@ func rolePromptInputs(stateDir, project string, c supervise.Claim, repository gh
 	return parts.RolePromptPaths, addressing, nil
 }
 
-// rolePrompt is the system prompt a launch of c starts with (rolePromptInputs), joined as
-// joinedPrompt joins a step's parts and addressing.
+// rolePrompt is the system prompt a launch of c starts with: the paths and the addressing that
+// rolePromptInputs gives, joined by joinedPrompt.
 func rolePrompt(stateDir, project string, c supervise.Claim, repository ghrepo.Repository, defaultBranch string, gates config.Gates) (string, error) {
 	paths, addressing, err := rolePromptInputs(stateDir, project, c, repository, defaultBranch, gates)
 	if err != nil {
@@ -603,8 +592,8 @@ func stepPrompt(stateDir, project string, c supervise.Claim, promptFile string, 
 	return joinedPrompt(stepPromptPaths(stateDir, composer, promptFile), addressing)
 }
 
-// promptAddressing is c's addressing for repository and its default branch. An architect's
-// addressing goes on with the roles of the rig's deployment (deploymentRolesLine) where the
+// promptAddressing is c's addressing for repository and its default branch. An owner's addressing
+// (ownsPlan) goes on with the roles of the rig's deployment (deploymentRolesLine) where the
 // checkout's daemon has the key `roles`, that of the architect of a tree's root then with the
 // design gate steps gates gives (config.Gates.Steps), and every architect's ends with the
 // production check of the rig's deployment (productionCheckLine, rigProductionCheck) where the
@@ -614,7 +603,7 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	if err != nil {
 		return "", err
 	}
-	if c.Role == claim.RoleArchitect && definesRoles() {
+	if ownsPlan(c) && daemonHasKey("roles") {
 		addressing += " " + deploymentRolesLine(rigRoles)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {

@@ -4481,7 +4481,7 @@ describe("label_tree", () => {
     [
       "architect-common.md",
       "packages/daemon/internal/prompts/go/architect-common.md",
-      "e4b46dcc805f302ffa842bad10e2aa20d2f59824",
+      "486fb5f8b2a6c3112cf9badb283cef39667e1924",
     ],
     [
       "plan.md",
@@ -4608,18 +4608,18 @@ describe("label_tree", () => {
     const editedTree = path.join(editedWork, "label-trees/ctl-d/tree");
     const architect = "packages/daemon/internal/prompts/go/architect-common.md";
     const editedLines = readFileSync(path.join(editedTree, architect), "utf8").split("\n");
-    // D has the base's file: its fourteenth line is below the hunk's last line, eleven.
-    expect(editedLines[13]?.startsWith("`stop_task` (")).toBe(true);
-    editedLines[13] = "Other text in place of the line on `stop_task`.";
+    // D has the base's file: its twenty-first line is below the hunk's last line, eighteen.
+    expect(editedLines[20]?.startsWith("`stop_task` (")).toBe(true);
+    editedLines[20] = "Other text in place of the line on `stop_task`.";
     writeFileSync(path.join(editedTree, architect), editedLines.join("\n"));
     git(editedTree, "add", "-A");
     const editedHead = path.join(editedWork, "label-trees/head/tree");
     const headPrompt = path.join(editedHead, architect);
     const headLines = readFileSync(headPrompt, "utf8").split("\n");
-    const baseChoice = editedLines[7] ?? "";
+    const baseChoice = editedLines[14] ?? "";
     expect(baseChoice.startsWith("For each step, decide")).toBe(true);
-    expect(headLines[9]?.startsWith("For every step of every task")).toBe(true);
-    headLines[9] = baseChoice;
+    expect(headLines[16]?.startsWith("For every step of every task")).toBe(true);
+    headLines[16] = baseChoice;
     writeFileSync(headPrompt, headLines.join("\n"));
     git(editedHead, "add", "-A");
     expect(
@@ -4660,7 +4660,7 @@ describe("label_tree", () => {
     const planted = holds("ctl-d");
     expect(planted.code).toBe(1);
     expect(planted.stderr).toBe(
-      `skill-scenarios: cannot put ${realpathSync(patch)} back on the label tree ctl-d: error: patch failed: packages/daemon/internal/prompts/go/architect-common.md:5 error: packages/daemon/internal/prompts/go/architect-common.md: patch does not apply\n`
+      `skill-scenarios: cannot put ${realpathSync(patch)} back on the label tree ctl-d: error: patch failed: packages/daemon/internal/prompts/go/architect-common.md:12 error: packages/daemon/internal/prompts/go/architect-common.md: patch does not apply\n`
     );
   });
 

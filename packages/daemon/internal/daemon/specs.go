@@ -268,10 +268,11 @@ func (s specs) launchBackend(role claim.Role) (runtime.Backend, string, error) {
 }
 
 // OwnsPlan is whether the claim's launch is an owner's, which claim.OwnsPlan decides from its
-// role. It is the one test of an owner's launch: the deployment's plan guidance reaches an owner's
-// prompt and no other. A release whose owner is no longer told by its role alone (an owner that
-// takes a step of its own plan keeps its owner's claim) changes this body; a release that changes
-// which role owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
+// role. It is the one test of an owner's launch: two things reach an owner's prompt and no other,
+// the roles a step of its plan may name (DeploymentRolesFragment) and the deployment's plan
+// guidance. A release whose owner is no longer told by its role alone (an owner that takes a step
+// of its own plan keeps its owner's claim) changes this body; a release that changes which role
+// owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
 func OwnsPlan(c supervise.Claim) bool {
 	return claim.OwnsPlan(c.Role)
 }
@@ -347,10 +348,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(c.Role), corrected)
-	// Every architect owns a plan, whose steps name the roles this sentence lists; it stands
+	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan); it stands
 	// before the tree architect's design-gate line, and the production check line ends every
 	// architect's addressing.
-	if c.Role == claim.RoleArchitect {
+	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.roles)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
@@ -952,7 +953,7 @@ func ProductionCheckFragment(check claim.Role) string {
 	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
-// DeploymentRolesFragment is the sentence every architect is told after its addressing: the roles
+// DeploymentRolesFragment is the sentence an owner is told after its addressing (OwnsPlan): the roles
 // a step of its plan may name, each with the type of its step — Legion's five in the order of the
 // line (BuiltinRolesInOrder), then each role the deployment defines (roles, config.Config.Roles) in
 // the file's order, `<name> (<type>)`, with ` with the model <model>` where the role's settings give
