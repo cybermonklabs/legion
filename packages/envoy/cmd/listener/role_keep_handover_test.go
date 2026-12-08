@@ -65,6 +65,10 @@ type keptLaneUnderClaim struct {
 // holder here and no session answering a forward at all, so the publish costs the drain one
 // round trip to the stream and nothing more; the stream collapses two forwards of one message
 // to one holder, as it does in production, since they carry one id.
+//
+// The lane inherits the harness's held delivery bounds and stationary copy-age clock before the
+// stand-in replaces its forward. A retry test can replace deps.delivery.clock without changing
+// the clock used by keep. Claims also run with held route bounds.
 func newKeptLaneUnderClaim(t *testing.T, harness listenerDeliveryHarness, forward func(attempt int, holder string, item contracts.Envelope) error) *keptLaneUnderClaim {
 	t.Helper()
 	lane := &keptLaneUnderClaim{harness: harness, forwards: make(chan keptHandover, 64)}
@@ -91,13 +95,13 @@ func newKeptLaneUnderClaim(t *testing.T, harness listenerDeliveryHarness, forwar
 		lane.forwards <- handed
 		return nil
 	})
-	lane.deps = &listenerDeps{
+	lane.deps = holdRouteBounds(&listenerDeps{
 		client:    harness.client,
 		registry:  harness.registry,
 		sessions:  harness.sessions,
 		delivery:  &cfg,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 	return lane
 }
 
@@ -255,6 +259,10 @@ func TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt(t *testing.T) {
 
 	lane.claim(t, holder, role)
 	handed := lane.await(t, copies)
+	// The stand-in reports a forward before it returns to the walk, so the walk may still forward
+	// again after the last one awaited: the history is read once the claim's handover has ended,
+	// with every forward it made recorded (awaitKeptHandoversIdle).
+	awaitKeptHandoversIdle(t, lane.deps.delivery, role)
 
 	for _, forwarded := range handed {
 		if forwarded.holder != holder {
@@ -365,6 +373,10 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 		fresh   = 3
 	)
 	cfg := harness.config
+	// The configuration's own bounds are held (holdDeliveryBounds) before the forward below
+	// replaces the held one: each keep's window, the holder resolution's and each walk's read
+	// bounds on cfg's clock end no work a loaded machine slows.
+	holdDeliveryBounds(&cfg)
 	cfg.keptScanMax = scan
 	var forwarded []string
 	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
@@ -372,15 +384,34 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 		return nil
 	})
 	var want []string
+	// Read the two boundary copies' actual store times, not the keep answer's fallback timestamp.
+	var lastExpired, firstFresh uint64
 	for i := range expired + fresh {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-expired-%04d", i))
-		if _, err := keepRoleMessage(cfg, role, item); err != nil {
+		kept, err := keepRoleMessage(cfg, role, item)
+		if err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
+		}
+		switch {
+		case i < expired:
+			lastExpired = kept.sequence
+		case i == expired:
+			firstFresh = kept.sequence
 		}
 		if i >= expired {
 			want = append(want, roleForwardDedupePrefix+item.DedupeKey)
 		}
 	}
+	expiredCopy, err := harness.client.JS().GetMsg(bus.Stream, lastExpired)
+	if err != nil {
+		t.Fatalf("read the last expired copy at %d: %v", lastExpired, err)
+	}
+	freshCopy, err := harness.client.JS().GetMsg(bus.Stream, firstFresh)
+	if err != nil {
+		t.Fatalf("read the first fresh copy at %d: %v", firstFresh, err)
+	}
+	expiredAt := expiredCopy.Time.Add(roleKeepWindow + time.Minute)
+	freshAt := freshCopy.Time
 	// The drain's clock, read once for each copy it judges and in the order the copies lie on the
 	// lane: the first expired of them are read as past the keep window, the rest as fresh. The
 	// age is the stream's own store time, which no caller may choose, so the clock moves rather
@@ -389,9 +420,9 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 	now := func() time.Time {
 		judged++
 		if judged <= expired {
-			return time.Now().Add(roleKeepWindow + time.Minute)
+			return expiredAt
 		}
-		return time.Now()
+		return freshAt
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 
@@ -486,7 +517,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		close(failed)
 		return errors.New("the forward this listener's first walk of the lane ended on")
 	})
-	ended := startDrain(ctx, cfg, role, time.Now)
+	ended := startDrain(ctx, cfg, role, cfg.now)
 
 	testwait.Receive(t, "the first walk's forward, which fails", failed)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
@@ -613,6 +644,10 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	// window (roleKeepHandoverWindow) on cfg's clock, so a handover a loaded machine slows is still
 	// answered by the bus and not ended by that window. The forward below replaces the held one.
 	holdDeliveryBounds(&cfg)
+	// The sweep's handovers judge each copy's hour, and its wake read each copy's age
+	// (roleKeepWakeAge), on cfg.now: a clock that stands where the row began, before any copy was
+	// kept, so every copy here stays inside its hour and young enough to wake its role however
+	// long a loaded machine takes over the row.
 	forwards := make(chan string, 16)
 	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
 		forwards <- item.DedupeKey
@@ -693,7 +728,7 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	keys := lane.keep(t, full, "kept-filled", 1)
 	reads := countSessionBucketReads(t, nil, harness.sessions)
 
-	if err := drainKeptRole(ctx, *lane.deps.delivery, empty, time.Now); err != nil {
+	if err := drainKeptRole(ctx, *lane.deps.delivery, empty, lane.deps.delivery.now); err != nil {
 		t.Fatalf("hand over role %s's empty kept lane: %v\n%s", empty, err, harness.logs.String())
 	}
 	if got := reads.Load(); got != 0 {
@@ -704,7 +739,7 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	// The same counter over a lane that does hold a copy: the pass resolves the holder, reads the
 	// bucket for it and hands the copy over, so the count above is this handover's own work and
 	// not a counter that counts nothing.
-	if err := drainKeptRole(ctx, *lane.deps.delivery, full, time.Now); err != nil {
+	if err := drainKeptRole(ctx, *lane.deps.delivery, full, lane.deps.delivery.now); err != nil {
 		t.Fatalf("hand over role %s's kept lane: %v\n%s", full, err, harness.logs.String())
 	}
 	if got := reads.Load(); got == 0 {
@@ -875,7 +910,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	writer, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(now))
+	writer, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(now), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}
@@ -913,7 +948,7 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 	clk := clocktest.New(time.Now())
 	cfg := *lane.deps.delivery
 	cfg.clock = clk
-	ended := startDrain(ctx, cfg, role, time.Now)
+	ended := startDrain(ctx, cfg, role, cfg.now)
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 
 	if !failed.Load() {
@@ -1032,7 +1067,7 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 				return bucketThatFails{KeyValue: kv, err: errors.New("the session bucket's read did not answer")}
 			})
 
-			ended := startDrain(handoverCtx, cfg, role, time.Now)
+			ended := startDrain(handoverCtx, cfg, role, cfg.now)
 			switch {
 			case test.stalled:
 				passHandoverPause(t, clk, roleKeepDrainRetryPause)

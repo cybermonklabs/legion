@@ -36,7 +36,7 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 	if err := client.PublishCoreContext(ctx, subject, item); err != nil {
 		t.Fatalf("publish %s to %s: %v", item.Topic, subject, err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publish to %s: %v", subject, err)
 	}
 }
@@ -46,20 +46,19 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 // route.
 func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	t.Helper()
-	return &listenerDeps{
+	return holdRouteBounds(&listenerDeps{
 		client:    h.client,
 		registry:  h.registry,
 		sessions:  h.sessions,
 		delivery:  &h.config,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 }
 
-// newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
-// when the test ends.
+// newConfirmedRecord holds confirmations inside their lifetime until the test ends.
 func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 	t.Helper()
-	confirmed := dedupe.New(10 * time.Minute)
+	confirmed := dedupe.NewWithClock(10*time.Minute, clocktest.New(time.Now()).Now)
 	t.Cleanup(confirmed.Stop)
 	return confirmed
 }
@@ -70,8 +69,8 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
 // startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
-// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
-// listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
+// it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards), and a
+// stationary copy-age clock. POST /v1/roles/set hands this config to the
 // handovers it starts - a granted claim's, for the role it took (runTakenRoleDrain), and one for
 // each other role of a claimant it read not live before its refresh (runKeptRoleDrain) - and so
 // does POST /v1/interests/subscribe for a registration that makes its session live again while
@@ -96,9 +95,10 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 // the bound is a forward's, and moves that fake past the bound.
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New(10 * time.Minute)
+	still := clocktest.New(time.Now())
+	cache := dedupe.NewWithClock(10*time.Minute, still.Now)
 	t.Cleanup(cache.Stop)
-	attempts := dedupe.New(5 * time.Minute)
+	attempts := dedupe.NewWithClock(5*time.Minute, still.Now)
 	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -122,12 +122,15 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		keepPublish:         d.client.PublishStoredAck,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
-		now:                 time.Now,
+		now:                 still.Now,
 		// Whether the rig's NATS user holds the session consumers' calls, asked of the server at
 		// each call: the rig opens no session delivery, whose answer main.go wires.
 		consumerGrant: answeredBy(func(ctx context.Context) bool { return d.client.ProbeConsumerCalls(ctx) == nil }),
 	}
 	holdDeliveryBounds(d.delivery)
+	if d.clock == nil {
+		holdRouteBounds(d)
+	}
 	return d
 }
 

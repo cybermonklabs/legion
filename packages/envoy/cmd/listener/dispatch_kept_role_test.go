@@ -95,20 +95,19 @@ func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatch
 // what one of the outbox's own publishes does (keptUnderAClaim). The outbox judges each role
 // holder's record at the harness's session clock (roles.Windows.Now), the still fake the harness's
 // session registry stamps each registration with, so a holder the row registered live stays live
-// to the outbox however long the row runs. Its own clock (outbox.Deps.Clock) is a heldBounds
-// (newHeldBounds): each read through the kept lanes is bounded on a fake nothing moves, so a
-// cursor or copy read the bus answers late is not ended at the outbox's probeTimeout on the
-// machine's clock, while its timers - its retries, the NATS-loss grace and the expiry pass's
-// probes - run on the real clock, as heldBounds' timers do, and its Now reads the machine's.
+// to the outbox however long the row runs. Bucket read deadlines use a held clock
+// (roles.WithReadClock), independently of that session-age clock. The outbox's timer bounds use
+// newHeldBounds; its role-forward timestamps and freshness checks use the harness's stationary
+// age clock (ForwardClock). Retries still run on heldBounds' real timers.
 func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
 	t.Helper()
-	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
+	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now}, roles.WithReadClock(newHeldBounds()))
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Clock: newHeldBounds(),
+			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Clock: newHeldBounds(), ForwardClock: harness.config.now,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -168,8 +167,11 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		t.Fatalf("the copy was forwarded under %q, want %q", handed[0].key, want)
 	}
 	// The lane is walked again, for the same holder, so a copy handed over twice would show here:
-	// the cursor the first walk wrote is what keeps the handover to exactly one.
-	if err := drainKeptRole(context.Background(), *lane.deps.delivery, role, time.Now); err != nil {
+	// the cursor the first walk wrote is what keeps the handover to exactly one. The walk judges
+	// the copy's hour on the lane's own clock (newKeptLaneUnderClaim), which stands where the lane
+	// was built, so the copy is still inside its hour and only that cursor keeps it from a second
+	// forward.
+	if err := drainKeptRole(context.Background(), *lane.deps.delivery, role, lane.deps.delivery.now); err != nil {
 		t.Fatalf("walk role %s's kept lane again: %v", role, err)
 	}
 	if keys := lane.keys(); len(keys) != 1 {

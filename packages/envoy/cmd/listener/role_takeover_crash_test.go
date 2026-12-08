@@ -356,9 +356,9 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 		if recorder := rig.send(rig.mux, http.MethodDelete, "/v1/sessions/"+holder, ""); recorder.Code != http.StatusOK {
 			rig.t.Fatalf("DELETE /v1/sessions/%s: status %d %s", holder, recorder.Code, recorder.Body.String())
 		}
-		testwait.Eventually(rig.t, holder+" read as not live", func() bool {
+		testwait.Until(rig.t, holder+" read as not live", func() (session.State, bool) {
 			_, state := rig.harness.sessions.Lookup(holder)
-			return state != session.Live
+			return state, state != session.Live
 		})
 		if claimed := rig.holder(role); claimed != holder {
 			rig.t.Fatalf("role %s's claim names %q after %s deregistered; want %s, for the reaper to delete", role, claimed, holder, holder)
@@ -639,7 +639,10 @@ func crashReleaseWhileUnfinished(t *testing.T) {
 	if recorder := rig.claimThrough(rig.mux, b, role, instance); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", b, role, recorder.Code, recorder.Body.String())
 	}
-	testwait.Eventually(t, "the claim's pass meeting the failed read", func() bool { return refused.Load() > 0 })
+	testwait.Until(t, "the claim's pass meeting the failed read", func() (int32, bool) {
+		count := refused.Load()
+		return count, count > 0
+	})
 	rig.release(b, role, instance)
 	late := rig.lateForward(a, role, "stored after the release")
 	failing.Store(false)
@@ -665,8 +668,9 @@ func crashForwardPastTheFence(t *testing.T) {
 	rig.onLane(role, blocker)
 	testwait.Receive(t, "the first forward to "+a+" starting", held)
 	target := rig.onLane(role, "waits in the previous holder's queue")
-	testwait.Eventually(t, "the second forward queued behind the first", func() bool {
-		return rig.cfg().roleForwards.outstanding() == 2
+	testwait.Until(t, "the second forward queued behind the first", func() (int, bool) {
+		count := rig.cfg().roleForwards.outstanding()
+		return count, count == 2
 	})
 	rig.clock.advance(roleKeepWindow - roleWakeInterval + time.Minute)
 	rig.claim(rig.mux, b, role)
@@ -731,7 +735,7 @@ func crashListenersDownPastTheHour(t *testing.T) {
 // (takeoverRecordLife, the keep window) and reads to the end ends the record, and no pass after it
 // runs it again.
 func crashForwardInsideTheHour(t *testing.T) {
-	rig := newCrashRig(t)
+	rig := newCrashRig(t, crashHeldClock())
 	const a, b, role = "ses_cr12b_a", "ses_cr12b_b", "cr12b"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
@@ -777,7 +781,7 @@ type crashRecordWrite struct {
 // again copies every forward stored within the hour.
 func crashRecordHeldToItsLastHour(t *testing.T) {
 	const scanMax = 5
-	rig := newCrashRig(t, crashKeptScanMax(scanMax))
+	rig := newCrashRig(t, crashKeptScanMax(scanMax), crashHeldClock())
 	const a, b, role = "ses_cr12d_a", "ses_cr12d_b", "cr12d"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)

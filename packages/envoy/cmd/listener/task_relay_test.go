@@ -88,10 +88,11 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
+	relays.clock = newRelayBounds()
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	return &taskRig{
 		relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
-		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, listenerWaitBound(t)),
+		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, untilGiveUp(t)),
 	}
 }
 
@@ -1050,8 +1051,9 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start the session relays: %v", err)
 		}
+		relays.clock = newRelayBounds()
 		t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
-		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, listenerWaitBound(t))
+		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, untilGiveUp(t))
 		relays.setOwned(true)
 		refusals := func() int { return logRecords(rig.harness.logs.String(), taskRelayRefusedLine, refusedRecord) }
 		// The relay arms each tick only once the lookup before it has been refused and that

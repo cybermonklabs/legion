@@ -571,7 +571,7 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	}); err != nil {
 		t.Fatalf("subscribe %s's process to its relay subject: %v", sessionID, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s's subscription: %v", sessionID, err)
 	}
 	t.Cleanup(func() {
@@ -658,9 +658,9 @@ func holdRouteBounds(d *listenerDeps) *listenerDeps {
 // (roleForwardTimeout, the forward holdDeliveryBounds builds on this clock). A takeover pass, a
 // handover's resolution, a keep and a forward are answered by the bus and the code under test,
 // however long a loaded machine takes over them, and never by one of those bounds that machine
-// outlasted: each product timer a row depends on reads the row's clock. Other bounds read no clock
-// of the configuration. A kept-lane walk's and lane read's window (roleKeepDrainWindow) runs on the
-// machine's clock, as its claim's hold does (its doc says why). The session relays' own bounds - a
+// outlasted: each product timer a row depends on reads the row's clock. Lane-head and wake-read
+// bounds use it too. Only a kept-lane walk's lifetime (roleKeepDrainWindow) stays on the machine's
+// clock, as its server-stamped claim's hold does (its doc says why). The session relays' own bounds - a
 // frame's receipt wait (relayReceiptWait), the budget of each consumer call
 // (sessionConsumerCallTimeout) and of each gap-mark write (repositoryGapWriteTimeout) - read the
 // relays' clock (sessionRelays.clock), which the crash, copies, deliverer and lost-lane rigs and
@@ -753,6 +753,8 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 // and the deadlines armed on the client's clock, and then moves that clock past every one of them,
 // so the call ends with its bound's error, a start with its hang guard's, and not at the binary's
 // -timeout.
+// bus.WithWindowClock holds confirmation flushes, including a core subscription's confirmation,
+// to the give-up while still letting the caller's context end a flush.
 //
 // For a session-consumer connection it also holds each pull's stall (bus.WithPullClock on a
 // clocktest.New fake nothing moves, whose Now stands still and whose timers never fire): a pull
@@ -772,6 +774,7 @@ func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption 
 	return answeredClient(t, append([]bus.ConnectOption{
 		startGuardAtGiveUp(t),
 		bus.WithClock(heldBoundsToTheGiveUp(t)),
+		bus.WithWindowClock(heldBoundsToTheGiveUp(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
 		bus.WithPullClock(clocktest.New(time.Now())),
 	}, options...)...)

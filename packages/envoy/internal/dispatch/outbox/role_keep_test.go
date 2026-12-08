@@ -487,7 +487,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		claimed <- rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true})
 	})
 	deps := rig.publisherOn(publisher)
-	deps.clock = roleRigNow
+	deps.ForwardClock = roleRigNow
 	outbox := holding(t, deps)
 	outbox.scan(context.Background(), unfenced{})
 

@@ -42,13 +42,24 @@ type sendHold struct {
 }
 
 // heldSendClock uses each timed request's fake for its acknowledgement bounds. It also
-// marks when each send has returned, before the caller can retry.
-type heldSendClock struct{}
+// marks when each send has returned, before the caller can retry. A send whose request carries no
+// sendHold - every send of a request whose budget the row does not end, and every hand-off
+// publish - takes its bounds on held, a clocktest.New fake nothing moves, whose timers never fire,
+// as heldClient's acknowledgement clock does: such a send ends when the stream answers it or its
+// caller's context ends, never at a bound on the machine's clock.
+type heldSendClock struct {
+	held *clocktest.Fake
+}
 
-func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+// newHeldSendClock is a heldSendClock whose sends with no sendHold run on a fake of its own.
+func newHeldSendClock() heldSendClock {
+	return heldSendClock{held: clocktest.New(time.Now())}
+}
+
+func (c heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	hold, _ := parent.Value(sendHoldKey{}).(*sendHold)
 	if hold == nil {
-		return clock.Real().WithTimeout(parent, timeout)
+		return c.held.WithTimeout(parent, timeout)
 	}
 	ctx, cancel := hold.clock.WithTimeout(parent, timeout)
 	n := hold.sends.Add(1)
@@ -86,17 +97,24 @@ type inProcessRig struct {
 }
 
 // newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
-// the stream's leader alone, and a watch on that leader. Both bus clients hold the pull clock:
-// freezing the routes must not end a pull at its wall-clock stall. options apply after the rig's
-// own on both clients, the stream's owner and the leader's listener. The role send's forward arms
-// its window on the delivery configuration's held clock, so no loaded machine ends a forward a row
-// needs answered; a row whose verdict needs a forward's window to end builds a forward on a fake of
-// its own and moves that.
+// the stream's leader alone, and a watch on that leader. Both bus clients' own bounds are held
+// (heldClient), its pull clock among them: freezing the routes must not end a pull at its
+// wall-clock stall, and no bound a loaded machine outlasts ends a start, a publish or a read a row
+// needs answered. The leader's listener waits for each JetStream request until the shared give-up
+// (answeredRequests). The owner is used only for startup. Its stream create is sent again after
+// an unanswered send, since a cluster member may drop a create while its metadata leader changes.
+// Those startup requests keep bus.RequestTimeout: it ends a try, not the row, and resending the
+// same create is safe. A give-up-length wait would prevent that resend. Caller options apply after
+// the rig's own on both
+// clients, the stream's owner and the leader's listener. The role send's forward arms its window
+// on the delivery configuration's held clock, so no loaded machine ends a forward a row needs
+// answered; a row whose verdict needs a forward's window to end builds a forward on a fake of its
+// own and moves that.
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithPullClock(clocktest.New(time.Now()))}, options...)...)
+	owner, err := bus.ConnectOwningStream(cluster.URLs(), heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3),
+		bus.WithRequestWait(bus.RequestTimeout)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
 	}
@@ -107,8 +125,8 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
-		bus.WithPullClock(clocktest.New(time.Now())), bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
+	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(3),
+		bus.WithPublishAcknowledgementClock(newHeldSendClock())}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
 	}
@@ -525,8 +543,8 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			resender.d = &resendDeps
 			if row.mode == lastUnanswered {
 				relay = startListenerRelay(t, rig.cluster.Servers[rig.leader].URL())
-				client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(3),
-					bus.WithPullClock(clocktest.New(time.Now())), bus.WithPublishAcknowledgementClock(heldSendClock{}))
+				client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(3),
+					bus.WithPublishAcknowledgementClock(newHeldSendClock()))...)
 				if err != nil {
 					t.Fatalf("connect the resend's publisher through the relay: %v", err)
 				}
@@ -719,7 +737,7 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 // the rig's listener and none of its reads.
 func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -736,8 +754,11 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}
+	// The hand-off's own read contexts (its registry reads and its leader read of the session) are
+	// held to the give-up (heldToTheGiveUp); the give-up's window a row drives runs on a clock of
+	// its own (handoffGiveUpClock).
 	return &legionHandoff{client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
-		agents: newLegionAgentRegistry(agents), logger: rig.logger}
+		agents: newLegionAgentRegistry(agents), logger: rig.logger, clock: heldToTheGiveUp(t)}
 }
 
 // The agent subject's give-up hands a message off within its window (handoffGiveUpWindow) and no
@@ -859,11 +880,12 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // it in its log drops that publish, which nothing answers, so the row notes the length of each
 // member's log when it starts, and on a failure logs what each member logged after that mark,
 // where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's two
-// bus clients wait for each request the test needs answered, their stream ensure at each connect
-// among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
+// bus clients hold their own bounds and wait for each request the test needs answered, their
+// stream ensure at each connect among them (newInProcessRig), so no loaded machine ends the rig's
+// setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	rig := newInProcessRig(t, answeredClient(t)...)
+	rig := newInProcessRig(t)
 	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
 	lane := bus.ExceptionTopicPrefix + topic
 	for _, row := range []struct {

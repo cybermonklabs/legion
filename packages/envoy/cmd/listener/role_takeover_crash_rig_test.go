@@ -81,16 +81,27 @@ type crashRig struct {
 	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
 	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
 	storeOffsets sync.Map
+	// recordTimes anchors each committed record revision in the logical clock frame. Raw server
+	// timestamps remain available through records; only the product's Written input is translated.
+	recordTimesMu sync.Mutex
+	recordTimes   map[uint64]crashRecordTime
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
+type crashRecordTime struct {
+	subject string
+	raw     time.Time
+	at      time.Time
+}
+
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
 type crashRigSettings struct {
 	keptScanMax int
 	routeClock  clock.Clock
+	holdClock   bool
 }
 
 // crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
@@ -115,6 +126,11 @@ func crashKeptScanMax(n int) crashRigOption {
 // c does not move.
 func crashRouteClock(c clock.Clock) crashRigOption {
 	return func(s *crashRigSettings) { s.routeClock = c }
+}
+
+// crashHeldClock keeps record age and refresh decisions fixed between the row's explicit steps.
+func crashHeldClock() crashRigOption {
+	return func(s *crashRigSettings) { s.holdClock = true }
 }
 
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
@@ -143,11 +159,21 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: &stateClock{}}
+	state := &stateClock{}
+	if settings.holdClock {
+		state = streamCreatedClock(t, client)
+	}
+	rig := &crashRig{t: t, ctx: testwait.Context(t), url: sessionsURL, clock: state}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	cfg.keptScanMax = settings.keptScanMax
+	if settings.holdClock {
+		rig.recordTimes = make(map[uint64]crashRecordTime)
+		written, committed := rig.recordWrittenAt, rig.recordCommittedAt
+		cfg.takeoverFaults.recordWritten.Store(&written)
+		cfg.takeoverFaults.recordCommitted.Store(&committed)
+	}
 	// Set before the forward is wrapped, since it builds the forward again on the held clock, and
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
@@ -217,7 +243,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	// The role lane's subscription flush and its own bounds wait to the shared give-up and are held
+	// there (heldClient), as the listener's client's are.
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
@@ -259,6 +287,37 @@ func (rig *crashRig) storedAt(_ string, seq uint64, at time.Time) time.Time {
 		return at.Add(offset.(time.Duration))
 	}
 	return at
+}
+
+// recordCommittedAt captures a refresh write's logical moment using the revision the server
+// committed. A read may reuse that anchor but never move it.
+func (rig *crashRig) recordCommittedAt(subject string, revision uint64, at time.Time) {
+	rig.recordTimesMu.Lock()
+	anchor, exists := rig.recordTimes[revision]
+	if !exists {
+		rig.recordTimes[revision] = crashRecordTime{subject: subject, at: at}
+	}
+	rig.recordTimesMu.Unlock()
+	if exists && (anchor.subject != subject || !anchor.at.Equal(at)) {
+		rig.t.Errorf("record revision %d already has anchor %+v, cannot move it to %s at %s", revision, anchor, subject, at)
+	}
+}
+
+// recordWrittenAt translates the supplied server time by a revision's fixed offset. Initial
+// claim records are stamped by the same held clock, so ClaimedAt anchors their first revision;
+// refresh revisions use the moment captured by recordCommittedAt, not the time of a later read.
+func (rig *crashRig) recordWrittenAt(stored bus.StoredTakeoverRecord) time.Time {
+	rig.recordTimesMu.Lock()
+	defer rig.recordTimesMu.Unlock()
+	anchor, exists := rig.recordTimes[stored.Sequence]
+	if !exists {
+		anchor = crashRecordTime{subject: stored.Subject, at: time.UnixMilli(stored.Record.ClaimedAt)}
+	}
+	if anchor.raw.IsZero() {
+		anchor.raw = stored.Written
+		rig.recordTimes[stored.Sequence] = anchor
+	}
+	return stored.Written.Add(anchor.at.Sub(anchor.raw))
 }
 
 // cfg is the listener's configuration, as its routes, its relays and its sweep read it.
@@ -389,7 +448,7 @@ func (rig *crashRig) sendTo(holder, role string, n int, what string) []string {
 func (rig *crashRig) onLane(role, message string) contracts.Envelope {
 	rig.t.Helper()
 	item := publishRoleMessage(rig.t, rig.lane, role, message)
-	if err := rig.lane.Flush(); err != nil {
+	if err := rig.lane.FlushWithContext(testnats.Context(rig.t)); err != nil {
 		rig.t.Fatalf("flush the role publish: %v", err)
 	}
 	return item
@@ -514,6 +573,15 @@ func (rig *crashRig) records(role, previous string) []crashRecord {
 			rig.t.Fatalf("read the record on %s: %v", subject, err)
 		}
 		record := crashRecord{subject: subject, written: msg.Time}
+		if rig.recordTimes != nil {
+			rig.recordTimesMu.Lock()
+			anchor, exists := rig.recordTimes[msg.Sequence]
+			rig.recordTimesMu.Unlock()
+			if exists && !anchor.raw.IsZero() && (anchor.subject != subject || !anchor.raw.Equal(msg.Time)) {
+				rig.t.Fatalf("record revision %d translated server time %s on %s, but its raw metadata is %s on %s",
+					msg.Sequence, anchor.raw, anchor.subject, msg.Time, subject)
+			}
+		}
 		if err := json.Unmarshal(msg.Data, &record); err != nil {
 			rig.t.Fatalf("decode the record on %s: %v", subject, err)
 		}

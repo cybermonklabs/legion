@@ -1012,7 +1012,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil {
 		return fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 	}
-	handover := forwardOf(role, item, resolution, nil, time.Now())
+	handover := forwardOf(role, item, resolution, nil, deps.now())
 	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 		return nil
 	}

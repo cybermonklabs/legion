@@ -149,10 +149,9 @@ const roleKeepPublishWindow = 2 * time.Second
 // forwards of roleForwardTimeout each, and the read of the role's claim record, the stream read,
 // the claim and the dead letter of each of the roleKeepScanMax copies the walk may read between
 // them, so a walk whose forwards or dead letters are slow to be stored still ends rather than
-// outliving the claim it serves. A handover's pass, and the sweep, take it for the lane-head read
-// (keptLaneHeadReadBound, which a test build lengthens; handOverKeptRole, sweepKeptRoleLanes,
-// readKeptLaneHead); the handover's read is the one read of that lane a pass makes, which it hands
-// to the walk it starts (walkKeptRole).
+// outliving the claim it serves. A handover's pass and the sweep use the same duration for the
+// lane-head read (keptLaneHeadReadBound), but that read precedes the claim and runs on the
+// configuration's clock. The handover hands the head it read to its walk (walkKeptRole).
 //
 // It is bus.KeptRoleClaimWindow, whose doc says why a walk's life and its claim's hold are one
 // duration and what the window assumes of the two clocks it compares. The window keeps the
@@ -221,11 +220,9 @@ func roleKeepHolderBound() time.Duration {
 
 // keptLaneHeadReadBound bounds one read of a role's kept lane head (readKeptLaneHead), a
 // handover's pass's and the sweep's: roleKeepDrainWindow, or storeRequestWait in a test build that
-// set storeRequestWaitBuild (storeRequestWaitOr). A walk keeps roleKeepDrainWindow in every build
-// (walkKeptRole): its window is the hold of the copy claims it writes (bus.KeptRoleClaimWindow),
-// which every listener, a rig's test process among them, reads at that value, so a build that
-// lengthened it in one process would let that process's walk outlive the claims the others read
-// as lapsed.
+// set storeRequestWaitBuild (storeRequestWaitOr). The read runs on the configuration's clock;
+// unlike the walk, it holds no server-stamped claim. A walk keeps roleKeepDrainWindow on the real
+// clock in every build (walkKeptRole), so it cannot outlive its claim (bus.KeptRoleClaimWindow).
 func keptLaneHeadReadBound() time.Duration {
 	return storeRequestWaitOr(roleKeepDrainWindow)
 }
@@ -1129,7 +1126,7 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		// Past that pause, the read before this pass is behind this handover, answered or not,
 		// and so is what the pass before this one found.
 		readErr, outcome = nil, keptRoleHandover{}
-		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
+		headCtx, cancelHead := clock.WithShownTimeout(cfg.clk(), ctx, keptLaneHeadReadBound())
 		head, headErr := readKeptLaneHead(headCtx, cfg.client, role)
 		cancelHead()
 		if headErr != nil {

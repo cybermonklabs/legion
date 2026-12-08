@@ -9,6 +9,11 @@ body: |-
   than for a span of their own, and hold the bounds of the clients, relays, routes, forwards and
   Dispatch outbox they drive on clocks the tests control, so a loaded machine slows them without
   failing them; a bound whose end a test asserts ends where the test moves its clock.
+  Tests keep interest ages, deduplication records and forward freshness on fixed clocks, wait
+  for complete consumer delivery and handover histories, and drive refusal and deadline paths
+  without elapsed-time assertions. Bucket-read clocks, outbox forward timestamps, subject-refresh
+  ticks and subscription-confirmation flushes now have per-instance clock controls; their
+  production clocks and durations are unchanged.
 time: 2026-11-28T23:34:20Z
 custom:
     Issue: INFRA-6345

@@ -359,7 +359,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	if len(walked) == 0 {
 		return false
 	}
-	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
+	headCtx, cancelHead := clock.WithShownTimeout(cfg.clk(), ctx, keptLaneHeadReadBound())
 	head, err := readKeptLaneHead(headCtx, cfg.client, role)
 	cancelHead()
 	if err != nil {
@@ -543,9 +543,8 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // which is given back after it (sweepKeptRoleLanes).
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, from uint64) {
 	now := cfg.now()
-	// On the machine's clock: the read stays inside the span the server's clock measures
-	// (roleKeepDrainWindow's doc says why).
-	readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
+	// This eligibility read holds no lane claim, so its bound follows the configuration's clock.
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
 	wakes, err := keptLaneWakesItsRole(readCtx, cfg.client, role, from, now, cfg.keptScanBound())
 	cancel()
 	if err != nil {

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,8 +36,6 @@ const (
 	// rollRereadGap is bus.streamSubjectsRereadGap, the least time between the end of one read
 	// of the deployed subjects a judgement makes and the start of the next.
 	rollRereadGap = 250 * time.Millisecond
-	// rollPull is how long a pull of a session's consumer waits for its messages.
-	rollPull = 300 * time.Millisecond
 )
 
 // rollWindowRig is a listener's /v1 routes whose client dials dial (the server at url, or a relay
@@ -46,7 +46,10 @@ const (
 // the bus's own bound on the machine's clock (the core publish's publishBound among them).
 // options are the client's own, applied after heldClient's and its one stream copy
 // (bus.WithReplicas(1)): a reread gap's clock (bus.WithRereadClock), which a row drives apart
-// from the held bounds, or a request wait of the row's own.
+// from the held bounds, or a request wait of the row's own. The routes' bounds and the
+// session-consumer connection's are held (holdRouteBounds), so a registration's budget and its
+// consumer calls, a deregistration's consumer delete and a reaper's read of a session's record
+// end no work a row needs answered; a row that drives a route's bound puts a fake of its own there.
 func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption) (*sessionConsumerRig, natsgo.JetStreamContext) {
 	t.Helper()
 	if bus.StreamCaptures(rollTopic) {
@@ -59,6 +62,7 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRouteBounds(rig.deps)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -117,13 +121,15 @@ func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 // the read's end), fails at once if the publish answers before it, moves the clock to one
 // nanosecond short of the gap's end, where the wait is still armed, and then to its end. The
 // route's own budget is held (onStillClock), so the route's 3.5 s on the machine's clock decides
-// nothing.
+// nothing. The client's periodic read clock stays held (bus.WithStreamSubjectsRefreshClock), so
+// no read but the ones the row's publishes make ends the view of the subjects that held before
+// the newer build's start.
 func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *testing.T) {
 	t.Parallel()
 	const uncaptured = "notifications.lxspec.probe.gap"
 	url := testnats.URL(t)
 	gap := clocktest.New(time.Now())
-	rig, js := rollWindowRig(t, url, url, bus.WithRereadClock(gap))
+	rig, js := rollWindowRig(t, url, url, bus.WithRereadClock(gap), bus.WithStreamSubjectsRefreshClock(clocktest.New(time.Now())))
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 
 	// A publish of a topic no stream captures reads the subjects again, and is refused on that
@@ -193,12 +199,14 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 // pull's stall are held by heldClient's still fakes, and the route's budget by onStillClock: on
 // the machine's clock a loaded runner could spend the budget on the read's wait and fail the
 // publish before its flush, and here the row waits for the read's end and the server's answers
-// alone.
+// alone. The client's periodic read clock stays held (bus.WithStreamSubjectsRefreshClock), so
+// the publish's read is the one read the relay counts, and no other ends the view of the
+// subjects the row needs.
 func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL(), bus.WithRequestWait(0))
+	rig, js := rollWindowRig(t, url, relay.URL(), bus.WithRequestWait(0), bus.WithStreamSubjectsRefreshClock(clocktest.New(time.Now())))
 	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
@@ -235,17 +243,17 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	deployNewerBuildsStream(t, granted.AdminURL, rollNewerSubject)
-	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
+	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the admin: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	registry, err := store.Open(t.Context(), admin.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), admin.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), admin.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), admin.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -270,20 +278,83 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 
 // pullOnce sends one pull request to sessionID's consumer, as a session's relay does, acks what it
 // delivers, and returns the subjects of those messages.
+//
+// The pull is a waiting one, bound by the shared give-up alone (testnats.Context), and it ends on
+// what the server says of the consumer (its info), never on a span with nothing delivered: once
+// the consumer has read the stream past the last message the stream held when the pull was sent
+// (its delivered stream sequence) and every message it delivered since then (its delivered
+// consumer sequence) has arrived. The server's read for a pull moves the consumer past each
+// message its filter leaves out as it moves it past each one it delivers, so a pull that delivers
+// nothing still moves the consumer on, as the relay's own pull does, and a later message the
+// filter takes is the next one it delivers.
 func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
+	stream, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s before the pull of %s's consumer: %v", bus.Stream, sessionID, err)
+	}
+	through := stream.State.LastSeq
+	before, err := js.ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the consumer of %s before its pull: %v", sessionID, err)
+	}
 	pull, err := js.PullSubscribe("", name, natsgo.Bind(bus.Stream, name))
 	if err != nil {
 		t.Fatalf("bind the consumer of %s: %v", sessionID, err)
 	}
 	defer func() { _ = pull.Unsubscribe() }()
-	messages, err := pull.Fetch(10, natsgo.MaxWait(rollPull))
-	if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	batch, err := pull.FetchBatch(10, natsgo.Context(ctx))
+	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
+	}
+	arrivals := batch.Messages()
+	var messages []*natsgo.Msg
+	testwait.Until(t, fmt.Sprintf("the pull of %s's consumer to read the stream past sequence %d and hand over every message it delivered", sessionID, through), func() (string, bool) {
+		for arrivals != nil {
+			select {
+			case message, open := <-arrivals:
+				if !open {
+					// The server ended the request at its expiry, past which nothing more
+					// arrives; the consumer's state alone decides the wait from here.
+					arrivals = nil
+					if err := batch.Error(); err != nil {
+						t.Fatalf("the pull of %s's consumer ended with %v", sessionID, err)
+					}
+					continue
+				}
+				messages = append(messages, message)
+				continue
+			default:
+			}
+			break
+		}
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			t.Fatalf("read the consumer of %s during its pull: %v", sessionID, err)
+		}
+		delivered := info.Delivered.Consumer - before.Delivered.Consumer
+		return fmt.Sprintf("read through stream sequence %d, %d delivered, %d received", info.Delivered.Stream, delivered, len(messages)),
+			info.Delivered.Stream >= through && uint64(len(messages)) == delivered
+	})
+	cancel()
+	// Stop the client reader before dropping its subscription, then send a request on that same
+	// connection. Its answer proves the server processed the unsubscribe, so the old pull cannot
+	// take a message meant for the next pull after re-registration.
+	testwait.Receive(t, "the cancelled pull's client reader to stop", batch.Done())
+	if err := batch.Error(); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("finish the pull of %s's consumer: %v", sessionID, err)
+	}
+	if err := pull.Unsubscribe(); err != nil {
+		t.Fatalf("unsubscribe the finished pull of %s's consumer: %v", sessionID, err)
+	}
+	if _, err := js.ConsumerInfo(bus.Stream, name); err != nil {
+		t.Fatalf("confirm the server processed %s's pull unsubscribe: %v", sessionID, err)
 	}
 	subjects := make([]string, 0, len(messages))
 	for _, message := range messages {
@@ -307,7 +378,7 @@ func pullOnce(t *testing.T, js natsgo.JetStreamContext, sessionID string) []stri
 // registration's wider filter kept that position (consumer.go:2695-2754): the message was never
 // delivered.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const sessionID = "ses_roll_empty_pull"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -333,7 +404,7 @@ func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAnEmptyPull(t *testing.
 // moved the consumer past the message on the topic, and the next registration's wider filter kept
 // that position: the message on the topic was never delivered.
 func TestATopicAddedAfterItsRegistrationIsDeliveredAcrossAMessageDeliveredBeforeTheNextRegistration(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const sessionID = "ses_roll_delivered_between"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
@@ -436,6 +507,10 @@ func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *test
 	const sessionID = "ses_roll_stopped_follower"
 	url := testnats.URL(t)
 	rig, js := rollWindowRig(t, url, url)
+	// The rig's delivery bounds are held before its first request (holdRigDeliveryBounds), so the
+	// one stored wake the handler below raises is not ended by its attempt's bound on the
+	// machine's clock.
+	holdRigDeliveryBounds(t, rig)
 
 	releaseFollowedSession(t, rig, sessionID, rollTopic)
 	reapFollowedSession(t, rig, sessionID)
@@ -471,7 +546,7 @@ func TestAStoppedRowKeepsAnUncapturedTopicAndWakesOnceASubjectCapturesIt(t *test
 // its filter does not match, would skip what the stream stores on that form after the newer
 // build's start until a later write of the filter took the form in.
 func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInTheFilter(t *testing.T) {
-	// Not parallel: its pull waits 300 ms (rollPull) for a message handed it at once.
+	t.Parallel()
 	const (
 		sessionID   = "ses_roll_second_form"
 		olderIssues = "notifications.dispatch.issue.INFRA-12.>"
@@ -485,7 +560,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -505,7 +580,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	}); err != nil {
 		t.Fatalf("the older build creates %s: %v", bus.Stream, err)
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -515,6 +590,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 			followed, client.DeployedStreamCaptures(followed), second, client.DeployedStreamCaptures(second))
 	}
 	rig := newSessionConsumerRigOn(t, client, url)
+	holdRouteBounds(rig.deps)
 
 	rig.subscribe(t, consumerRegistration(sessionID, "e", followed))
 	filters := rig.filters(t, sessionID)

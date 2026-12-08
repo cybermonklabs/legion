@@ -37,15 +37,23 @@ type Buckets struct {
 	Windows
 
 	client *bus.Client
-	// clock is the clock each read's bound (readTimeout, within) is armed on: nil, which every
-	// caller leaves it, is clock.Real(), and a test of this package sets a clocktest.Fake that it
-	// moves to the bound of a read it holds.
+	// clock arms each read's bound (readTimeout, within). WithReadClock can replace it for a
+	// test; nil keeps clock.Real().
 	clock clock.Clock
 
 	mu       sync.Mutex
 	js       nats.JetStreamContext
 	roles    *bus.KeyValue
 	sessions *bus.KeyValue
+}
+
+// BucketOption configures one bucket reader before its first read.
+type BucketOption func(*Buckets)
+
+// WithReadClock replaces the clock each bucket read's deadline runs on. It does not change the
+// clock in Windows that judges session age. Nil keeps the real clock; no deployment sets it.
+func WithReadClock(c clock.Clock) BucketOption {
+	return func(b *Buckets) { b.clock = c }
 }
 
 // NewBuckets returns Buckets reading through client, its JetStream context on the current
@@ -56,8 +64,12 @@ type Buckets struct {
 // deployment did not set calls a holder the listener still calls unresponsive gone, and marks
 // its event published with nothing sent. A caller that does mean the compiled windows passes a
 // zero Windows, whose own zero fields are session.LiveWindow and session.GoneHorizon.
-func NewBuckets(client *bus.Client, windows Windows) *Buckets {
-	return &Buckets{Windows: windows, client: client}
+func NewBuckets(client *bus.Client, windows Windows, options ...BucketOption) *Buckets {
+	b := &Buckets{Windows: windows, client: client}
+	for _, option := range options {
+		option(b)
+	}
+	return b
 }
 
 // openBucketHook, when set, runs before each bucket open (bucket). It is nil outside tests.

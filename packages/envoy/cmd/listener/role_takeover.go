@@ -287,6 +287,11 @@ type takeoverFaultHooks struct {
 	// clock. It is set apart from the fault set, which a row replaces as it goes, so it holds for
 	// the whole row.
 	storedAt atomic.Pointer[func(subject string, seq uint64, at time.Time) time.Time]
+	// recordWritten translates a record's server-written time into a test's logical clock frame.
+	// recordCommitted supplies the committed revision and its logical write time to that test.
+	// Both are nil in production; a translation must remain stable for a committed revision.
+	recordWritten   atomic.Pointer[func(bus.StoredTakeoverRecord) time.Time]
+	recordCommitted atomic.Pointer[func(subject string, revision uint64, at time.Time)]
 }
 
 // faults is the seam set in force on h, never nil.
@@ -458,7 +463,18 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 	if !cfg.holdsConsumerGrant(ctx) {
 		return nil, nil
 	}
-	return cfg.client.TakeoverRecords(ctx, role)
+	records, err := cfg.client.TakeoverRecords(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.takeoverFaults != nil {
+		if translate := cfg.takeoverFaults.recordWritten.Load(); translate != nil {
+			for i := range records {
+				records[i].Written = (*translate)(records[i])
+			}
+		}
+	}
+	return records, nil
 }
 
 // runTakeoverPasses runs passes of each of records that is not finished, each record's until one
@@ -886,7 +902,13 @@ func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	}
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
 	defer cancel()
-	return cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	revision, err := cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
+	if err == nil && cfg.takeoverFaults != nil {
+		if committed := cfg.takeoverFaults.recordCommitted.Load(); committed != nil {
+			(*committed)(stored.Subject, revision, cfg.now())
+		}
+	}
+	return revision, err
 }
 
 // roleOfLaneTopic is the key of the claim a role lane's topic names (store.RoleClaimKeyOf), and
