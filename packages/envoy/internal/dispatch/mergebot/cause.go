@@ -8,14 +8,19 @@ import (
 	"strings"
 )
 
-// The failed-target file: what the cause reader reads (FindCause), one for each failed leg of a
-// CI run. The step "Write each failed target and the files it reads" of
-// .github/actions/bazel-test/action.yml writes it, through `bazel-replay failed-inputs`
-// (tools/bazelci/cmd/bazel-replay), once the leg's Bazel command has failed. It uploads it alone,
-// as the artifact FailedTargetsArtifactPrefix + "<job>-<unit>-<leg>" (the action's job, unit and
-// leg inputs) whose zip holds the one file FailedTargetsName, so the reader's caller downloads it
-// with delivery.ReadArtifactFile, which reads the one file of a zip. A leg that passed writes
-// none.
+// The failed-target file: what the cause reader reads (FindCause), one for each failed job of a
+// CI run. A job of ci.yaml's shard, browser or lint matrix runs `bazel-shards run` over its entry
+// of the shard plan, one Bazel command for each configuration group. Where one failed, the job's
+// step "Write each failed target and the files it reads" writes this file for the whole entry
+// through `bazel-replay failed-inputs` (tools/bazelci/cmd/bazel-replay/failedinputs.go), and the
+// job uploads it alone, through its identity-out check, as the artifact
+// FailedTargetsArtifactPrefix + "<job id>": the job's `job.check_run_id`, which is the job's id
+// in the run's jobs list (GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
+// each job's "id"). So the caller finds each failed job's file by that id, never by counting, and
+// a job with no such artifact wrote none (it failed outside its configuration groups, or before
+// the step could run). The artifact's zip holds the one file FailedTargetsName, so the caller
+// downloads it with delivery.ReadArtifactFile, which reads the one file of a zip. A job that passed
+// writes none.
 const (
 	FailedTargetsArtifactPrefix = "bazel-failed-"
 	FailedTargetsName           = "failed-targets.json"
@@ -27,14 +32,16 @@ const (
 // FailedTargetsFile is the failed-target file's JSON object. Its fields:
 //
 //   - version: FailedTargetsVersion.
-//   - complete: true when every target the leg asked for ran to a result, so each target that
-//     failed is in targets and every other target passed. The build events then hold the
-//     command's start, its finish and the stream's last event; Bazel ended SUCCESS (exit 0) or
-//     TESTS_FAILED (exit 3, with a failed test named); every configured target completed, and
-//     every test has a test summary of its own result, but a target skipped as incompatible with
-//     the platform; no target or pattern was aborted for another reason; the canonical command
-//     line names the deleted packages; and each failed target's inputs read. A build failure stops
-//     the command, so targets after it have no result: false. A missing field reads false.
+//   - complete: true when every target the entry asked for ran to a result, so each target that
+//     failed is in targets and every other target passed. Each configuration group then kept build
+//     events that post every event they announce (a target the pattern expansion announced among
+//     them) and hold the command's start, its finish and the stream's last event; Bazel ended
+//     SUCCESS (exit 0) or TESTS_FAILED (exit 3, with a failed test named); every configured target
+//     completed, and every test has a test summary of its own result, but a target skipped as
+//     incompatible with the platform; no target or pattern was aborted for another reason; every
+//     group's canonical command line names the same deleted packages; and each failed target's
+//     inputs read and resolve to files of the checkout. A build failure stops the command, so
+//     targets after it have no result: false. A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
@@ -43,23 +50,24 @@ const (
 //     globalFile of tools/bazelci/cmd/bazel-replay/graph.go, written out by the writer, so the rule
 //     has one source.
 //   - global_dirs: directories each file under which reaches every target: the workflows, which
-//     set each job's flags, environment and services and are no input of any target, as the CI
-//     router's own rule runs every job whole on a merge group that changes one.
-//   - packages: every Bazel package of the leg's checkout, as the directory, relative to the
+//     set each job's flags, environment and services and are no input of any target.
+//   - packages: every Bazel package of the job's checkout, as the directory, relative to the
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
-//   - targets: each failed target, sorted by label, with label (as Bazel's build events name it),
-//     status (the test summary's overall status: FAILED, TIMEOUT, REMOTE_FAILURE or
-//     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build) and
-//     inputs: the repository files the target reads, sorted, relative to the workspace. They are
-//     the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
-//     `bazel query 'deps(<the failed targets>)' --output=streamed_jsonproto` at the leg's
+//   - targets: each failed target, in the order of the entry's configuration groups and each
+//     group's sorted by label (a label two groups failed is listed for each), with label (as
+//     Bazel's build events name it), status (the test summary's overall status: FAILED, TIMEOUT,
+//     REMOTE_FAILURE or FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and
+//     failed to build) and inputs: the repository files the target reads, sorted, relative to the
+//     workspace. They are the walk of tools/bazelci/cmd/bazel-replay/graph.go (Graph.Files) over
+//     `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto` at the job's
 //     checkout: each source file of the main repository in the target's transitive closure, and
-//     the BUILD file of each rule of the main repository in it; and the files of the job's own
-//     steps target (//.github/ci/jobs:<job>_steps) and of each steps target the leg's unit names:
-//     the actions, scripts and inputs of the steps that run the target, since a change there
-//     changes how the target runs.
+//     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
+//     the file each ends at, and each file under a directory among them; the group's run_under
+//     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs
+//     each test under, setup-bazel and the configurations file), since a change there changes how
+//     the target runs.
 //
 // A file of 27,000 inputs, as the whole tree of cybermonklabs/legion was in December 2026, is
 // about 2 MB of a target's inputs; the caller's limit on the download bounds how many such targets
@@ -130,13 +138,13 @@ type Cause struct {
 	Targets  []CauseTarget
 }
 
-// FindCause reads the failed-target file of each failed leg of a run of the group's commit, and
+// FindCause reads the failed-target file of each failed job of a run of the group's commit, and
 // finds which members' changes reach each failed target. artifacts holds one entry for each failed
-// job of the run: its leg's file's bytes, or nil for a failed job that wrote none (a job that runs
-// no Bazel leg, or a leg that failed before Bazel wrote its build events). The cause is unknown,
-// and the group splits, when artifacts is empty (with no build graph no test has inputs to read),
-// when an entry is nil or no file this reader reads, and when the files name no failed target,
-// since the run then failed outside them.
+// job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>", or nil for a
+// failed job that has none (a job that runs no configuration group, or one that failed before its
+// step wrote the file). The cause is unknown, and the group splits, when artifacts is empty (with
+// no build graph no test has inputs to read), when an entry is nil or no file this reader reads,
+// and when the files name no failed target, since the run then failed outside them.
 //
 // A member's change reaches a failed target when GitHub cut its file list short; when a path it
 // touches is a global file (the file's global_names and global_suffixes) or lies under one of its

@@ -11,7 +11,7 @@ import (
 )
 
 // failedTargets writes a failed-target file (mergebot.FailedTargetsFile) whose targets each read
-// the inputs given; complete says every target the leg asked for ran to a result.
+// the inputs given; complete says every target the job asked for ran to a result.
 func failedTargets(t *testing.T, complete bool, targets map[string][]string) []byte {
 	t.Helper()
 	file := mergebot.FailedTargetsFile{
@@ -124,14 +124,14 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	}
 }
 
-// A leg whose Bazel command stopped before every target it asked for ran (a build failure stops
-// it) cannot show that the group's change breaks nothing: a failed test no member reaches does
+// A job whose Bazel commands stopped before every target they asked for ran (a build failure stops
+// one) cannot show that the group's change breaks nothing: a failed test no member reaches does
 // not land the group, which splits. A member that a failed target names alone still leaves.
-func TestMergeBotRedGroupAnIncompleteLegDoesNotLand(t *testing.T) {
+func TestMergeBotRedGroupAnIncompleteFileDoesNotLand(t *testing.T) {
 	t.Parallel()
 	c := mergebot.FindCause([][]byte{failedTargets(t, false, aTest)}, []mergebot.MemberChange{change(1, "b/b.go")})
 	if c.Complete {
-		t.Fatalf("cause %+v reads an incomplete leg as complete", c)
+		t.Fatalf("cause %+v reads an incomplete file as complete", c)
 	}
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 	c = mergebot.FindCause([][]byte{failedTargets(t, false, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
@@ -224,10 +224,10 @@ func TestMergeBotRedGroupATruncatedFileListReachesEveryFailedTest(t *testing.T) 
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
 }
 
-// Each failed target of every failed leg counts: the members each names alone leave, and the
+// Each failed target of every failed job counts: the members each names alone leave, and the
 // rest is built again with no split, since a target several members reach may be the work of one
 // that leaves. A target several members reach and none names alone splits the group.
-func TestMergeBotRedGroupTheFailedTargetsOfEveryLegCount(t *testing.T) {
+func TestMergeBotRedGroupTheFailedTargetsOfEveryJobCount(t *testing.T) {
 	t.Parallel()
 	legA := failedTargets(t, true, map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}})
 	legB := failedTargets(t, true, map[string][]string{"//b:b_test": {"b/BUILD.bazel", "b/b.go", "b/c.go"}})
@@ -239,12 +239,13 @@ func TestMergeBotRedGroupTheFailedTargetsOfEveryLegCount(t *testing.T) {
 	wantVerdict(t, c, mergebot.CauseSplits, nil)
 }
 
-// The file the bazel-test action's step writes for tools/bazelci/testdata/bazel/failure/bep.json
-// (one failed target, //:fail_test, in a job whose steps target holds .github/ci/jobs/steps.sh),
-// as tools/bazelci/cmd/bazel-replay's failed-inputs wrote it, reads as the format says: a change
-// to fail_test.sh is the cause, and one to pass_test.sh is not; a change to the job's step file or
-// to a workflow reaches the failed target too.
-func TestMergeBotRedGroupReadsTheFileTheActionWrites(t *testing.T) {
+// The file ci.yaml's step "Write each failed target and the files it reads" writes for an entry
+// whose failed group kept tools/bazelci/testdata/bazel/failure/bep.json (one failed target,
+// //:fail_test) and whose other group passed, as tools/bazelci/cmd/bazel-replay's failed-inputs
+// wrote it, with a stand-in file in each target of the job's runner, reads as the format says: a
+// change to fail_test.sh is the cause, and one to pass_test.sh is not; a change to a file of the
+// runner or to a workflow reaches the failed target too.
+func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 	t.Parallel()
 	written, err := os.ReadFile("testdata/cause-failed-targets.json")
 	if err != nil {
@@ -252,10 +253,10 @@ func TestMergeBotRedGroupReadsTheFileTheActionWrites(t *testing.T) {
 	}
 	c := mergebot.FindCause([][]byte{written}, []mergebot.MemberChange{change(1, "pass_test.sh"), change(2, "fail_test.sh")})
 	if c.Unknown != "" || !c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "//:fail_test" || c.Targets[0].Status != "FAILED" {
-		t.Fatalf("cause %+v, want the one failed target //:fail_test of a complete leg", c)
+		t.Fatalf("cause %+v, want the one failed target //:fail_test of a complete file", c)
 	}
 	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
-	for _, path := range []string{".github/ci/jobs/steps.sh", ".github/workflows/ci.yaml"} {
+	for _, path := range []string{"tools/bazelci/cmd/bazel-shards/main.go", "bazel/tools/with-tools.sh", ".github/ci/jobs/setup.sh", ".github/ci/configurations.json", ".github/workflows/ci.yaml"} {
 		c = mergebot.FindCause([][]byte{written}, []mergebot.MemberChange{change(1, "pass_test.sh"), change(3, path)})
 		if got, leave := c.Verdict(); got != mergebot.CauseLeaves || !slices.Equal(leave, []int{3}) {
 			t.Errorf("a change to %s: verdict %q leaving %v, want #3 to leave (cause %+v)", path, got, leave, c)
