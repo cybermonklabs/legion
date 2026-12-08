@@ -351,9 +351,11 @@ func taskCheckboxText(value string, offset int) bool {
 
 // closesTypedBlock reports whether line, written at prefix within the reach of the typed block
 // around it (typedFenceReach), is the lone `:::` that closes the block, which the line read on its
-// own cannot show.
+// own cannot show. It uses the fence parser's whitespace rule (fenceColons): only ASCII spaces,
+// tabs and line feeds around the colons. Other whitespace, a no-break space among it, leaves
+// the line as text.
 func closesTypedBlock(line, prefix string) bool {
-	return strings.TrimSpace(strings.TrimPrefix(line, prefix)) == ":::"
+	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
 // typedFenceReach reports whether a line written at prefix starts less than four columns past a

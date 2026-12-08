@@ -14,6 +14,8 @@ body: |-
   also judges the line under a task item's checkbox that ends its line as the server does, in a
   quote or a list as well. The strict browser reader splits a paragraph's lines at LF, CRLF and a
   lone carriage return, like the server's write path. Refusal errors identify the text's source line.
+  Inside a typed block, literal `:::` after a no-break space now keeps its bytes. The document
+  writer uses the parser's closing-fence whitespace rule instead of Unicode trimming.
 time: 2026-12-08T08:49:20Z
 custom:
     Issue: LINUX-3148
