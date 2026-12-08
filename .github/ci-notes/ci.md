@@ -2056,6 +2056,9 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch at 180 seconds, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
@@ -4830,6 +4833,11 @@ check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private
 check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
 runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
 is the whole checkout it needs.
+
+`pr-title-check.sh` checks the text of every pull request the run merges, including the entries ahead of the merge group's own pull request.
+`merge-group-entries.sh` lists those entries with the base script's fetch bounded at 180 seconds by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+The bound leaves the rest of the job's 10 minutes for the step's other reads.
+The step fails when any pull request fails its checks.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
