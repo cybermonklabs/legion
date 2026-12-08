@@ -496,7 +496,7 @@ echo "case: native-output jobs need no unit, while graph-backed jobs still do"
 root="$work/root-native"
 cp -R "$script_dir/testdata/coverage-list-native" "$root"
 mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
-cp "$script_dir/../.github/scripts/go_legs.py" "$root/.github/scripts/"
+cp "$script_dir/../.github/scripts/go_legs.py" "$script_dir/../.github/scripts/go_build_tags.py" "$root/.github/scripts/"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
 : > "$work/empty-query"
 cat > "$work/native-bin/go" <<'STUB'

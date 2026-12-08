@@ -449,7 +449,7 @@ class AuditedScript(NamedTuple):
 # timeout and package values are written as the script spells them: they change no base tag.
 AUDITED_GO_SCRIPTS = {
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
-        "fa60f1c4749c1e191e006228c7ceb6717a94441d6d810936e2c72b0225e3c832",
+        "710ae7d02f2ecabce6f145364143efed49b11490ff91535175195d74d0f85167",
         (("packages/envoy", 'go test -json -count=1 -tags testhooks "${race[@]}" "${skip[@]}" '
           '-timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}"'),),
         'cd "$(dirname "$0")/.." moves into packages/envoy; build=(-tags testhooks) is the only '
@@ -503,10 +503,7 @@ AUDITED_GO_SCRIPTS = {
         "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it; no target or "
         "workflow runs that verb (run-step.test.sh runs stack.sh setup with a stand-in go)",
         (("packages/envoy/loadtest/stack.sh",
-          "fccffffdbf56a9b8b7d63fd33fee4a8ef00c8b45d2bd5d8076bc55c805b3501e"),)),
-    "packages/envoy/scripts/dev-postgres.sh": AuditedScript(
-        "e81581e95adfd2862a375ea0b5d8f4ec5dab203ae1770af53794e10566dc7043", (),
-        "the match is a refusal message naming the priorities read's bound test; it runs no go"),
+          "af1e15684c8b095f95ee79481feebd624d2525e511f854533eaf94329465986f"),)),
     ".github/scripts/check-daemon-api-contract.sh": AuditedScript(
         "429d82170e0d615c348c892b04ce0778360acfeca7e4db21aa33a7b359b57563", (),
         "the matches are its refusal messages, which tell a person to run go test in packages/daemon; "
@@ -515,6 +512,77 @@ AUDITED_GO_SCRIPTS = {
         "b103b87a520d6ffe5af5fbd883737e38fdec36f6b161b2e5dbefcd7761603b2b", (),
         'go() runs ["go", *args] with its two callers\' argv alone, tool dist list and list -e -find; '
         "the docstring's go vet loop is the generated Darwin vet of the go_vet_darwin targets"),
+    ".github/scripts/go_legs.py": AuditedScript(
+        "c5f7ac18b9c839caf50058b1f0122a1c53ccc805ad11a723fc908d034a13d3c3",
+        (("packages/envoy", "go list -e -find -tags testhooks -f {{.Dir}} ./..."),
+         ("packages/envoy", "go test -list . -race -tags=testhooks ./internal/dispatch/docs/")),
+        "go_packages lists the module it is given under go_build_tags.BASE_TAGS' tag, and go_tests "
+        "lists a split package's tests under base_flags, which joins that tag to the leg's own flags; "
+        "the go list is no test, named so its base tag is held too. The workflows run it in "
+        "packages/envoy alone, the one module .github/go-legs.yaml holds (any other exits 2 before a "
+        "go command): envoy-go's legs pass no flag and split no package, so they run the go list "
+        "alone, and envoy-go-race-docs passes -race -tags=testhooks for internal/dispatch/docs; the "
+        "other matches are its docstrings and messages"),
+    ".github/scripts/go-legs.test.sh": AuditedScript(
+        "6c825ac53b533ea5a3c2e74d6b902d0b5477c8057e7a0c86f2ea61159af0a38d", (),
+        "each go test it runs, and the go list and go test -list of the go_legs.py copies it runs, "
+        "runs in a fixture repository it writes under mktemp -d (the modules mod and example.com/envoy "
+        "at packages/envoy), no module of this repository"),
+    ".github/scripts/go_legs_groups.py": AuditedScript(
+        "1177f3883b45d9cfb51577229682556bf0d194771ae25955f707d86a831c73bd", (),
+        "the matches are its docstrings: it reads a go test -list listing and go test -json runs "
+        "from the files it is given, and starts no process"),
+    ".github/scripts/race_memory.py": AuditedScript(
+        "2024a99ed68c25ae5da3bc075647f834e9d4caaf174f42c222b681f24e55518b", (),
+        "the matches are its docstrings: it runs the command it is given, whose go test is its "
+        "caller's (envoy-go-race-docs' step line, which this case reads as a step's go test), and "
+        "no go of its own"),
+    ".github/scripts/go-cpu-exec.py": AuditedScript(
+        "0a2e17bfd416f6dfe80e28f19fa8c4ada2994c99944d526646a488f3315d9dc8", (),
+        "the matches are its docstring: it runs the binary go test -exec or Bazel's --run_under "
+        "hands it, and no go"),
+    ".github/scripts/go_cpu_record.py": AuditedScript(
+        "0063b4ce9eb23e9edc149c2924bd5bed656f7fe5714a1c0e94be24d47cb63bf9", (),
+        "the match is its docstring; its subprocess calls run gh and git alone"),
+    ".github/scripts/testcontainers_links.py": AuditedScript(
+        "71f7c2bc4ebbe07d380c776cd3e97442d8ea46666103adb2f0520d30429686b7", (),
+        'go() runs ["go", *args] for its four callers, each a go list (-deps, -e, ./...), and no '
+        "go test or vet"),
+    ".github/scripts/bun_test_steps.test.sh": AuditedScript(
+        "fb004fb2ebf26da5b3a5a95801d42bb82214ad477a52b429822c7432bf71da25", (),
+        'the match, "$bun" test, is a line of the fixture workflow it writes for check-workflow-files.sh\'s '
+        "rule 10 to read as no bun test; it runs no go"),
+    ".github/scripts/ci-workflow-rules.test.sh": AuditedScript(
+        "61e6b3fd75c89e5ef4bbec87e8766c109921f9170ade9ac07d7fdd90115f3e5e", (),
+        "the matches are lines of the fixture workflows it writes for check-workflow-files.sh's rules "
+        "18 and 19 to read, and the messages it expects of them; it runs no go"),
+    "bazel/bazel-select.test.sh": AuditedScript(
+        "a1bebad3b7c5408f88ff8ce7e048ccef1bd4061aacbe353d117fcf4cbee73a70", (),
+        "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
+        '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
+    "bazel/coverage-list.py": AuditedScript(
+        "ca36d40fcbc1cc307cf780a092ab0275ed14bcda0be2d6df2f44c63ad01fa0cd", (),
+        "the matches are its docstrings; native_command, its one subprocess call, runs a native "
+        "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
+        "its commands) and bun run <script> --list, never the step's go test"),
+    "bazel/coverage-list.test.sh": AuditedScript(
+        "c98a3b2ccbaa15149aaddef36e5e32e000a03783f7c356f0d107eb1e0917fc9a", (),
+        "the matches are the listing lines it expects; its native cases run coverage-list.py with "
+        "PATH=$work/native-bin:$PATH, whose go is a stand-in answering list -e and test -list, and no "
+        "other case reaches a go"),
+    "scripts/red-at-base.sh": AuditedScript(
+        "c0ef8eb7265f9e597c43e6cd27f0ad86625a66b20586b2d519a8ae8c893ba690", (),
+        "its go list and go test runs are in a git worktree of --base, a commit of the checkout it "
+        "runs in, at the list's <dir>; red-at-base.test.sh runs it in the scratch git repository it "
+        "makes under mktemp -d, whose modules are no module of this repository; on this repository "
+        "a person runs it",
+        (("scripts/red-at-base.test.sh",
+          "7b83ea822f0ca25d614d3aa2a7ad1f1290845496e752a547182eeb87dbf6ef7b"),)),
+    "scripts/red-at-base.test.sh": AuditedScript(
+        "7b83ea822f0ca25d614d3aa2a7ad1f1290845496e752a547182eeb87dbf6ef7b", (),
+        "each go test it runs, its own, scratch-driver.sh's and red-at-base.sh's, runs in the scratch "
+        "git repository it makes under mktemp -d or in the tool's worktrees of it, whose modules are "
+        "no module of this repository"),
     ".github/scripts/daemon-api-contract-merge-order.test.sh": AuditedScript(
         "b3be22625c5b81f366a56cb223469f65a8d255613bdf37c82b91bb1591f73c96",
         (("packages/daemon", "go test -count=1 ./internal/api/ -update"),

@@ -103,12 +103,14 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The sampler reads the native go test -json stream, records the tests at each memory sample,
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
-      # go_legs.py lists the current package tests before assigning their anchored -run pattern.
+      # go_legs.py lists the current package tests under this step's own -race and -tags (the
+      # module's base tag, testhooks, which every go test of it passes) before assigning their
+      # anchored -run pattern.
       # pipefail preserves a refused listing; xargs -r starts no test on empty output.
       - name: Race-test the document service
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race -tags=testhooks | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -tags testhooks -timeout 60m
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

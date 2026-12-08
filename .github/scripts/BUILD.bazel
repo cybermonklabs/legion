@@ -598,6 +598,7 @@ harness_test(
     name = "go_legs_test",
     src = "go-legs.test.sh",
     data = [
+        "go_build_tags.py",
         "go_legs.py",
         "go_legs_groups.py",
         "test-lib.sh",
