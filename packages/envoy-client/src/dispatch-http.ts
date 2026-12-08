@@ -4907,7 +4907,7 @@ export class DispatchClient {
    * `#routeAnswer` gives them back as they came.
    */
   async #response<T>(method: string, url: string, response: Response): Promise<T> {
-    if (response.ok && isAttachment(response)) {
+    if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
         `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)} answered ` +
