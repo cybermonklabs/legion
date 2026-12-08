@@ -1219,13 +1219,23 @@ The summary has a line per pull request at the head, with its rank and its readi
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.
 For example: `not ready: GitHub answers that #<n> at <sha7> conflicts with <base>`.
-A line of a pull request that waits for the queue cap names the queue's length, the cap and how many pull requests, ready or not, wait above it.
-That count holds each pull request that waits for the cap before it, and each layer that waits for layers below it that each wait for the cap or are so counted, since that layer takes a place right after them.
+A queue-cap wait line names the queue's length and cap, and how many pull requests wait above it.
+That number includes pull requests that are not ready.
+The line also names the places taken first and each pull request that holds one.
+It names the places given to heads above it in the pass, and the places its own head needs.
+The sum of the queue's length and these three place counts is more than the cap, unless another pull request waits above it.
+The count waiting above includes each pull request that waits for the cap before it.
+It also includes each layer that waits for layers below it that each wait for the cap or are so counted.
+That layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
-The title of a wait for the queue cap names no number that moves as the queue does, so a new queue length or count above is a patch of the summary.
+The title of a wait for the queue cap names no number that moves as the queue does.
+A wait's summary can change with the queue's length, places taken first, places given, places needed or count waiting above.
+The window patches that summary while the head's conclusion and title stay the same.
+A change of the pull requests at a head can change both its places needed and its title.
+A new title gets a new run.
 Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
 A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 200, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
 While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 200 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.
