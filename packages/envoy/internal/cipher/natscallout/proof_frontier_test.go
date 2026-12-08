@@ -1,0 +1,162 @@
+//go:build unix
+
+package natscallout
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// Exercise the grant on an embedded JetStream server, not a deployed hub.
+func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
+	t.Parallel()
+	const (
+		audience        = "envoy-nats"
+		otherStream     = "PROOF_FRONTIER_OTHER"
+		otherSubject    = "example.frontier.other"
+		dispatchDurable = "proof-frontier-dispatch-EXAMPLE"
+		dispatchFilter  = contracts.DispatchIssueTopicPrefix + "EXAMPLE.>"
+		payload         = "inert fixture"
+	)
+	dispatchSubject := contracts.DispatchIssueSubject("EXAMPLE", "EXAMPLE-1", "comment.created")
+	services, err := config.ParseNATSServices("proof-frontier/-/EXAMPLE=" + proofFrontierAccount)
+	require.NoError(t, err)
+
+	issuer := oidctest.New(t)
+	signing := issuer.PublishKey(t, "proof-frontier-test")
+	keys, err := oidc.NewKeys(t.Context(), issuer.URL())
+	require.NoError(t, err)
+	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	require.NoError(t, err)
+	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
+	mint := func(t *testing.T, aud string) string {
+		t.Helper()
+		claims := issuer.Claims(proofFrontierAccount, aud)
+		claims["exp"] = time.Now().Add(30 * time.Minute).Unix()
+		return issuer.Mint(t, signing, claims)
+	}
+
+	calloutKeys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	server, url := testnats.StartWithCalloutServer(t, calloutKeys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: otherStream, Subjects: []string{otherSubject}, Storage: nats.MemoryStorage})
+	adminJS, err := jetstream.New(admin)
+	require.NoError(t, err)
+	provision := func(stream, durable, filter string) jetstream.ConsumerConfig {
+		t.Helper()
+		consumer, err := adminJS.CreateConsumer(t.Context(), stream, jetstream.ConsumerConfig{
+			Durable: durable, FilterSubject: filter, AckPolicy: jetstream.AckExplicitPolicy,
+		})
+		require.NoError(t, err)
+		return consumer.CachedInfo().Config
+	}
+	dispatchConfig := provision(bus.Stream, dispatchDurable, dispatchFilter)
+	_, err = adminJS.Publish(t.Context(), dispatchSubject, []byte(payload))
+	require.NoError(t, err)
+	denied := []struct{ stream, durable, filter string }{
+		{bus.Stream, "proof-frontier-status-export", "notifications.example.status-export"},
+		{bus.Stream, "proof-frontier-checker-main", "notifications.example.checker-main"},
+		{bus.Stream, "proof-frontier-dispatch-OTHER", contracts.DispatchIssueTopicPrefix + "OTHER.>"},
+		{bus.Stream, "proof-frontier-dispatch-example", "notifications.example.lowercase"},
+		{bus.Stream, "example-third-consumer", "notifications.example.third"},
+		{otherStream, dispatchDurable, otherSubject},
+	}
+	for _, fixture := range denied {
+		provision(fixture.stream, fixture.durable, fixture.filter)
+	}
+
+	settings := serviceSettings(t, url, calloutKeys)
+	settings.Services = services
+	startServiceWith(t, settings, Deps{ServiceToken: tokens.Verify}, Decide)
+	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, mint(t, audience)), natsgrant.ProofFrontierInbox)
+	cid, err := reader.GetClientID()
+	require.NoError(t, err)
+	require.Equal(t, "proof-frontier/"+proofFrontierAccount, authorizedUser(t, server, cid))
+	js, err := jetstream.New(reader.Conn)
+	require.NoError(t, err)
+	t.Run(dispatchDurable, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		consumer, err := js.Consumer(ctx, bus.Stream, dispatchDurable)
+		require.NoError(t, err)
+		info := consumer.CachedInfo()
+		require.Equal(t, dispatchFilter, info.Config.FilterSubject)
+		require.Equal(t, jetstream.AckExplicitPolicy, info.Config.AckPolicy)
+		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(time.Second))
+		require.NoError(t, err)
+		msgs := batch.Messages()
+		msg, ok := <-msgs
+		require.True(t, ok, "no message: %v", batch.Error())
+		require.Equal(t, dispatchSubject, msg.Subject())
+		require.Equal(t, payload, string(msg.Data()))
+		<-msgs // Wait for the batch to finish before reading its error.
+		require.NoError(t, batch.Error())
+		require.NoError(t, msg.DoubleAck(ctx))
+	})
+
+	t.Run("refused JetStream requests", func(t *testing.T) {
+		pull := map[string]int{"batch": 1}
+		for _, fixture := range denied {
+			name := fixture.stream + "." + fixture.durable
+			for _, attempt := range []struct {
+				subject string
+				body    any
+			}{
+				{"$JS.API.CONSUMER.INFO." + name, nil},
+				{"$JS.API.CONSUMER.MSG.NEXT." + name, pull},
+				// Authorization is based on the subject, including for a synthetic ACK.
+				{"$JS.ACK." + name + ".1.1.1.123.0", nil},
+			} {
+				t.Run(attempt.subject, func(t *testing.T) {
+					t.Parallel()
+					reader.refused(t, attempt.subject, attempt.body)
+				})
+			}
+		}
+		t.Run("consumer update", func(t *testing.T) {
+			dispatchConfig.MaxAckPending++
+			reader.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+dispatchDurable,
+				map[string]any{"stream_name": bus.Stream, "config": dispatchConfig, "action": "update"})
+		})
+	})
+	t.Run("refused topic publish", func(t *testing.T) {
+		require.NoError(t, reader.Publish(dispatchSubject, []byte(payload)))
+		require.NoError(t, reader.Flush())
+		want := `Permissions Violation for Publish to "` + dispatchSubject + `"`
+		testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+	})
+	t.Run("refused subscriptions", func(t *testing.T) {
+		for _, subject := range []string{"_INBOX.>", natsgrant.JSReadInbox + ".other.*", "notifications.>", dispatchSubject} {
+			_, err := reader.SubscribeSync(subject)
+			require.NoError(t, err)
+			require.NoError(t, reader.Flush())
+			want := `Permissions Violation for Subscription to "` + subject + `"`
+			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+		}
+	})
+	t.Run("refused token for another audience", func(t *testing.T) {
+		_, err := connectWithServiceToken(t, url, mint(t, "other-audience"))
+		require.ErrorIs(t, err, nats.ErrAuthorization)
+	})
+}

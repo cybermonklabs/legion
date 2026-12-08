@@ -161,8 +161,9 @@ func countingRefusals(deps Deps) (Deps, *metrics.Registry) {
 // server.
 func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	const (
-		issueTopic = "notifications.dispatch.issue.T-1.message.created"
-		roleTopic  = "notifications.role.reviewer"
+		issueTopic   = "notifications.dispatch.issue.T-1.message.created"
+		projectTopic = "notifications.dispatch.issue.TT.T-1.message.created"
+		roleTopic    = "notifications.role.reviewer"
 	)
 	message := func(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 		t.Helper()
@@ -189,15 +190,15 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		if attempts[issueTopic] != 2 {
 			t.Errorf("the refused destination was attempted %d times, want twice: the event, then its stand-in", attempts[issueTopic])
 		}
-		if !slices.Equal(published, []string{roleTopic}) {
-			t.Errorf("NATS took %v, want the role route past the refused destination", published)
+		if !slices.Equal(published, []string{roleTopic, projectTopic}) {
+			t.Errorf("NATS took %v, want the role route and the project subject", published)
 		}
 		row := readRefusedRow(t, database, event.ID)
 		if slices.Contains(row.destinations, issueTopic) {
 			t.Errorf("published_destinations %v holds %s, which NATS refused: a reader takes it for delivered", row.destinations, issueTopic)
 		}
-		if !slices.Equal(row.destinations, []string{roleTopic}) {
-			t.Errorf("published_destinations = %v, want the role route alone", row.destinations)
+		if !slices.Equal(row.destinations, []string{projectTopic, roleTopic}) {
+			t.Errorf("published_destinations = %v, want the project subject and the role route", row.destinations)
 		}
 		reason, stored := row.refused[issueTopic]
 		if !stored || !strings.Contains(reason, bus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
@@ -244,8 +245,8 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off for its failed role route",
 				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure))
 		}
-		if len(row.destinations) != 0 {
-			t.Errorf("published_destinations = %v, want none: one destination was refused and the other failed", row.destinations)
+		if !slices.Equal(row.destinations, []string{projectTopic}) {
+			t.Errorf("published_destinations = %v, want only the project subject: the legacy subject was refused and the role route failed", row.destinations)
 		}
 		if _, stored := row.refused[issueTopic]; !stored {
 			t.Errorf("refused_destinations = %v, want %s stored while the event backs off", row.refused, issueTopic)
@@ -259,12 +260,12 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		if attempts[issueTopic] != 2 {
 			t.Errorf("the refused destination was attempted %d times, want twice, both in the first attempt: the retry sends it no more", attempts[issueTopic])
 		}
-		if !slices.Equal(published, []string{roleTopic}) {
-			t.Errorf("NATS took %v, want the role route once, on the retry", published)
+		if !slices.Equal(published, []string{projectTopic, roleTopic}) {
+			t.Errorf("NATS took %v, want the project subject on the first attempt and the role route on the retry", published)
 		}
 		row = readRefusedRow(t, database, event.ID)
-		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{roleTopic}) {
-			t.Errorf("after the retry the event has published_at %v and published_destinations %v, want it published to the role route alone",
+		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{projectTopic, roleTopic}) {
+			t.Errorf("after the retry the event has published_at %v and published_destinations %v, want the project subject and the role route",
 				row.publishedAt, row.destinations)
 		}
 		if _, stored := row.refused[issueTopic]; !stored || len(row.refused) != 1 {
@@ -310,9 +311,9 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		holding(t, deps).scan(context.Background(), unfenced{})
 
 		row = readRefusedRow(t, database, event.ID)
-		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{issueTopic}) || len(row.refused) != 0 {
-			t.Errorf("after the retry the event has published_at %v, published_destinations %v and refused_destinations %v, want it published to %s",
-				row.publishedAt, row.destinations, row.refused, issueTopic)
+		if row.publishedAt == nil || !slices.Equal(row.destinations, []string{issueTopic, projectTopic}) || len(row.refused) != 0 {
+			t.Errorf("after the retry the event has published_at %v, published_destinations %v and refused_destinations %v, want it published to both issue subjects",
+				row.publishedAt, row.destinations, row.refused)
 		}
 	})
 
@@ -378,13 +379,13 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	})
 }
 
-// standInRecorder refuses the first envelope of each event as NATS refuses one past its maximum
-// payload, and takes every later one, the event's stand-in, recording both by event id.
+// standInRecorder refuses the first copy of each event on each subject, and takes every later
+// one, recording both by event ID and subject.
 type standInRecorder struct {
 	publishOnly
 	mu       sync.Mutex
-	refused  map[string]contracts.Envelope
-	standIns map[string][]contracts.Envelope
+	refused  map[[2]string]contracts.Envelope
+	standIns map[[2]string][]contracts.Envelope
 }
 
 func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -394,20 +395,22 @@ func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
 func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, seen := p.refused[item.EventID]; !seen {
-		p.refused[item.EventID] = item
+	key := [2]string{item.EventID, item.Topic}
+	if _, seen := p.refused[key]; !seen {
+		p.refused[key] = item
 		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
 			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
-	p.standIns[item.EventID] = append(p.standIns[item.EventID], item)
+	p.standIns[key] = append(p.standIns[key], item)
 	return answered(nil)
 }
 
-// sent is the envelope NATS refused for eventID and the envelopes it took after it.
-func (p *standInRecorder) sent(eventID string) (contracts.Envelope, []contracts.Envelope) {
+// sent is the envelope NATS refused for eventID on topic and the envelopes it took after it.
+func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []contracts.Envelope) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.refused[eventID], slices.Clone(p.standIns[eventID])
+	key := [2]string{eventID, topic}
+	return p.refused[key], slices.Clone(p.standIns[key])
 }
 
 // Every event NATS refuses gets a stand-in, whatever its payload is. A payload that is not a JSON
@@ -416,7 +419,7 @@ func (p *standInRecorder) sent(eventID string) (contracts.Envelope, []contracts.
 // stand-in keeps the refused envelope's topic, event id and payload_summary, and an object payload
 // keeps its short fields. The outbox logs one standInOutLine for each stand-in NATS takes.
 func TestAStandInIsAlwaysMade(t *testing.T) {
-	const issueTopic = "notifications.dispatch.issue.T-1.issue.updated"
+	topics := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	database := storetest.Open(t)
@@ -447,35 +450,37 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 		ids[index] = "dispatch-" + strconv.FormatInt(event.ID, 10)
 		rows[index] = event.ID
 	}
-	publisher := &standInRecorder{refused: map[string]contracts.Envelope{}, standIns: map[string][]contracts.Envelope{}}
+	publisher := &standInRecorder{refused: map[[2]string]contracts.Envelope{}, standIns: map[[2]string][]contracts.Envelope{}}
 
 	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(context.Background(), unfenced{})
 
 	for index, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			refused, standIns := publisher.sent(ids[index])
-			if refused.EventID != ids[index] {
-				t.Fatalf("NATS was never sent event %s", ids[index])
-			}
-			if len(standIns) != 1 {
-				t.Fatalf("event %s was sent %d stand-ins after NATS refused it, want one", ids[index], len(standIns))
-			}
-			standIn := standIns[0]
-			if standIn.Topic != issueTopic || standIn.EventID != ids[index] || standIn.PayloadSummary != refused.PayloadSummary {
-				t.Errorf("the stand-in has topic %q, event id %q and payload_summary %q, want the refused envelope's %q, %q and %q",
-					standIn.Topic, standIn.EventID, standIn.PayloadSummary, issueTopic, ids[index], refused.PayloadSummary)
-			}
-			var carried struct {
-				Payload map[string]any `json:"payload"`
-			}
-			if err := json.Unmarshal([]byte(standIn.Payload), &carried); err != nil {
-				t.Fatalf("decode the stand-in's event %s: %v", standIn.Payload, err)
-			}
-			if !reflect.DeepEqual(carried.Payload, tc.want) {
-				t.Errorf("the stand-in's payload is %v, want %v", carried.Payload, tc.want)
-			}
-			if n := loggedLines(&logged, "WARN", standInOutLine, fmt.Sprintf("event_id=%d topic=%s", rows[index], issueTopic)); n != 1 {
-				t.Errorf("logged %d %q lines naming event %d and its topic, want one:\n%s", n, standInOutLine, rows[index], logged.String())
+			for _, issueTopic := range topics {
+				refused, standIns := publisher.sent(ids[index], issueTopic)
+				if refused.EventID != ids[index] {
+					t.Fatalf("NATS was never sent event %s on %s", ids[index], issueTopic)
+				}
+				if len(standIns) != 1 {
+					t.Fatalf("event %s was sent %d stand-ins on %s after NATS refused it, want one", ids[index], len(standIns), issueTopic)
+				}
+				standIn := standIns[0]
+				if standIn.Topic != issueTopic || standIn.EventID != ids[index] || standIn.PayloadSummary != refused.PayloadSummary {
+					t.Errorf("the stand-in has topic %q, event id %q and payload_summary %q, want the refused envelope's %q, %q and %q",
+						standIn.Topic, standIn.EventID, standIn.PayloadSummary, issueTopic, ids[index], refused.PayloadSummary)
+				}
+				var carried struct {
+					Payload map[string]any `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(standIn.Payload), &carried); err != nil {
+					t.Fatalf("decode the stand-in's event %s: %v", standIn.Payload, err)
+				}
+				if !reflect.DeepEqual(carried.Payload, tc.want) {
+					t.Errorf("the stand-in's payload is %v, want %v", carried.Payload, tc.want)
+				}
+				if n := loggedLines(&logged, "WARN", standInOutLine, fmt.Sprintf("event_id=%d topic=%s", rows[index], issueTopic)); n != 1 {
+					t.Errorf("logged %d %q lines naming event %d and its topic, want one:\n%s", n, standInOutLine, rows[index], logged.String())
+				}
 			}
 		})
 	}
