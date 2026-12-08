@@ -20,13 +20,10 @@ The tree keeps all other changes.
 
 `ctl-main-texts`, `ctl-forward-only`, `ctl-owner`, `ctl-stacked` and `ctl-word-tests` apply committed `unpatch` manifests instead (below).
 `ctl-lane` applies a committed manifest of `drop` lines (below): `main` wrote the implementer's lane text in its own words, so no commit of #6110 holds it alone, and the manifest drops each such sentence whoever wrote it.
-Except for the two context updates below, each patch is the diff from the label's control tree to #6110's commit `a91e82f0f401`.
-Its `unpatch` restores that label's text to `main` `60db419008bc` and keeps every other line.
+Each patch is the diff from the label's control tree to its reference commit.
+The reference is `a91e82f0f401`, except for `forward-forward-only.patch` and `forward-main-texts.patch`, whose reference is `200d994019b1`.
+Applying `unpatch` restores the label's text to `main` `60db419008bc` and keeps every other line.
 `ctl-main-texts` takes out the texts of `ctl-forward-only`, `ctl-thread` and `ctl-stacked` together; its tree keeps the architect's text changes.
-
-`forward-forward-only.patch` and `forward-main-texts.patch` have `retro.go` hunk context updated against #6110's merged head `200d994019b10ff97b74d2f69afb99db380c8daf`.
-The context keeps `main`'s `Claim: agent` and `Agent: stepAgent(rs.walk, stood)` fields unchanged in both control trees.
-The control changes are unchanged.
 
 The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
 If a named subject is missing or duplicated, or a revert or another manifest line fails, the job prints `UNKNOWN` and exits 3 before starting a run.
@@ -77,7 +74,8 @@ The numbers after a patched file are the hunks of `git diff -U0 60db419008bc a91
 | | `skills/legion-architect/SKILL.md` | `forward-lane-acceptance.txt` | The acceptance line's clause that a held-back job with no label is a `CONTRIBUTING.md` need with no pass until the implementer adds the label and names the need, so the sentence ends at "yours to correct in the check." |
 | `forward-word-tests.txt` (`ctl-word-tests`) | `docs/testing.md` (2), `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md` (the whole file), `packages/daemon/internal/prompts/roles/core/implementer.md` (1), `packages/daemon/internal/prompts/roles/core/reviewer.md` (4) | `forward-word-tests.patch` | The rule that no test reads the words of a prompt, a skill or an agent definition. |
 
-Each patch is written in a worktree of `a91e82f0f401` whose files are the label's control tree, one file at a time in path order, here for `ctl-stacked`:
+Write each patch in a worktree of its reference commit, with the label's control files in place, one file at a time in path order.
+This example uses `ctl-stacked`, whose reference is `a91e82f0f401`:
 
 ```bash
 tree=$(mktemp -d)/tree && git worktree add --detach "$tree" a91e82f0f401 && cd "$tree"
@@ -87,9 +85,8 @@ for file in packages/daemon/internal/prompts/roles/merger.md skills/legion-archi
 done >forward-stacked.patch
 ```
 
-`forward-forward-only.patch` and `forward-main-texts.patch` write `packages/daemon/internal/daemon/retro_after_close_live_test.go` with `-U1`, so that no context line names a deployment key; every other file has git's three context lines.
-For `forward-forward-only.patch` and `forward-main-texts.patch`, `git apply -R` at `200d994019b10ff97b74d2f69afb99db380c8daf` gives the control tree.
-For each other patch, the reference commit remains `a91e82f0f401`.
+`forward-forward-only.patch` and `forward-main-texts.patch` use `-U1` for `packages/daemon/internal/daemon/retro_after_close_live_test.go` to exclude deployment keys from context.
+`git apply -R` at a patch's reference commit gives its control tree.
 
 A control tree sets back the label's text alone:
 
