@@ -304,8 +304,13 @@ function assess(
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
     // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
-    // session's row of it is expected missing, that copy is not counted.
-    if (dispatch && expected !== "missing" && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
+    // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
+    if (
+      dispatch &&
+      expected !== "missing" &&
+      expected !== "withheld" &&
+      dispatchKey(shown) === `dispatch:${dispatch.id}`
+    ) {
       return [index];
     }
     if (
@@ -529,7 +534,9 @@ export type Report = {
     | "omission witnessed"
     | "misattribution witnessed"
     | "withheld"
-    | "ordering defect witnessed";
+    | "ordering defect witnessed"
+    /** A case the runtime does not produce, named with its transcript and source evidence. */
+    | "runtime cannot produce";
   beforeReload?: Result;
   afterReload?: Result;
   /** On a baseline that expects the wrong order, this row's inversions in each observation. */
@@ -559,6 +566,9 @@ export type Report = {
     wholeDom: true;
     allFrameKinds: true;
   };
+  /** What a focused case read of the runtime, the transport and the page beside its rows: the
+   *  native take or card, the delivery record, the Send's binding, the order it checked. */
+  evidence?: Record<string, unknown>;
   failures: string[];
 };
 
@@ -599,6 +609,104 @@ export function failureStatus(error: unknown): string {
   return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
 }
 
+/** A report for each failed operation of `phase` that no report of `reports` names, so an
+ *  operation that failed before it could make its case still fails the run. */
+export function unreportedFailures(
+  failures: ReadonlyMap<string, string>,
+  reports: readonly Report[],
+  phase: string
+): Report[] {
+  return [...failures].flatMap(([operation, failure]): Report[] =>
+    reports.some((report) => report.operation === operation)
+      ? []
+      : [
+          {
+            baseline: "shown",
+            failures: [`native operation: ${failure}`],
+            kind: "native operation",
+            operation,
+            phase,
+          },
+        ]
+  );
+}
+
+/**
+ * What a Send watch (`ConversationPage.send`) says went wrong while the Send was pending: a Send
+ * row never drawn or drawn again, the focus moved by a row drawn above it, or the reader's place
+ * moved by one. A `heldTurn` Send also needs its reader inside the pending Send, and a checked row
+ * that moved the Send down the transcript while the reader stood there.
+ */
+export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[] {
+  const failures: string[] = [];
+  const aboveSend = watch.insertions.filter((insertion) => insertion.aboveSend);
+  const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
+  if (watch.sendId === null) failures.push("the pending Send row was never drawn");
+  if (watch.insertions.some((insertion) => !insertion.sameSend)) {
+    failures.push("a row drawn while the Send was pending redrew the Send row");
+  }
+  if (aboveSend.some((insertion) => !insertion.focusKept)) {
+    failures.push("a row drawn above the pending Send moved the focus");
+  }
+  const { baselines, finalPlace, readerTarget } = watch;
+  const insideSend = readerTarget === "inside-send";
+  const samples = [
+    ...whileScrolled,
+    // A resize or frame callback can move the reader after a checked row was recorded.
+    ...(whileScrolled.some((insertion) => insertion.window === finalPlace.window)
+      ? [finalPlace]
+      : []),
+  ];
+  if (
+    samples.some((sample) => {
+      const place = sample.window && baselines[sample.window];
+      return (
+        !place ||
+        sample.anchorTop === null ||
+        sample.scrollTop === null ||
+        Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
+        // A row drawn above the Send comes in below a history anchor, so holding the reader
+        // there moves nothing. Inside the Send, holding the reader moves the box by the
+        // row's height, so the Send's own offset is the whole place.
+        (!insideSend && Math.abs(sample.scrollTop - place.scrollTop) > 1)
+      );
+    })
+  ) {
+    failures.push("a row drawn above the pending Send moved the reader's place");
+  }
+  if (insideSend) {
+    const inside = (place: ReaderPlace | null): place is ReaderPlace =>
+      place !== null &&
+      place.anchorId === watch.sendId &&
+      place.anchorTop < -1 &&
+      place.anchorBottom > 1 &&
+      place.fromEnd > 1;
+    if (Object.values(baselines).some((place) => place !== null && !inside(place))) {
+      failures.push("the reader's place was not inside the pending Send");
+    }
+    // The Send's place in the transcript is the box's offset plus the Send's own: rows drawn
+    // above the Send move it down by their height, whether or not the reader is held.
+    const witnessed = whileScrolled.some((sample) => {
+      const place = sample.window && baselines[sample.window];
+      return (
+        inside(place) &&
+        sample.anchorTop !== null &&
+        sample.scrollTop !== null &&
+        sample.scrollTop + sample.anchorTop - (place.scrollTop + place.anchorTop) > 1
+      );
+    });
+    if (!witnessed) {
+      failures.push(
+        "no checked row drawn above the pending Send moved it while the reader was inside it"
+      );
+    }
+  }
+  if (heldTurn && !insideSend) {
+    failures.push("the busy Send's reader was not placed inside the pending Send");
+  }
+  return failures;
+}
+
 export async function checkPhase({
   view,
   journal,
@@ -609,6 +717,7 @@ export async function checkPhase({
   baseline,
   globalPrivateValues,
   pages,
+  historyOffered = true,
 }: {
   view: ConversationPage;
   journal: Journal;
@@ -625,6 +734,11 @@ export async function checkPhase({
    * row the replay drew.
    */
   pages?: number;
+  /**
+   * False for a baseline session that answers no history page: each observation's presses must
+   * then read none, and the `earlier turns` report witnesses that omission.
+   */
+  historyOffered?: boolean;
 }): Promise<Report[]> {
   const expected = cases.map((check) =>
     baseline || check.baseline === "withheld" ? check.baseline : "shown"
@@ -998,69 +1112,7 @@ export async function checkPhase({
     const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
     // The pinned baseline's viewer predates the pending Send row, so only the head is held to it.
     if (watch && !baseline) {
-      if (watch.sendId === null) failures.push("the pending Send row was never drawn");
-      if (watch.insertions.some((insertion) => !insertion.sameSend)) {
-        failures.push("a row drawn while the Send was pending redrew the Send row");
-      }
-      if (aboveSend.some((insertion) => !insertion.focusKept)) {
-        failures.push("a row drawn above the pending Send moved the focus");
-      }
-      const { baselines, finalPlace, readerTarget } = watch;
-      const insideSend = readerTarget === "inside-send";
-      const samples = [
-        ...whileScrolled,
-        // A resize or frame callback can move the reader after a checked row was recorded.
-        ...(whileScrolled.some((insertion) => insertion.window === finalPlace.window)
-          ? [finalPlace]
-          : []),
-      ];
-      if (
-        samples.some((sample) => {
-          const place = sample.window && baselines[sample.window];
-          return (
-            !place ||
-            sample.anchorTop === null ||
-            sample.scrollTop === null ||
-            Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
-            // A row drawn above the Send comes in below a history anchor, so holding the reader
-            // there moves nothing. Inside the Send, holding the reader moves the box by the
-            // row's height, so the Send's own offset is the whole place.
-            (!insideSend && Math.abs(sample.scrollTop - place.scrollTop) > 1)
-          );
-        })
-      ) {
-        failures.push("a row drawn above the pending Send moved the reader's place");
-      }
-      if (insideSend) {
-        const inside = (place: ReaderPlace | null): place is ReaderPlace =>
-          place !== null &&
-          place.anchorId === watch.sendId &&
-          place.anchorTop < -1 &&
-          place.anchorBottom > 1 &&
-          place.fromEnd > 1;
-        if (Object.values(baselines).some((place) => place !== null && !inside(place))) {
-          failures.push("the reader's place was not inside the pending Send");
-        }
-        // The Send's place in the transcript is the box's offset plus the Send's own: rows drawn
-        // above the Send move it down by their height, whether or not the reader is held.
-        const witnessed = whileScrolled.some((sample) => {
-          const place = sample.window && baselines[sample.window];
-          return (
-            inside(place) &&
-            sample.anchorTop !== null &&
-            sample.scrollTop !== null &&
-            sample.scrollTop + sample.anchorTop - (place.scrollTop + place.anchorTop) > 1
-          );
-        });
-        if (!witnessed) {
-          failures.push(
-            "no checked row drawn above the pending Send moved it while the reader was inside it"
-          );
-        }
-      }
-      if (check.heldTurn && !insideSend) {
-        failures.push("the busy Send's reader was not placed inside the pending Send");
-      }
+      failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
@@ -1220,8 +1272,11 @@ export async function checkPhase({
       earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
       if (failure !== undefined) failures.push(`${when}: ${failure}`);
       if (opening.ids.length === 0) failures.push(`${when}: the thread drew no rows`);
-      if (presses === 0) failures.push(`${when}: no press of Load earlier turns read a page`);
-      else if (
+      if (!historyOffered) {
+        if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
+      } else if (presses === 0) {
+        failures.push(`${when}: no press of Load earlier turns read a page`);
+      } else if (
         !start &&
         settledView?.results.some(
           (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
@@ -1231,7 +1286,7 @@ export async function checkPhase({
       }
     }
     reports.push({
-      baseline: "shown",
+      baseline: historyOffered ? "shown" : "missing",
       earlierTurns,
       failures,
       kind: "earlier turns",
@@ -1261,7 +1316,8 @@ export async function checkPhase({
   }
   for (const [index, report] of reports.entries()) {
     if (report.failures.length === 0) {
-      const wants = expected[index];
+      // A report this phase appended after its cases is judged by its own expectation.
+      const wants = expected[index] ?? report.baseline;
       report.verdict =
         wants === "missing"
           ? "omission witnessed"

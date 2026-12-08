@@ -131,7 +131,7 @@
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
-#       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures]]
+#       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures [--codex]]]
 #       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
@@ -178,7 +178,9 @@
 # name, and the evidence directory.
 # Run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume` under
 # the same session id and with the same transcript. Wait for `Claude Code restart complete:`
-# before reopening its live view. This also works with `--serve --plugins-from <rev>`.
+# before reopening its live view. `kill -USR2 <pid>` restarts only Oh My Pi the same way: a
+# SIGKILL, then `omp --resume <session file>` under the same id, done at `Oh My Pi restart
+# complete:`. Both also work with `--serve --plugins-from <rev>`.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
 # script. Teardown stops every process and drops the database. Do not give --serve with
 # --disruptions, --expect-lost or --resume-plugins-from.
@@ -201,6 +203,18 @@
 # names an already built app. An opt-in build writes its output under this run's evidence directory.
 # Together with --log-model-requests it cuts one marked model response after real text, to drive
 # Pi's native continued-turn reminder. It logs the cut, never the text.
+#
+# --codex, which only --conversation-fixtures takes, adds a Codex CLI session with no model: the
+# plugins tree's codex-envoy packed as the release packs it (`codex_pack`, lib/codex-host.sh) and
+# installed where Codex installs it, under this checkout's stand-in `codex`
+# (packages/pi-envoy/scripts/role-takeover/codex-client.ts), started with an id the run chose.
+# Its envoy.json names listener `shared`, natsd and this run's own Dispatch with its agent token.
+# conversation.json names its id, its rollout, its Codex home, the installed plugin and its state
+# directory, and the stand-in's input, output and logs, so the driver can write rollout lines
+# and run the plugin's PostToolUse hook as Codex does. The stand-in stops with the other sessions.
+# Under --conversation-fixtures, conversation.json also names this script's pid and Dispatch's
+# log, and it is written again after each restart, with the session's new logs, the bridge's new
+# inbox and each session's launch count.
 #
 # --native-attachments selects the focused Claude Code fixtures in the browser driver.
 # It takes --serve and --conversation-fixtures, uses the CI Claude Code pin and a loopback
@@ -328,6 +342,7 @@ serve=""
 log_model_requests=""
 conversation_fixtures=""
 native_attachments=""
+codex=""
 issue_topic_form=old
 while (($#)); do
   case $1 in
@@ -340,6 +355,7 @@ while (($#)); do
   --serve) serve=1; shift ;;
   --log-model-requests) log_model_requests=1; shift ;;
   --conversation-fixtures) conversation_fixtures=1; shift ;;
+  --codex) codex=1; shift ;;
   --native-attachments)
     [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
     native_attachments=$2
@@ -380,6 +396,8 @@ done
   refuse "--conversation-fixtures requires --serve"
 [[ -z "$native_attachments" || ( -n "$conversation_fixtures" && -z "$log_model_requests" ) ]] ||
   refuse "--native-attachments needs --conversation-fixtures and uses its own loopback model"
+[[ -z "$codex" || ( -n "$conversation_fixtures" && -z "$native_attachments" ) ]] ||
+  refuse "--codex adds a session to the conversation driver's stack: give it with --conversation-fixtures and without --native-attachments"
 # Test only whether a setting is present, so bash -x sees no RUM values.
 if [[ -n "$serve" && -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:+set}" &&
       -n "${DISPATCH_RUM_APPLICATION_ID:+set}${DISPATCH_RUM_CLIENT_TOKEN:+set}${DISPATCH_RUM_SITE:+set}${DISPATCH_RUM_ENV:+set}" ]]; then
@@ -582,7 +600,7 @@ cleanup() {
   local status=$? label
   trap - EXIT
   set +e
-  for label in pi cc; do close_fd "$label"; stop_label "$label"; done
+  for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
   stop_label native-model
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch \
     dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch \
@@ -836,6 +854,19 @@ else
   claude_plugin="$plugins_tree/packages/claude-envoy"
 fi
 [ -r "$claude_plugin/dist/envoy-channel.js" ] || fail "$claude_plugin has no dist/envoy-channel.js"
+# --codex: codex-envoy from the plugins tree, packed and unpacked into a marketplace of the run's
+# own by `codex_pack` (lib/codex-host.sh), which also compiles this checkout's stand-in `codex`
+# (`$work/codex-bin/codex`): the stand-in plays Codex, the part of the run that is no plugin. These
+# are the names `codex_pack` reads.
+if [[ -n "$codex" ]]; then
+  # shellcheck disable=SC2034 # read by codex_pack
+  root=$plugins_tree hosts=plugins drivers="$repo_root/packages/pi-envoy/scripts/role-takeover"
+  # shellcheck disable=SC2034 # read by codex_pack
+  manifest_drops=()
+  # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
+  . "$repo_root/scripts/e2e/lib/codex-host.sh"
+  codex_pack
+fi
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
 # build takes a minute. It is the caller's build SESSION_DELIVERY_WEB_DIST names, served where it
 # is, or else `bun run build:web` here: from this checkout into packages/dispatch/web/dist, or,
@@ -1532,17 +1563,110 @@ add_transcript cc "$cc_file"
 note "cc: $(session_view cc); transcript ${transcript[cc]}"
 session_delivery_shown "both sessions registered"
 
+# ---- the Codex session (--codex) --------------------------------------------------------------
+# codex_ready and codex_answer ID: the stand-in's ready line, and its answer to the command ID, read
+# from its output.
+codex_ready() { jq -ecn 'first(inputs | select(.ready? == true))' "$codex_out"; }
+codex_answer() { jq -ecn --arg id "$1" 'first(inputs | select(.id? == $id))' "$codex_out"; }
+# start_codex: the stand-in `codex` around the installed plugin, in a process group of its own, as
+# lib/codex-host.sh's codex_start_standins starts one, then its first prompt under an id this run
+# chose: the plugin's SessionStart hook records that id for the MCP server, which then registers it.
+# Sets sid[codex] and transcript[codex], the rollout the stand-in keeps.
+start_codex() {
+  local base=$work/sessions/codex answer
+  home[codex]=$base
+  codex_home=$base/codex-home
+  codex_installed=$codex_home/plugins/cache/$codex_market_name/codex-envoy/$codex_plugin_version
+  codex_out=$base/out.jsonl
+  mkdir -p "$codex_installed" "$base/home/.config/legion" "$base/cwd" "$base/tmp"
+  cp -R "$codex_plugin/." "$codex_installed/"
+  jq -n --arg url "$(listener_url shared)" --arg nats "$nats_url" --arg server "$dispatch_url" --arg token "$agent_token" \
+    '{envoy: {enabled: true, url: $url, natsUrls: [$nats]}, dispatch: {enabled: true, serverUrl: $server, token: $token}}' \
+    >"$base/home/.config/legion/envoy.json"
+  chmod 600 "$base/home/.config/legion/envoy.json"
+  open_stdin codex
+  (cd "$base/cwd" && isolated_exec "" HOME="$base/home" TMPDIR="$base/tmp" CODEX_HOME="$codex_home" \
+    ENVOY_HEARTBEAT_MS="$heartbeat_ms" -- setsid "$work/codex-bin/codex" --plugin "$codex_installed" \
+    --cwd "$base/cwd" --stderr "$base/server.err" --hook-log "$base/hooks.jsonl") \
+    <"$(stdin_path codex)" >"$codex_out" 2>"$base/stderr.log" &
+  pid[codex]=$!
+  await codex "$base/stderr.log" 120 codex_ready
+  sid[codex]=$(new_uuid)
+  rpc_send codex "$(jq -cn --arg s "${sid[codex]}" '{id: "start", op: "start", session: $s}')"
+  await codex "$base/stderr.log" 120 codex_answer start
+  answer=$(codex_answer start)
+  jq -e '.ok == true and (.transcript | type == "string")' <<<"$answer" >/dev/null ||
+    fail "the stand-in codex refused its start: $answer"
+  add_transcript codex "$(jq -r .transcript <<<"$answer")"
+  await codex "$base/server.err" 120 registered shared "${sid[codex]}"
+  note "stand-in codex (pid ${pid[codex]}) session ${sid[codex]}, codex-envoy $codex_plugin_version from $plugins_label; rollout ${transcript[codex]}"
+}
+[[ -z "$codex" ]] || start_codex
+
 # ---- serve ------------------------------------------------------------------------------------
-# cc_instance_id [PREVIOUS]: the client instance ID of the served Claude Code session.
+# instance_id LABEL [PREVIOUS]: the client instance ID of that served session's registration.
 # SIGKILL leaves the old registration behind. Exclude that instance after resuming.
-cc_instance_id() {
-  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[cc]}?view=registration" |
-    jq -er --arg previous "${1:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+instance_id() {
+  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[$1]}?view=registration" |
+    jq -er --arg previous "${2:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+}
+# cc_inbox: the inbox socket of the bridge that runs now. The bridge runs with TMPDIR set to the
+# short runtime directory (start_cc) and makes its inbox in a directory of its own there; Claude
+# Code alone gets the session's own TMPDIR. A bridge a restart SIGKILLed leaves its socket behind,
+# so each socket conversation.json named once is passed over.
+cc_inboxes_named=" "
+cc_inbox() {
+  local socket found=()
+  for socket in "$cc_runtime_dir"/legion-claude-*/inbox.sock; do
+    [[ -S "$socket" && "$cc_inboxes_named" != *" $socket "* ]] && found+=("$socket")
+  done
+  [[ ${#found[@]} -eq 1 ]] || return 1
+  printf '%s' "${found[0]}"
+}
+# write_manifest: conversation.json for the browser driver, written whole each time: at the start,
+# and after each restart, with the restarted session's new logs, the bridge's new inbox and each
+# session's launch count. The driver sends with source agent and reads interests, so it takes
+# listener `shared`; listener `dispatch` stays Dispatch's own and verifies its bearer.
+write_manifest() {
+  local inbox codex_section=null
+  inbox=$(cc_inbox) || fail "expected the running Claude Code bridge's one inbox socket in $cc_runtime_dir"
+  cc_inboxes_named+="$inbox "
+  if [[ -n "${sid[codex]:-}" ]]; then
+    codex_section=$(jq -n --arg id "${sid[codex]}" --arg transcript "${transcript[codex]}" --arg home "${home[codex]}" \
+      --arg codexHome "$codex_home" --arg plugin "$codex_installed" \
+      --arg pluginData "$codex_home/plugins/data/codex-envoy-$codex_market_name" --arg cwd "${home[codex]}/cwd" \
+      --arg fifo "$(stdin_path codex)" --arg out "$codex_out" --arg stderr "${home[codex]}/stderr.log" \
+      --arg serverStderr "${home[codex]}/server.err" --arg hookLog "${home[codex]}/hooks.jsonl" \
+      --arg pluginVersion "$codex_plugin_version" --arg standin "$work/codex-bin/codex" \
+      '{id: $id, transcript: $transcript, home: $home, codexHome: $codexHome, plugin: $plugin, pluginData: $pluginData,
+        cwd: $cwd, fifo: $fifo, out: $out, stderr: $stderr, serverStderr: $serverStderr, hookLog: $hookLog,
+        pluginVersion: $pluginVersion, standin: $standin}')
+  fi
+  jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
+    --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
+    --arg issue "$followed_issue" --arg ccInbox "$inbox" --arg ccRuntime "$cc_runtime_dir" \
+    --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
+    --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
+    --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
+    --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
+    --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
+    --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
+    --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
+    '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
+      ccRuntime: $ccRuntime,
+      claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
+      stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest, launches: {pi: $piLaunches, cc: $ccLaunches},
+      pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
+      cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
+      + (if $codex == null then {} else {codex: $codex} end)' \
+    >"$work/conversation.json.tmp"
+  mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }
 if [[ -n "$serve" ]]; then
   begin serve
-  restart_cc_requested=0
+  restart_cc_requested=0 restart_pi_requested=0
   trap 'restart_cc_requested=1' USR1
+  trap 'restart_pi_requested=1' USR2
   printf 'Dispatch             %s\n' "$dispatch_url"
   printf 'Agents page          %s/agents\n' "$dispatch_url"
   printf 'the browser sends    X-Dispatch-User: %s\n' "$dispatch_person"
@@ -1558,53 +1682,48 @@ if [[ -n "$serve" ]]; then
   printf 'Claude Code session  %s\n' "${sid[cc]}"
   printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
   printf '  transcript         %s\n' "${transcript[cc]}"
+  [[ -z "${sid[codex]:-}" ]] ||
+    printf 'Codex session        %s, rollout %s\n' "${sid[codex]}" "${transcript[codex]}"
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
-  if [[ -n "$conversation_fixtures" ]]; then
-    # The bridge runs with TMPDIR set to the short runtime directory (start_cc), and makes its
-    # inbox there; Claude Code alone gets the session's own TMPDIR.
-    cc_inboxes=("$cc_runtime_dir"/legion-claude-*/inbox.sock)
-    [[ ${#cc_inboxes[@]} -eq 1 && -S "${cc_inboxes[0]}" ]] ||
-      fail "expected the fresh Claude Code bridge's one inbox socket"
-    # The driver sends with source agent and reads interests, so it takes listener `shared`;
-    # listener `dispatch` stays Dispatch's own and verifies its bearer.
-    jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
-      --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
-      --arg issue "$followed_issue" --arg ccInbox "${cc_inboxes[0]}" --arg ccRuntime "$cc_runtime_dir" \
-      --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
-      --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
-      --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
-      --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
-      --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
-      '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
-        ccRuntime: $ccRuntime,
-        claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
-        pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
-        cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}' \
-      >"$work/conversation.json.tmp"
-    mv -- "$work/conversation.json.tmp" "$work/conversation.json"
-  fi
+  [[ -z "$conversation_fixtures" ]] || write_manifest
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
   printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
     if ((restart_cc_requested)); then
-      previous_cc_instance=$(cc_instance_id) ||
+      previous_cc_instance=$(instance_id cc) ||
         fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
       kill_label cc KILL
       close_fd cc
       start_cc resume
-      await cc "$(err_log cc)" 300 cc_instance_id "$previous_cc_instance"
+      await cc "$(err_log cc)" 300 instance_id cc "$previous_cc_instance"
       # Requests received during the restart are already satisfied by this restart.
       restart_cc_requested=0
+      if [[ -n "$conversation_fixtures" ]]; then
+        await cc "$(err_log cc)" 60 cc_inbox
+        write_manifest
+      fi
       note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"
+    fi
+    if ((restart_pi_requested)); then
+      previous_pi_instance=$(instance_id pi) ||
+        fail "could not read the client instance ID for Oh My Pi session ${sid[pi]}"
+      kill_label pi KILL
+      close_fd pi
+      start_pi "${transcript[pi]}"
+      await pi "$(err_log pi)" 300 instance_id pi "$previous_pi_instance"
+      restart_pi_requested=0
+      [[ -z "$conversation_fixtures" ]] || write_manifest
+      note "Oh My Pi restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]})"
     fi
     sleep 1
   done

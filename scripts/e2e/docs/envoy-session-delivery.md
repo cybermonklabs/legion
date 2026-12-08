@@ -65,6 +65,15 @@ This option gives both sessions a logging proxy in front of the model gateway th
 The proxy writes one JSON line per request to `logs/model-requests.jsonl` in the evidence directory.
 It records header names, the model, and the thinking configuration, but no header values or messages.
 
+The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --resume <session file>` under the same session ID, done at `Oh My Pi restart complete:`.
+Under `--conversation-fixtures`, each restart writes `conversation.json` again, with the restarted session's new logs, the bridge's new inbox and each session's launch count, which a driver waits on.
+
+`--codex`, which only `--conversation-fixtures` takes, adds a Codex CLI session with no model.
+The plugins tree's codex-envoy is packed as the release packs it ([`codex_pack`](./lib/codex-host.md#libcodex-hostsh)) and installed where Codex installs it, under this checkout's stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`), whose first prompt opens a session under an ID the script chose.
+Its `envoy.json` names listener `shared`, natsd and the run's own Dispatch with its agent token.
+`conversation.json` names the session's ID, its rollout, its Codex home, the installed plugin and the plugin's state directory, and the stand-in's input, output and logs, so a driver can write rollout lines and run the plugin's `PostToolUse` hook as Codex does.
+The stand-in stops with the other sessions.
+
 It runs in an issue pod: no Docker, tmux or root.
 It needs `go` (only to build a Go part that no prebuilt input below names), `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `mkfifo` and `python3` (for [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 Everything is built from the checkout, by the script itself unless a prebuilt input in the table below names its caller's build of that part:

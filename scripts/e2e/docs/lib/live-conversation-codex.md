@@ -1,0 +1,23 @@
+# lib/live-conversation-codex.ts
+
+The Codex session of [`live-conversation.ts`](../live-conversation.md#live-conversationts), on the stack [`envoy-session-delivery.sh --codex`](../envoy-session-delivery.md#envoy-session-deliverysh) starts, and its two proofs, `codexOldPluginScenario` and `codexHistoryScenario`.
+
+The stand-in `codex` runs no model, so the driver plays the rest of Codex: it writes the session's rollout lines as Codex 0.154.0 writes them, and, after a tool call, runs each `PostToolUse` command the installed plugin's `hooks/hooks.json` declares, through `sh -c` in the session's directory, with `PLUGIN_ROOT` and `PLUGIN_DATA`, the event's JSON on its standard input, killed at the hook's own `timeout`.
+It writes the `additionalContext` the hook printed into the rollout as a developer item of kind `hooks.additional_context`, word for word.
+Every row whose sender is a delivery comes from the plugin itself: an Envoy card goes through the listener (`POST /v1/messages/send`) and a person's message through Dispatch (`POST /api/v1/agents/<id>/messages`, as the live view's Send makes it), and the plugin hands each to `codex queue` while the session is idle, or to its inbox for the hook while a turn runs.
+No provenance record and no frame is written by hand.
+
+A turn opens with a `task_started` line, and nothing the plugin does shows that its follower read that line, so `openTurn` sends an Envoy card after it.
+A card that lands in the session's inbox says the follower read the turn's start; one that `codex queue` takes instead is an ordinary queued delivery, and a new turn opens, at most five times.
+`hookTurn` then sends a person's message, waits for it in the inbox, writes a tool call, runs the hook, writes its context and the call's output, and ends the turn.
+For each delivery it keeps, without its words, what the plugin recorded: `sent/<sha256>.json` for a queued text, with the run's start and whose message it was, or `contexts/<sha256>.json` for a hook context, and for a queued user message its client id and the time that version-7 id names.
+
+`codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
+Its cases are each event row of the fixture, with the id, sender and words of `conversation-kinds.frames.json`, and each delivery's row: a card under its sender with its message as its words, and a person's message as the person's row with its Dispatch tag.
+It then writes 201 assistant rows and a turn whose card is queued at its end, which says the follower read past them, and only then opens the view, where `checkPhase` presses "Load earlier turns".
+A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission.
+
+`codexOldPluginScenario` writes half the fixture, then an assistant row of the driver's own, opens the view, waits for that row, writes the other half and a second row, and waits for that one as a live frame; a reload then asks for the replay.
+It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
+It fails on a browser error, on a `level=ERROR` line of `dispatch.log` written during the step, and on a `level=WARN` line there that names an agent, a frame or a stream.
+Run against the merge base's own Dispatch and web, it records each row that view draws, by its id and its words; run with that report, it requires each of those rows, live and after the reload.

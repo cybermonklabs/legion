@@ -350,3 +350,65 @@ It must draw the card as the person's own message with its words, which a baseli
 Each phase's `earlier turns` case records the presses in each observation, whether they reached the start, and the padding's rows, characters and model calls.
 A baseline of `--history-page` with either Claude Code step names `--plugins-from`, since their baselines differ.
 On one stack with them the step runs after the Stop and before the commands, whose model pick comes last.
+
+## A row's sender from its delivery
+
+`--sender-origin` runs c-sender-origin on a stack with a Codex session ([`envoy-session-delivery.sh --codex`](./envoy-session-delivery.md#envoy-session-deliverysh)) and the regular proof's model settings, alone or with the other steps of such a stack:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --sender-origin --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --sender-origin             # expect exit 0
+```
+
+[`lib/live-conversation-sender-origin.ts`](./lib/live-conversation-sender-origin.md#liblive-conversation-sender-origints) says what each case sends and requires.
+The Codex session's rows come from Envoy cards and a person's messages the plugin takes by `codex queue` and by its `PostToolUse` hook; the Claude Code pane's from a card its inbox claims and the person's messages, checked again after the pane restarts under the same id.
+The baseline builds the plugins and the web app from [`b34dd355`](https://github.com/cybermonklabs/legion/commit/b34dd355564e06eb7cf59bc4b79bf778af1ff645), which reads a row's sender from its words, and runs only the control: the person's message of a card's whole text, which it must draw as an Envoy card, live and after a reload (`misattribution witnessed`).
+Each run writes `<head|baseline>-sender-origin-report.json` and `<head|baseline>-sender-origin-trace.zip`, and each report carries each delivery's record: the listener's event or the Dispatch message, the rollout line, the client id of a queued one and the plugin's own record of it.
+
+## The order of a person's Send
+
+`--send-order` runs c-send-order's four cases on the Oh My Pi session and then the Claude Code pane, on the same kind of stack:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --send-order             # expect exit 0
+```
+
+[`lib/live-conversation-send-order.ts`](./lib/live-conversation-send-order.md#liblive-conversation-send-orderts) says how each case holds the session and what it reads.
+Case 2 kills and resumes each session under the same id, through the stack's SIGUSR2 and SIGUSR1, and runs last for each.
+Claude Code's pane takes the Send and the Aside in the order they came, so its case 1 reports `runtime cannot produce` with the journal lines that show it.
+The baseline builds the plugins and the web app from `b34dd355`, which keeps press order until a reload, and runs cases 1 and 3: case 1 must draw the earlier Send above the Aside while live, and case 3 must draw the reloaded Send below every later row, as a Send that waits again (`ordering defect witnessed`).
+Each run writes `<head|baseline>-send-order-report.json` and `<head|baseline>-send-order-trace.zip`.
+
+## Codex rows older than the replay
+
+`--codex-history` runs c-codex-history on the same kind of stack:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-history             # expect exit 0
+```
+
+[`lib/live-conversation-codex.ts`](./lib/live-conversation-codex.md#liblive-conversation-codexts) says what the rollout holds and how its deliveries are made.
+Each target must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads, under its sender with its exact words, above every row the replay drew, live and after a reload.
+The baseline builds the plugins and the web app from the merge base, [`dff85414`](https://github.com/cybermonklabs/legion/commit/dff85414b22a2d8dafb1d824efe10bcab13b8fde), whose Codex host answers no history page: no press reads one, and every target is an omission (`omission witnessed`).
+A baseline of `--codex-history` with `--sender-origin` or `--send-order` names `--plugins-from`, since their baselines differ; on one head stack the three run in the order `--sender-origin`, `--send-order`, `--codex-history`, and write `head-sender-origin-send-order-codex-history-report.json` and its trace.
+Each run writes `<head|baseline>-codex-history-report.json` and `<head|baseline>-codex-history-trace.zip`.
+
+## An older Codex host
+
+`--codex-old-plugin` runs c-codex-old-plugin alone, on the Codex host of the merge base (`dff85414`, or the revision `--plugins-from` names), with the web app `--web-dist` names, in two runs.
+The first, `--older-dispatch`, runs against the merge base's own Dispatch, `SESSION_DELIVERY_DISPATCH_BIN` built from it, and its web app, and records each row that view draws.
+The second runs against the head's and requires each of those rows, by its id and its words, live and after a reload:
+
+```sh
+SESSION_DELIVERY_DISPATCH_BIN="$BASE_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin --older-dispatch --web-dist "$BASE_WEB"  # expect exit 0
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin \
+  --codex-reference "$REFERENCE/reference-codex-old-plugin-report.json" --web-dist "$HEAD_WEB"                   # expect exit 0
+```
+
+The head run refuses to start without `--codex-reference`, and the first prints `Conversation proof: reference recorded`.
+Both also require no browser error, no refusal in `dispatch.log` during the step, some fixture row as a live frame, and some message frame with no `order`, which the merge base's host never writes.
+The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame with no `order`, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
+Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's version and digests, the fixture's digest, what the transport carried, the refusals and the rows drawn.

@@ -46,10 +46,10 @@ import {
   idle as waitIdle,
 } from "./live-conversation-runtime";
 
-const user = "agent-message-user";
-const assistant = "agent-message-assistant";
+export const user = "agent-message-user";
+export const assistant = "agent-message-assistant";
 const piSource = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
-const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
+export const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
 const piPersonId = (row: TranscriptRow) => {
   const { timestamp, tag } = fields(row.message);
   return typeof timestamp === "number"
@@ -59,7 +59,7 @@ const piPersonId = (row: TranscriptRow) => {
 // The old mod stamps its user row when it receives the append, not with the journal time.
 const oldClaudePersonId = (row: TranscriptRow, at: unknown) =>
   typeof at === "number" && typeof row.uuid === "string" ? `u${at}:${row.uuid}` : "";
-const envoySource = "Envoy message from conversation-driver";
+export const envoySource = "Envoy message from conversation-driver";
 const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "irc:incoming": piIrcSender,
   "mid-run-todo-nudge": "Oh My Pi mid-run todo nudge",
@@ -128,10 +128,10 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "unavailable-custom-tools": "Oh My Pi runtime",
   "video-attachment": "Oh My Pi runtime",
 };
-const includes = (row: TranscriptRow, marker: string) =>
+export const includes = (row: TranscriptRow, marker: string) =>
   render(row.message ?? row.content).includes(marker);
-const roleOf = (row: TranscriptRow) => fields(row.message).role;
-const custom = (type: string) => (row: TranscriptRow) => row.customType === type;
+export const roleOf = (row: TranscriptRow) => fields(row.message).role;
+export const custom = (type: string) => (row: TranscriptRow) => row.customType === type;
 const typeIs = (type: string) => (row: TranscriptRow) => row.type === type;
 const roleIs = (role: string) => (row: TranscriptRow) => roleOf(row) === role;
 const attachment = (type: string) => (row: TranscriptRow) =>
@@ -147,7 +147,7 @@ function contentParts(value: unknown): string[] {
   );
 }
 
-const messageBody = (row: TranscriptRow) => contentParts(fields(row.message).content);
+export const messageBody = (row: TranscriptRow) => contentParts(fields(row.message).content);
 const customBody = (row: TranscriptRow) => contentParts(row.content ?? fields(row.message).content);
 const piSummary = (row: TranscriptRow) => nonempty(row.summary);
 
@@ -172,7 +172,7 @@ function fileBody(row: TranscriptRow): string[] {
 
 const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join("\n"));
 const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
-const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
+export const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
 
 /** What a slash command printed without the tag Claude Code wraps it in, or `undefined` where the
  *  row is no command's output. The row is `system` (`local_command`) or `user`, by command. */
@@ -183,8 +183,8 @@ function commandOutputBody(row: TranscriptRow): string[] | undefined {
   return output ? nonempty(output[2]?.trim()) : undefined;
 }
 
-type Selector = (row: TranscriptRow) => boolean;
-function event(
+export type Selector = (row: TranscriptRow) => boolean;
+export function event(
   kind: string,
   operation: string,
   source: string,
@@ -233,7 +233,7 @@ function commandOutput(operation: string, command: string): Check {
   };
 }
 
-function words(
+export function words(
   kind: string,
   operation: string,
   role: "assistant" | "user",
@@ -251,7 +251,7 @@ function words(
   };
 }
 
-function exactUserText(row: TranscriptRow, input: string): boolean {
+export function exactUserText(row: TranscriptRow, input: string): boolean {
   if ((row.type !== "message" && row.type !== "user") || roleOf(row) !== "user") return false;
   const content = fields(row.message).content;
   if (typeof content === "string") return content === input;
@@ -283,7 +283,7 @@ function promptEvent(
   };
 }
 
-function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: string): string {
+export function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: string): string {
   if (roleOf(row) !== "assistant" || row.type !== (runtime === "pi" ? "message" : "assistant"))
     return "";
   const part = blocks(fields(row.message).content).find(
@@ -295,7 +295,7 @@ function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: string): st
   return text(part?.id);
 }
 
-function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string): boolean {
+export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string): boolean {
   const message = fields(row.message);
   return runtime === "pi"
     ? message.role === "toolResult" && message.toolCallId === id
@@ -343,7 +343,7 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
   }));
 }
 
-function only(runtime: "pi" | "cc", rows: TranscriptRow[], id: string): TranscriptRow[] {
+export function only(runtime: "pi" | "cc", rows: TranscriptRow[], id: string): TranscriptRow[] {
   return runtime === "pi"
     ? rows
     : rows.filter(
@@ -351,7 +351,7 @@ function only(runtime: "pi" | "cc", rows: TranscriptRow[], id: string): Transcri
       );
 }
 
-function textFrom(role: "assistant" | "user", marker: string): Selector {
+export function textFrom(role: "assistant" | "user", marker: string): Selector {
   return (row) =>
     (row.type === "message" || row.type === role) &&
     roleOf(row) === role &&
@@ -360,7 +360,11 @@ function textFrom(role: "assistant" | "user", marker: string): Selector {
     );
 }
 
-function answerTo(rows: TranscriptRow[], input: string, marker: string): TranscriptRow | undefined {
+export function answerTo(
+  rows: TranscriptRow[],
+  input: string,
+  marker: string
+): TranscriptRow | undefined {
   const start = rows.findIndex(textFrom("user", input));
   if (start === -1) return undefined;
   const answer = textFrom("assistant", marker);
@@ -374,7 +378,7 @@ function answerTo(rows: TranscriptRow[], input: string, marker: string): Transcr
   return undefined;
 }
 
-function exactPiReply(row: TranscriptRow, reply: string): boolean {
+export function exactPiReply(row: TranscriptRow, reply: string): boolean {
   if (row.type !== "message" || roleOf(row) !== "assistant") return false;
   const parts = blocks(fields(row.message).content).filter((part) => part.type !== "thinking");
   return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === reply;
@@ -395,7 +399,7 @@ function picture(operation: string, input: string): Check {
   };
 }
 
-async function post(
+export async function post(
   base: string,
   route: string,
   body: Fields,
@@ -415,7 +419,7 @@ async function post(
 
 /** A direct Envoy send to `runtime` from the driver's own agent, through the listener:
  *  `Reply <marker>-ACK. Do not call tools.` The listener answers the delivery's event id. */
-function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: AbortSignal) {
+export function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: AbortSignal) {
   return post(
     rig.listener,
     "/v1/messages/send",
@@ -432,7 +436,7 @@ function envoySend(rig: Rig, runtime: Runtime, marker: string, signal: AbortSign
 /** `envoySend` to an idle session, then the row the session wrote of it, which `seen` finds, and
  *  the turn it started settled. Answers the delivery's event id, or "" where the listener named
  *  none. */
-async function deliverEnvoy(
+export async function deliverEnvoy(
   rig: Rig,
   runtime: Runtime,
   marker: string,
@@ -450,27 +454,49 @@ async function deliverEnvoy(
 
 /** Whether a row holds the Envoy card of delivery `eventId`: a text block with the card's own
  *  `  id: <eventId>` line, read a line at a time. */
-function holdsCard(row: TranscriptRow, eventId: string): boolean {
+export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   return blocks(fields(row.message).content).some((part) =>
     text(part.text).split("\n").includes(`  id: ${eventId}`)
   );
 }
 
 /** Send `message` to `runtime` as a `prompt` once it is idle, and wait for its `prompt_result`. */
-async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
+export async function promptWhenIdle(runtime: Runtime, message: string, signal: AbortSignal) {
   await waitIdle(runtime, signal);
   await sendRpc(runtime, { message, type: "prompt" }, "prompt_result", signal);
 }
 
 /** A wait of up to 60000 ms, under `label`, for the first row of a read of `journal`, kept by
  *  `scope`, that `predicate` selects. */
-function scopedSeen(
+export function scopedSeen(
   journal: Journal,
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
   signal: AbortSignal
 ) {
   return (label: string, predicate: Selector) =>
     waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
+}
+
+/** The inputs Oh My Pi holds for its running turn in its steering queue, as `get_state` says. */
+export function steeringQueue(state: Fields): string[] {
+  const queue = fields(state.queuedMessages).steering;
+  return Array.isArray(queue) ? queue.map(text) : [];
+}
+
+/**
+ * A FIFO `name` in `directory`, open on the driver's side: a foreground Bash call that reads a line
+ * from it (`read -r _ < ./<name>`) is held until the driver writes one to `handle`. Unlink `path`
+ * before closing `handle`, so a read already open sees end of file and a later one finds no FIFO.
+ */
+export async function holdGate(
+  directory: string,
+  name: string
+): Promise<{ path: string; handle: FileHandle }> {
+  const path = join(directory, name);
+  if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) {
+    throw new Error("Could not create a held Bash release FIFO");
+  }
+  return { path, handle: await open(path, "r+") };
 }
 
 async function addAnswer(rig: Rig, signal: AbortSignal): Promise<void> {
@@ -733,7 +759,7 @@ function piCustomChecks(customOperation: string): Check[] {
 
 /** Record that `operation` of `phase` failed, and say so, unless the run itself was stopped,
  *  which `signal` then throws. Answers the status it recorded. */
-function recordFailure(
+export function recordFailure(
   failures: Map<string, string>,
   phase: string,
   operation: string,
@@ -1222,10 +1248,6 @@ export async function scenarios(
     steering: [],
     streaming: false,
   };
-  const steeringQueue = (state: Fields) => {
-    const queue = fields(state.queuedMessages).steering;
-    return Array.isArray(queue) ? queue.map(text) : [];
-  };
   await attempt(heldOperation, async () => {
     await idle(rig.pi);
     const { interruptMode, steeringMode } = await rpc(rig.pi, { type: "get_state" });
@@ -1246,11 +1268,8 @@ export async function scenarios(
       if (steeringMode !== "one-at-a-time") {
         await rpc(rig.pi, { mode: "one-at-a-time", type: "set_steering_mode" });
       }
-      for (const path of heldPaths) {
-        if (Bun.spawnSync(["mkfifo", path]).exitCode !== 0) {
-          throw new Error("Could not create a held Bash release FIFO");
-        }
-        gates.push(await open(path, "r+"));
+      for (const fifo of heldFifos) {
+        gates.push((await holdGate(join(rig.pi.home, "cwd"), fifo)).handle);
       }
       const [firstGate, secondGate] = gates;
       prompt = rpc(
@@ -2399,7 +2418,7 @@ export async function claudeCommandScenario(
 }
 
 /** The most presses of "Load earlier turns" one observation of an earlier-turns phase takes. */
-const earlierPresses = 8;
+export const earlierPresses = 8;
 
 /**
  * Event rows older than the replay window, which the live view draws only once the person presses

@@ -26,6 +26,12 @@ const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 // The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
 // the control of the earlier-turns step.
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
+// The merge base on `main` of this change's branch: the Codex host whose frames carry no order
+// (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
+const codexBaseRevision = "dff85414b22a2d8dafb1d824efe10bcab13b8fde";
+// The head before the sender and Send order changes, which reads a row's sender from its words and
+// keeps a Send in press order until a reload: the control of c-sender-origin and c-send-order.
+const orderBaseRevision = "b34dd355564e06eb7cf59bc4b79bf778af1ff645";
 
 async function drive(): Promise<number> {
   const { values } = parseArgs({
@@ -34,17 +40,24 @@ async function drive(): Promise<number> {
       chromium: { type: "string" },
       "claude-commands": { type: "boolean" },
       "claude-stop": { type: "boolean" },
+      "codex-history": { type: "boolean" },
+      "codex-old-plugin": { type: "boolean" },
+      "codex-reference": { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
       "native-attachments": { type: "string" },
       "older-dispatch": { type: "boolean" },
       "plugins-from": { type: "string" },
+      "send-order": { type: "boolean" },
+      "sender-origin": { type: "boolean" },
       "web-dist": { type: "string" },
     },
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page]
+                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page
+                                        | --sender-origin --send-order --codex-history
+                                        | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
@@ -55,9 +68,19 @@ earlier turns".
 Each of the three runs without the regular cases, alone or with the others on one stack.
 The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-page's to
 ${historyMainRevision}; a baseline of --history-page with either names --plugins-from.
+--sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
+(c-codex-history) run on a stack with a Codex session, alone or together, without the other
+steps. --sender-origin's and --send-order's --baseline defaults to ${orderBaseRevision},
+--codex-history's to ${codexBaseRevision}; a baseline of --codex-history with either names
+--plugins-from.
+--codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host of ${codexBaseRevision}
+unless --plugins-from names another, with the web app --web-dist names. With --older-dispatch it
+records the rows the merge base's own Dispatch and web draw; with --codex-reference FILE, that
+run's report, it requires each of those rows.
 --older-dispatch: the Dispatch and web under test predate event rows (c-old-clients step 2), so the
 exposure guard judges a person's row drawn from an event frame as that event.
-Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
+Exit 0: head passed, or a reference recorded. Exit 1: baseline omissions, misattribution and
+ordering defects proved. Exit 2: invalid proof.`);
     return 0;
   }
   const profile = values["native-attachments"];
@@ -72,19 +95,50 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   const focused = (["claude-stop", "claude-commands", "history-page"] as const).filter(
     (name) => values[name]
   );
+  // The proofs of a stack with a Codex session, in the order they run.
+  const codexSteps = (["sender-origin", "send-order", "codex-history"] as const).filter(
+    (name) => values[name]
+  );
+  const oldPlugin = values["codex-old-plugin"] === true;
+  const codexStack = oldPlugin || codexSteps.length > 0;
   if (focused.length > 0 && profile !== undefined) {
     throw new Error(
       "--claude-stop, --claude-commands and --history-page run without --native-attachments"
     );
   }
+  if (codexStack && (focused.length > 0 || profile !== undefined)) {
+    throw new Error(
+      "--sender-origin, --send-order, --codex-history and --codex-old-plugin run without the other steps"
+    );
+  }
+  if (oldPlugin && codexSteps.length > 0) throw new Error("--codex-old-plugin runs alone");
+  if (oldPlugin) {
+    if (values.baseline) {
+      throw new Error(
+        "--codex-old-plugin has no --baseline: its control is the head run against a Dispatch or web that refuses a message frame with no order"
+      );
+    }
+    if ((values["codex-reference"] === undefined) === (values["older-dispatch"] !== true)) {
+      throw new Error(
+        "--codex-old-plugin takes --codex-reference FILE, the report of the merge base's own run, or --older-dispatch, which is that run"
+      );
+    }
+    if (values["web-dist"] === undefined) {
+      throw new Error(
+        "--codex-old-plugin draws on the web app --web-dist names: the head's, or the merge base's with --older-dispatch"
+      );
+    }
+  } else if (values["codex-reference"] !== undefined) {
+    throw new Error("--codex-reference goes with --codex-old-plugin");
+  }
   if (
     values.baseline &&
-    focused.includes("history-page") &&
-    focused.length > 1 &&
+    ((focused.includes("history-page") && focused.length > 1) ||
+      (codexSteps.includes("codex-history") && codexSteps.length > 1)) &&
     values["plugins-from"] === undefined
   ) {
     throw new Error(
-      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), or name --plugins-from`
+      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's and --send-order's (${orderBaseRevision}), or name --plugins-from`
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
@@ -93,35 +147,60 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   }
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
-  const label = values.baseline ? "baseline" : "head";
+  // The merge base's own run of c-codex-old-plugin records the rows the head's run requires.
+  const label =
+    oldPlugin && values["older-dispatch"] ? "reference" : values.baseline ? "baseline" : "head";
+  const steps = oldPlugin ? ["codex-old-plugin"] : [...focused, ...codexSteps];
   const evidenceName =
     profile !== undefined
       ? `${label}-native-${profile}`
-      : focused.length > 0
-        ? `${label}-${focused.join("-")}`
+      : steps.length > 0
+        ? `${label}-${steps.join("-")}`
         : label;
   const temp = await realpath(scratch);
-  const rev =
-    values["plugins-from"] ??
-    (values.baseline
-      ? focused.includes("history-page")
-        ? historyMainRevision
-        : focused.length > 0
-          ? claudeMainRevision
-          : mainRevision
-      : undefined);
+  // The plugins' revision when --plugins-from names none: the merge base for the older Codex host,
+  // and each step's own control for a baseline.
+  const defaultRevision = (): string | undefined => {
+    if (oldPlugin) return codexBaseRevision;
+    if (!values.baseline) return undefined;
+    if (codexSteps.includes("codex-history")) return codexBaseRevision;
+    if (codexSteps.length > 0) return orderBaseRevision;
+    if (focused.includes("history-page")) return historyMainRevision;
+    return focused.length > 0 ? claudeMainRevision : mainRevision;
+  };
+  const rev = values["plugins-from"] ?? defaultRevision();
   if (profile !== undefined && values.baseline && rev !== mainRevision) {
     throw new Error(`The native attachment baseline uses ${mainRevision}`);
   }
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
+  let reference: { path: string; report: Record<string, unknown> } | undefined;
+  if (values["codex-reference"] !== undefined) {
+    const path = await realpath(values["codex-reference"]);
+    const report: unknown = JSON.parse(await readFile(path, "utf8"));
+    if (
+      typeof report !== "object" ||
+      report === null ||
+      Reflect.get(report, "label") !== "reference" ||
+      Reflect.get(report, "verdict") !== "reference recorded"
+    ) {
+      throw new Error(`${path} is no recorded reference of --codex-old-plugin`);
+    }
+    reference = { path, report: report as Record<string, unknown> };
+  }
   const [
     { withBrowser },
     { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+    { codexHistoryScenario, codexOldPluginScenario },
+    { senderOriginScenario },
+    { sendOrderScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
+    import("./lib/live-conversation-codex"),
+    import("./lib/live-conversation-sender-origin"),
+    import("./lib/live-conversation-send-order"),
   ]);
   // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
   const evidence = await mkdtemp(join(temp, "live-conv."));
@@ -140,6 +219,7 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
           ? ["--log-model-requests"]
           : []),
       ...(rev === undefined ? [] : ["--plugins-from", rev]),
+      ...(codexStack ? ["--codex"] : []),
     ],
     {
       cwd: resolve(import.meta.dir, "../.."),
@@ -234,6 +314,15 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
     ) {
       throw new Error("The Claude Code inbox is not a Unix socket in this run's runtime directory");
     }
+    if (codexStack) {
+      const codex = rig.codex;
+      if (codex === undefined) throw new Error("The stack started no Codex session");
+      for (const path of [codex.home, codex.transcript, codex.plugin, codex.fifo, codex.out]) {
+        if (!(await realpath(path)).startsWith(`${work}/`))
+          throw new Error("The Codex session must belong to this run");
+      }
+      if (!(await stat(codex.fifo)).isFIFO()) throw new Error("The Codex input is not a FIFO");
+    }
     const checkedRig = { ...rig, ccInbox: inbox };
     cases = await withBrowser(
       rig.url,
@@ -244,6 +333,23 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
       async (view) => {
         browserErrors = view.errors;
         view.olderDispatch = values["older-dispatch"] === true;
+        if (oldPlugin) return codexOldPluginScenario(view, checkedRig, reference);
+        if (codexSteps.length > 0) {
+          const baseline = values.baseline === true;
+          const reports: Report[] = [];
+          // The Claude Code pane restarts at the end of the sender proof and in the Send order's
+          // last case; the Codex history fills the Codex session last.
+          if (codexSteps.includes("sender-origin")) {
+            reports.push(...(await senderOriginScenario(view, checkedRig, baseline)));
+          }
+          if (codexSteps.includes("send-order")) {
+            reports.push(...(await sendOrderScenario(view, checkedRig, baseline)));
+          }
+          if (codexSteps.includes("codex-history")) {
+            reports.push(...(await codexHistoryScenario(view, checkedRig, baseline)));
+          }
+          return reports;
+        }
         if (focused.length > 0) {
           const reports: Report[] = [];
           // The Stop first and the commands last: their model pick ends them, and no turn may run
@@ -382,10 +488,19 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
     ? "invalid proof"
     : values.baseline
       ? "negative control proved"
-      : "head passed";
+      : label === "reference"
+        ? "reference recorded"
+        : "head passed";
   const attachmentCases = cases.flatMap(({ nativeAttachment }) => nativeAttachment ?? []);
   await Bun.write(
-    join(evidence, profile === undefined ? "report.json" : `${evidenceName}-receipt.json`),
+    join(
+      evidence,
+      profile !== undefined
+        ? `${evidenceName}-receipt.json`
+        : codexStack
+          ? `${evidenceName}-report.json`
+          : "report.json"
+    ),
     `${JSON.stringify(
       {
         browserErrors,

@@ -13,6 +13,27 @@ export type Runtime = {
   rpcLog: string;
   stderr: string;
 };
+/** The Codex CLI session `envoy-session-delivery.sh --codex` starts under its stand-in `codex`. */
+export type CodexRuntime = {
+  id: string;
+  /** The rollout the stand-in keeps and the plugin's follower reads. */
+  transcript: string;
+  home: string;
+  codexHome: string;
+  /** The installed plugin, `<codexHome>/plugins/cache/<marketplace>/codex-envoy/<version>`. */
+  plugin: string;
+  /** The plugin's state directory, which Codex hands its hooks as `PLUGIN_DATA`. */
+  pluginData: string;
+  cwd: string;
+  /** The stand-in's input, one command a line, and its answers. */
+  fifo: string;
+  out: string;
+  stderr: string;
+  serverStderr: string;
+  hookLog: string;
+  pluginVersion: string;
+  standin: string;
+};
 export type Rig = {
   url: string;
   person: string;
@@ -25,8 +46,16 @@ export type Rig = {
   ccRuntime: string;
   claudeReported: string;
   nativeModelUrl?: string;
+  /** The stack script's pid, which restarts Claude Code on SIGUSR1 and Oh My Pi on SIGUSR2. */
+  stackPid: number;
+  dispatchLog: string;
+  /** This file, which the stack writes again after each restart. */
+  manifest: string;
+  /** How many times each session has started; each restart writes the manifest again. */
+  launches: { pi: number; cc: number };
   pi: Runtime;
   cc: Runtime;
+  codex?: CodexRuntime;
 };
 
 export function fields(value: unknown): Fields {
@@ -337,6 +366,38 @@ export async function idle(runtime: Runtime, signal: AbortSignal): Promise<void>
     120000,
     signal
   );
+}
+
+/**
+ * Restarts one served session as `envoy-session-delivery.sh` does on its signal, SIGUSR2 for Oh
+ * My Pi and SIGUSR1 for Claude Code: a SIGKILL, then a resume under the same id. Waits for the
+ * stack to write its manifest again with that session's next launch, and puts the session's new
+ * logs, the bridge's new inbox and the launch counts into `rig` in place.
+ */
+export async function restartSession(
+  rig: Rig,
+  label: "pi" | "cc",
+  signal: AbortSignal
+): Promise<void> {
+  const before = rig.launches[label];
+  process.kill(rig.stackPid, label === "pi" ? "SIGUSR2" : "SIGUSR1");
+  const fresh = await waitFor(
+    `the ${label === "pi" ? "Oh My Pi" : "Claude Code"} session's restart`,
+    async () => {
+      const read = readObject(await Bun.file(rig.manifest).text());
+      const launches = fields(read.launches);
+      const launch = launches[label];
+      return typeof launch === "number" && launch > before ? (read as Rig) : undefined;
+    },
+    360000,
+    signal
+  );
+  if (fresh[label].id !== rig[label].id) {
+    throw new Error(`The ${label} session came back under another id`);
+  }
+  Object.assign(rig[label], fresh[label]);
+  rig.launches = fresh.launches;
+  rig.ccInbox = fresh.ccInbox;
 }
 
 /** Send native input blocks to the fresh Claude bridge and wait for its own receipt. */

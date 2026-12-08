@@ -49,6 +49,20 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Event rows older than the replay](docs/live-conversation.md#event-rows-older-than-the-replay)
 
+### [A row's sender from its delivery](docs/live-conversation.md#a-rows-sender-from-its-delivery)
+
+### [The order of a person's Send](docs/live-conversation.md#the-order-of-a-persons-send)
+
+### [Codex rows older than the replay](docs/live-conversation.md#codex-rows-older-than-the-replay)
+
+### [An older Codex host](docs/live-conversation.md#an-older-codex-host)
+
+## [lib/live-conversation-codex.ts](docs/lib/live-conversation-codex.md)
+
+## [lib/live-conversation-sender-origin.ts](docs/lib/live-conversation-sender-origin.md)
+
+## [lib/live-conversation-send-order.ts](docs/lib/live-conversation-send-order.md)
+
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)

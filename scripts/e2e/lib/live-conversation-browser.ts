@@ -4,7 +4,7 @@ import {
   type AgentStreamTurnFrame,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
-import type { BrowserType, Page } from "@playwright/test";
+import type { BrowserType, Page, Route } from "@playwright/test";
 import {
   type Budget,
   blocks,
@@ -23,6 +23,35 @@ const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 /** A history page the thread read: its HTTP status, its frames, and whether it names an older one. */
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
+/** The delivery mode the composer sends in: a Send, or an Aside. */
+export type SendMode = "steer" | "aside";
+/**
+ * A Send whose POST answer the page is not given (`ConversationPage.holdSendAnswer`): Dispatch
+ * stores the message and delivers it, while the page's write stays out, as one whose answer is
+ * lost on its way back. `stored` is Dispatch's answer as the driver read it.
+ */
+export type HeldAnswer = {
+  readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
+  /** Stops holding: a later POST of the body goes through, as the reloaded page's resend does. */
+  readonly stop: () => Promise<void>;
+  /** Answers nothing to the requests it held, which belonged to a document since replaced. */
+  readonly drop: () => Promise<void>;
+};
+/**
+ * The pending Send at the moment the stored read drew its message (`data-dispatch-turn`), with
+ * no write of it still out unless `held` was asked: whether the element was the one drawn at the
+ * press, where it stood among the thread's rows, and whether the focus stayed in the composer or
+ * the Send row.
+ */
+export type SendBinding = {
+  sendId: string;
+  sameElement: boolean;
+  index: number;
+  rows: number;
+  last: boolean;
+  focusKept: boolean;
+  held: boolean;
+};
 /**
  * Where a Send watch puts the reader: on a row a few rows above the pending Send, in older history,
  * or inside the pending Send itself, with its top above the viewport's top edge.
@@ -74,6 +103,8 @@ type SendWatchWindow = Window & {
     /** Resolves in a task after the layout and resize observers of the second frame from now. */
     afterLayout: () => Promise<void>;
     place: () => SendWatch["finalPlace"];
+    /** The watched Send once its row names stored message `id` (`SendBinding`), else null. */
+    binding: (id: string, held: boolean) => SendBinding | null;
     stop: () => void;
   };
 };
@@ -268,12 +299,18 @@ export class ConversationPage {
   }
 
   /**
-   * Send `message` from the composer and watch the rows drawn while it is pending. The watch puts
-   * the reader in older history by default, or inside the pending Send itself (`inside-send`).
+   * Send `message` from the composer, in Dispatch's Send mode or as an Aside (`mode`), and watch
+   * the rows drawn while it is pending. The watch puts the reader in older history by default, or
+   * inside the pending Send itself (`inside-send`). With `held`, the page is given no answer
+   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read.
    */
-  async send(message: string, reader: ReaderTarget = "history"): Promise<StoredSend> {
+  async send(
+    message: string,
+    reader: ReaderTarget = "history",
+    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+  ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
     await composer.locator("textarea").fill(message);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(
@@ -484,6 +521,31 @@ export class ConversationPage {
           samples,
           afterLayout,
           place,
+          binding: (id, held) => {
+            if (record.sendId === null) return null;
+            const shown = viewport.querySelector(
+              `[data-message-id="${CSS.escape(record.sendId)}"]`
+            );
+            if (shown?.getAttribute("data-dispatch-turn") !== `dispatch:${id}`) return null;
+            // A write still out keeps the row's controls (`data-send-held`): no binding yet.
+            const stillHeld = shown.hasAttribute("data-send-held");
+            if (stillHeld && !held) return null;
+            const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+            const index = rows.indexOf(shown);
+            return {
+              sendId: record.sendId,
+              sameElement: shown === sendRow,
+              index,
+              rows: rows.length,
+              last: index === rows.length - 1,
+              focusKept: Boolean(
+                document
+                  .querySelector('[data-testid="agent-composer"]')
+                  ?.contains(document.activeElement) || shown.contains(document.activeElement)
+              ),
+              held: stillHeld,
+            };
+          },
           stop: () => {
             stopped = true;
             // Rows drawn before the stop whose callback has not run yet are recorded too.
@@ -500,22 +562,31 @@ export class ConversationPage {
       { url, reader }
     );
     try {
-      const [stored] = await Promise.all([
+      const answered = async (): Promise<{ status: number; request: Fields; answer: Fields }> => {
+        if (held !== undefined) return held.stored;
         // An earlier Send's POST to this session, retried, must not stand for this one.
-        this.page.waitForResponse(
+        const response = await this.page.waitForResponse(
           (response) =>
             response.url() === url &&
             response.request().method() === "POST" &&
             fields(response.request().postDataJSON()).body === message,
           { timeout: 60000 }
-        ),
+        );
+        return {
+          status: response.status(),
+          request: fields(response.request().postDataJSON()),
+          answer: fields(await response.json()),
+        };
+      };
+      const [stored] = await Promise.all([
+        answered(),
         composer.getByRole("button", { name: "Send" }).click(),
       ]);
-      if (stored.status() !== 201) throw new Error(`Dispatch Send: HTTP ${stored.status()}`);
-      if (fields(stored.request().postDataJSON()).delivery !== "steer") {
-        throw new Error("The live page did not send in Dispatch Send mode");
+      if (stored.status !== 201) throw new Error(`Dispatch Send: HTTP ${stored.status}`);
+      if (stored.request.delivery !== mode) {
+        throw new Error(`The live page did not send in the ${mode} delivery mode`);
       }
-      const { id, body, author } = fields(await stored.json());
+      const { id, body, author } = stored.answer;
       if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
         throw new Error("Dispatch did not store the fixture user's exact Send text");
       }
@@ -525,6 +596,95 @@ export class ConversationPage {
       await this.endSendWatch().catch(() => {});
       throw error;
     }
+  }
+
+  /**
+   * Holds the page's next POST of a Send whose body is `body`: the driver makes the request to
+   * Dispatch itself and keeps the answer from the page, and any retry of it under its key is held
+   * unsent, so the write stays out while the session takes the message.
+   */
+  async holdSendAnswer(body: string): Promise<HeldAnswer> {
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
+    const routes: Route[] = [];
+    let holding = true;
+    const hold = async (route: Route): Promise<void> => {
+      const request = route.request();
+      if (!holding || request.method() !== "POST" || fields(request.postDataJSON()).body !== body) {
+        await route.fallback();
+        return;
+      }
+      routes.push(route);
+      if (routes.length > 1) return;
+      try {
+        const response = await route.fetch();
+        stored.resolve({
+          status: response.status(),
+          request: fields(request.postDataJSON()),
+          answer: fields(await response.json()),
+        });
+      } catch (error) {
+        stored.reject(error);
+      }
+    };
+    await this.page.route(url, hold);
+    return {
+      stored: stored.promise,
+      stop: async () => {
+        holding = false;
+        await this.page.unroute(url, hold);
+      },
+      drop: async () => {
+        for (const route of routes.splice(0)) await route.abort().catch(() => {});
+      },
+    };
+  }
+
+  /**
+   * Waits for the running Send watch's Send to bind to stored message `id` (`SendBinding`): its
+   * row names the message, and, unless `held`, no write of it is still out. The watch keeps
+   * running.
+   */
+  async waitBound(id: string, held = false): Promise<SendBinding> {
+    return waitFor(
+      "the pending Send's binding to its stored message",
+      async () =>
+        (await this.page.evaluate(
+          ({ id, held }) => {
+            const state = (window as SendWatchWindow).__liveConversationSendWatch;
+            if (!state) throw new Error("Dispatch Send watch was not started");
+            return state.binding(id, held);
+          },
+          { id, held }
+        )) ?? undefined,
+      60000,
+      this.signal
+    );
+  }
+
+  /** The keys of the takes this page keeps for session `session` (`sendTakes` in the web app):
+   *  the stored messages it saw the session take, by their Dispatch ids. */
+  async keptTakes(session: string): Promise<string[]> {
+    return this.page.evaluate((session) => {
+      const ids: string[] = [];
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        for (let index = 0; index < storage.length; index++) {
+          const key = storage.key(index) ?? "";
+          if (!key.startsWith("dispatch.agents.takes:") || !key.endsWith(`:${session}`)) continue;
+          try {
+            const kept = JSON.parse(storage.getItem(key) ?? "{}") as {
+              takes?: { messageId?: unknown }[];
+            };
+            for (const take of kept.takes ?? []) {
+              if (typeof take.messageId === "string") ids.push(take.messageId);
+            }
+          } catch {
+            // Not a record of takes.
+          }
+        }
+      }
+      return ids;
+    }, session);
   }
 
   async endSendWatch(): Promise<SendWatch> {
