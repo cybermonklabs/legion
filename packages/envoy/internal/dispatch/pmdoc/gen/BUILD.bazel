@@ -1,0 +1,55 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# Job envoy-go-build: `bun run check` (gen.ts renders the
+# corpus through the proof editor and compares each fixture and schema copy it writes with the
+# committed one in the pmdoc package).
+bun_script_test(
+    name = "check",
+    data = glob(["**"]) + [
+        "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
+        "//packages/proof-editor:srcs",
+    ],
+)
+
+# Job envoy-go-build: `bunx tsc --noEmit -p
+# internal/dispatch/pmdoc/gen` from packages/envoy, which checks every generator script, those
+# the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
+# editor's headless and reading entry points, whose sources import @legion/contracts and its
+# Dispatch API modules (GEN_API writes them in the copy, as bun install's postinstall writes them
+# in a checkout); tsconfig.json maps no path of a package it resolves through that package's
+# manifest, so the proof editor's sources are read through its exports.
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "internal/dispatch/pmdoc/gen",
+    ],
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/proof-editor:srcs",
+    ],
+    directory = "packages/envoy",
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# The generator's tsconfig.json, which packages/dispatch's e2e/__tests__/manifest-resolution.test.ts
+# reads as tsc does (//packages/dispatch:bun_test_harness).
+# keep
+exports_files(
+    ["tsconfig.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()

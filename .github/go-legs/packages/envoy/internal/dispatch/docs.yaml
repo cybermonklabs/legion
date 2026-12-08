@@ -412,8 +412,8 @@
   - TestStoredOrderHeldBrowserEditUnderAnAgentVersion  # 0.9 s
   - TestStoredOrderReusesThePrefixBeforeParkedRows  # 0.1 s
   - TestStoredOrderSnapshotOverAnUnstoredEdit  # 0.7 s
-  - TestStoredTextReadRendersARoomHoldingAnUnstoredUpdate  # 0.2 s
-  - TestStoredTextReadRendersAVersionOfAnotherRendererVersion  # 0.2 s
+  - TestStoredTextReadReadsARoomHoldingAnUnstoredUpdate  # 0.2 s
+  - TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion  # 0.2 s
   - TestTaskProgressIsCountedAtStartAndThenNothingRuns  # 3.1 s
   - TestTheActsScopesAreTheSnapshotTakenWhenTheAnswerWasMade  # 2.1 s
   - TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked
@@ -1120,7 +1120,7 @@
   - TestStoredOrderReplayWithOverlappingParkedUpdates  # 0.0 s
   - TestStoredOrderSettlementOverAnUnstoredEdit  # 0.5 s
   - TestStoredOrderTwoBrowsersOutOfOrder  # 0.8 s
-  - TestStoredTextReadRendersAfterAnAnchorWriteMovedTheStamp  # 0.2 s
+  - TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp  # 0.2 s
   - TestSupersededSettleGenerationDoesNotWrite  # 0.7 s
   - TestTaskProgressLockedThroughTheBootPassIsCountedByARetry  # 4.2 s
   - TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm  # 0.4 s

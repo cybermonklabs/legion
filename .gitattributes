@@ -11,6 +11,7 @@
 **/bin/*                    quality-class=shell
 packages/daemon/docker/**   quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
+bazel/**                    quality-class=config
 
 # Files by kind.
 *.go           quality-class=go
@@ -92,6 +93,12 @@ LICENSE        quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
 CODEOWNERS     quality-class=config
+BUILD.bazel    quality-class=config
+MODULE.bazel   quality-class=config
+REPO.bazel     quality-class=config
+.bazelrc       quality-class=config
+.bazelversion  quality-class=config
+*.bzl          quality-class=config
 
 # Single files that their kind does not name.
 tests/models/reads.txt                             quality-class=generated
