@@ -158,8 +158,8 @@ const ancestorOpenedStep = "An ancestor's approval opened the %s step of %s."
 // ancestor's approval opened it names that basis: the ancestor's document for the step as its
 // reference, the version that person's approval stands for (record.GateBasis.Version, which names
 // no version a person approved; dispatch://INFRA-6065 R5) and that person, with a reason that
-// names the root's version and says that no person approved it (R1, R2). Under `role_profile:
-// rebuilt` the notice tells the architect that it now owns the work (designApproved).
+// names the root's version and says that no person approved it (R1, R2).
+// The notice also tells the architect that it now owns the work (designApproved).
 //
 // The notice tells a person's decision, so it is asked first whether that decision is still the
 // person's word, as every sender of one asks and as the relay of this notice asks it again

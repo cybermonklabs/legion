@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,10 +44,8 @@ func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// capReason is the reason of the architect's pr-blocked notice at counted rounds under the cap
-// value, with conflicts conflict rounds left out, on a run of the default steps with no plan rows
-// under the legacy profile: the cap's message, which names the agents of the task only at the round
-// that prompted them (capPrompted), so a notice at a round that prompted nobody names no prompt.
+// capReason is the cap's public message, which names the task's agents only at the round that
+// prompted them. The architect's notice adds stalledWorkWords.
 func capReason(value, counted, conflicts int, prompted bool) string {
 	reason := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.", value, counted, conflicts)
 	if prompted {
@@ -267,7 +264,7 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 						i+1, counted, conflicts, step.cap, len(notices), notices, messages, prompts, wantNotices, wantMessages, wantPrompts)
 				}
 				if step.notice {
-					if want := capReason(step.cap, counted, conflicts, step.tells); notices[0] != want {
+					if want := capReason(step.cap, counted, conflicts, step.tells) + " " + stalledWorkWords; notices[0] != want {
 						t.Fatalf("move %d's pr-blocked notice reads %q, want %q", i+1, notices[0], want)
 					}
 					if !step.tells && strings.Contains(notices[0], "Legion prompted") {
@@ -297,56 +294,6 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 			}
 			if row.after != nil {
 				row.after(t, pool)
-			}
-		})
-	}
-}
-
-// Under `role_profile: rebuilt` the pr-blocked notice names skill://legion-stalled-work after its
-// reason, at the round that tells and at each counted round after it (stalledWorkWords); under
-// legacy, and with no setting, the reason is the cap's message alone, as on main. The cap's message
-// on the issue, which a person reads, names no skill under any profile. The issue has no plan rows,
-// so no notice names a task under any profile.
-func TestARebuiltPrBlockedNoticeNamesTheStalledWorkSkill(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		profile config.RoleProfile
-		rebuilt bool
-	}{
-		{name: "no setting"},
-		{name: "legacy", profile: config.RoleProfileLegacy},
-		{name: "rebuilt", profile: config.RoleProfileRebuilt, rebuilt: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := workBackEngine(3)
-			engine.cfg.RoleProfile = tc.profile
-			seedWorkBackIssue(t, pool, headOne)
-			for round := 1; round <= 4; round++ {
-				reviewerRequestsChanges(t, pool, engine, strconv.Itoa(round), headOne)
-			}
-
-			want := []string{capReason(3, 3, 0, true), capReason(3, 4, 0, false)}
-			if tc.rebuilt {
-				for i := range want {
-					want[i] += " " + stalledWorkWords
-				}
-			}
-			told := capTold(t, pool)
-			if !slices.Equal(told.notices, want) {
-				t.Fatalf("the pr-blocked notices read %q, want %q", told.notices, want)
-			}
-			for _, reason := range told.notices {
-				if strings.Contains(reason, "skill://legion-stalled-work") != tc.rebuilt {
-					t.Fatalf("the pr-blocked notice %q names skill://legion-stalled-work: %t, want %t", reason, !tc.rebuilt, tc.rebuilt)
-				}
-				if strings.Contains(reason, "task") {
-					t.Fatalf("the pr-blocked notice %q names a task, want none: the issue has no plan rows", reason)
-				}
-			}
-			if !sameStrings(told.messages, []string{capReason(3, 3, 0, true)}) {
-				t.Fatalf("the cap's messages read %q, want the one message with no skill named", told.messages)
 			}
 		})
 	}

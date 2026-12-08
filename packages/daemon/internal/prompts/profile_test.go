@@ -6,50 +6,35 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-func TestRoleProfilesSelectSeparateSnapshotsAndCanSwitchBack(t *testing.T) {
+func TestRebuiltOnlyComposition(t *testing.T) {
 	state := t.TempDir()
-	var legacyPaths []string
-	for _, profile := range []config.RoleProfile{"", "legacy", "rebuilt", "legacy", "rebuilt"} {
-		c, err := New(state, profile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, role := range ComposedRoles() {
-			parts, err := c.Compose(role, role == claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
+	composer, err := New(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(state, "prompts", "roles") + string(filepath.Separator)
+	for _, composition := range everyComposition() {
+		t.Run(composition.name, func(t *testing.T) {
+			paths, err := composition.compose(composer)
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("compose: paths %v, %v; want one rebuilt assembly", paths, err)
 			}
-			for _, path := range parts.RolePromptPaths {
-				body, err := os.ReadFile(path)
-				if err != nil || len(body) == 0 {
-					t.Fatalf("%s/%s path %s is not readable: %v", profile, role, path, err)
-				}
-				legacy := strings.Contains(path, string(filepath.Separator)+"legacy"+string(filepath.Separator))
-				if legacy != (profile != "rebuilt") {
-					t.Fatalf("%s/%s uses another catalog: %s", profile, role, path)
-				}
+			if !strings.HasPrefix(paths[0], root) {
+				t.Fatalf("composition is outside the rebuilt snapshots: %s", paths[0])
 			}
-			if role == claim.RoleTester && profile != "rebuilt" {
-				if legacyPaths == nil {
-					legacyPaths = parts.RolePromptPaths
-				} else if !slices.Equal(parts.RolePromptPaths, legacyPaths) {
-					t.Fatalf("return to legacy changed the selected paths: %v", parts.RolePromptPaths)
-				}
+			if body, err := os.ReadFile(paths[0]); err != nil || len(body) == 0 {
+				t.Fatalf("read rebuilt assembly: %d bytes, %v", len(body), err)
 			}
-		}
-		for _, headless := range []bool{false, true} {
-			paths, err := c.ControllerPromptPaths(headless)
-			if err != nil || len(paths) == 0 {
-				t.Fatalf("controller %s/%t: %v", profile, headless, err)
-			}
-		}
-		if got := c.ComposeStep("/deployment/role.md").RolePromptPaths; !slices.Contains(got, "/deployment/role.md") {
-			t.Fatalf("profile %s lost the deployment role's prompt: %v", profile, got)
-		}
+		})
+	}
+	const deployment = "/deployment/role.md"
+	want := []string{composer.Part(podPart), deployment, composer.Part(commonPart)}
+	if got := composer.ComposeStep(deployment).RolePromptPaths; !slices.Equal(got, want) {
+		t.Fatalf("deployment role paths = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(state, "prompts", "legacy")); !os.IsNotExist(err) {
+		t.Fatalf("legacy snapshots were created: %v", err)
 	}
 }

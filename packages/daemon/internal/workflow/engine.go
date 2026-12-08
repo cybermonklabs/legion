@@ -73,12 +73,6 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
-	// RoleProfile is the project's `role_profile` (config.Project.RoleProfile), which decides what
-	// a role on the rebuilt text reads from the workflow and nothing of which phase a move enters:
-	// under rebuilt the pr-blocked notice names skill://legion-stalled-work (recordRound), and the
-	// design-approved notice of a root and the resume that stands for it tell its architect that it
-	// now owns the work (ownsTheWork). The zero value is legacy, which keeps main's texts.
-	RoleProfile config.RoleProfile
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as

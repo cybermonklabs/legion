@@ -1084,10 +1084,8 @@ func (s SpawnSpec) OhMyPiModel() string {
 	return OhMyPiDefaultModel
 }
 
-// RoleProfileVariable is the variable a launch is told its project's `role_profile` in, the word
-// config.RoleProfile.Word gives (`legacy` or `rebuilt`): the role catalog the process runs. The
-// daemon's spec builder sets it on every launch (internal/daemon's specs.SpawnSpec), and config's
-// own name for it is this one (config.RoleProfileVariable), since config reads this package.
+// RoleProfileVariable records the catalog a launch runs. The daemon always supplies rebuilt.
+// Older launch specifications and stored rows can still name legacy.
 const RoleProfileVariable = "LEGION_ROLE_PROFILE"
 
 // LegacyRoleProfile is the profile of a launch told none: every launch of a release before
@@ -1096,13 +1094,11 @@ const RoleProfileVariable = "LEGION_ROLE_PROFILE"
 // carries none runs it (RoleProfile).
 const LegacyRoleProfile = "legacy"
 
-// RebuiltRoleProfile is the explicitly selected rebuilt prompt, skill and agent catalog.
+// RebuiltRoleProfile is the role catalog every new daemon launch runs.
 const RebuiltRoleProfile = "rebuilt"
 
-// RoleProfile is the profile this launch runs: the word its RoleProfileVariable carries, and
-// LegacyRoleProfile where it carries none. It is what a launch's own records name of it — the
-// controller's address record under the Sandbox runtime and every launch's claim_launches row —
-// so each record names the profile of the launch that wrote it, never the setting at its read.
+// RoleProfile is the catalog this launch records. The omitted value describes an old launch,
+// which ran legacy; the daemon's current spec builder explicitly records rebuilt.
 func (s SpawnSpec) RoleProfile() string {
 	if profile := s.Env[RoleProfileVariable]; profile != "" {
 		return profile

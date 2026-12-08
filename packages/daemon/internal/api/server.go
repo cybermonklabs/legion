@@ -120,20 +120,18 @@ type Options struct {
 	// and the controller secret route answers `legion controller start`
 	// (watchedWorkflowsContract). None watches nothing.
 	WatchedWorkflows []config.WatchedWorkflow
-	// RoleProfile is the project's selected role catalog, including its controller policy.
-	RoleProfile config.RoleProfile
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
 	// and the files of the repository's skill directories at the same commit (the daemon's
 	// repositoryRoles.controllerRepository, which answers a failed read from the copy it last
-	// read). The controller secret route reads it under `role_profile: rebuilt` alone, before it
-	// mints, and answers it as repositoryRole and repositorySkills. Nil reads none.
+	// read). The controller secret route reads it before it mints, and answers it as
+	// repositoryRole and repositorySkills. Nil reads none.
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	// ControllerSkills are the skill files of ControllerRepository's last read, the read a launch
 	// of the daemon's own controller made for its prompt (the daemon's
-	// repositoryRoles.controllerSkills), which that controller's registration answers under
-	// `role_profile: rebuilt` with no read of its own. Nil answers none.
+	// repositoryRoles.controllerSkills), which that controller's registration answers with no
+	// read of its own. Nil answers none.
 	ControllerSkills func() []RepositorySkillFile
 	// ControllerLaunched is the daemon launching the project's controller itself (`controller:
 	// daemon`): one controller runs per project, so the controller secret route refuses the operator
@@ -428,7 +426,6 @@ type server struct {
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
-	roleProfile      config.RoleProfile
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -558,7 +555,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
 		watchedWorkflows:     WatchedWorkflowsOf(opts.WatchedWorkflows),
-		roleProfile:          opts.RoleProfile,
 		controllerRepository: opts.ControllerRepository,
 		controllerSkills:     opts.ControllerSkills,
 		controllerLaunched:   opts.ControllerLaunched,

@@ -321,11 +321,11 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 
 // claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
 // ClaudePluginFiles names.
-const claudePluginEvidence = "dist/envoy-channel.js, legion/.claude-plugin/plugin.json, and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
+const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
 
 // ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
-// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// legacy plugin's manifest and every rebuilt role plugin's manifest.
+// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server and
+// every rebuilt role plugin's manifest.
 func ClaudePluginFiles() []string {
 	return claudelaunch.PluginFiles()
 }

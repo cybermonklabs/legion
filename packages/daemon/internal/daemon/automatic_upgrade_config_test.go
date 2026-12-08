@@ -82,7 +82,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"worker_boot_timeout_seconds": 600,
 		"worker_wakes_per_minute":     0,
 		"pod_update_grace_minutes":    upgradeRoundGraceMinutes,
-		"projects":                    map[string]any{f.Project: map[string]any{"role_profile": config.RoleProfileRebuilt.Word()}},
+		"projects":                    map[string]any{f.Project: map[string]any{}},
 		// The workflow's two Apps, as every workflow file names them; the driver stands in for
 		// their tokens (overrides.workflowTokens), so neither key signs anything, and the run's
 		// git server asks no credential.
@@ -165,9 +165,6 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 		}
 		if cfg.ControllerLaunch != config.ControllerLaunchOperator {
 			t.Errorf("the file of image %s loads the controller launch %q, want the operator's", image, cfg.ControllerLaunch)
-		}
-		if got := cfg.Projects[cfg.Project].RoleProfile; got != config.RoleProfileRebuilt {
-			t.Errorf("the file of image %s loads the role profile %q, want %q", image, got, config.RoleProfileRebuilt)
 		}
 	}
 }

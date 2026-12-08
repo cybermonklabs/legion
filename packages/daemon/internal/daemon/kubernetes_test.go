@@ -1230,15 +1230,8 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// While the daemon's environment names no alert topic, a legacy project's controller runtime is
-// handed the project's watched workflows, entries and events as the file names them, which it
-// records with the controller's addresses (sandbox's address record), so a daemon restarted with
-// another list relaunches the controller; no entry is no list. Once LEGION_ALERT_TOPIC names a
-// topic, the runtime is handed none, since the daemon sends each failed run to the topic and its
-// controller follows none; a daemon restarted with a topic set therefore relaunches a controller
-// that followed a list. A rebuilt project's runtime is handed none with no topic too: its
-// controller hears no GitHub event.
-func TestSandboxOptionsCarryTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(t *testing.T) {
+// Watched workflows belong to intake's alert route, never to the controller launch.
+func TestSandboxOptionsGiveNoWatchedWorkflowsToTheController(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	project := cfg.Projects[cfg.Project]
@@ -1251,24 +1244,13 @@ func TestSandboxOptionsCarryTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []sandbox.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	if !reflect.DeepEqual(opts.ControllerWatchedWorkflows, want) {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no alert topic, want %v", opts.ControllerWatchedWorkflows, want)
+	if len(opts.ControllerWatchedWorkflows) != 0 {
+		t.Fatalf("ControllerWatchedWorkflows = %v with no alert topic, want none", opts.ControllerWatchedWorkflows)
 	}
 	topic := lookup(map[string]string{alertline.TopicVariable: "projects/scratch-project/topics/alerts-to-slack"})
 	if opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, topic, quietLogger()); err != nil ||
 		len(opts.ControllerWatchedWorkflows) != 0 {
 		t.Fatalf("ControllerWatchedWorkflows = %v, %v with an alert topic, want none: the daemon alerts on the runs", opts.ControllerWatchedWorkflows, err)
-	}
-	rebuilt := project
-	rebuilt.RoleProfile = config.RoleProfileRebuilt
-	cfg.Projects[cfg.Project] = rebuilt
-	if opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); err != nil ||
-		len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v, %v for a rebuilt project with no alert topic, want none: its controller hears no GitHub event", opts.ControllerWatchedWorkflows, err)
 	}
 	project.WatchedWorkflows = nil
 	cfg.Projects[cfg.Project] = project

@@ -32,10 +32,9 @@ The `admission.slots` count of holders below the first slot waiter reads Dispatc
 
 `legion gh` and `legion git-credential` keep the secrets broker's airlock for a placeholder token. Where the token of the gh directory a command runs with starts with `agent-secrets-placeholder-` (the broker's placeholder, which only its airlock proxy swaps for a real token) and `HTTPS_PROXY` or `https_proxy` names the airlock, the gh `legion gh` runs (`ghChildKeeps`, `cmd/legion/gh_child.go`, reading the token of the directory gh is given) and the git credential's fork read (`forkUpstreamDir`, through the guard's curl read) keep the airlock proxy and `SSL_CERT_FILE` and `GIT_SSL_CAINFO`, its CA bundle. Every other directory token, and the caller's own `GH_TOKEN` or `GITHUB_TOKEN`, keeps no trust store (`leakguard.TokenChildKeeps`). A Legion deployment whose daemon runs inside an `agent-secrets` run of a GitHub proxy profile, as the Claude Code test deployment does in a Legion pod, hands every role such a placeholder.
 
-`legion.yaml`'s `projects.<KEY>.role_profile` settles onto `config.Project.RoleProfile`, and `readProject` refuses any word but `legacy` and `rebuilt`.
-An omitted key reads as `legacy` (`config.RoleProfile.Word`), and `api.SettingsOf` does not carry the key.
-The controller secret route answers the profile to `legion controller start` as `roleProfile` (contract entry 20261205194654), and an older daemon's answer without it means `legacy`.
-`legion controller start` sets `LEGION_ROLE_PROFILE` and the start message from that answer (`daemon.ControllerStartForProfile`), and, under `rebuilt`, adds the rebuilt agent root to the controller's command.
+`legion.yaml` names no role catalog: `readProject` refuses `projects.<KEY>.role_profile` as an unknown key of the project.
+The controller secret route still answers `roleProfile`, always `rebuilt` (contract entry 20261205194654), for existing clients.
+`legion controller start` launches the controller with `LEGION_ROLE_PROFILE=rebuilt` as launch metadata and the plugin's canonical task agents.
 Each claim view of the state and of an issue's record carries `launchProfile`, the profile of the claim's launch (contract entry 20261205232616).
 The operator's claim routes carry it too, since the controller's claim is on no claim view of the state.
 For a controller grant, `POST /legion/v1/controller/notice` answers the notice that the daemon published under an outbox key (`controllerNoticeRead`, contract entry 20261130060630).

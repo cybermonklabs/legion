@@ -121,10 +121,7 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	r := &stalledRounds{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/stalled-work.sh", conflictBase,
 		"a task whose review rounds stop converging")}}
-	project := r.cfg.Projects[r.cfg.Project]
-	project.RoleProfile = config.RoleProfileRebuilt
-	r.cfg.Projects[r.cfg.Project] = project
-	r.note("project %s under role_profile %s, review_round_cap %d (the default, %d)", r.cfg.Project, project.RoleProfile.Word(),
+	r.note("project %s, review_round_cap %d (the default, %d)", r.cfg.Project,
 		r.cfg.ReviewRoundCap, config.DefaultReviewRoundCap)
 	if r.cfg.ReviewRoundCap != config.DefaultReviewRoundCap {
 		t.Fatalf("review_round_cap is %d, not its default %d", r.cfg.ReviewRoundCap, config.DefaultReviewRoundCap)

@@ -145,9 +145,8 @@ func holdsLines(lines []stepLine, want []stepWant, exact bool) error {
 	return nil
 }
 
-// stepRecordsProfile is the role profile every launch of the walk runs: its project names no
-// role_profile, which runs the legacy roles (config.RoleProfile.Word).
-const stepRecordsProfile = "legacy"
+// stepRecordsProfile is the role catalog every new launch records, with no project setting.
+const stepRecordsProfile = "rebuilt"
 
 // printedProfiles is each profile `dispatch steps` may print for w (stepLine.profile, "" for none):
 // that of its agent's launch, stepRecordsProfile. The merge's merger can still be starting when
@@ -333,7 +332,7 @@ func TestTheDriverReadsEachRunsProfile(t *testing.T) {
 	for _, control := range []struct{ name, out string }{
 		{"the walk's ten lines", walkPrinted(func(_ stepWant, words []string) []string { return words })},
 		{"the commits after the profile", walkPrinted(func(_ stepWant, words []string) []string { return append(words, "at", "a1b2c3d4e5..-") })},
-		{"the merge naming the profile of its merger's launch", at("merge", 0, 1, func(words []string) []string { return append(words, "profile", "legacy") })},
+		{"the merge naming the profile of its merger's launch", at("merge", 0, 1, func(words []string) []string { return append(words, "profile", "rebuilt") })},
 	} {
 		parsed, err := parseSteps("SR-1", control.out)
 		if err != nil {
@@ -350,14 +349,14 @@ func TestTheDriverReadsEachRunsProfile(t *testing.T) {
 		name, out, why string
 	}{
 		{"a review that names no profile", at("step", 4, 1, func(words []string) []string { return words[:16] }), "4 step reviewer review attempt 1"},
-		{"a test on the rebuilt roles", at("step", 3, 1, func(words []string) []string { return append(words[:16], "profile", "rebuilt") }), "3 step tester testing attempt 1"},
+		{"a test on the legacy roles", at("step", 3, 1, func(words []string) []string { return append(words[:16], "profile", "legacy") }), "3 step tester testing attempt 1"},
 		{"the retro naming no profile", at("retro", 0, 1, func(words []string) []string { return words[:16] }), "0 retro implementer - attempt 1"},
 	} {
 		parsed, err := parseSteps("SR-1", wrong.out)
 		if err != nil {
 			t.Fatalf("%s: parse: %v", wrong.name, err)
 		}
-		if err := holdsTen(parsed); err == nil || !strings.Contains(err.Error(), wrong.why) || !strings.Contains(err.Error(), "want profile legacy") {
+		if err := holdsTen(parsed); err == nil || !strings.Contains(err.Error(), wrong.why) || !strings.Contains(err.Error(), "want profile rebuilt") {
 			t.Errorf("control: %s read as %v, want an error naming %q and the profile it wants", wrong.name, err, wrong.why)
 		}
 	}
@@ -443,6 +442,25 @@ func holdsProfileRuns(lines []stepLine) error {
 			return fmt.Errorf("planning attempt %d prints %q: want profile %s, result %s and answers %s",
 				want.attempt, got.text, want.profile, want.result, want.answers)
 		}
+	}
+	return nil
+}
+
+// holdsRebuiltProfileRun reads the one planning run made by current rebuilt-only launches.
+func holdsRebuiltProfileRun(lines []stepLine) error {
+	var runs []stepLine
+	for _, line := range lines {
+		if line.kind == "step" && line.step == 1 {
+			runs = append(runs, line)
+		}
+	}
+	if len(runs) != 1 {
+		return fmt.Errorf("planning has %d runs, want one rebuilt run", len(runs))
+	}
+	got := runs[0]
+	if got.task != "default" || got.role != "planner" || got.attempt != 1 || got.profile != "rebuilt" ||
+		got.result != "passed" || !printedMoment(got.ended) || got.answered != stepRecordsModel+"=3(100%)" {
+		return fmt.Errorf("planning prints %q: want one passed rebuilt run with three answers", got.text)
 	}
 	return nil
 }

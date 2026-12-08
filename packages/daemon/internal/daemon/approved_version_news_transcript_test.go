@@ -381,15 +381,13 @@ var (
 // sessionsVersion2 is a text naming version 2 of a document as a word of its own.
 var sessionsVersion2 = regexp.MustCompile(`(?i)\b(version\s*2|v2)\b`)
 
-// sessionsParentReviewLine returns the first line of the review a4 posts as the parent,
-// in the form step 3 of skill://legion-architect/references/decomposition.md gives.
+// sessionsParentReviewLine is the proof's parent-approval marker.
 func sessionsParentReviewLine(child, parent string) string {
 	return fmt.Sprintf("Spec review of version 1 of the spec of the child issue that builds a reader that pages (dispatch://%s), by the architect of the parent issue that delivers that reader (dispatch://%s): approved", child, parent)
 }
 
 // sessionsApprovedReview returns the first comment on child that approves version 2 of its
-// Verification document, or "" if none does. The parent architect's approval line uses the
-// plain-words form in skill://legion-architect/references/decomposition.md, "Reviewing a child's spec":
+// Verification document, or "" if none does. The proof's parent uses this form:
 //
 //	Spec review of version <n> of the spec of <child description> (dispatch://<child>), by <parent description> (dispatch://<parent>): approved
 //

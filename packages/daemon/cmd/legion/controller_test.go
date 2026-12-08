@@ -174,10 +174,7 @@ type controllerDaemonOptions struct {
 	// stateStatus, set, replaces GET /legion/v1/state's HTTP status (for a transient failure, e.g.
 	// 503), leaving rawStateBody (or the real handler's own body) as the body.
 	stateStatus int
-	// roleProfile is the project's role_profile, and controllerRepository the daemon's read of the
-	// controller's repository role file and its repository's skills
-	// (api.Options.ControllerRepository), nil for none.
-	roleProfile          config.RoleProfile
+	// controllerRepository reads the controller's repository role file and skills.
 	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 }
 
@@ -267,8 +264,8 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		RoleProfile: opts.roleProfile, ControllerRepository: opts.controllerRepository,
-		Tokens: opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
+		ControllerRepository: opts.controllerRepository,
+		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
 		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -432,7 +429,7 @@ fi
 if [ -n "$LEGION_TEST_HOLD" ]; then
   : >%[1]s/held
   hold_dir=$(dirname "$LEGION_TEST_HOLD")
-%[4]s  [ "$1" = --append-system-prompt ] && cp "$2" %[1]s/held-prompt
+%[4]s  previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && cp "$a" %[1]s/held-prompt; previous=$a; done
   exit 0
 fi
 prompt=; previous=; for a in "$@"; do [ "$previous" = --append-system-prompt ] && prompt=$a; previous=$a; done
@@ -617,7 +614,7 @@ func (c *operatorMachine) systemPrompt() string {
 	c.t.Helper()
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" {
-		c.t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
+		c.t.Fatalf("Oh My Pi's argv = %q, want the prompt file and start word", argv)
 	}
 	prompt, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
 	if err != nil {
@@ -771,7 +768,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// argv ends with the command that sends it.
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" || argv[2] != "/legion-controller-start" {
-		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
+		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> and the start word", argv)
 	}
 	promptFile := argv[1]
 	if filepath.Dir(promptFile) != filepath.Join(c.defaultDir, "secrets") {
@@ -806,7 +803,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		"LEGION_TEST_PREFIX_RAN":          "1",
 		"LEGION_CONTROLLER":               "1",
 		"LEGION_ROLE":                     "controller",
-		"LEGION_ROLE_PROFILE":             "legacy",
+		"LEGION_ROLE_PROFILE":             "rebuilt",
 		"LEGION_DAEMON_URL":               d.url,
 		"LEGION_PROJECT":                  "demo",
 		"LEGION_STATE_DIR":                c.defaultDir,
@@ -956,7 +953,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 
 // The controller is told the design-gate steps the daemon really gates, so under a deployment
 // that gates none its take comment promises no design approval that cannot happen, and under
-// one that gates several it names each (skill://legion-controller). `legion controller start`
+// one that gates several it names each. `legion controller start`
 // accepts every answer the route gives, so each deployment launches. The sentence after the
 // steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
 func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
@@ -985,19 +982,17 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 	}
 }
 
-// The operator's controller starts with the repository role file the daemon answers under
-// `role_profile: rebuilt`, its front matter left out, after its role text and before its
-// addressing, as the controller the daemon launches does: Legion's whole controller text where the
+// The operator's controller composes the daemon's repository role file after the role text
+// its mode keeps, before the addressing: Legion's whole text where the
 // file's mode is overlay, and only its Working with Legion section where it is replace. The skills
 // the daemon answers are written into the controller's working directory where its Oh My Pi finds
 // a repository's, each reference file beside its SKILL.md and a script git holds executable left
 // executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
-// answer that carries none, as a daemon on the legacy profile and one from before the field
-// answer, adds no repository part to the prompt.
+// answer that carries none, including one from before the field, adds no repository part.
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	steps := config.DesignGateRootIssues.Steps()
-	composer, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the rebuilt prompts: %v", err)
 	}
@@ -1015,7 +1010,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps, roleProfile: config.RoleProfileRebuilt,
+			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps,
 				controllerRepository: func(context.Context) (api.ControllerRepository, error) {
 					return api.ControllerRepository{Role: file, Skills: skills}, nil
 				}})
@@ -1031,13 +1026,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 			if code, _, errb := c.run(); code != 0 {
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
-			// A rebuilt controller's Oh My Pi is given its agent catalog before its prompt file, so
-			// systemPrompt's argv check does not hold: the copy the recording Oh My Pi made is read.
-			held, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
-			if err != nil {
-				t.Fatalf("read the prompt Oh My Pi was started with: %v", err)
-			}
-			prompt := string(held)
+			prompt := c.systemPrompt()
 			paths, err := tc.role(false)
 			if err != nil || len(paths) != 1 {
 				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
@@ -1083,42 +1072,6 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 			t.Fatal("Oh My Pi's system prompt carries a repository part, want none")
 		}
 	})
-}
-
-// Both post-probe refusals remove the probe's directories before any secret file is written.
-func TestControllerStartRemovesProbeDirectoriesWhenTheAnsweredProfileCannotLaunch(t *testing.T) {
-	// Not parallel: newControllerStart changes process environment and stdinIsTerminal.
-	for _, tc := range []struct {
-		name    string
-		profile config.RoleProfile
-		omp     string
-		want    string
-	}{
-		{"unsupported role profile", "unsupported", "", "controller secret answered an unsupported role profile"},
-		{"unusable rebuilt catalog", config.RoleProfileRebuilt, "NotValid", "select the controller's agent catalog:"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), roleProfile: tc.profile})
-			c := newControllerStart(t, d, controllerOptions{})
-			if tc.omp != "" {
-				t.Setenv("OMP_PROFILE", tc.omp)
-			}
-			code, _, stderr := c.run()
-			if code != 1 || !strings.Contains(stderr, tc.want) {
-				t.Fatalf("legion controller start = %d, stderr %q; want 1 and %q", code, stderr, tc.want)
-			}
-			mints := 0
-			for _, request := range d.requests() {
-				if request.method == http.MethodPost && request.path == "/legion/v1/controller/secret" {
-					mints++
-				}
-			}
-			if mints != 1 {
-				t.Fatalf("the refusal followed %d secret requests, want one after the successful probe", mints)
-			}
-			c.wantNothingLaunchedOrWritten(c.defaultDir)
-		})
-	}
 }
 
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after

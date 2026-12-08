@@ -11,8 +11,8 @@
 // ControllerPromptPaths); the skills and the agent definitions are those of the packed pi-legion the
 // rig installed (installProofPlugins), the packages it bundles included: its dist/skills, which its
 // prepack stages from the repository's skills/ partition, and the skills/ of each package its
-// manifest's bundledDependencies names (superpowers and compound-engineering); its agents/ and
-// profiles/*/agents/, and the agents/ of each bundled package that has one. A regex names every line
+// manifest's bundledDependencies names (superpowers and compound-engineering); its canonical
+// agents/ and the agents/ of each bundled package that has one. A regex names every line
 // that speaks of a model family, a provider or a cross-check (audit-text-lines.json). The daemon's
 // code is every Go file of packages/daemon but its tests: the regex names each line that speaks of
 // a family, a provider, or a model beside a review, kept with its context (audit-code-lines.json).
@@ -23,7 +23,7 @@
 // and fresh-reader name. The cross-check roles are the roles of those agents that read another's
 // work (every one but deep-worker, which writes code), `review` among them: the role of
 // fresh-reader, the agent that prompts/roles/pod.md gives a fresh reader with no named agent, which
-// both profiles ship in pi-legion's own agents/. The roles that write are
+// ships in pi-legion's own agents/. The roles that write are
 // `default`, `plan` and deep-worker's. Each cross-check role must name a model of another vendor
 // family than every role that writes. A model's family is its vendor, one of the three the check
 // knows (modelFamily, model_family_test.go): google, openai and anthropic, three of the groups of
@@ -54,7 +54,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
@@ -107,7 +106,7 @@ type providerDoc struct {
 // launches.
 func (o *oneProvider) composedDocs() []providerDoc {
 	t := o.t
-	composer, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		o.fails("compose", "the rebuilt composer: %v", err)
 	}
@@ -223,17 +222,12 @@ func utf8Text(body []byte) bool {
 	return bytes.IndexByte(body, 0) < 0 && utf8.Valid(body)
 }
 
-// agentDocs is each agent definition the packed pi-legion ships: its agents/ and
-// profiles/*/agents/, and the agents/ of each package it bundles that has one. An agent definition
-// a bundled package keeps under one of its skills is read with that skill's files (skillDocs).
+// agentDocs includes canonical agents and the agents of bundled packages. Definitions inside
+// a bundled skill are read with that skill's files (skillDocs).
 func (o *oneProvider) agentDocs() []providerDoc {
 	dir, bundled := o.packedLegion("agents")
 	markdown := func(path string) bool { return strings.HasSuffix(path, ".md") }
 	docs := o.packedDocs("agents", "agent definition", dir, filepath.Join(dir, "agents"), false, markdown)
-	profiles, _ := filepath.Glob(filepath.Join(dir, "profiles", "*", "agents"))
-	for _, root := range profiles {
-		docs = append(docs, o.packedDocs("agents", "agent definition", dir, root, false, markdown)...)
-	}
 	for _, pkg := range bundled {
 		docs = append(docs, o.packedDocs("agents", "agent definition", dir, filepath.Join(dir, "node_modules", pkg, "agents"), true, markdown)...)
 	}
@@ -336,8 +330,7 @@ func (o *oneProvider) defaultRoles() {
 			in = false
 		}
 	}
-	agents, _ := filepath.Glob(filepath.Join(o.root, "packages", "pi-legion", "profiles", "rebuilt", "agents", "*.md"))
-	agents = append(agents, filepath.Join(o.root, "packages", "pi-legion", "agents", "fresh-reader.md"))
+	agents, _ := filepath.Glob(filepath.Join(o.root, "packages", "pi-legion", "agents", "*.md"))
 	cross, writers := map[string]bool{}, map[string]bool{"default": true, "plan": true}
 	agentRoles := map[string]string{}
 	for _, file := range agents {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
 // composition names a prompt and calls the composer the daemon uses to launch its role.
@@ -109,7 +108,7 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 // A newer binary rewrites a stale part. Restarting the same binary leaves it alone.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
-	if _, err := New(stateDir, config.RoleProfileRebuilt); err != nil {
+	if _, err := New(stateDir); err != nil {
 		t.Fatalf("first New: %v", err)
 	}
 	snapshot := func(name string) string { return filepath.Join(stateDir, "prompts", "roles", name) }
@@ -120,7 +119,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	if err := os.Chtimes(snapshot("tester.md"), written, written); err != nil {
 		t.Fatalf("date the current part: %v", err)
 	}
-	if _, err := New(stateDir, config.RoleProfileRebuilt); err != nil {
+	if _, err := New(stateDir); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
 	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != rolePart(t, "merger.md") {
@@ -131,14 +130,10 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 }
 
-// A configured step prompt replaces the job text and keeps the profile's phase protocol.
+// A configured step prompt replaces the job text and keeps the phase protocol.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()
-	legacy, err := New(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rebuilt, err := New(stateDir, config.RoleProfileRebuilt)
+	rebuilt, err := New(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,15 +141,6 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			file := string(role) + ".md"
 			promptCopy := filepath.Join(stateDir, "role-prompts", file)
-			want := []string{
-				filepath.Join(stateDir, "prompts", "legacy", "roles", "mechanics", "headless.md"),
-				promptCopy,
-				filepath.Join(stateDir, "prompts", "legacy", "go", file),
-				filepath.Join(stateDir, "prompts", "legacy", "go", "worker-common.md"),
-			}
-			if got := legacy.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths; !slices.Equal(got, want) {
-				t.Errorf("legacy role prompt parts = %q, want %q", got, want)
-			}
 			got := rebuilt.ComposeStepWithPrompt(role, promptCopy).RolePromptPaths
 			if len(got) != 4 || got[0] != filepath.Join(stateDir, "prompts", "roles", podPart) || got[1] != promptCopy ||
 				got[3] != filepath.Join(stateDir, "prompts", "roles", commonPart) {

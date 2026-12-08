@@ -20,7 +20,7 @@
 // never while it runs (runtime.WriteSystemPrompt).
 //
 // A separate snapshot from the driver's embedded prompts identifies each role's guidance: the
-// rebuilt catalog the project selects (`role_profile: rebuilt`). This checks which artifact
+// current catalog, independent of project configuration. This checks which artifact
 // reaches the real process without pinning its words or filenames. The composed size of a role is
 // the bytes of its process's prompt file before the parts the launch puts after the role text
 // (runtime.ComposePrompt: the repository's role file, the addressing and the deployment's
@@ -243,7 +243,7 @@ func (r *rolePromptRuleLive) fails(assertion, format string, args ...any) {
 // newRolePromptRuleLive readies everything a pane needs before the daemon boots: the `legion`
 // binary and the two plugins built from this checkout, an Oh My Pi profile of the run's own routed
 // to the stand-ins, the one tree seeded with its claims mid-launch, the ceilings, and the daemon
-// booted over the local runtime, launching its own controller under `role_profile: rebuilt`.
+// booted over the local runtime, launching its own controller.
 func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -255,7 +255,7 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		issue:          proof.cfg.Project + "-1",
 		panes:          map[claim.Token]*paneStandin{},
-		composer:       roleProfileComposer(t, config.RoleProfileRebuilt),
+		composer:       roleProfileComposer(t),
 		launched:       map[claim.Token]launchedPrompt{},
 		sizes:          map[string]composedSize{},
 	}
@@ -282,9 +282,6 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.cfg.ControllerWakeInterval = 12 * time.Hour
-	project := r.cfg.Projects[r.cfg.Project]
-	project.RoleProfile = config.RoleProfileRebuilt
-	r.cfg.Projects[r.cfg.Project] = project
 	r.cfg.DispatchURL = frontProjectListing(t, r.cfg.DispatchURL, r.cfg.Project)
 	r.github = serveRoleFileGitHub(t)
 
@@ -426,8 +423,8 @@ func (r *rolePromptRuleLive) seed() {
 	for _, seeded := range r.seededRoles() {
 		seededNames = append(seededNames, fmt.Sprintf("%s on %s in %s", seeded.name, seeded.issue, seeded.phase))
 	}
-	r.note("seeded %s under role_profile %s, each claim mid-launch, and no role prompt file of this proof's own, so each pane is launched on the role prompts the daemon composed; the daemon launches the controller itself",
-		strings.Join(seededNames, ", "), config.RoleProfileRebuilt.Word())
+	r.note("seeded %s, each claim mid-launch, with no configured role prompt file; each pane uses the daemon's composition, and the daemon launches the controller",
+		strings.Join(seededNames, ", "))
 }
 
 // ---- the steps -----------------------------------------------------------------------------------
@@ -880,7 +877,7 @@ func readCeilings(t *testing.T, path string) map[string]int {
 
 func roleProofComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
-	return roleProfileComposer(t, config.RoleProfileLegacy)
+	return roleProfileComposer(t)
 }
 
 func roleProofText(t *testing.T, c *prompts.Composer, role claim.Role, root bool) string {
@@ -1048,7 +1045,7 @@ func promptShown(text string) string {
 
 // ---- the stand-ins of the daemon's GitHub and of its Dispatch board's project listing ---------------
 
-// serveRoleFileGitHub is GitHub's REST root as a launch under `role_profile: rebuilt` reads the
+// serveRoleFileGitHub is GitHub's REST root as each launch reads the
 // issues' repository (liveRepo) for its role file (repositoryRoles.fetch): its default branch's
 // head at a commit of its own, and no role file at it (404), so each launch carries none, as a
 // repository with no `.legion/roles/` composes; no pull request; and a branch the workflow makes
@@ -1077,7 +1074,7 @@ func serveRoleFileGitHub(t *testing.T) string {
 
 // frontProjectListing is board's address behind a front that answers Dispatch's project listing,
 // GET /api/v1/projects, which the live proofs' board does not model, with project and no default
-// repository: the controller's launch under `role_profile: rebuilt` reads its project's default
+// repository: the controller's launch reads its project's default
 // repository's role file (repositoryRoles.controller), and a project with none reads nothing of
 // GitHub. Every other request goes to the board.
 func frontProjectListing(t *testing.T, board, project string) string {

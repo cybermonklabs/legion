@@ -17,36 +17,34 @@ In an issue pod, the kill of a process of no role gets the line of the watch and
 `internal/prompts` composes the prompt parts of each role from the role prompts that the daemon embeds. `prompts.Composer.Compose` gives the role-prompt files of each of the six roles of `claim.Roles`, and `prompts.Composer.ControllerPromptPaths` gives those of the controller.
 `runtime.ComposePrompt` builds the system prompt of a launch from the role-prompt files, then the repository's role file (`PromptParts.RepositoryRole`), then the addressing sentence.
 After them come the deployment instructions and the instructions of each experiment arm of the launch that names them.
-The daemon reads a repository's role file only under `rebuilt`, and puts its own heading and sentence before it (`runtime.RepositoryRolePreamble`).
+The daemon reads each built-in role's repository role file and prefixes its own heading and sentence (`runtime.RepositoryRolePreamble`).
 The file's front matter decides the role-prompt files: Legion's whole composition under `mode: overlay` or no `mode`, and its `Working with Legion` section alone under `mode: replace` (`prompts.Composer.WorkingWithLegion`, `prompts.Composer.ControllerWorkingWithLegion`), which `New` writes beside each composition a launch reads a role file for.
 
 By default, `runtime.ComposePrompt` builds each launch's system prompt from the role prompts that the `legion` binary embeds (`prompts.New`).
-For a built-in step named in `role_prompt_files`, `Composer.ComposeStepWithPrompt` replaces its job text and keeps its profile's daemon parts.
-Under `legacy`, these are the headless mechanics, the role's `legacy/go/<role>.md` and `legacy/go/worker-common.md`.
-Under `rebuilt`, these are `roles/pod.md`, the role's Legion-specific part and `roles/core/common.md`.
+For a built-in step named in `role_prompt_files`, `Composer.ComposeStepWithPrompt` replaces its job text and keeps `roles/pod.md`, the role's Legion-specific part and `roles/core/common.md`.
 The planner keeps only its `Workflow` and `Working with Legion` sections; the other step roles keep their entire own part, including workflow handoff fields.
-A deployment-defined role uses its configured `prompt_file` between its profile's shared parts (`Composer.ComposeStep`).
+A deployment-defined role uses its configured `prompt_file` between shared pod and common guidance (`Composer.ComposeStep`).
 An operator's `legion claims spawn --prompt-file` takes precedence over both settings.
 The daemon keeps that nonempty file for the claim (`supervisor.Create`), replacing all its role-prompt files (`specs.rolePromptPaths`).
-A Claude Code launch still adds the backend's embedded part after it: `legacy/go/claude-mechanics.md`, or `roles/claude-mechanics.md` under `rebuilt` (`launchBackend`).
+A Claude Code launch adds the embedded `roles/claude-mechanics.md` after it (`launchBackend`).
 The daemon composes the system prompt for a tmux launch and for a pod launch, from its copy below its state directory. `legion controller start` composes it for the controller that the operator starts, from its own copy below the controller's `state_dir`. It reaches the agent as a file whose path is its one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`), so no argument grows with the prompt past Linux's 131,072-byte `MAX_ARG_STRLEN`. A tmux launch writes the file to `<state_dir>/secrets/<claim>-system-prompt.md` (`runtime.WriteSystemPrompt`). `legion controller start` writes it to `<state_dir>/secrets/<controller token>-<random text>-system-prompt.md` and removes it when the command ends. A pod's launcher writes it from the start command's files into the generation's directory of the role's own private volume. The daemon sets no bound on a model's context; the one bound left is the one frame a pod's launcher reads, and a prompt whose start command would pass it is `runtime.PromptTooLarge`, which the state machine charges no launch failure: it fails the claim at once with that sentence (`promptRefused`).
 
 `prompts.Composer.Compose` takes each role of the one list `compositions`, and `prompts.ComposedRoles` lists those roles.
 `prompts.Composer.ComposeSubOwner` gives the role-prompt files of the sub-owner of a task whose `owner` names a role.
-Under `rebuilt` it gives one assembled file (`subOwnerParts`).
-Under `legacy` it gives the shared parts that `Compose` gives that role (the sub-architect's for `architect`), then `legacy/go/architect-common.md`, then `legacy/go/sub-owner.md`.
+It gives one rebuilt assembled file (`subOwnerParts`).
 It takes `architect`, `planner`, `implementer`, `tester` and `reviewer`, and refuses each other role with an error that names it. No launch calls `ComposeSubOwner` yet.
 
-Every launch carries the project's resolved `role_profile` as `LEGION_ROLE_PROFILE`.
-Omission and explicit `legacy` select the legacy catalog. Rebuilt Oh My Pi launches add the rebuilt agent-only extension root before the ordinary plugin roots.
-The plugin uses the native `task.disabledAgents` runtime setting to hide legacy-only agents without removing the operator's existing disables.
-Claude Code loads the legacy generated plugin at `legion/`, or the rebuilt role's plugins at `legion/roles/<role>/`, never both.
+Every launch carries `LEGION_ROLE_PROFILE=rebuilt`, and `legion.yaml` names no role catalog.
+Every Oh My Pi launch discovers the one canonical agent set from pi-legion's `agents/`.
+Claude Code always loads its role's generated plugins at `legion/roles/<role>/`.
 A Claude Code relaunch on another profile starts a fresh session, because `--resume` keeps the earlier session's system prompt (`supervise.Machine.start`).
 `Machine.launchProfiles` keeps the profile of each try the machine built, and only a try that starts a process gives its profile to the claim (`startedProfile()`), so a candidate launch whose session hold failed leaves the claim's profile as it was.
 Oh My Pi relaunches and same-profile Claude Code relaunches still resume their sessions.
-Under `rebuilt`, a role that the deployment defines loads only the implementer's `legion` plugin, with no community skill row (`claudelaunch.Argv`).
-The operator-controller secret response carries the daemon's selection, so an inherited environment cannot choose it.
-Each launch records the profile it ran on its `claim_launches` row (`supervise.Claim.LaunchProfile`), written once by whichever statement adds the row first: the process-start fact (`record.Store.KeepLaunch`), a final frame (`record.Store.KeepFinal`) or the claim write (`store.upsertClaim`); a row of an earlier release holds none and reads as legacy.
-The controller runs the profile it was launched on until its relaunch: `controllerKeeper` compares that profile with the setting, the Sandbox runtime through the controller's address record (`legion.dev/addresses-controller`) and tmux through the `claim_launches` row, and a profile that differs relaunches the controller in its session once its turn ends (`Machine.holdRepoint`, `afterTurn`).
+A deployment-defined role loads only the implementer's `legion` plugin, with no community skill row (`claudelaunch.Argv`).
+The operator-controller secret response retains `roleProfile`, always `rebuilt`, for existing clients.
+Each launch records its catalog once, in whichever statement first creates `claim_launches`: `KeepLaunch`, `KeepFinal` or `upsertClaim`.
+Existing legacy and unknown rows keep their historical values.
+The controller keeper compares a running generation with rebuilt, through its Sandbox address record or tmux launch row.
+It relaunches an old generation in its session after its turn ends (`Machine.holdRepoint`, `afterTurn`).
 After the daemon accepts a generation's ready, the keeper confirms that generation's record (`runtime.LaunchConfirmer`, `store.Store.ConfirmLaunch`), and a late ready of an earlier generation confirms nothing.
 

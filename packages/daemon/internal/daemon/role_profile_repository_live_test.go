@@ -54,7 +54,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -422,7 +421,7 @@ func (l *roleProfileLeg) roleFile(role claim.Role) (string, bool) {
 // replaces is whether w's launch reads a file that says `mode: replace`.
 func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	_, held := l.roleFile(w.role)
-	return held && l.spec.copy == roleProfileCopyReplace && l.spec.profile == config.RoleProfileRebuilt
+	return held && l.spec.copy == roleProfileCopyReplace
 }
 
 // roleProfileWorkingWithLegion opens the section of Legion's composed role text that tells a role
@@ -464,14 +463,10 @@ func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	return append([]string{file}, paths[1:]...)
 }
 
-// checkRepositoryRoles holds where the repository's role files reach each first request: under the
-// rebuilt setting a launch whose role has a file in the copy served holds that file, less its front
-// matter, whole between Legion's role text and its addressing, beside a line of the composition's
-// own (what the file does not change), and no other file's marker; the launch of a role with no
-// file holds nothing there; and under the legacy catalog no launch holds any part of any file.
+// checkRepositoryRoles verifies each role file, without front matter, between Legion's role
+// text and addressing. A role whose repository holds no file receives no repository part.
 func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 	r := l.run
-	reads := l.spec.profile == config.RoleProfileRebuilt
 	for _, w := range l.claims {
 		first := w.first()
 		if first == nil || w.contribution == nil {
@@ -479,7 +474,7 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 			continue
 		}
 		body, held := l.roleFile(w.role)
-		owned := reads && held
+		owned := held
 		repository := w.contribution.repository
 		w.result.Prompt["repositoryFile"] = repository
 		var stray []string
@@ -492,7 +487,7 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 			}
 		}
 		if len(stray) > 0 {
-			c.failFor(w, "%s's first request holds %q, of a repository role file the %s profile and the %s copy give this launch no part of", w.token, stray, l.spec.profile.Word(), l.spec.copy)
+			c.failFor(w, "%s's first request holds %q, of a repository role file the %s copy does not give this launch", w.token, stray, l.spec.copy)
 		}
 		switch {
 		case owned:
@@ -505,10 +500,10 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 			}
 			c.note("%s holds the daemon's preamble and .legion/roles/%s.md (%s copy) after Legion's text and before its addressing", w.slug, w.role, l.spec.copy)
 		case repository != "":
-			c.failFor(w, "%s's prompt holds %s between Legion's text and its addressing, where the %s profile, for the %s, reads no repository role file",
-				w.token, promptShown(repository), l.spec.profile.Word(), w.role)
+			c.failFor(w, "%s's prompt holds %s between Legion's text and its addressing, where the %s reads no repository role file",
+				w.token, promptShown(repository), w.role)
 		default:
-			c.note("%s holds nothing between Legion's text and its addressing (%s profile, %s copy, the repository's file for the %s: %t)", w.slug, l.spec.profile.Word(), l.spec.copy, w.role, held)
+			c.note("%s holds no repository part (%s copy, file for the %s: %t)", w.slug, l.spec.copy, w.role, held)
 		}
 	}
 	r.mu.Lock()
@@ -805,10 +800,8 @@ func (r *roleProfileRun) deploymentSources(legs []*roleProfileLeg) []roleProfile
 		}
 	}
 	if r.tmux {
-		for _, home := range []string{r.home, r.mainHome} {
-			for _, name := range []string{"config.yml", "models.yml"} {
-				sources = append(sources, read(filepath.Join(home, ".omp", "profiles", r.profile, "agent", name)))
-			}
+		for _, name := range []string{"config.yml", "models.yml"} {
+			sources = append(sources, read(filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", name)))
 		}
 	} else {
 		sources = append(sources,

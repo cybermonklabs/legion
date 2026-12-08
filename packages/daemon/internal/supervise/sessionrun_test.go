@@ -12,7 +12,7 @@ import (
 
 // controllerStart is the task the controller keeper hands every launch of the controller at its
 // ready (internal/daemon's ControllerStartMessage), for the prompts these tests read.
-const controllerStart = "Legion controller start: follow skill://legion-controller's start procedure now, then end the turn."
+const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // controllerUp is the project controller's claim brought up on its session and through one
 // finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape

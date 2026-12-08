@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // Launcher is how a pane runs one harness (runtime.Backends), as boot resolved it: the command the
@@ -34,8 +33,6 @@ type Launcher interface {
 // binary every pane runs.
 type Host struct {
 	StateDir, Legion string
-	// AgentCatalog is the selected agent-only extension root for Oh My Pi.
-	AgentCatalog string
 }
 
 // NewOmpLauncher is Oh My Pi's launch: the configured omp_launch_prefix and the invocation boot
@@ -59,11 +56,7 @@ func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	}
-	invocation := l.invocation
-	if host.AgentCatalog != "" {
-		invocation += " --extension " + shellprefix.Word(host.AgentCatalog)
-	}
-	return innerCommand(l.prefix, invocation, spec, promptFile), pairs, nil
+	return innerCommand(l.prefix, l.invocation, spec, promptFile), pairs, nil
 }
 
 // Marker is "omp", which the invocation in an Oh My Pi pane's command line names.

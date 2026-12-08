@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -136,14 +135,9 @@ type outbox struct {
 	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
 	engine *workflow.Engine
 	log    *slog.Logger
-	// alerts is the daemon's alert route (alertline.Route), and roleProfile the project's
-	// role_profile, both set by attach from the workflow's. A controller notice of an alert kind
-	// goes to the route instead of the controller for a rebuilt project, and for a legacy project
-	// once the route has a topic (controllerNotice, alertsLeaveController). A test that builds the
-	// runner by hand and leaves both zero runs as a legacy project's route with no topic, which
-	// tells the controller each alert.
-	alerts      *alertline.Route
-	roleProfile config.RoleProfile
+	// alerts receives every controller notice of an alert kind, including when no topic is set.
+	// A missing topic fails delivery instead of sending an alert to the controller.
+	alerts *alertline.Route
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -3260,7 +3254,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // other projects at earlier releases; this daemon publishes nothing there.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert && alertsLeaveController(r.roleProfile, r.alerts.Topic()) {
+	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {

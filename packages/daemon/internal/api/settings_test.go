@@ -226,7 +226,6 @@ var settingsEmitted = map[string]string{
 // credential, the source of one, the path of a file holding one, the operator's pod pieces, a
 // deployment's own repositories, or a derived value that is no setting.
 var settingsExcluded = map[string]string{
-	"Project.RoleProfile":                "launch-only role policy, sent in role environments and the authenticated controller secret answer",
 	"Config.PostgresDSN":                 "a credential: a DSN carries its password",
 	"GitHubApp.PrivateKey":               "a credential: Config holds the PEM resolved whatever the file's source",
 	"GitHubApp.PrivateKeyCommand":        "the source of a credential",

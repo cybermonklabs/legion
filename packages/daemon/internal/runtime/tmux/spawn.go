@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -692,12 +691,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	path = workerbin.Path(path, r.stateDir)
 	host := Host{StateDir: r.stateDir, Legion: r.legion}
-	if profile := spec.RoleProfile(); backend == runtime.BackendOmp && profile == runtime.RebuiltRoleProfile {
-		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(paneEnvironment(), workDir, profile)
-		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("select the pane's agent catalog: %w", err)
-		}
-	}
 	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

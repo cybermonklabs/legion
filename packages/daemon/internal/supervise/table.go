@@ -423,7 +423,7 @@ type PodUpdateOpen struct {
 // named service is in no activity report, so it holds nothing and goes with the pod.
 //
 // Push precedes waiting for background work so an overdue job cannot prevent preservation.
-// Reviewers push only what their role text lets them push (pushLimitedByRoleText).
+// One round sends the same preservation instructions to every role.
 // Plugins older than PodUpdateContract cannot answer ready_for_update, but must still preserve work.
 //
 // Only the role's own push keeps its work: the daemon saves nothing of the disk before the pod
@@ -450,16 +450,8 @@ type PodUpdateOpen struct {
 //
 // Another agent reads it, so it follows ASD-STE100: one instruction per sentence, active voice,
 // and no word that has a second reading.
-func UpdateTask(role claim.Role, round, reasons string, endsAt time.Time) string {
+func UpdateTask(round, reasons string, endsAt time.Time) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
-	push := "1. Push every commit that you want to keep to this issue's branch."
-	made := " Then commit and push what it made."
-	after := "If a subagent or a background job finishes after you answer, commit and push what it made. Then call `ready_for_update` again"
-	if pushLimitedByRoleText(role) {
-		push = "1. Push only the commits that your role text lets you push now. A commit that you do not push goes with the pod."
-		made = ""
-		after = "If a subagent or a background job finishes after you answer, call `ready_for_update` again"
-	}
 	read := "When the round ends, the daemon reads the workspace on the pod's disk before it replaces the pod. " +
 		"If the read finds work that no branch or tag on origin holds, or the read fails, the daemon does not replace the pod: " +
 		"the round ends with no replacement, the pod and its disk stay, and every role keeps working in the pod on its old image and settings. " +
@@ -482,13 +474,13 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-%[5]s
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s.%[6]s
+1. Push every commit that you want to keep to this issue's branch.
+2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
 3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
-%[7]s with round: "%[1]s" before you end that turn.
+If a subagent or a background job finishes after you answer, commit and push what it made. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
 
 A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
 
@@ -502,17 +494,7 @@ These things go with the pod when the daemon replaces it:
 - The pod's test database.
 - The pod's caches.
 
-The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held, push, made, after)
-}
-
-// pushLimitedByRoleText says whether role pushes only what its role text lets it push: the
-// reviewer, whose handoff is a record on the Dispatch issue. One catalog's reviewer pushes nothing,
-// and the other's pushes only a fix that changes no behaviour once its own check passed. So the
-// update task asks it to commit and push nothing that its work made. The merger is not one: it
-// makes and pushes the merge of the base forward in merging (workflow's mergeForward), and a merge
-// commit it has not pushed when the pod is replaced is lost with the pod.
-func pushLimitedByRoleText(role claim.Role) bool {
-	return role == claim.RoleReviewer
+The daemon starts your process again on the new pod, in this same session. %[4]s Do not start new work now.`, round, ends, read, held)
 }
 
 // PodUpdateEnded is the update round over for this claim: every update_* field goes, the task the

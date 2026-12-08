@@ -40,7 +40,7 @@ const controllerSession = ompSessionsDir + "/--legion--/2026-10-06T12-00-00-000Z
 func controllerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, controllerToken, claim.RoleController, "")
-	spec.Tree, spec.Env, spec.Repository, spec.DefaultBranch = "", map[string]string{}, ghrepo.Repository{}, ""
+	spec.Tree, spec.Env, spec.Repository, spec.DefaultBranch = "", map[string]string{runtime.RoleProfileVariable: runtime.RebuiltRoleProfile}, ghrepo.Repository{}, ""
 	return spec
 }
 
@@ -547,8 +547,7 @@ func profileEntry(record addressRecord) (recordedAddress, bool) {
 	return record.Addresses[i], true
 }
 
-// withProfile is spec told profile in its environment, as the daemon's spec builder tells every
-// launch its project's role_profile; "" tells it none.
+// withProfile overrides a test launch's recorded catalog to exercise historical rows.
 func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
 	if profile != "" {
 		spec.Env = map[string]string{runtime.RoleProfileVariable: profile}
@@ -558,22 +557,20 @@ func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
 
 // The controller's address record holds the role profile its own launch carried, as the entry
 // `{"variable": "LEGION_ROLE_PROFILE", "name": <profile>, "sha256": <sha256 of the word>}`, and no
-// confirmation: a rebuilt launch names rebuilt and a legacy one legacy, a launch told none names
-// legacy, and a launch whose spec says otherwise than the runtime's own setting names its spec's,
-// so the record is the launch's and not the setting's. An issue pod's role records no profile.
+// confirmation. New launches record rebuilt; fixtures can still describe historical legacy
+// launches. An issue pod's role records no profile.
 func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		row, setting, launched, want string
+		row, launched, want string
 	}{
-		{row: "a rebuilt launch", setting: "rebuilt", launched: "rebuilt", want: "rebuilt"},
-		{row: "a legacy launch", setting: "legacy", launched: "legacy", want: "legacy"},
-		{row: "a launch told no profile", launched: "", want: "legacy"},
-		{row: "a legacy launch under a rebuilt runtime", setting: "rebuilt", launched: "legacy", want: "legacy"},
+		{row: "a rebuilt launch", launched: "rebuilt", want: "rebuilt"},
+		{row: "a legacy launch", launched: "legacy", want: "legacy"},
+		{row: "a launch with the default profile", launched: "", want: "rebuilt"},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			t.Parallel()
-			g := newRig(t, nil, withOptions(func(o *Options) { o.ControllerRoleProfile = tc.setting }))
+			g := newRig(t, nil)
 			loc := g.spawn(withProfile(controllerSpec(t), tc.launched))
 			issue := g.spawn(workerSpec(t))
 			record, _ := recordOf(t, g, loc)
@@ -592,14 +589,9 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 	}
 }
 
-// The controller's role profile is one of its addresses: a daemon restarted under the other
-// profile re-adopts it as StaleAddress, naming LEGION_ROLE_PROFILE with the profile it was
-// launched on and the one a launch is handed now, and marks the verdict to wait for the turn
-// (AfterTurn), so the supervisor relaunches it in its session once its turn is over. A record from
-// before the profile, which holds no entry, reads as legacy: a daemon with no setting relaunches
-// nothing, and one set to rebuilt relaunches once. A profile moved beside another address is
-// replaced mid-turn, as that address asks. The re-adoption keeps the record the launch wrote,
-// byte for byte, and the issue pod's role moved nothing in any row.
+// A controller whose address record names legacy is re-adopted as stale until it runs rebuilt.
+// The relaunch waits for its turn unless another moved address requires an immediate restart.
+// Re-adoption never rewrites the old generation's record.
 func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -608,26 +600,20 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 		// its record is then written as a daemon before the profile wrote it, with no entry.
 		launched         string
 		beforeTheProfile bool
-		// handed is the restarted daemon's setting, daemonMoved whether its API moved too, and
-		// stale what the controller's StaleAddress names, "" for a controller re-adopted Alive.
-		handed      string
-		daemonMoved bool
-		stale       string
-		afterTurn   bool
+		daemonMoved      bool
+		stale            string
+		afterTurn        bool
 	}{
-		{row: "a record from before the profile, and no setting now", launched: "legacy", beforeTheProfile: true, handed: ""},
-		{row: "a record from before the profile, and legacy now", launched: "legacy", beforeTheProfile: true, handed: "legacy"},
-		{row: "a record from before the profile, and rebuilt now", launched: "legacy", beforeTheProfile: true, handed: "rebuilt",
+		{row: "a record from before the profile", launched: "legacy", beforeTheProfile: true,
 			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
-		{row: "legacy, and rebuilt now", launched: "legacy", handed: "rebuilt", stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
-		{row: "rebuilt, and no setting now", launched: "rebuilt", handed: "", stale: "LEGION_ROLE_PROFILE rebuilt, now legacy", afterTurn: true},
-		{row: "rebuilt, and rebuilt now", launched: "rebuilt", handed: "rebuilt"},
-		{row: "legacy, and rebuilt now beside a moved daemon URL", launched: "legacy", handed: "rebuilt", daemonMoved: true,
+		{row: "legacy, and rebuilt now", launched: "legacy", stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
+		{row: "rebuilt, and rebuilt now", launched: "rebuilt"},
+		{row: "legacy, and rebuilt now beside a moved daemon URL", launched: "legacy", daemonMoved: true,
 			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt"},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			t.Parallel()
-			g := newRig(t, nil, withOptions(func(o *Options) { o.ControllerRoleProfile = tc.launched }))
+			g := newRig(t, nil)
 			loc := g.spawn(withProfile(controllerSpec(t), tc.launched))
 			issue := g.spawn(workerSpec(t))
 			if tc.beforeTheProfile {
@@ -645,7 +631,6 @@ func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T
 			}
 			_, written := recordOf(t, g, loc)
 			r2 := secondRuntime(t, g, func(o *Options) {
-				o.ControllerRoleProfile = tc.handed
 				if tc.daemonMoved {
 					o.DaemonURL = movedDaemonURL
 				}
@@ -696,7 +681,7 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 	}
 	t.Run("its own generation", func(t *testing.T) {
 		t.Parallel()
-		g := newRig(t, nil, withOptions(func(o *Options) { o.ControllerRoleProfile = "rebuilt" }))
+		g := newRig(t, nil)
 		earlier := g.spawn(withProfile(controllerSpec(t), "rebuilt"))
 		// The next generation's launch wrote its record over the earlier one's.
 		loc := laterOf(earlier)

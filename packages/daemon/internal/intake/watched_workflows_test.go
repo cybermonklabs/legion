@@ -404,9 +404,8 @@ func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 
 // A cancelled run of a watched workflow alerts unless a newer run of the same workflow on the
 // default branch, from an event the entry names, started before the cancelled run ended: that
-// newer run's own completion then decides, so the cancelled run is quiet (the controller's rule
-// before the daemon routed these runs, skill://legion-controller/references/watched-workflows.md,
-// step 2). The daemon asks WatchedRunReplaced with the run's entry, events, branch, number and end.
+// newer run's own completion then decides, so the cancelled run is quiet.
+// The daemon asks WatchedRunReplaced with the run's entry, events, branch, number and end.
 // A read that fails, or a daemon with no reader, alerts all the same, naming that the read was not
 // made, so no failed run is lost to a read. A run that failed in any other way alerts with no read.
 func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {

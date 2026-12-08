@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -676,7 +675,7 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 	}
 	// The text is for the release a rollback returns to, which sends it as written; this release
 	// renders the entry's task again at each send (record.PhaseRow.EntryTask says why it stays).
-	task, err := ResumeAwaitedRootTask(ctx, tx, e.store, root.Key, waiting, e.cfg.Steps, e.cfg.RoleProfile)
+	task, err := ResumeAwaitedRootTask(ctx, tx, e.store, root.Key, waiting, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
@@ -695,12 +694,11 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 // ResumeAwaitedRootTask is the resume task of root key's architect for the wait waiting it
 // answers, as tx reads the record now: the root's gates, from which the step in question is taken
 // (stepInQuestion) under steps, the design-gate steps the deployment gates (none is the gate off),
-// and the root's ask mirror rows, written for profile, the project's role_profile
-// (resumeTaskFor). The daemon's rootTask renders it at each send of the task ResumeAwaitedRoot
+// and the root's ask mirror rows (resumeTaskFor). The daemon's rootTask renders it at each send
+// of the task ResumeAwaitedRoot
 // queued, and ResumeAwaitedRoot renders it once for the entry it raises; the reads are here so that
 // every caller reads the rows the same way.
-func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep,
-	profile config.RoleProfile) (string, error) {
+func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
 	gates, err := store.GatesOf(ctx, tx, key)
 	if err != nil {
 		return "", err
@@ -709,19 +707,17 @@ func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, k
 	if err != nil {
 		return "", err
 	}
-	return resumeTaskFor(key, waiting, steps, gates, asks[key], profile), nil
+	return resumeTaskFor(key, waiting, steps, gates, asks[key]), nil
 }
 
-// resumeTaskFor is the resume task of root key's architect (resumeTask) of the step in question
-// under steps (stepInQuestion), from the root's gates and its asks as the caller read them. Under
-// `role_profile: rebuilt` a resume that is the root's design-approved wake (designApprovedAt) ends
-// with the message that the architect now owns the work (ownsTheWork), as the design-approved
-// notice it stands for carries it; under legacy the task is resumeTask's alone.
+// resumeTaskFor is the root architect's resume task, from the gates and asks the caller read.
+// A design-approved wake ends with the message that the architect now owns the work,
+// as does the design-approved notice it replaces.
 func resumeTaskFor(key string, waiting record.Awaiting, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate,
-	asks []record.RootAsk, profile config.RoleProfile) string {
+	asks []record.RootAsk) string {
 	step := stepInQuestion(steps, gates)
 	task := resumeTask(key, waiting, step, gates, asks, len(steps) > 0)
-	if profile == config.RoleProfileRebuilt && designApprovedAt(gateOf(gates, step)) {
+	if designApprovedAt(gateOf(gates, step)) {
 		task += " " + ownsTheWork
 	}
 	return task

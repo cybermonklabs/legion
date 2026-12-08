@@ -60,6 +60,9 @@ type roleProfileRequest struct {
 	// session it came from ("" for none).
 	claim   *roleProfileClaim
 	control string
+	// personaFor is the ordinary role whose generic subagent received this assignment.
+	// It is deliberately not attributed as another daemon-role turn.
+	personaFor *roleProfileClaim
 	// main is a turn of claim that offers tools: the request whose prompt, skills, agents and tools
 	// the proof reads. A host's side requests (a title, a summary) carry no tool.
 	main bool
@@ -139,6 +142,94 @@ func (m roleProfileMessages) tool(name string) (roleProfileTool, bool) {
 		}
 	}
 	return roleProfileTool{}, false
+}
+
+// ompTaskCatalog reads only an offered task tool, never the role's prompt or its history.
+// A missing tool is not evidence that a package's agents are absent.
+func (m roleProfileMessages) ompTaskCatalog() (string, error) {
+	task, ok := m.tool("task")
+	if !ok {
+		return "", fmt.Errorf("the actual request offers no task tool")
+	}
+	return foldSpace(task.Description + " " + strings.ReplaceAll(string(task.InputSchema), `\n`, " ")), nil
+}
+
+// withoutCanonicalAgents refuses both an agent ID and a source-derived description.
+// The expected catalog is the unchanged checkout's, not the removed installation's.
+func (m roleProfileMessages) withoutCanonicalAgents(agents []roleProfileAgent) error {
+	catalog, err := m.ompTaskCatalog()
+	if err != nil {
+		return err
+	}
+	if len(agents) == 0 {
+		return fmt.Errorf("the unchanged checkout supplied no expected canonical agents")
+	}
+	var retained []string
+	for _, agent := range agents {
+		if agent.namedIn(catalog) || agent.describes() != "" && strings.Contains(catalog, agent.describes()) {
+			retained = append(retained, agent.name)
+		}
+	}
+	if len(retained) > 0 {
+		return fmt.Errorf("the task tool still offers canonical agents %v", retained)
+	}
+	return nil
+}
+
+// userText excludes assistant tool arguments and tool results. A persona in either of those
+// is not a subagent's received assignment. Date/cwd reminders do not affect this content search.
+func (m roleProfileMessages) userText() string {
+	var texts []string
+	for _, raw := range m.Messages {
+		var message struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &message) != nil || message.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(message.Content, &text) == nil {
+			texts = append(texts, text)
+			continue
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(message.Content, &blocks) == nil {
+			for _, block := range blocks {
+				if block.Type == "text" {
+					texts = append(texts, block.Text)
+				}
+			}
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// toolCall is the assistant call the launched process put in its next actual request.
+func (m roleProfileMessages) toolCall(id, name string) (json.RawMessage, bool) {
+	for _, raw := range m.Messages {
+		var message struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type  string          `json:"type"`
+				ID    string          `json:"id"`
+				Name  string          `json:"name"`
+				Input json.RawMessage `json:"input"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &message) != nil || message.Role != "assistant" {
+			continue
+		}
+		for _, block := range message.Content {
+			if block.Type == "tool_use" && block.ID == id && block.Name == name {
+				return block.Input, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // toolResult is the text of the tool result for the call id that the request's messages carry,
@@ -606,6 +697,73 @@ func (a roleProfileAgent) describes() string {
 	return folded
 }
 
+// namedIn matches a whole agent ID, not a longer name that happens to contain it.
+func (a roleProfileAgent) namedIn(catalog string) bool {
+	return regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(a.name) + `($|[^A-Za-z0-9_-])`).MatchString(catalog)
+}
+
+func TestPackageRemovalRejectsAMissingTaskToolOrRetainedCanonicalAgent(t *testing.T) {
+	t.Parallel()
+	agent := roleProfileAgent{name: "spec-reviewer", description: "Independent canonical description from the checkout."}
+	for _, row := range []struct {
+		name, catalog, schema string
+		task, wantOK          bool
+	}{
+		{name: "no tools"},
+		{name: "no task tool", catalog: "ordinary tools"},
+		{name: "canonical ID only", task: true, catalog: "spec-reviewer"},
+		{name: "canonical description only", task: true, catalog: agent.description},
+		{name: "canonical ID in schema", task: true, schema: `{"type":"object","properties":{"agent":{"enum":["spec-reviewer"]}}}`},
+		{name: "canonical description in schema", task: true, schema: `{"type":"object","description":"Independent canonical description from the checkout."}`},
+		{name: "generic task remains", task: true, catalog: "task: General-purpose subagent", wantOK: true},
+		{name: "different longer ID", task: true, catalog: "spec-reviewer-other", wantOK: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var request roleProfileMessages
+			if row.task {
+				schema := row.schema
+				if schema == "" {
+					schema = `{"type":"object"}`
+				}
+				tool, _ := json.Marshal(roleProfileTool{Name: "task", Description: row.catalog, InputSchema: json.RawMessage(schema)})
+				request.Tools = []json.RawMessage{tool}
+			} else if row.catalog != "" {
+				tool, _ := json.Marshal(roleProfileTool{Name: "read", Description: row.catalog, InputSchema: json.RawMessage(`{"type":"object"}`)})
+				request.Tools = []json.RawMessage{tool}
+			}
+			err := request.withoutCanonicalAgents([]roleProfileAgent{agent})
+			if (err == nil) != row.wantOK {
+				t.Fatalf("package-removal read = %v; want success %t", err, row.wantOK)
+			}
+		})
+	}
+}
+
+func TestPersonaAssignmentRequiresUserTextRatherThanAToolEcho(t *testing.T) {
+	t.Parallel()
+	const persona = "The complete package-owned persona.\n"
+	const scope = "role-profile-simplification-scope"
+	for _, row := range []struct {
+		name, role, kind string
+		want             bool
+	}{
+		{"subagent assignment", "user", "text", true},
+		{"assistant dispatch", "assistant", "text", false},
+		{"parent tool result", "user", "tool_result", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			message, _ := json.Marshal(map[string]any{"role": row.role, "content": []map[string]string{
+				{"type": row.kind, "text": persona + scope, "content": persona + scope},
+			}})
+			request := roleProfileMessages{Messages: []json.RawMessage{message,
+				json.RawMessage(`{"role":"user","content":"<system-reminder>\nToday: another date; current working directory: '/scratch'.\n</system-reminder>"}`)}}
+			if got := strings.Contains(request.userText(), persona+scope); got != row.want {
+				t.Fatalf("received persona = %t; want %t", got, row.want)
+			}
+		})
+	}
+}
+
 // foldSpace is text with every run of white space one space, and none at either end.
 func foldSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
@@ -624,24 +782,6 @@ func constString(path, name string) (string, error) {
 		return "", fmt.Errorf("%s declares no string constant %s", path, name)
 	}
 	return string(match[1]), nil
-}
-
-// constStrings is the members of the string array constant name that the TypeScript source at
-// path declares (`const NAME = ["a", "b"] as const`).
-func constStrings(path, name string) ([]string, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	match := regexp.MustCompile(`const ` + regexp.QuoteMeta(name) + `\s*=\s*\[([^\]]*)\]`).FindSubmatch(raw)
-	if match == nil {
-		return nil, fmt.Errorf("%s declares no array constant %s", path, name)
-	}
-	var members []string
-	for _, quoted := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(match[1], -1) {
-		members = append(members, string(quoted[1]))
-	}
-	return members, nil
 }
 
 // textDigest is the hex SHA-256 of text, which a report names a text by.

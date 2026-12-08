@@ -162,8 +162,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
 			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
 		}
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying %q", notices, want)
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want+" "+stalledWorkWords {
+			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying %q", notices, want+" "+stalledWorkWords)
 		}
 		issue := storedIssue(t, pool, "LEGION-208")
 		if issue.Phase != phase.Implementing || issue.Hold != nil {
@@ -182,7 +182,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
 				messages, blocked, want)
 		}
-		fourth := "Issue reached review_round_cap=3: 4 rounds counted, 0 conflict rounds not counted."
+		fourth := "Issue reached review_round_cap=3: 4 rounds counted, 0 conflict rounds not counted. " + stalledWorkWords
 		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect || notices[1].Reason != fourth {
 			t.Fatalf("the pr-blocked notices = %+v, want the fourth round's second one to the architect, carrying %q and naming no prompt, since the round prompted nobody", notices, fourth)
 		}
@@ -244,8 +244,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			" on the issue and closes with one final patch."
 		// The notice names the task before its reason, as every notice of a task's returns does on a
 		// run with plan rows (taskLabel).
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want+" "+stalledWorkWords {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want+" "+stalledWorkWords)
 		}
 	})
 
@@ -274,8 +274,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the coder" +
 			" and the reviewer of task a to agree on one list of every finding still open, which the coder records" +
 			" on the issue and closes with one final patch."
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want+" "+stalledWorkWords {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want+" "+stalledWorkWords)
 		}
 	})
 }

@@ -94,11 +94,6 @@ type workflowRuntime struct {
 	// through the engine (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's
 	// own steps, not these. The empty list gates no step (config.Gates.Steps).
 	gatedSteps []record.DesignStep
-	// roleProfile is the project's role_profile, which the resume task's send writes the root
-	// architect's task for (resumeTaskNow, workflow.ResumeAwaitedRootTask), as the engine writes
-	// that task at the resume's raise (workflow.Config.RoleProfile), and which attach hands the
-	// outbox, whose controller notices of an alert kind it routes by (alertsLeaveController).
-	roleProfile config.RoleProfile
 	// bootRecord is this boot's daemon_boot row, which openWorkflow writes in bootStore before any
 	// fact, in the transaction of the reset after an earlier release's boot (recordBoot). While it
 	// is set the runtime answers for the row's stamp: a boot that returns before run takes the row
@@ -985,7 +980,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	w.roleProfile = cfg.Projects[cfg.Project].RoleProfile
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
 	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
@@ -1626,9 +1620,8 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, its own project's role_profile is what the engine's texts to roles are
-// written for, and its own project's declared experiments are what each issue the engine records
-// is drawn for. hookPrompts are the words boot read for the hooks that name a file (readBoot),
+// owner gives no plan runs, and its declared experiments are what each issue the engine records
+// is drawn for. hookPrompts are the words boot read for hooks that name a file (readBoot),
 // which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
@@ -1637,7 +1630,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
-		RoleProfile:         project.RoleProfile,
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1788,17 +1780,12 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
-	// notice wakes its outbox lane through the records' own lane wake once it commits. For a
-	// project of the rebuilt role profile, and for one whose daemon's alert route has a topic, the
-	// GitHub consumer hears the project's watched workflows too, and delivers each failed run of
-	// one to the route, a cancelled run only where no newer run replaced it
-	// (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced); for a legacy project whose route
-	// has none, the controller follows them itself and the consumer hears none
-	// (watchedWorkflowsFor).
-	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project], w.alertTopic())
+	// notice wakes its outbox lane through the records' own lane wake once it commits.
+	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
+	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		WatchedWorkflows: alerted, Alerts: w.alerts,
+		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
@@ -2273,7 +2260,7 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	var task string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps, w.roleProfile)
+		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps)
 		return err
 	}); err != nil {
 		return "", fmt.Errorf("read how the gate of %s stands for its resume task: %w", c.Tree, err)
@@ -2843,7 +2830,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
-	w.outbox.alerts, w.outbox.roleProfile = w.alerts, w.roleProfile
+	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep

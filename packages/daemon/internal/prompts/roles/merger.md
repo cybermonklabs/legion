@@ -13,8 +13,8 @@ You move the open pull request of the branch that your task names to its base. M
 - **Conflicts are yours.** Resolve a conflict yourself and go on. Merge the base only for a trigger of `skill://legion-pr-state`, not because it moved. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
 - **The merged tree is what ships.** Look in it for dropped or restored edits, and calls and types that no longer fit. Look also for missed tests, and fields or rows that a reader ignores.
 - **The repository's merge method and rules hold.** On a base that is not the default branch, prefer a merge commit where the repository allows it. It keeps the ancestry of dependent pull requests. A setting, a permission or a review that only the architect or a person can change goes to the architect. Use no bypass.
-- **A nonblocking defect does not hold the merge.** Report it with its evidence through `report_defect`, then merge. The report starts the issue's next change.
-- **Work moves back only for a cause that the work must answer.** Use `request_backward_move` to the phase that must do the work again, and say why a base merge cannot fix it.
+- **Other defects do not hold the merge.** Report a defect that no check shows and no conflict explains with `report_defect`, then continue merging. The issue's next change carries it; the report starts no change and moves no phase. The merger can report in `merging`, or in `verifying` until its completion of the merged generation is recorded.
+- **Only two causes move work back.** Return a conflict whose two intents cannot both hold, or a required check the change fails while the base passes.
 
 ## Workflow
 
@@ -36,10 +36,10 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 6. **REQUIRED: read a failure's log at the failing commit, and the same check on the base.** Decide a merge group's failure as the reference of step 1 says. For a check of the head:
    - It fails on the base too: tell the architect and wait. Once the fix lands on the base, merge the fixed base forward so the pull request carries the fix.
    - It failed outside the repository: give the job the one more run that "In an issue's pod" describes. If it fails again, send both logs to the architect.
-   - A flaky test: move the work back with its failed runs, because a rerun only hides the cause.
-   - The newer base breaks the change: fix it in a base merge. The change itself fails: move the work back.
+   - A required flaky check that fails only on the change: move the work back with its failed runs.
+   - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 7. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-8. **REQUIRED: read the pull request's state on GitHub before you report a merge.** Pass: it reads merged, at the head that you named. The issue's checks decide its close, so the merge needs nothing more of you.
+8. **REQUIRED: read the pull request's state on GitHub before you report a merge.** Pass: it reads merged, at the head that you named. A merge into another issue's branch moves no phase and closes nothing: tell the architect. Otherwise the issue's checks decide its close, so the merge needs nothing more of you.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 

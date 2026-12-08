@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -2016,9 +2015,8 @@ func taskSentence(w Walk) string {
 //
 // The pr-blocked notice goes at every counted round at or above the cap, one for each, for every
 // project: each such round is work that has not converged, which the architect diagnoses again
-// (dispatch://INFRA-6331, the stalled work of the architect's part). Under `role_profile: rebuilt`
-// its reason ends naming the skill that diagnosis follows (stalledWorkWords); under legacy it is
-// the cap's words alone.
+// (dispatch://INFRA-6331, the stalled work of the architect's part).
+// Its reason ends by naming the diagnosis skill (stalledWorkWords).
 //
 // The cap's message and its prompts go once for each value the cap holds, and not on every
 // counted round at or above it: the round that tells writes the cap it read into
@@ -2080,9 +2078,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			issue.Key, openChildNames(waitingOn))
 		architectOnly = " " + otherProjectChild
 	}
-	if e.cfg.RoleProfile == config.RoleProfileRebuilt {
-		architectOnly += " " + stalledWorkWords
-	}
+	architectOnly += " " + stalledWorkWords
 	var agents []capAgent
 	if tell {
 		if agents, err = e.capAgents(ctx, tx, issue, w); err != nil {
@@ -2108,8 +2104,8 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return nil
 }
 
-// stalledWorkWords is what a pr-blocked notice adds after its reason under `role_profile:
-// rebuilt`: the skill the rebuilt architect's part follows when work stops converging, which has it
+// stalledWorkWords is what a pr-blocked notice adds after its reason: the skill the architect
+// follows when work stops converging, which has it
 // diagnose before it acts (dispatch://INFRA-6331). The cap's message on the issue, which a person
 // reads, does not carry it.
 const stalledWorkWords = "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."

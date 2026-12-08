@@ -697,7 +697,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
-		plan.alertTopic = workflow.alertTopic()
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
@@ -1604,10 +1603,6 @@ func whoamiValue(value *string) string {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// alertTopic is the workflow's alert route topic, empty without one. With the project's
-	// role_profile it decides which watched workflows the controller follows
-	// (watchedWorkflowsFor).
-	alertTopic string
 	// identity is the role's App bot identity for the owner whose installation holds the
 	// repository it works, from the workflow's token source (workflowRuntime.identity, which maps
 	// the record's repository to the one GitHub serves); nil without one.
@@ -1656,8 +1651,8 @@ type plan struct {
 	reviewHead func(ctx context.Context, issue string) (string, error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
-	// repositoryRoles), which a launch under `role_profile: rebuilt` composes with Legion's role
-	// text as its mode says (specs.repositoryRole). controllerRepository is the controller's file
+	// repositoryRoles), which every launch composes with Legion's role text as its mode says
+	// (specs.repositoryRole). controllerRepository is the controller's file
 	// as GitHub holds it, front matter included, with its repository's skills, which the
 	// controller secret route answers `legion controller start` with
 	// (api.Options.ControllerRepository), and controllerSkills the skills of its last read, which
@@ -2032,7 +2027,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.New(cfg.StateDir, cfg.Projects[cfg.Project].RoleProfile)
+	composer, err := prompts.New(cfg.StateDir)
 	if err != nil {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
 	}
@@ -2918,15 +2913,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project], p.alertTopic)
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
-		roleProfile:     cfg.Projects[cfg.Project].RoleProfile,
 		rolePromptFiles: cfg.RolePromptFiles,
 		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
-		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: controllerWatched,
+		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
@@ -3903,18 +3896,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
-		keeper.roleProfile = cfg.Projects[cfg.Project].RoleProfile
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
-	// Both controller answers name the project's watched workflows only for a project of the legacy
-	// role profile whose alert route has no topic, so the controller follows their runs itself;
-	// for a rebuilt project, or once the route has a topic, the daemon sends each failed run to the
-	// route, and the answers name none (watchedWorkflowsFor).
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project], p.alertTopic)
+	// Watched workflows belong to intake's alert route, so controller answers name none.
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:          consumerLag,
@@ -3931,8 +3919,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:        p.operatorToken,
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
-		WatchedWorkflows:     controllerWatched,
-		RoleProfile:          cfg.Projects[cfg.Project].RoleProfile,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
 		ControllerLaunched:   keeper != nil,

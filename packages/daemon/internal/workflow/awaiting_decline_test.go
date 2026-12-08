@@ -104,7 +104,7 @@ func renderedResume(t *testing.T, pool *pgxpool.Pool, key string, waiting record
 	var task string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
-		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting, config.DesignGateRootIssues.Steps(), "")
+		task, err = ResumeAwaitedRootTask(context.Background(), tx, record.NewStore(), key, waiting, config.DesignGateRootIssues.Steps())
 		return err
 	})
 	return task

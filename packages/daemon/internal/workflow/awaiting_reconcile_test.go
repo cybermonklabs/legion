@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -412,12 +411,8 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 	}
 }
 
-// A root waiting on a person gets no design-approved notice: the resume task that stands for it
-// says so (DesignApprovedWake). Under `role_profile: rebuilt` that resume ends with the message that
-// the architect now owns the work (ownsTheWork), after the task as legacy gives it; under legacy,
-// and with no setting, the task is main's. A resume whose gate a newer version closed again is no
-// design-approved wake, and carries no such message under any profile. The test reads which branch
-// the task took, and leaves the message's words to the constant.
+// The design-approved resume always tells the architect it now owns the work. A newer version
+// that closes the gate makes the resume no design-approved wake and adds no ownership message.
 func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
@@ -441,16 +436,11 @@ func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T
 			if strings.Contains(mains, DesignApprovedWake) != tc.wake {
 				t.Fatalf("main's resume task %q is the design-approved wake: %t, want %t", mains, !tc.wake, tc.wake)
 			}
-			for _, profile := range []config.RoleProfile{"", config.RoleProfileLegacy} {
-				if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil, profile); got != mains {
-					t.Fatalf("the resume task under %s = %q, want main's %q", profile.Word(), got, mains)
-				}
-			}
 			want := mains
 			if tc.wake {
 				want += " " + ownsTheWork
 			}
-			if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil, config.RoleProfileRebuilt); got != want {
+			if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil); got != want {
 				t.Fatalf("the resume task under rebuilt = %q, want %q", got, want)
 			}
 		})

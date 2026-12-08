@@ -40,9 +40,8 @@ var _ supervise.Specs = specs{}
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
 // from them, and under any other the daemon makes sure the workspace is on its own host first.
 type specs struct {
-	stateDir    string
-	project     string
-	roleProfile config.RoleProfile
+	stateDir string
+	project  string
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file and of a role's
 	// prompt file, which SpawnSpec reads again before it builds a launch
@@ -185,8 +184,8 @@ type specs struct {
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
 	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
 	// default repository at its default branch, with no text for a project with no default
-	// repository (repositoryRoles.controller): what a launch under `role_profile: rebuilt`
-	// composes with Legion's role text as the file's mode says (repositoryRole). Each answers a
+	// repository (repositoryRoles.controller). Each launch composes it with Legion's role text
+	// as the file's mode says (repositoryRole). Each answers a
 	// read that fails from the copy it last read, and fails only when it holds none, which fails
 	// the launch. Both nil for a daemon with no workflow, whose launches read none.
 	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
@@ -222,11 +221,10 @@ func (s specs) ownersOf(role claim.Role) []string {
 // claim's unit was drawn into, each file read again first (copies), so a launch carries what the
 // operator's files hold now — and its repository with that repository's default branch, whose
 // workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
-// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Under
-// `role_profile: rebuilt` each reads its repository's role file first (repositoryRole), whose mode
-// decides which of Legion's role text the launch keeps (rolePromptPaths, ControllerPromptPaths),
-// and whose text it composes after that. Both name the backend the role runs on and are told its
-// prompt part after the role's parts (launchBackend).
+// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Each reads its
+// repository's role file first (repositoryRole), whose mode decides which of Legion's role text
+// the launch keeps (rolePromptPaths, ControllerPromptPaths), and composes its text after that.
+// Both name the backend the role runs on and append its prompt part (launchBackend).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -248,7 +246,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	// replaces a worker's spec.Env rather than merging into it: the stall limits are merged into
 	// whatever map the launch holds by then (stallLimitVariables).
 	passthrough(spec.Env, stallLimitVariables...)
-	spec.Env[config.RoleProfileVariable] = s.roleProfile.Word()
+	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
 		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
 	}
@@ -264,8 +262,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 }
 
 // repositoryRole is the role file of c's repository as c's launch composes it, with no text for
-// none: read only under `role_profile: rebuilt`, so a project with no setting keeps the roles it
-// had, and only for the roles that read one, Legion's six (claim.IsBuiltin; an architect's file is
+// none: read for Legion's six roles (claim.IsBuiltin; an architect's file is
 // `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
 // defines and the sub-owner read none. A worker reads its issue's repository at the default branch
 // the issue's record names (repo and branch, the launch's own), never the issue's branch, so a
@@ -273,9 +270,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 // the controller reads its project's default repository (controllerRoleFile). A read that fails
 // with no copy kept fails the launch, naming its claim.
 func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (prompts.RepositoryRole, error) {
-	if s.roleProfile != config.RoleProfileRebuilt {
-		return prompts.RepositoryRole{}, nil
-	}
 	var role prompts.RepositoryRole
 	var err error
 	switch {

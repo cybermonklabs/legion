@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -408,15 +407,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
-	// lookup names the alert topic the daemon's alert route reads too (alertRouteFromEnvironment):
-	// the controller follows the project's watched workflows only for a project of the legacy role
-	// profile while it names none (watchedWorkflowsFor).
-	alertTopic, _ := lookup(alertline.TopicVariable)
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project], alertTopic)
-	var watchedWorkflows []sandbox.WatchedWorkflow
-	for _, entry := range controllerWatched {
-		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
-	}
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -428,28 +418,19 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:       cfg.NatsURLs,
-		// The controller this runtime launches reads the watched workflows it follows from its
-		// registration's answer, and is relaunched when they change (sandbox's address record), so
-		// its new registration answers the new list: the project's list for a legacy project whose
-		// daemon's alert route has no topic, and none for a rebuilt project or once the route has
-		// one (watchedWorkflowsFor).
-		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
-		// Its address record names the role profile its launch ran, and a daemon restarted under
-		// the other profile relaunches it in its session once its turn is over.
-		ControllerRoleProfile: cfg.Projects[cfg.Project].RoleProfile.Word(),
-		Tools:                 workerImageTools,
-		Pod:                   sandbox.Pod(k.Pod),
-		RoleConfigFiles:       cfg.RoleConfigFiles,
-		ProviderKeys:          providerSecretKeys(cfg.ProviderKeys),
-		LaunchSecrets:         launchSecretNames(cfg, lookup),
-		ProvidersSecrets:      providersSecrets(cfg, lookup),
-		SessionStore:          k.SessionStore,
-		Setup:                 k.Setup,
-		TestPostgres:          k.TestPostgres,
-		TestPostgresDisk:      testPostgresDisk,
+		Tools:                   workerImageTools,
+		Pod:                     sandbox.Pod(k.Pod),
+		RoleConfigFiles:         cfg.RoleConfigFiles,
+		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
+		LaunchSecrets:           launchSecretNames(cfg, lookup),
+		ProvidersSecrets:        providersSecrets(cfg, lookup),
+		SessionStore:            k.SessionStore,
+		Setup:                   k.Setup,
+		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher

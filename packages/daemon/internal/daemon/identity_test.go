@@ -76,10 +76,10 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 			claim.RoleArchitect: bot, claim.RolePlanner: bot, claim.RoleImplementer: bot,
 			claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 		}),
-		config.RoleProfileVariable: config.RoleProfileLegacy.Word(),
+		runtime.RoleProfileVariable: runtime.RebuiltRoleProfile,
 	}
 	if !maps.Equal(spec.Env, identity) {
-		t.Errorf("the launch's Env = %v, want the six git identity variables, the role identities and the legacy role profile alone", spec.Env)
+		t.Errorf("the launch's Env = %v, want the git identity, role identities and current launch catalog", spec.Env)
 	}
 
 	s.identity = func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {

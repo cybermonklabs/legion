@@ -512,7 +512,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
 			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
 		}
-		toArchitect := posted + " " + otherProjectChild
+		toArchitect := posted + " " + otherProjectChild + " " + stalledWorkWords
 		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
 			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
 		}

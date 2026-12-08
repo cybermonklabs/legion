@@ -27,9 +27,9 @@ func repositoryRolePath(role claim.Role) string {
 	return ".legion/roles/" + string(role) + ".md"
 }
 
-// repositoryRoles reads a repository's role file (repositoryRolePath), which a launch under
-// `role_profile: rebuilt` composes with Legion's own role text as the file's front matter says
-// (prompts.ParseRepositoryRole; specs.repositoryRole, runtime.PromptParts.RepositoryRole): a
+// repositoryRoles reads a repository's role file (repositoryRolePath), which each launch composes
+// with Legion's own role text as the file's front matter says (prompts.ParseRepositoryRole;
+// specs.repositoryRole, runtime.PromptParts.RepositoryRole): a
 // worker's from its issue's repository at the default branch the issue's record names (read), and
 // the controller's from its project's default repository at that repository's default branch
 // (controller), with the skills that repository holds for an agent's harness at the same commit

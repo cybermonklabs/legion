@@ -606,7 +606,7 @@ func TestUnderTwoGatedStepsTheResumeAsksTheReviewOfTheDocumentItWasOf(t *testing
 				if gates, err = record.NewStore().GatesOf(t.Context(), tx, gatedRoot); err != nil {
 					return err
 				}
-				task, err = ResumeAwaitedRootTask(t.Context(), tx, record.NewStore(), gatedRoot, *answered, twoSteps(), "")
+				task, err = ResumeAwaitedRootTask(t.Context(), tx, record.NewStore(), gatedRoot, *answered, twoSteps())
 				return err
 			})
 			// The predicate's answer for the person's answering review is the resume's to say: it

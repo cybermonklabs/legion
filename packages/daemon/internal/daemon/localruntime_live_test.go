@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //
@@ -69,7 +68,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -565,20 +563,6 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 		if spec.ResumeSessionFile != "" {
 			argv = slices.Insert(argv, len(argv)-4, "--resume="+spec.ResumeSessionFile)
 			pairs = []string{runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
-		}
-		if spec.RoleProfile() == runtime.RebuiltRoleProfile {
-			// A rebuilt role loads the rebuilt agent catalog as an extension of its own, from the
-			// same installed pi-legion, as the tmux runtime's launch adds it (runtime/tmux's spawn,
-			// omplaunch.InstalledAgentCatalog): without it the pane's `task` knows only the legacy
-			// agents, and a rebuilt text's spec-reviewer is an unknown agent.
-			catalog, err := omplaunch.InstalledAgentCatalog(map[string]string{"HOME": r.home, "OMP_PROFILE": r.profile, "PATH": os.Getenv("PATH")},
-				r.workDir(spec.Issue), spec.RoleProfile())
-			if err != nil {
-				return nil, nil, fmt.Errorf("spawn %s: select its agent catalog: %w", spec.Claim, err)
-			}
-			if catalog != "" {
-				argv = slices.Insert(argv, slices.Index(argv, r.omp)+1, "--extension", catalog)
-			}
 		}
 		return argv, pairs, nil
 	}

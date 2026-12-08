@@ -193,7 +193,7 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if len(messages) != 1 || messages[0] != want || blocked != 2 {
 		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, want)
 	}
-	second := "Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted."
+	second := "Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted. " + stalledWorkWords
 	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {
 		t.Fatalf("the pr-blocked notices = %+v, want the second carrying %q: four rounds counted, the two conflict rounds left out, and no prompt named", notices, second)
 	}

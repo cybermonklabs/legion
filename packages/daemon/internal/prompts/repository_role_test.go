@@ -64,7 +64,7 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 // file and has no such text.
 func TestWorkingWithLegionKeepsOnlyThatSectionOfEachComposition(t *testing.T) {
 	t.Parallel()
-	composer, err := New(t.TempDir(), "rebuilt")
+	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -127,15 +127,5 @@ func TestWorkingWithLegionKeepsOnlyThatSectionOfEachComposition(t *testing.T) {
 				t.Errorf("the %s keeps its %q section under replace, want it left out", p.name, other)
 			}
 		}
-	}
-	legacy, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if parts, err := legacy.WorkingWithLegion(claim.RoleTester, false); err == nil {
-		t.Errorf("the legacy profile's WorkingWithLegion = %q, want a refusal", parts.RolePromptPaths)
-	}
-	if paths, err := legacy.ControllerWorkingWithLegion(true); err == nil {
-		t.Errorf("the legacy profile's ControllerWorkingWithLegion = %q, want a refusal", paths)
 	}
 }

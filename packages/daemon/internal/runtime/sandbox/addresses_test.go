@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -20,9 +21,9 @@ const (
 	testBrokerURL   = "https://secrets.internal.example"
 )
 
-// recordFor builds a test record using this runtime's configured controller profile.
+// recordFor builds a current launch record, whose controller catalog is rebuilt.
 func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
-	return r.launchRecord(role, generation, enrolled, dispatchToken, r.controllerRoleProfile)
+	return r.launchRecord(role, generation, enrolled, dispatchToken, runtime.RebuiltRoleProfile)
 }
 
 // addressRuntime is a runtime with testOptions, Dispatch and the secrets broker configured, then

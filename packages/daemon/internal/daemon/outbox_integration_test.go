@@ -616,8 +616,7 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 // statuses, every such row was dropped without writing and logged as having left a workflow its
 // issue had never entered; and the read applied on the triage path told admission the label was
 // nobody's — a read of Dispatch names no actor, so it carries no LabelSetter — which queued a
-// `triage` wake for a root the controller is told to leave alone
-// (skills/legion-controller/references/triage.md).
+// `triage` wake for a root the controller is told to leave alone.
 //
 // The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
 // admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying

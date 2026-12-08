@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -47,18 +46,15 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 		}
 	}
 	for _, tc := range []struct {
-		row     string
-		held    string
-		setting config.RoleProfile
+		row  string
+		held string
 	}{
-		{row: "a row from before the profile, and no setting", held: "", setting: ""},
-		{row: "a legacy row, and legacy", held: "legacy", setting: config.RoleProfileLegacy},
-		{row: "a rebuilt row, and rebuilt", held: "rebuilt", setting: config.RoleProfileRebuilt},
+		{row: "a rebuilt row", held: "rebuilt"},
 	} {
 		t.Run(tc.row+": nothing relaunches, and the row is read once", func(t *testing.T) {
 			k, sup, rt, _ := keptController(t, idle)
 			reads := 0
-			k.roleProfile, k.launchProfile = tc.setting, rowProfile(tc.held, &reads)
+			k.launchProfile = rowProfile(tc.held, &reads)
 			keepOnce(t, k)
 			keepOnce(t, k)
 			wantUntouched(t, sup, rt, supervise.StateIdle, "ses_controller")
@@ -68,17 +64,16 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 		})
 	}
 	for _, tc := range []struct {
-		row     string
-		held    string
-		setting config.RoleProfile
+		row  string
+		held string
 	}{
-		{row: "a row from before the profile, and rebuilt", held: "", setting: config.RoleProfileRebuilt},
-		{row: "a rebuilt row, and no setting", held: "rebuilt", setting: ""},
+		{row: "a row from before the profile", held: ""},
+		{row: "a legacy row", held: "legacy"},
 	} {
 		t.Run(tc.row+": an idle controller relaunches once in its session", func(t *testing.T) {
 			k, sup, rt, _ := keptController(t, idle)
 			reads := 0
-			k.roleProfile, k.launchProfile = tc.setting, rowProfile(tc.held, &reads)
+			k.launchProfile = rowProfile(tc.held, &reads)
 			keepOnce(t, k)
 			wantResumedOnce(t, sup, rt)
 		})
@@ -86,7 +81,7 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 	t.Run("a legacy row, and rebuilt: a controller in a turn relaunches once the turn ends", func(t *testing.T) {
 		k, sup, rt, _ := keptController(t, working)
 		reads := 0
-		k.roleProfile, k.launchProfile = config.RoleProfileRebuilt, rowProfile("legacy", &reads)
+		k.launchProfile = rowProfile("legacy", &reads)
 		keepOnce(t, k)
 		keepOnce(t, k)
 		wantUntouched(t, sup, rt, supervise.StateWorking, "ses_controller")
@@ -98,7 +93,6 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 	})
 	t.Run("control: a keeper that reads no row leaves the controller on its profile", func(t *testing.T) {
 		k, sup, rt, _ := keptController(t, idle)
-		k.roleProfile = config.RoleProfileRebuilt
 		keepOnce(t, k)
 		wantUntouched(t, sup, rt, supervise.StateIdle, "ses_controller")
 	})

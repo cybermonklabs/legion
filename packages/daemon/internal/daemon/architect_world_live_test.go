@@ -46,8 +46,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -131,10 +131,7 @@ func startArchWorld(t *testing.T, opts archOptions) *archWorld {
 	w.setupDispatch(work)
 	w.setupModels(work)
 	w.cfg.AdmissionCap = 4
-	project := w.cfg.Projects[w.cfg.Project]
-	project.RoleProfile = config.RoleProfileRebuilt
-	w.cfg.Projects[w.cfg.Project] = project
-	w.note("arm %s; project %s (role_profile rebuilt); the architect's pane runs on %s; repositories %v; GitHub %s; Dispatch %s, its person %s signed in through %s",
+	w.note("arm %s; project %s; the architect's pane runs on %s; repositories %v; GitHub %s; Dispatch %s, its person %s signed in through %s",
 		w.arm, w.cfg.Project, w.architectModel, w.repoNames(), w.github, w.scratch.base, archPersonEmail, w.issuer)
 	return w
 }
@@ -533,8 +530,8 @@ func (w *archWorld) launched(token claim.Token, within time.Duration) *localPane
 	if !testwait.Holds(within, time.Second, func() bool { pane = w.rt.current(token); return pane != nil }) {
 		w.fails("launch", "the daemon launched no %s within %s", token, within)
 	}
-	if got, want := pane.spec.Env[config.RoleProfileVariable], config.RoleProfileRebuilt.Word(); got != want {
-		w.fails("role-profile", "%s's launch is told %s=%q, want %q", token, config.RoleProfileVariable, got, want)
+	if got, want := pane.spec.Env[runtime.RoleProfileVariable], runtime.RebuiltRoleProfile; got != want {
+		w.fails("launch-catalog", "%s's launch is told %s=%q, want %q", token, runtime.RoleProfileVariable, got, want)
 	}
 	w.awaitReady(token)
 	return pane

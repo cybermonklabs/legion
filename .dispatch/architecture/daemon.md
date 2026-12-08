@@ -41,49 +41,42 @@ The message has the shape that the deployment's alert sink reads: origin `agent-
 A publish that fails is the caller's error, so the caller tries the alert again.
 On a route with no topic, `alertline.Route.Deliver` writes the alert line and a line at ERROR and returns `alertline.ErrNoTopic`, which no retry clears: the outbox ends that row with no retry (`permanentRefusal`), and the GitHub intake acknowledges that run (`internal/intake/consume.go`).
 Each kind of controller notice has one class: wake, escalation or alert (`record.ControllerNoticeClass`).
-For a project of the `rebuilt` role profile, and for any project where an alert topic is set, the outbox sends each notice of class alert to the alert route and never to the controller (`alertsLeaveController` in `internal/daemon/alert_route.go`).
-For such a project the daemon's GitHub intake takes the watched workflows and sends each failed run of one to the alert route, and the controller follows no watched workflow (`watchedWorkflowsFor`).
-Only for a `legacy` project with no topic does the daemon tell the controller each alert's notice as it tells every other notice, and give the controller the watched workflows to follow itself.
+The outbox sends every notice of class alert to the alert route and never to the controller.
+The daemon's GitHub intake takes every watched workflow and sends its failed runs to that route.
+The controller follows no watched workflow.
 
-The daemon embeds the rebuilt prompts under `internal/prompts/roles` and the legacy catalog under `internal/prompts/legacy`. `projects.<KEY>.role_profile` selects them at boot (`prompts.New`), with omission and `legacy` preserving the current roles and `rebuilt` selecting the rebuilt roles.
+The daemon embeds one catalog under `internal/prompts/roles` (`prompts.New`).
+The loader refuses `projects.<KEY>.role_profile` as an unknown key.
 In `legion.yaml`, `role_prompt_files` replaces only the job text of `planner`, `implementer`, `tester` and `reviewer`.
-`Composer.ComposeStepWithPrompt` keeps each profile's shared guidance and the role's daemon parts.
-A role the deployment defines in `roles` uses its `prompt_file` between the selected profile's shared worker parts (`Composer.ComposeStep`).
+`Composer.ComposeStepWithPrompt` keeps the shared guidance and the role's Legion-specific parts.
+A role the deployment defines in `roles` uses its `prompt_file` between shared pod and common parts (`Composer.ComposeStep`).
 For both settings, the daemon refuses to start if it cannot read the source and copies each valid prompt to `role-prompts/<name>.md` below the state directory (`config.RolePromptCopy`).
 Before each launch the daemon rereads both forms of source file, refreshes changed copies, and keeps the last valid copy if a read fails (`instructionsCopies.refresh`).
 For one claim of any role, `legion claims spawn --prompt-file` takes precedence over both settings and replaces all role-prompt files (`specs.rolePromptPaths`).
-A Claude Code launch of that claim still gets the backend's embedded part after that file: `legacy/go/claude-mechanics.md`, or `roles/claude-mechanics.md` under `rebuilt` (`launchBackend`).
+A Claude Code launch adds the embedded `roles/claude-mechanics.md` after that file (`launchBackend`).
 The text of the deployment comes after the role prompt in the same system prompt, which `runtime.ComposePrompt` builds: the deployment's `instructions`, and then the instructions of each arm that the launch runs in (above). One file holds the system prompt: `runtime.WriteSystemPrompt` writes it for a tmux launch and for `legion controller start`, and the launcher of a Sandbox pod writes it for a pod. Its path is the one `--append-system-prompt` value (Claude Code's `--append-system-prompt-file`).
-Under `rebuilt`, a repository's role file, `.legion/roles/<role>.md`, comes between the role prompt (the backend's part included) and the addressing, under one heading and sentence of the daemon's own (`runtime.PromptParts.RepositoryRole`, `runtime.RepositoryRolePreamble`).
-`specs.repositoryRole` reads it for Legion's six roles from the issue's repository at the default branch the issue's record names, and for the controller from the project's default repository in Dispatch (`dispatch.HTTPClient.ProjectDefaultRepo`) at that repository's default branch; a role the deployment defines and the sub-owner read none, and neither does a project on `legacy`.
+A repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and addressing, under the daemon's heading and sentence (`runtime.PromptParts.RepositoryRole`, `runtime.RepositoryRolePreamble`).
+`specs.repositoryRole` reads it for Legion's six roles from the issue's repository at its recorded default branch, and for the controller from the project's default repository in Dispatch; deployment-defined roles and sub-owners read none.
 `repositoryRoles` reads the file as the implement App with a read-only token through `githubrest.Client.GetRaw`, takes a 404 as no file, and answers any other failure from the copy it last read, with a WARN naming the repository and the role; with no copy it fails the launch.
-It reads the file's front matter as it loads it (`prompts.ParseRepositoryRole`): under `mode: replace` the launch keeps only the `Working with Legion` section of Legion's role text (`prompts.Composer.WorkingWithLegion`), and a `mode` other than `overlay` or `replace` is a failed read.
-For the controller it also reads the `.omp/skills/` and `.claude/skills/` of the default repository at the same commit, through `/git/trees` and `/git/blobs`, kept and answered from its last copy with the file.
-The controller secret answers the controller's file, front matter included, and those skills to `legion controller start` as `repositoryRole` and `repositorySkills` (contract entry 20261205222410), read before the mint; the registration of the daemon's own controller answers the skills its launch read as `repositorySkills`.
-The legacy planner's part (`legacy/roles/planner.md`) names the one write that replaces a plan whole: an upload of `plan.md` over a plan the issue holds.
-So it has the planner read the plan with `dispatch doc-read` and upload with `--force --precondition-json`, naming the document token that read prints.
-A token behind the live plan is refused `409 PRECONDITION_FAILED`, and the planner then reads the plan and decides again.
-Changing part of a plan that the issue already holds is a `dispatch doc-edit`, not an upload.
-The rebuilt planner's part (`roles/planner.md`) has the planner change only its own part of `plan.md`, with `dispatch doc-edit`.
-When a person asks for an estimate, the planner's part and the owners' part tell each to put a plan task's expected working time in the task's text, in minutes or hours: `legacy/roles/planner.md` and `legacy/go/architect-common.md`.
-Under `rebuilt`, `roles/planner.md` and `roles/architect.md` do so.
-Four legacy rules against an estimated duration name that estimate as their one exception: `legacy/roles/core/common.md`, `legacy/go/architect-common.md`, `legacy/roles/merger.md` and `legacy/roles/controller-root.md`.
-Under `rebuilt`, `roles/core/common.md`, which every role's prompt holds, asks for no time estimate unless a person asks.
-`legacy/roles/core/implementer.md` lets the implementer base its pull request on another open issue's branch only when its work needs that issue's code.
+The file's front matter selects overlay or replace (`prompts.ParseRepositoryRole`).
+Replace keeps only Legion's `Working with Legion` section, and unsupported modes fail the read.
+For the controller, the daemon also reads `.omp/skills/` and `.claude/skills/` at that same commit.
+The controller secret answers the complete role file and skill files before minting (`repositoryRole`, `repositorySkills`).
+The daemon controller's registration answers the skill files its launch read.
+The planner changes only its part of `plan.md` with `dispatch doc-edit`.
+Architects and planners give estimates only when a person asks, in each task's text.
+`roles/implementer.md` permits stacking only when the work needs another issue's code.
 That issue must be in the same repository and no issue above its own, and the task's steps must name `acceptance:owner`.
-Once that issue merges and the pull request is retargeted onto the default branch, the implementer runs the checks that need the default branch's code on a scratch merge; the retarget alone starts no pushed merge.
-`roles/implementer.md` gives the rebuilt implementer the same stacking rules, and there the retarget alone starts no merge: the implementer merges the base only for a trigger of `skill://legion-pr-state`.
-`legacy/go/architect-common.md` states the architects' rule for such stacked work whole, and a `base-merged` notice starts it.
-`legacy/roles/architect.md` and `legacy/roles/architect-root.md` point to it, and `roles/architect.md` states the rebuilt rule.
+After that issue merges, the pull request is retargeted onto the default branch.
+The retarget alone starts no merge.
+The implementer merges the base only for a trigger of `skill://legion-pr-state`.
 
 The daemon's Dispatch client keeps each attribute of each block of a version read, by its name and with its value (`dispatch.HTTPClient.PlanDocument`). `plan.FromBlocks` gives a task the `Owner` that its block's `owner` names (`taskOf`). A task block whose `parent` names a task with `owner` is a part of that task, and `plan.FromBlocks` gives it that task's id in `PartOf` (`Places`). This is not so when the task with `owner` is itself an element of another task. `register_plan` refuses a plan with a task that names `owner` or with a part, because this release of Legion does not carry them out (`plan.Supported`). `TestPlanDocumentReadsTheOwnerOfATaskBlock` (`internal/dispatch/client_plan_test.go`) reads `Owner` and `PartOf` from Dispatch's answer in `packages/contracts/fixtures/dispatch-version-blocks/plan-with-owner.json`.
 
 `plan.Merging` names the tasks whose work merges by itself: each task whose block says `merges="true"`, and each task of the top level that no task needs. `record.StoredPlan.Merging` reads the same rule over a stored plan, without the tasks that left the workflow. Nothing in the workflow calls either read yet, and `register_plan` still takes a plan of one task only: it also refuses a plan in which more than one task merges by that rule, naming each (`plan.Supported`). `TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt` (`internal/plan/merging_test.go`) holds the rule, `TestAPlanWithSeveralMergesIsRefusedUntilTheLift` (`internal/plan/merging_refusal_test.go`) the refusal, and `TestTheMergeRuleReadsEachTaskThatIsNotLeft` and `TestTheStoredRuleReadsEachRowsMergesAndTheTaskItIsAPartOf` (`internal/record/plan_merging_test.go`) the stored rule.
 
 Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`): the owner of the issue writes each task of the top level, and the sub-owner of a task writes the parts of that task. The sub-owner is the agent in the role that the `owner` of the task's block names. `plan.OwnershipRefusals` refuses a version of the plan for each task the version adds, changes or removes whose writer, in the plan held or in the version, is not the one that gives the version (`plan.Giver`: the owner, or the id of the task whose sub-owner gives it). A change of a part's text alone is a change of the part (`ChangedTasks`). Where the held plan is empty, each task of the version is a change, so `OwnershipRefusals` refuses each part of a version that the owner gives. A part removed together with the task it is a part of, directly or through the tasks above it, goes with it and is refused nothing. Each refusal names the task and who writes it.
-Under `legacy`, a sub-owner's prompt (`prompts.Composer.ComposeSubOwner`) is the shared parts that `Compose` gives the role its task names, the sub-architect's for `architect`.
-Then come the owners' part `legacy/go/architect-common.md` and `legacy/go/sub-owner.md`, and neither the role's own daemon part nor `legacy/go/worker-common.md`.
-Under `rebuilt` it is one assembled file: the role's own parts where the role is not `architect` (`roles/core/<role>.md` first for the implementer, the tester and the reviewer), then `roles/architect.md`, `roles/sub-owner.md`, `roles/pod.md` and `roles/core/common.md` (`subOwnerParts`).
+A sub-owner's prompt is one rebuilt assembled file: its role's own parts where it is not `architect`, then `roles/architect.md`, `roles/sub-owner.md`, `roles/pod.md` and `roles/core/common.md` (`subOwnerParts`).
 The role is architect, planner, implementer, tester or reviewer, and any other role is refused.
 `Compose` takes the roles of one list, which `prompts.ComposedRoles` answers.
 The claim role of a sub-owner is `sub-owner` (`claim.RoleSubOwner`, `daemon-identity`). No launch calls `ComposeSubOwner` or makes a claim on `claim.RoleSubOwner`, and no `register_plan` calls `OwnershipRefusals` or `WriterOf` yet, so the daemon starts no sub-owner.
@@ -116,8 +109,8 @@ Two test sessions exercise the page's Stop outcomes and withdrawal receipts.
 The rig also runs the base plugin, released plugin and CLI, and production dashboard against the same local stack.
 See `scripts/e2e/README.md` for the check names and evidence files.
 
-`scripts/e2e/role-profile-tmux.sh` and `scripts/e2e/role-profile-kind.sh` prove the role profile end to end, under tmux and on a kind cluster.
-Each runs a project with `role_profile` omitted, then `rebuilt`, then `legacy`, and reads what the first model request of each launch holds.
+`scripts/e2e/role-profile-tmux.sh` and `scripts/e2e/role-profile-kind.sh` prove the rebuilt roles end to end, under tmux and on a kind cluster.
+Each proves rebuilt prompts, skill rows and task agents for a project whose file names no role catalog, reading every launch's first model request.
 Both drive `internal/daemon/role_profile_live_test.go`, and `scripts/e2e/README.md` lists their checks.
 
 `scripts/e2e/claude-backend-tmux.sh`, the Claude Code test deployment, runs on a devbox from the operator's own session and in a Legion issue pod, where no Docker and no `claude` are on `PATH`: Postgres is a private `legion-testpg` cluster and NATS a `go run` of the pinned nats-server, and Claude Code is installed from `/opt/legion/claude-code`'s lockfile with `npm ci`. Where no command for the review App's key is given, every GitHub call of a role's credential goes through the secrets broker's airlock proxy: the driver's proof of the Apps and `legion start` each run inside an `agent-secrets GITHUB_WRITE --target <smoke repository>` run, both roles act as the implement App under `github_apps.one_app_for_both_roles`, each role's `token_command` prints a release whose token is a nested run's placeholder (`GITHUB_WRITE`, or `GITHUB_READ` for a read-only request), and the panes' `git` trusts the airlock's bundle through `GIT_SSL_CAINFO` in `runtime.tmux.pane_env`. No process of the run holds a GitHub token or an App key. Before its teardown the script reads its own Claude Code step's record with `scripts/e2e/step-models-check.sh`, with and without `--lower-one`: the check `c-real`.

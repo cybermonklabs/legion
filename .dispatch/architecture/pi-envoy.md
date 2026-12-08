@@ -14,7 +14,7 @@ The plugin's two serial task queues, each task's deadline and fence, and the reg
 
 `src/dispatch-session.ts` and the extension's listener client present the `credential` that `ActiveDispatchConfig` and `EnabledEnvoySettings` carry (`.dispatch/architecture/envoy-client.md`), traded under the session this process is acting as at that moment, so a pod with no Dispatch bearer gets its token from the secrets broker with nothing else of the session changed.
 
-In a controller under `rebuilt` (the interface's `controllerProcess`), the relay shows daemon wakes, escalations and a person's input (`src/controller-inbound.ts`).
+For every Legion controller (the interface's `controllerProcess`), the relay shows daemon wakes, escalations and a person's input (`src/controller-inbound.ts`).
 It drops the messages of other agents and of other controllers, and GitHub events, before any card, turn or inbox record.
 A daemon notice reaches the controller as a hint that names an outbox key.
 The relay shows only the notice that the daemon answers for that key (`readControllerNotice`), and never the hint.

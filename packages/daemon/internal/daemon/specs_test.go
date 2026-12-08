@@ -389,8 +389,8 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
 		t.Errorf("instructions = %q, want %q", spec.Prompt.DeploymentInstructionsPath, s.instructions)
 	}
-	if !spec.Repository.IsZero() || spec.DefaultBranch != "" || !maps.Equal(spec.Env, map[string]string{config.RoleProfileVariable: "legacy"}) {
-		t.Errorf("repository %q, default branch %q, env %v; want no repository or branch and only the legacy profile", spec.Repository, spec.DefaultBranch, spec.Env)
+	if !spec.Repository.IsZero() || spec.DefaultBranch != "" || !maps.Equal(spec.Env, map[string]string{runtime.RoleProfileVariable: "rebuilt"}) {
+		t.Errorf("repository %q, default branch %q, env %v; want no repository or branch and only the rebuilt profile", spec.Repository, spec.DefaultBranch, spec.Env)
 	}
 	if spec.Backend != runtime.BackendOmp {
 		t.Errorf("backend = %q, want omp, named", spec.Backend)
@@ -430,65 +430,6 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 	if none := launch(nil); strings.Contains(none.Prompt.Addressing, "C00000000") || strings.Contains(none.Prompt.Addressing, "G00000001") {
 		t.Errorf("addressing with no channels retained a channel: %q", none.Prompt.Addressing)
-	}
-}
-
-// The controller receives watched workflow identities only for a legacy project whose alerts
-// have no topic: a rebuilt project's controller is told none, topic or none, as a legacy one is
-// once alerts have a topic.
-func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyForALegacyProjectWhileAlertsHaveNoTopic(t *testing.T) {
-	t.Parallel()
-	launch := func(profile config.RoleProfile, channels []string, watched []config.WatchedWorkflow, alertTopic string) runtime.SpawnSpec {
-		t.Helper()
-		composer, err := prompts.New(t.TempDir(), profile)
-		if err != nil {
-			t.Fatalf("compose the shipped prompts: %v", err)
-		}
-		watched, _ = watchedWorkflowsFor(config.Project{RoleProfile: profile, WatchedWorkflows: watched}, alertTopic)
-		s := specs{
-			stateDir: t.TempDir(), project: "s1", prompts: composer, roleProfile: profile, designSteps: config.DesignGateOff.Steps(),
-			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
-		}
-		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
-		if err != nil {
-			t.Fatalf("SpawnSpec: %v", err)
-		}
-		return spec
-	}
-	const topic = "projects/scratch-project/topics/alerts-to-slack"
-	watched := []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
-	}
-	for _, tc := range []struct {
-		name       string
-		profile    config.RoleProfile
-		channels   []string
-		watched    []config.WatchedWorkflow
-		alertTopic string
-		want       bool
-	}{
-		{"two workflows with Slack channels", "", []string{"C00000000"}, watched, "", true},
-		{"two workflows without Slack channels", "", nil, watched, "", true},
-		{"two workflows of a project set legacy", config.RoleProfileLegacy, nil, watched, "", true},
-		{"no workflows", "", nil, nil, "", false},
-		{"two workflows routed to the alert topic", "", nil, watched, topic, false},
-		{"two workflows of a rebuilt project with no alert topic", config.RoleProfileRebuilt, []string{"C00000000"}, watched, "", false},
-		{"two workflows of a rebuilt project routed to the alert topic", config.RoleProfileRebuilt, nil, watched, topic, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := launch(tc.profile, tc.channels, tc.watched, tc.alertTopic)
-			for _, identity := range []string{"acme/widgets/x.yaml", "Acme/Gadgets/nightly.yml"} {
-				if strings.Contains(spec.Prompt.Addressing, identity) != tc.want {
-					t.Errorf("unexpected presence of %s in %q", identity, spec.Prompt.Addressing)
-				}
-			}
-			for name, value := range spec.Env {
-				if strings.Contains(value, "x.yaml") || strings.Contains(value, "nightly.yml") {
-					t.Errorf("the spec's %s carries the watched workflows (%q); only the registration's answer does", name, value)
-				}
-			}
-		})
 	}
 }
 
@@ -593,24 +534,20 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	}
 }
 
-// Under `role_profile: rebuilt` a launch of one of Legion's roles composes its repository's role
+// A launch of one of Legion's roles composes its repository's role
 // file after its role text and before its addressing: a worker's from its issue's repository at the
 // default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
 // role's own name (`architect` for a tree's root architect and a child's alike), and the
 // controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
 // role text, only its Working with Legion section, a configured job text's place taken too. A
 // repository holding no file adds nothing. A read that fails, which the reader answers only when
-// it holds no earlier copy, fails the launch naming the claim. A project on the legacy profile
-// reads nothing, nor does a role the deployment defines or the sub-owner.
+// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
+// the sub-owner read nothing.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
-	rebuilt, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the rebuilt prompts: %v", err)
-	}
-	legacy, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the legacy prompts: %v", err)
 	}
 	type repositoryRoleRead struct {
 		repo, branch string
@@ -624,12 +561,8 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
 	}
 	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
-	specsOf := func(t *testing.T, profile config.RoleProfile) specs {
-		composer := legacy
-		if profile == config.RoleProfileRebuilt {
-			composer = rebuilt
-		}
-		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, roleProfile: profile,
+	specsOf := func(t *testing.T) specs {
+		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			repository: func(context.Context, string) (launchRepository, error) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 			},
@@ -681,7 +614,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 
 	t.Run("a worker whose repository holds the file", func(t *testing.T) {
 		reads = nil
-		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RoleTester)
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleTester)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
@@ -696,7 +629,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Run("a tree's root architect and a child's architect read architect.md", func(t *testing.T) {
 		reads = nil
 		for _, issue := range []string{"S1-1", "S1-2"} {
-			_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), issue, claim.RoleArchitect)
+			_, spec, err := launch(t, specsOf(t), issue, claim.RoleArchitect)
 			if err != nil || spec.Prompt.RepositoryRole != files[claim.RoleArchitect].Text {
 				t.Fatalf("the architect of %s: repository role %q, %v; want the architect's file", issue, spec.Prompt.RepositoryRole, err)
 			}
@@ -706,7 +639,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 	})
 	t.Run("a repository that holds no file adds nothing", func(t *testing.T) {
-		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RolePlanner)
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RolePlanner)
 		if err != nil || spec.Prompt.RepositoryRole != "" {
 			t.Fatalf("repository role = %q, %v; want none", spec.Prompt.RepositoryRole, err)
 		}
@@ -715,14 +648,14 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 	})
 	t.Run("a read that fails with no copy kept fails the launch", func(t *testing.T) {
-		c, _, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", claim.RoleMerger)
+		c, _, err := launch(t, specsOf(t), "S1-2", claim.RoleMerger)
 		if err == nil || !strings.Contains(err.Error(), string(c.Token)) || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("SpawnSpec = %v, want the read's failure naming the claim", err)
 		}
 	})
 	t.Run("the controller reads its project's default repository", func(t *testing.T) {
 		reads, controllerReads = nil, 0
-		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "", claim.RoleController)
+		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil || spec.Prompt.RepositoryRole != "the controller's file\n" || controllerReads != 1 || len(reads) != 0 {
 			t.Fatalf("repository role %q, %v, %d controller reads, worker reads %+v; want the controller's file from one controller read",
 				spec.Prompt.RepositoryRole, err, controllerReads, reads)
@@ -730,13 +663,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		composed(t, spec, "the controller's file")
 	})
 	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
-		s := specsOf(t, config.RoleProfileRebuilt)
+		s := specsOf(t)
 		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
 		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := rebuilt.WorkingWithLegion(claim.RoleReviewer, false)
+		want, err := composer.WorkingWithLegion(claim.RoleReviewer, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -749,11 +682,11 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Run("the controller's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
-		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "", claim.RoleController)
+		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := rebuilt.ControllerWorkingWithLegion(true)
+		want, err := composer.ControllerWorkingWithLegion(true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -763,21 +696,9 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("no role reads a file on the legacy profile", func(t *testing.T) {
-		reads, controllerReads = nil, 0
-		for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect, claim.RoleController} {
-			_, spec, err := launch(t, specsOf(t, config.RoleProfileLegacy), "S1-2", role)
-			if err != nil || spec.Prompt.RepositoryRole != "" {
-				t.Fatalf("the legacy %s: repository role %q, %v; want none", role, spec.Prompt.RepositoryRole, err)
-			}
-		}
-		if len(reads) != 0 || controllerReads != 0 {
-			t.Fatalf("legacy launches read %d files and %d controller files, want none", len(reads), controllerReads)
-		}
-	})
 	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
 		reads = nil
-		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", "designer")
+		_, spec, err := launch(t, specsOf(t), "S1-2", "designer")
 		if err != nil || spec.Prompt.RepositoryRole != "" {
 			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
 		}
@@ -1001,7 +922,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	for name, value := range held {
 		t.Setenv(name, value)
 	}
-	held[config.RoleProfileVariable] = "legacy"
+	held[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")

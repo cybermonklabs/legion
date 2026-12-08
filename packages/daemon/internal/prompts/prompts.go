@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
@@ -59,7 +58,6 @@ type Composer struct {
 	dir       string
 	assembled map[rolePromptKey]string
 	legion    map[rolePromptKey]string
-	legacy    *legacyComposer
 }
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
@@ -77,8 +75,8 @@ func eachPart(visit func(name string, body []byte) error) error {
 }
 
 // RoleReferences are the task agents and skills the role prompt parts name, each file named
-// `roles/<path>`, or `legacy/<path>` for the legacy catalog: the daemon hands these prompts to
-// every worker, so a gate or an image probe resolves what they name beside the plugin's own.
+// `roles/<path>`: the daemon hands these prompts to every worker, so a gate or an image probe
+// resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
 	if err := eachPart(func(name string, body []byte) error {
@@ -87,31 +85,11 @@ func RoleReferences() promptrefs.Names {
 	}); err != nil {
 		panic(fmt.Sprintf("prompts: read the embedded role prompts: %v", err))
 	}
-	names.Merge(legacyReferences())
 	return names
 }
 
-// New snapshots the selected role catalog. Omission and explicit legacy preserve the legacy
-// catalog's roles. Each profile has its own snapshots, so changing the setting in either direction
-// is reversible.
-func New(stateDir string, profiles ...config.RoleProfile) (*Composer, error) {
-	profile := config.RoleProfileLegacy
-	if len(profiles) > 1 {
-		return nil, fmt.Errorf("role prompt: expected one profile")
-	}
-	if len(profiles) == 1 {
-		profile = config.RoleProfile(profiles[0].Word())
-	}
-	if profile == config.RoleProfileLegacy {
-		legacy, err := newLegacy(stateDir)
-		if err != nil {
-			return nil, err
-		}
-		return &Composer{legacy: legacy}, nil
-	}
-	if profile != config.RoleProfileRebuilt {
-		return nil, fmt.Errorf("role prompt: unsupported profile %q", profile)
-	}
+// New snapshots the role catalog for every launch.
+func New(stateDir string) (*Composer, error) {
 	dir := filepath.Join(stateDir, "prompts", partsDir)
 	c := &Composer{dir: dir}
 	source := make(map[string][]byte)
@@ -151,22 +129,15 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	if c.legacy != nil {
-		return c.legacy.controller(headless), nil
-	}
 	return c.prompt(claim.RoleController, controllerVariant(headless)).RolePromptPaths, nil
 }
 
 // ControllerWorkingWithLegion is ControllerPromptPaths' text cut to its `Working with Legion`
 // section, under its title: what the controller keeps of Legion's role text where its repository's
-// role file says `mode: replace` (RepositoryRole). The legacy profile reads no repository role
-// file, so it has no such text.
+// role file says `mode: replace` (RepositoryRole).
 func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
-	}
-	if c.legacy != nil {
-		return nil, fmt.Errorf("controller role prompt: the legacy profile reads no repository role file, so no file takes the place of its role text")
 	}
 	return []string{c.legion[rolePromptKey{claim.RoleController, controllerVariant(headless)}]}, nil
 }
@@ -182,9 +153,6 @@ func controllerVariant(headless bool) roleVariant {
 
 // Part returns a snapshot path for an extra backend instruction file.
 func (c *Composer) Part(name string) string {
-	if c.legacy != nil {
-		return filepath.Join(c.legacy.goDir, name)
-	}
 	return filepath.Join(c.dir, name)
 }
 
@@ -237,25 +205,18 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	if c.legacy != nil {
-		return c.legacy.compose(role, isRoot), nil
-	}
 	return c.prompt(role, composedVariant(role, isRoot)), nil
 }
 
 // WorkingWithLegion is Compose's text cut to its `Working with Legion` section, under its title:
 // what a launch keeps of Legion's role text where its repository's role file says `mode: replace`
-// (RepositoryRole), the part that tells the role its task, its handoff and its `legion`
-// operations. The legacy profile reads no repository role file, so it has no such text.
+// (RepositoryRole), the part that tells the role its task, its handoff and its `legion` operations.
 func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
-	}
-	if c.legacy != nil {
-		return Parts{}, fmt.Errorf("compose role prompt: the legacy profile reads no repository role file, so no file takes the place of its role text")
 	}
 	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil
 }
@@ -289,9 +250,6 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
-	if c.legacy != nil {
-		return c.legacy.subOwner(role), nil
-	}
 	return c.prompt(role, subOwnerRole), nil
 }
 
@@ -307,24 +265,15 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep puts a deployment-defined role's own prompt between its profile's shared guidance:
-// headless mechanics and worker-common under legacy, pod and common under rebuilt.
+// ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	if c.legacy != nil {
-		return c.legacy.step(promptFile, []string{legacyWorkerCommon})
-	}
 	return c.rebuiltStep(promptFile)
 }
 
-// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its daemon parts:
-// go/<role>.md and worker-common under legacy, the role's Legion-specific part under rebuilt.
-// The role is one of the four steps that `role_prompt_files` allows.
+// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its Legion-specific
+// part. The role is one of the four steps that `role_prompt_files` allows.
 func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	if c.legacy != nil {
-		_, daemon := legacyRoleParts(role, false)
-		return c.legacy.step(promptFile, daemon)
-	}
 	return c.rebuiltStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
 }
 

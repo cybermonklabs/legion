@@ -40,43 +40,40 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// actualLaunchProfiles uses the same whole-daemon/real-Dispatch rig and CLI as the main walk.
-// The setting-only and refused-try controls precede a same-session profile switch; an unchanged
-// relaunch must remain in that new run. The raw CLI answer is kept for downstream reader fixtures.
+// actualLaunchProfiles proves that held and refused tries do not add launch rows and every
+// actual launch records rebuilt. The raw CLI answer is kept for downstream reader fixtures.
 func (l *stepRecordsLive) actualLaunchProfiles() {
 	planner, first := l.plannerTakes()
 	// This proof deliberately causes two deaths and one refused start in one logical step.
 	// Leave room for all three without changing the production default or testing its limit.
 	l.cfg.LaunchFailureLimit = 4
-	l.switchTo(config.RoleProfileRebuilt)
-	l.wantProfileAnswers("only the setting changed", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
+	l.restart()
+	l.wantProfileAnswers("after restart", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
 	release := l.holdResumes(1)
 	planner.exit(true)
 	refused := l.awaitResumePast(planner.token, first)
 	actual := l.awaitResumePast(planner.token, refused)
-	l.wantProfileAnswers("a refused try and its held retry", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-	l.wantLaunchRows(planner.token, launchAt(first, "legacy"))
+	l.wantProfileAnswers("a refused try and its held retry", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"))
 	release()
 	l.relaunchTakes(planner)
-	l.wantProfileAnswers("the actual rebuilt launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-	l.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(actual, "rebuilt"))
+	l.wantProfileAnswers("the actual rebuilt launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"))
 	planner.exit(true)
-	unchanged := l.wantResumedOn(planner, config.RoleProfileRebuilt)
+	unchanged := l.wantResumedOn(planner)
 	l.relaunchTakes(planner)
-	l.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(actual, "rebuilt"), launchAt(unchanged, "rebuilt"))
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"), launchAt(unchanged, "rebuilt"))
 	l.finish(planner, "plan", plannedRound, phase.Implementing)
-	l.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-		planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 2})
+	l.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 3})
 	var output string
 	var printed stepsPrinted
-	waitRead(l.stepRecordsRig, "the CLI profiles of both actual runs", "dispatch steps", time.Second, func() (stepsPrinted, error) {
+	waitRead(l.stepRecordsRig, "the CLI profile of the rebuilt run", "dispatch steps", time.Second, func() (stepsPrinted, error) {
 		var code int
 		output, code = l.steps()
 		if code != 0 {
@@ -85,18 +82,18 @@ func (l *stepRecordsLive) actualLaunchProfiles() {
 		var err error
 		printed, err = parseSteps(l.key, output)
 		return printed, err
-	}, func(read stepsPrinted) error { return holdsProfileRuns(read.lines) })
+	}, func(read stepsPrinted) error { return holdsRebuiltProfileRun(read.lines) })
 	for _, wrong := range []struct {
 		attempt int
 		profile string
-	}{{1, "rebuilt"}, {2, "legacy"}} {
+	}{{1, "legacy"}, {1, ""}} {
 		control := append([]stepLine(nil), printed.lines...)
 		for i := range control {
 			if control[i].kind == "step" && control[i].step == 1 && control[i].attempt == wrong.attempt {
 				control[i].profile = wrong.profile
 			}
 		}
-		if err := holdsProfileRuns(control); err == nil {
+		if err := holdsRebuiltProfileRun(control); err == nil {
 			l.t.Fatalf("negative control: attempt %d relabeled %s passed", wrong.attempt, wrong.profile)
 		}
 	}

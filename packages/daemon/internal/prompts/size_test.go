@@ -12,27 +12,27 @@ import (
 // grows only by a change that raises its number here, in the same change, where its review sees
 // the growth. claudeCodePartCeiling holds the part a Claude Code role is told after its own.
 var ceilings = map[string]int{
-	"architect of a root":                   39934,
-	"architect of a child":                  38810,
-	"planner":                               22318,
-	"implementer":                           26585,
-	"tester":                                23643,
-	"reviewer":                              29439,
-	"merger":                                21641,
-	"sub-owner of an architect's task":      38447,
-	"sub-owner of a planner's task":         45643,
-	"sub-owner of an implementer's task":    49952,
-	"sub-owner of a tester's task":          46990,
-	"sub-owner of a reviewer's task":        52794,
-	"controller in the operator's terminal": 17673,
-	"controller launched by the daemon":     17789,
+	"architect of a root":                   40622,
+	"architect of a child":                  39498,
+	"planner":                               22426,
+	"implementer":                           27200,
+	"tester":                                24114,
+	"reviewer":                              29539,
+	"merger":                                22047,
+	"sub-owner of an architect's task":      39135,
+	"sub-owner of a planner's task":         46331,
+	"sub-owner of an implementer's task":    51147,
+	"sub-owner of a tester's task":          48041,
+	"sub-owner of a reviewer's task":        53474,
+	"controller in the operator's terminal": 17781,
+	"controller launched by the daemon":     17897,
 }
 
 const claudeCodePartCeiling = 2871
 
 // Each composed role text holds at most its ceiling. The test reads sizes only.
 func TestEachComposedRoleTextHoldsItsCeiling(t *testing.T) {
-	composer, err := New(t.TempDir(), "rebuilt")
+	composer, err := New(t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

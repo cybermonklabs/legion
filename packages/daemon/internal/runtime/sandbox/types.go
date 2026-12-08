@@ -267,14 +267,6 @@ type Options struct {
 	// another list relaunches it, resuming its session, and its new registration answers the new
 	// list.
 	ControllerWatchedWorkflows []WatchedWorkflow
-	// ControllerRoleProfile is the project's role_profile as a launch of the controller is told
-	// it now (config.RoleProfile.Word: `legacy` or `rebuilt`), "" for legacy. A running
-	// controller's address record holds the profile its own launch carried (launchRecord), which is
-	// compared with this one (environmentAddresses, movedEnvironment), so a daemon restarted with
-	// the other profile relaunches the controller, resuming its session, once its turn is over
-	// (runtime.Observation.AfterTurn). A record from before the profile, which names none, reads
-	// as legacy.
-	ControllerRoleProfile string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
 	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the

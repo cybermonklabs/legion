@@ -4,9 +4,7 @@
 // store — and the record of each run of the step the claim's agent works, as Dispatch holds it.
 //
 // Each row walks one issue on the whole daemon over the real Dispatch (stepRecordsRig), its
-// planner playing the agent, and states all three. A project's role_profile changes as an
-// operator changes it: the setting, then a restart, the planner's pane outliving the daemon, then
-// a relaunch of the planner.
+// planner playing the agent. New launches always record rebuilt; old stored rows stay readable.
 package daemon
 
 import (
@@ -33,141 +31,85 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The state table. A launch names the profile it ran, on its row and in every answer of the
-// claim, from the moment its process started, and the profile of no try that started nothing: a
-// try the runtime held or refused leaves every answer naming the last launch that started. The
-// root architect, launched once at the first boot, keeps naming its own launch's profile after the
-// setting changes. A relaunch whose profile differs from the first launch of the run its agent
-// works ends that run stopped, naming its own launches' profile, and the step runs again under the
-// relaunch, naming the new one; a relaunch on the same profile stays in its run, which counts the
-// calls of both launches. A Claude Code agent relaunched after the switch starts a fresh session
-// and splits its run the same way. The final totals of a launch that reach the store before the
-// write that records its process add its row with that launch's profile, which the write then
-// leaves. A row of a launch of the release before, which a read added with no profile, stays
-// unknown: the claim and its run name none, never the setting.
-//
-// The negative control on the release before this change, which the pull request records: the
-// failed try's row, under which the operator's answer names rebuilt, the profile of a try that
-// started no process, while the store's names legacy.
+// Every new process records rebuilt, while held or refused tries add no launch row.
+// Relaunches on the same catalog keep one step run. Old launch rows and Claude Code transcripts
+// retain their historical profile, and a legacy Claude Code transcript is never resumed.
 func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch with no setting", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
-		planner, first := r.plannerTakes()
-		r.wantProfileAnswers("the planner's launch", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"))
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "legacy", calls: 1})
-	})
-	t.Run("a launch with rebuilt", func(t *testing.T) {
-		r := newProfileRig(t, config.RoleProfileRebuilt, nil)
+		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.wantProfileAnswers("the planner's launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
 		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 1})
 	})
-	t.Run("a relaunch in its session after a switch", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
+	t.Run("a relaunch keeps its session and run", func(t *testing.T) {
+		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
-		r.switchTo(config.RoleProfileRebuilt)
-		r.wantProfileAnswers("the switch, before any relaunch", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
+		r.restart()
 		planner.exit(true)
-		relaunch := r.wantResumedOn(planner, config.RoleProfileRebuilt)
+		relaunch := r.wantResumedOn(planner)
 		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the relaunch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(relaunch, "rebuilt"))
+		r.wantProfileAnswers("the relaunch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(relaunch, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
+		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
-	t.Run("a held try, then the launch", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
+	for _, refused := range []int{0, 1} {
+		t.Run(fmt.Sprintf("%d refused tries before a held launch", refused), func(t *testing.T) {
+			r := newProfileRig(t, nil)
+			planner, first := r.plannerTakes()
+			release := r.holdResumes(refused)
+			planner.exit(true)
+			started := r.awaitResumePast(planner.token, first)
+			if refused > 0 {
+				started = r.awaitResumePast(planner.token, started)
+				if failures := r.d.claim(planner.token).Budgets.LaunchFailures; failures < 1 {
+					t.Fatalf("the claim records %d launch failures, want the refused try charged", failures)
+				}
+			}
+			r.wantResumedOn(planner)
+			r.wantProfileAnswers("the held try", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+			r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"))
+			release()
+			r.relaunchTakes(planner)
+			r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started, "rebuilt"))
+			r.finish(planner, "plan", plannedRound, phase.Implementing)
+			r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
+		})
+	}
+	t.Run("a legacy Claude Code transcript starts a fresh rebuilt session", func(t *testing.T) {
+		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
-		r.switchTo(config.RoleProfileRebuilt)
-		release := r.holdResumes(0)
-		planner.exit(true)
-		held := r.wantResumedOn(planner, config.RoleProfileRebuilt)
-		r.wantProfileAnswers("the try the runtime holds", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"))
-		release()
-		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the held try's launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(held, "rebuilt"))
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
-	})
-	t.Run("a failed try, then the launch", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
-		planner, first := r.plannerTakes()
-		r.switchTo(config.RoleProfileRebuilt)
-		release := r.holdResumes(1)
-		planner.exit(true)
-		// The refused try is charged, and the next try is written and published before its Resume,
-		// which the runtime holds.
-		refused := r.awaitResumePast(planner.token, first)
-		next := r.awaitResumePast(planner.token, refused)
-		r.wantResumedOn(planner, config.RoleProfileRebuilt)
-		if failures := r.d.claim(planner.token).Budgets.LaunchFailures; failures < 1 {
-			t.Fatalf("the claim records %d launch failures after the refused try, want it charged", failures)
-		}
-		r.wantProfileAnswers("the refused try and the held one after it", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"))
-		release()
-		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the launch after the refused try", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(next, "rebuilt"))
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
-	})
-	t.Run("a relaunch with no switch", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
-		planner, first := r.plannerTakes()
-		planner.exit(true)
-		relaunch := r.wantResumedOn(planner, config.RoleProfileLegacy)
-		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the relaunch", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(relaunch, "legacy"))
-		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "legacy", calls: 2})
-	})
-	t.Run("a fresh Claude Code session after a switch", func(t *testing.T) {
-		r := newProfileRig(t, "", map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
-		planner, first := r.plannerTakes()
-		session := planner.session
-		r.switchTo(config.RoleProfileRebuilt)
+		oldSession := planner.session
+		r.restartWith(func() { r.asLegacyTranscript(planner.token, first) })
+		r.wantProfileAnswers("the historical transcript", profileAnswers{operator: "legacy", state: "legacy", architect: "rebuilt"})
 		planner.exit(true)
 		fresh := lastLaunch(t, r.rt, planner.token)
-		if call := r.launchCallOf(planner.token, fresh.Generation); call.Method != "Spawn" || fresh.ResumeSessionFile != "" || fresh.ResumeSession != "" ||
-			fresh.Backend != runtime.BackendClaude || fresh.RoleProfile() != config.RoleProfileRebuilt.Word() {
-			t.Fatalf("the relaunch after the switch was a %s naming file %q and session %q on %q; want a Spawn of a fresh session on rebuilt",
+		if call := r.launchCallOf(planner.token, fresh.Generation); call.Method != "Spawn" ||
+			fresh.ResumeSessionFile != "" || fresh.ResumeSession != "" || fresh.Backend != runtime.BackendClaude || fresh.RoleProfile() != "rebuilt" {
+			t.Fatalf("the migration made a %s naming file %q and session %q on %q; want a fresh rebuilt Claude Code Spawn",
 				call.Method, fresh.ResumeSessionFile, fresh.ResumeSession, fresh.RoleProfile())
 		}
 		r.relaunchTakes(planner)
-		if planner.session == session {
-			t.Fatalf("the relaunched Claude Code agent registered %s again, want a session of its own", session)
+		if planner.session == oldSession {
+			t.Fatalf("the rebuilt launch resumed the legacy session %s", oldSession)
 		}
-		r.wantProfileAnswers("the fresh session", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
 		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(fresh.Generation, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
 	})
-	t.Run("a Claude Code profile switch survives a crash before its locator write", func(t *testing.T) {
-		r := newProfileRig(t, "", map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
+	t.Run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
+		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
-		r.switchTo(config.RoleProfileRebuilt)
+		r.restartWith(func() { r.asLegacyTranscript(planner.token, first) })
 		release := r.holdSpawns()
 		planner.exit(true)
 		started := lastLaunch(t, r.rt, planner.token)
 		if call := r.launchCallOf(planner.token, started.Generation); call.Method != "Spawn" {
-			t.Fatalf("the changed-profile launch made a %s, want a fresh Spawn", call.Method)
+			t.Fatalf("the migration made a %s, want a fresh Spawn", call.Method)
 		}
-		// The final frame proves the new process ran, while the start result and locator write
-		// are still held. The real store now reads its profile beside the session columns.
 		r.exitsAtOnce(planner, started)
 		stored, found, err := r.st.ReadClaim(context.Background(), planner.token)
 		if err != nil || !found {
@@ -175,15 +117,11 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		}
 		if stored.LaunchProfile != "rebuilt" || stored.Session != "" || stored.SessionFile != "" ||
 			stored.Abandoned.Session != oldSession || stored.Locator != nil {
-			t.Fatalf("before the locator write, the store holds profile %q, session %q (%s), abandoned %+v and locator %+v; want rebuilt beside the durable forget and no locator",
-				stored.LaunchProfile, stored.Session, stored.SessionFile, stored.Abandoned, stored.Locator)
+			t.Fatalf("before the locator write, the claim is %+v; want rebuilt beside the durable forget and no locator", stored)
 		}
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(started.Generation, "rebuilt"))
-		// Stopping cancels the held start before it can write its locator. Boot repairs that
-		// unfinished launch and replays its actual launch row before launching the claim again.
 		r.restartWith(release)
 		var next runtime.SpawnSpec
-		testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the Claude Code launch after the interrupted locator write", func() bool {
+		testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the migrated Claude Code launch after restart", func() bool {
 			for _, call := range r.rt.Calls() {
 				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == planner.token && call.Spec.Generation > started.Generation {
 					next = call.Spec
@@ -195,34 +133,25 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		if call := r.launchCallOf(planner.token, next.Generation); call.Method != "Spawn" ||
 			next.ResumeSessionFile != "" || next.ResumeSessionID != "" || next.ResumeSession != "" ||
 			next.ResumeByAgent || next.Backend != runtime.BackendClaude || next.RoleProfile() != "rebuilt" {
-			t.Fatalf("after the interrupted locator write the launch made a %s of file %q and session %q on %q; want a fresh Claude Code Spawn on rebuilt",
-				call.Method, next.ResumeSessionFile, next.ResumeSession, next.RoleProfile())
+			t.Fatalf("the recovered launch made a %s of file %q on %q; want a fresh rebuilt Claude Code Spawn",
+				call.Method, next.ResumeSessionFile, next.RoleProfile())
 		}
 		r.relaunchTakes(planner)
 		if planner.session == oldSession {
-			t.Fatalf("the recovered Claude Code agent registered the old session %s again", oldSession)
+			t.Fatalf("the recovered launch resumed the legacy session %s", oldSession)
 		}
-		r.wantProfileAnswers("the recovered fresh session", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
 		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(started.Generation, "rebuilt"), launchAt(next.Generation, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
 	})
-	t.Run("a post-restart unknown final keeps the Claude Code transcript profile", func(t *testing.T) {
-		r := newProfileRig(t, config.RoleProfileRebuilt, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
+	t.Run("an unknown final preserves a rebuilt Claude Code transcript", func(t *testing.T) {
+		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
-		oldSession := planner.session
+		session := planner.session
 		release := r.holdResumes(0)
 		planner.exit(true)
 		started := lastLaunch(t, r.rt, planner.token)
-		if call := r.launchCallOf(planner.token, started.Generation); call.Method != "Resume" {
-			t.Fatalf("the same-profile relaunch made a %s; want a Resume of the rebuilt transcript", call.Method)
-		}
 		r.restartWith(func() {
 			release()
-			r.cfg.Projects[r.cfg.Project] = config.Project{RoleProfile: config.RoleProfileLegacy}
-			// The earlier daemon's private generation facts are gone. Keep its late final
-			// through the real store with the unknown profile a new daemon would supply.
 			final := record.LaunchRead{Totals: shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: []shimwire.ModelCount{}}, At: time.Now().UTC()}
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.KeepFinal(ctx, tx, record.LaunchKey{Claim: planner.token, Generation: started.Generation}, final, "")
@@ -230,116 +159,68 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			stored, found, err := r.st.ReadClaim(context.Background(), planner.token)
-			if err != nil || !found {
-				t.Fatalf("read the claim after the unknown final: found %t, %v", found, err)
-			}
-			if stored.LaunchProfile != "" || stored.SessionRun.Profile != "rebuilt" || stored.Session != oldSession || stored.SessionFile != planner.sessionFile() {
-				t.Fatalf("the unknown final left public profile %q and transcript %q (%s) on %q; want an unknown last-actual profile and the unchanged rebuilt transcript",
-					stored.LaunchProfile, stored.Session, stored.SessionFile, stored.SessionRun.Profile)
+			if err != nil || !found || stored.LaunchProfile != "" || stored.SessionRun.Profile != "rebuilt" || stored.Session != session {
+				t.Fatalf("the unknown final left claim %+v, found %t, %v; want the rebuilt transcript retained", stored, found, err)
 			}
 		})
-		var next runtime.SpawnSpec
-		testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the Claude Code launch after the unknown final", func() bool {
-			for _, call := range r.rt.Calls() {
-				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == planner.token && call.Spec.Generation > started.Generation {
-					next = call.Spec
-					return true
-				}
-			}
-			return false
-		})
-		if call := r.launchCallOf(planner.token, next.Generation); call.Method != "Spawn" ||
-			next.ResumeSessionFile != "" || next.ResumeSessionID != "" || next.ResumeSession != "" ||
-			next.ResumeByAgent || next.Backend != runtime.BackendClaude || next.RoleProfile() != "legacy" {
-			t.Fatalf("after the unknown final the launch made a %s of file %q on %q; want a fresh Claude Code Spawn on legacy, never the rebuilt transcript",
-				call.Method, next.ResumeSessionFile, next.RoleProfile())
-		}
+		relaunch := r.awaitResumePast(planner.token, started.Generation)
+		r.wantResumedOn(planner)
 		r.relaunchTakes(planner)
-		if planner.session == oldSession {
-			t.Fatalf("the legacy launch registered the rebuilt session %s again", oldSession)
+		if planner.session != session {
+			t.Fatalf("the rebuilt relaunch replaced session %s with %s", session, planner.session)
 		}
-		r.wantProfileAnswers("the fresh session after the unknown final", profileAnswers{operator: "legacy", state: "legacy", architect: "rebuilt"})
-		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started.Generation, ""), launchAt(next.Generation, "legacy"))
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started.Generation, ""), launchAt(relaunch, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "rebuilt", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "", calls: 1})
 	})
-	t.Run("a changed-profile process dies before registration or ready", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
+	t.Run("a process dies before registration or ready", func(t *testing.T) {
+		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
-		r.switchTo(config.RoleProfileRebuilt)
 		planner.exit(true)
-		started := r.wantResumedOn(planner, config.RoleProfileRebuilt)
+		started := r.wantResumedOn(planner)
 		actual := r.awaitActualLaunch(planner.token, started)
-		r.wantProfileAnswers("the actual launch before ready", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(started, "rebuilt"))
-		r.waitSteps("the profile boundary before any registration or ready", func(read stepRecordsRead) error {
-			old, next := read.find("step", 1, 1), read.find("step", 1, 2)
-			if old.EndedAt == nil || old.Result != "stopped" || old.Profile != "legacy" ||
-				next.ID == "" || next.ID == old.ID || next.EndedAt != nil || next.Agent != string(planner.token) {
-				return fmt.Errorf("before ready, planning records are %+v and %+v", old, next)
-			}
-			return nil
-		})
-		// Emit the actual locator's death, rather than putting a verdict in a per-claim queue
-		// that a later generation's probe could consume. This launch never registers.
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started, "rebuilt"))
 		r.rt.Emit(runtime.Observation{Locator: actual, Kind: runtime.Gone, At: time.Now()})
 		after := r.awaitResumePast(planner.token, started)
 		r.relaunchTakes(planner)
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(started, "rebuilt"), launchAt(after, "rebuilt"))
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(started, "rebuilt"), launchAt(after, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", unknown: true})
+		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", unknown: true})
 	})
-	t.Run("a launch's final totals before its write", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
+	t.Run("a launch's final totals before its locator write", func(t *testing.T) {
+		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
-		r.switchTo(config.RoleProfileRebuilt)
 		release := r.holdResumes(0)
 		planner.exit(true)
-		held := r.wantResumedOn(planner, config.RoleProfileRebuilt)
+		held := r.wantResumedOn(planner)
 		r.exitsAtOnce(planner, lastLaunch(t, r.rt, planner.token))
-		// The launch's row stands before the claim write that records its process, with the profile
-		// of the try the machine built: the state route, which reads the store's latest row, names
-		// it, and the claim's machine, which the claims route reads, names it only once that write
-		// is made.
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(held, "rebuilt"))
-		r.wantProfileAnswers("the final totals of the held launch", profileAnswers{operator: "legacy", state: "rebuilt", architect: "legacy"})
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(held, "rebuilt"))
 		release()
-		// The launch exited at once. Report its exact process only once its locator is written.
 		actual := r.awaitActualLaunch(planner.token, held)
 		r.rt.Emit(runtime.Observation{Locator: actual, Kind: runtime.Gone, At: time.Now()})
 		after := r.awaitResumePast(planner.token, held)
 		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the launch after the one that exited", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(held, "rebuilt"), launchAt(after, "rebuilt"))
+		r.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(held, "rebuilt"), launchAt(after, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "stopped", profile: "legacy", calls: 1},
-			planningRun{attempt: 2, result: "passed", profile: "rebuilt", calls: 1})
+		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
-	t.Run("a read's row of a launch of the release before", func(t *testing.T) {
-		r := newProfileRig(t, "", nil)
+	t.Run("a stored launch from before profile recording stays unknown", func(t *testing.T) {
+		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restartWith(func() { r.asTheReleaseBefore(planner.token, first) })
-		r.wantProfileAnswers("the launch of the release before", profileAnswers{operator: "", state: "", architect: "legacy"})
+		r.wantProfileAnswers("the historical launch", profileAnswers{operator: "", state: "", architect: "rebuilt"})
 		r.wantLaunchRows(planner.token, launchAt(first, ""))
 		planner.exit(true)
-		relaunch := r.wantResumedOn(planner, config.RoleProfileLegacy)
+		relaunch := r.wantResumedOn(planner)
 		r.relaunchTakes(planner)
-		r.wantProfileAnswers("the relaunch", profileAnswers{operator: "legacy", state: "legacy", architect: "legacy"})
-		r.wantLaunchRows(planner.token, launchAt(first, ""), launchAt(relaunch, "legacy"))
+		r.wantProfileAnswers("the relaunch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+		r.wantLaunchRows(planner.token, launchAt(first, ""), launchAt(relaunch, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "", calls: 2})
 	})
 }
 
-// newProfileRig is the walk of one issue on the whole daemon over the real Dispatch, its project's
-// role_profile setting ("" for none) and its phase workers' backends (nil for Oh My Pi alone).
-// Where a backend is claude, every boot's daemon reads the test process's environment with
-// stand-ins for what boot resolves Claude Code from (resolveClaude): a `claude` and a `bun` that
-// are empty scripts, and a scratch claude-envoy root that holds every file a launch loads. The
-// fake runtime starts none of them.
-func newProfileRig(t *testing.T, setting config.RoleProfile, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
+// newProfileRig walks one issue on the whole daemon, with every launch on the current catalog.
+// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them.
+func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.WorkerBackends = backends
@@ -349,7 +230,25 @@ func newProfileRig(t *testing.T, setting config.RoleProfile, backends map[claim.
 		environ = append(os.Environ(), toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
 			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
 	}
-	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{RoleProfile: setting}, environ)
+	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, environ)
+}
+
+// asLegacyTranscript leaves a stopped daemon's claim and launch as an earlier legacy release
+// recorded them, without asking this daemon to launch a legacy catalog.
+func (r *stepRecordsRig) asLegacyTranscript(token claim.Token, generation uint64) {
+	r.t.Helper()
+	ctx := context.Background()
+	c, found, err := r.st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		r.t.Fatalf("read historical claim: found %t, %v", found, err)
+	}
+	c.LaunchProfile, c.SessionRun.Profile = "legacy", "legacy"
+	if err := r.st.PutClaim(ctx, c); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(ctx, "update claim_launches set role_profile = 'legacy' where claim = $1 and generation = $2", string(token), int64(generation)); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // plannerTakes is the planner's launch taking its task, its model answering once, and the
@@ -370,13 +269,6 @@ func (r *stepRecordsRig) relaunchTakes(c *stepClaimant) {
 	c.take()
 }
 
-// switchTo is the operator changing the project's role_profile to setting: the daemon stops, the
-// setting changes and the daemon boots again, each pane outliving it.
-func (r *stepRecordsRig) switchTo(setting config.RoleProfile) {
-	r.t.Helper()
-	r.restartWith(func() { r.cfg.Projects[r.cfg.Project] = config.Project{RoleProfile: setting} })
-}
-
 // launchCallOf is the runtime's call that launched token's claim at generation, the zero call where
 // it made none.
 func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake.Call {
@@ -389,15 +281,13 @@ func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake
 	return fake.Call{}
 }
 
-// wantResumedOn is c's claim's latest launch, which must be a Resume of the session c's pane
-// registered, on setting's profile, the relaunch of an Oh My Pi claim in its session. It answers
-// that launch's generation.
-func (r *stepRecordsRig) wantResumedOn(c *stepClaimant, setting config.RoleProfile) uint64 {
+// wantResumedOn is the latest launch, a Resume of the recorded session on rebuilt.
+func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, c.token)
-	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != c.sessionFile() || spec.RoleProfile() != setting.Word() {
-		r.t.Fatalf("the relaunch of %s was a %s of file %q on %q; want a Resume of its session's file %s on %s",
-			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), c.sessionFile(), setting.Word())
+	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != c.sessionFile() || spec.RoleProfile() != "rebuilt" {
+		r.t.Fatalf("the relaunch of %s was a %s of file %q on %q; want a rebuilt Resume of %s",
+			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), c.sessionFile())
 	}
 	return spec.Generation
 }

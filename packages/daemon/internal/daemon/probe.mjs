@@ -45,7 +45,8 @@ export default async function probeLegionPluginLoaded(pi) {
       }
     : undefined;
   const cwd = process.cwd();
-  // Probe both shipped catalogs, without changing the roots an actual role launch selects.
+  // Probe the plugin's one agent catalog, its package root, without changing the roots an actual
+  // role launch selects.
   const agentRoots = {
     ...(roots ?? { mode: "merge" }),
     explicit: [...(loaded?.agentCatalogs ?? []), ...(roots?.explicit ?? [])],

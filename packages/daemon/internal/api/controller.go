@@ -57,15 +57,12 @@ type ControllerSecretResponse struct {
 	// WatchedWorkflows is the project's list, never nil, as DesignGateSteps is: a project that
 	// watches none answers `[]`.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
-	// RoleProfile is authoritative for operator launches. Absence on an older daemon means legacy.
+	// RoleProfile records the rebuilt catalog for clients of the existing controller-secret API.
 	RoleProfile string `json:"roleProfile,omitempty"`
-	// RepositoryRole is the text of the controller's repository role file under `role_profile:
-	// rebuilt` (Options.ControllerRepository), front matter included, which `legion controller
-	// start` reads as the daemon does (prompts.ParseRepositoryRole) and composes with the
-	// controller's role text (runtime.PromptParts.RepositoryRole). It is absent where there is
-	// none: a project on the legacy profile, a project with no default repository, a repository
-	// with no such file, and a daemon from before the repository-role entry, so an absent field
-	// reads as no file.
+	// RepositoryRole is the controller's repository role file (Options.ControllerRepository),
+	// front matter included. The CLI reads it as the daemon does (prompts.ParseRepositoryRole)
+	// to compose the controller's role text (runtime.PromptParts.RepositoryRole).
+	// It is absent when no default repository or role file exists, or an older daemon omits it.
 	RepositoryRole string `json:"repositoryRole,omitempty"`
 	// RepositorySkills are the files of the skill directories of the same repository at the same
 	// commit (Options.ControllerRepository), which `legion controller start` writes where the
@@ -255,7 +252,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var repository ControllerRepository
-	if s.roleProfile == config.RoleProfileRebuilt && s.controllerRepository != nil {
+	if s.controllerRepository != nil {
 		read, err := s.controllerRepository(r.Context())
 		if err != nil {
 			s.log.Warn("api: refused a controller secret: the controller's repository role file or its skills could not be read", "error", err)
@@ -276,7 +273,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows,
-		RoleProfile: s.roleProfile.Word(), RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
+		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
 // revokeReplacedControllers is a controller mint's commit hook: it ends every controller grant of
@@ -514,7 +511,7 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	s.log.Info("api: launched controller registered", "claim", launch.Claim, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	var skills []RepositorySkillFile
-	if s.roleProfile == config.RoleProfileRebuilt && s.controllerSkills != nil {
+	if s.controllerSkills != nil {
 		skills = s.controllerSkills()
 	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{

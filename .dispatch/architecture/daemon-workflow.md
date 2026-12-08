@@ -36,9 +36,8 @@ The exception is a run with no plan rows at all, which walks today's line (`toda
 
 The `review_round_cap` counts a task's review rounds less its conflict rounds (`recordRound`).
 From the counted round that reaches it, the architect gets a `pr-blocked` notice at each counted round, one for each, and never at a conflict round; the cap's message on the issue and its prompts to the agents of the task go once for each value the cap holds, marked by `record.ReturnCounts.CapTold`.
-The engine reads the project's `role_profile` (`workflow.Config.RoleProfile`) for what a rebuilt role reads, and never for which phase a move enters.
-Under `rebuilt` the `pr-blocked` notice names `skill://legion-stalled-work`, and the design-approved notice of a root and the resume task that stands for it tell its architect that it now owns the work (`ownsTheWork`).
-Under `legacy`, the value a project with no setting reads, the engine writes neither of the two.
+The `pr-blocked` notice names `skill://legion-stalled-work`.
+The root's design-approved notice and its resume task tell the architect it owns the work (`ownsTheWork`).
 
 The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
 Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
@@ -81,7 +80,7 @@ A rollback runs the migration's way back first, for the project that rolls back 
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
 
-For a project of the `rebuilt` role profile, and for any project whose alert route has a topic, the GitHub consumer also hears the default-branch subject of each watched workflow (`ConsumerSpec.WatchedWorkflows`, which `watchedWorkflowsFor` fills).
+The GitHub consumer hears the default-branch subject of every watched workflow (`ConsumerSpec.WatchedWorkflows`).
 It delivers each failed run to the alert route before it acknowledges the message, and makes no fact of it (`watchedRunAlert`).
 A delivery that fails naks the message, so the run comes again.
 A route with no topic answers `alertline.ErrNoTopic`, which no retry clears, so the consumer acknowledges that run.

@@ -13,10 +13,9 @@
 # to. Each provider a pod could reach without the gateway is disabled: Bedrock twice (a node's
 # instance role is its key), Google and the local servers Oh My Pi uses with no key, as
 # scripts/e2e/lib/install-model-gateway.sh does for the tmux proofs. Records merge key by key across
-# settings layers, so every role Legion's prompts reach is named: the shipped review, oracle and
-# deep-worker agents' @review, @oracle and @deep (the planner's plan-reviewer, the architect's
-# goal-red-team and the cross-check's fresh-reader run on @review, the planner's plan-gap-analyst on
-# @oracle), and the bundled scout's @smol and reviewer's @slow.
+# settings layers, so every model role Legion's prompts reach is named: @review for plan-reviewer,
+# goal-red-team and fresh-reader, @oracle for design-outsider and spec-reviewer, @deep for deep-worker,
+# and the bundled scout's @smol and reviewer's @slow.
 #
 # The roles that write (default, plan and deep) run on Claude, and the two cross-check roles
 # (review and oracle) on GPT, so an agent that reads another's work reads it on another vendor's

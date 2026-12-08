@@ -16,30 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ControllerStartMessage starts the legacy controller's skill procedure.
-const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
-
-// rebuiltControllerStartMessage starts the rebuilt controller prompt's Workflow.
-const rebuiltControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
-
-// ControllerStartForProfile is the controller's first prompt at every start and restart, so it
-// runs the selected catalog's start step with nothing typed. `legion controller start` carries
-// it as LEGION_CONTROLLER_START_MESSAGE; pi-legion's ControllerStartCommand claims the controller
-// and sends it as the first turn, ahead of any Envoy card or Legion notice. That command runs
-// after Oh My Pi's startup, once the controller is registered, right before its Envoy role claim
-// and live subscription. The daemon sends the selected message to its own controller
-// (`controller: daemon`) as an RPC prompt each time it reports ready, after its claims.
-func ControllerStartForProfile(profile config.RoleProfile) string {
-	if profile == config.RoleProfileRebuilt {
-		return rebuiltControllerStartMessage
-	}
-	return ControllerStartMessage
-}
+// ControllerStartMessage starts the rebuilt controller prompt's Workflow.
+// `legion controller start` carries it as LEGION_CONTROLLER_START_MESSAGE; the daemon sends it
+// as an RPC prompt each time its controller reports ready, after its claims.
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
 // pi-legion's extension command of that name claims the controller and sends
-// ControllerStartForProfile's message as the first turn. A claim from pi-legion's session_start
+// ControllerStartMessage as the first turn. A claim from pi-legion's session_start
 // handler instead would run inside Oh My Pi's startup, which drains every send made there at its
 // end: the start turn would run inside the startup wait, with no TUI and no input, and a card on
 // the controller role's lane could start its own turn first.
@@ -62,20 +47,19 @@ const (
 // What the machine leaves to its caller is the keeper's: the claim is created when the store holds
 // none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
 // agent ended it (retired), retried with fresh budgets after a wait that doubles while it keeps
-// failing, whatever failed it. At each ready it hands the controller the start message of the
-// project's role profile, and confirms the record of the generation whose ready it was (confirm).
+// failing, whatever failed it. At each ready it sends ControllerStartMessage and confirms the
+// record of the generation whose ready it was (confirm).
 // At each look of a working controller it ends a turn open longer than turnBound (TurnPastBound,
 // R2). At each look of a live controller whose runtime keeps no record of its launch (tmux), it
-// compares the profile that generation's claim_launches row names with the project's setting
-// (launchProfile), and a controller started on the other profile is relaunched in its session once
+// compares that generation's recorded catalog with rebuilt (launchProfile), and a legacy
+// controller is relaunched in its session once
 // its turn is over, as the Sandbox runtime's address record has it relaunched there. It stops no
 // live controller for any other reason. The liveness sweep (watchController) says when the
 // controller is not registered, from a loop of its own.
 type controllerKeeper struct {
 	supervisor *supervisor
 	// project is the project token the claim is filed under.
-	project     string
-	roleProfile config.RoleProfile
+	project string
 	// ctx bounds each decision the keeper hands a machine: supervision's lifetime, as a machine's
 	// own work is bounded. It carries no hold mark: the keeper is reached from its own loop (keep)
 	// and from the ready route (ready), so each call that reaches the pool takes a fresh one.
@@ -104,10 +88,10 @@ type controllerKeeper struct {
 	confirm func(ctx context.Context, c supervise.Claim) error
 	// launchProfile is the role profile a generation of the controller was launched on, as its
 	// claim_launches row names it ("" for none, which reads as legacy), where the runtime keeps no
-	// record of its own (tmux): the record the keeper compares with roleProfile (compareProfile).
+	// record of its own (tmux): the record the keeper compares with rebuilt (compareProfile).
 	// nil where the runtime compares the profile itself (the Sandbox runtime's address record).
 	launchProfile func(ctx context.Context, token claim.Token, generation uint64) (string, error)
-	// sameProfile is the generation whose row named roleProfile at a look (compareProfile), so a
+	// sameProfile is the generation whose row named rebuilt at a look (compareProfile), so a
 	// generation's row is read until it matches and never again after; 0 for none.
 	sameProfile uint64
 }
@@ -291,7 +275,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 // ready hands the controller the start message once its agent says it is ready, at every launch, so
-// each one runs its profile's controller start step before any wake (ControllerStartForProfile).
+// each one runs its controller start step before any wake (ControllerStartMessage).
 // A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
 // instead, so none is queued behind it. The message is the daemon's own and resumes nothing
@@ -309,7 +293,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	k.confirmLaunch(c)
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartForProfile(k.roleProfile), ResumesNothing: true})
+	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:
