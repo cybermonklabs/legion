@@ -131,7 +131,12 @@ const group: CensusGroup = {
       values,
       add,
     });
-    const rawBindings = rawBindingRules({ parts: table.parts, owner, origin: identity.origin, add });
+    const rawBindings = rawBindingRules({
+      parts: table.parts,
+      owner,
+      origin: identity.origin,
+      add,
+    });
     const drawings = drawingRules({ parts: table.parts, owner, origin: identity.origin, add });
     for (const [file, source] of sources) {
       const wordRule = words.forFile(file);

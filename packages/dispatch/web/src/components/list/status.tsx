@@ -49,6 +49,7 @@ export function StatusGlyph(
 ): ReactNode {
   const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
   const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
     <Shape key={index} {...attributes} />
   ));
   return "glyph" in props ? (

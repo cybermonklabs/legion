@@ -1,6 +1,7 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
 import type { Ask, Comment, Issue } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -16,10 +17,12 @@ import {
   patchIssue,
   resolveAsk,
 } from "./api";
+import { control, controlRow } from "./filters";
 import { drawer } from "./inbox-drawer";
 import {
   backToList,
   headControls,
+  inboxList,
   inboxPane,
   readingView,
   readingViewOf,
@@ -158,7 +161,7 @@ async function seedSide(
       question: `Ship the ${side} work now?`,
       urgency: "high",
     },
-    { actor: { id: holder.session_id, kind: "session" }, as: "agent" }
+    asSession(holder)
   );
   const root = await createComment(key, { body: `How far is the ${side} work?` });
   const reply = await createComment(
@@ -497,7 +500,7 @@ async function openBoard(page: Page): Promise<Locator> {
 
 /** The Inbox's list inside `scope`, the page or the drawer: the list frame. */
 function inboxListFrame(scope: Locator | Page): Locator {
-  return scope.locator('[data-testid="inbox-list"][data-list-part="list-frame"]');
+  return inboxList(scope).and(scope.locator('[data-list-part="list-frame"]'));
 }
 
 /** The Inbox drawer, opened over the Agents page as a reader opens it (`openInboxDrawer`). */
@@ -797,11 +800,11 @@ test("Every view marks its control row and its rows with their list parts @phone
   const alice = await asUser(browser, READER);
   try {
     const page = await readerPage(alice);
-    const controls = page.locator('[data-control="control-row"][data-list-part="controls"]');
+    const controls = controlRow(page).and(page.locator('[data-list-part="controls"]'));
     await openIssuesTab(page);
     await expect(controls).toHaveCount(1);
     await expect(
-      page.locator('[data-control="data-table"][data-list-part="list-frame"]')
+      control(page, CONTROL.dataTable).and(page.locator('[data-list-part="list-frame"]'))
     ).toHaveCount(1);
     for (const side of SIDES) {
       await expect(
@@ -827,7 +830,7 @@ test("Every view marks its control row and its rows with their list parts @phone
 
     const inbox = await openDrawer(page);
     await expect(
-      inbox.locator('[data-control="control-row"][data-list-part="controls"]')
+      controlRow(inbox).and(inbox.locator('[data-list-part="controls"]'))
     ).toHaveCount(1);
     const drawerList = inboxListFrame(inbox);
     for (const side of SIDES) {

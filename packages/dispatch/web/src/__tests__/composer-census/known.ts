@@ -49,7 +49,9 @@ export function drawingsOf(program: Program, comp: Comp): Drawing[] {
 }
 
 /** The expression a JSX attribute passes, or undefined for a string, a boolean or no attribute. */
-export function attributeExpression(passed: ts.JsxAttribute | undefined): ts.Expression | undefined {
+export function attributeExpression(
+  passed: ts.JsxAttribute | undefined
+): ts.Expression | undefined {
   const value = passed?.initializer;
   return value !== undefined && ts.isJsxExpression(value) ? value.expression : undefined;
 }
@@ -1005,7 +1007,11 @@ function mayHold(value: Known | undefined, name: string, steps: number): boolean
 /** Whether `spread` may pass the prop `name` to its element at any element drawing the component
  *  the spread is drawn in (`mayHold`); where no element draws that component, its props are
  *  unread. */
-export function spreadMayPass(program: Program, spread: ts.JsxSpreadAttribute, name: string): boolean {
+export function spreadMayPass(
+  program: Program,
+  spread: ts.JsxSpreadAttribute,
+  name: string
+): boolean {
   const owners = drawnIn(program, spread);
   if (owners.length === 0) return true;
   return owners.some((owner) => {

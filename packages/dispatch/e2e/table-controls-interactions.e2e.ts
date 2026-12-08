@@ -5168,8 +5168,8 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // with the control row in sight, Enter on the only chip hands the focus to the Filter trigger
 // (components/list/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the
 // row nearest the list's centre in place once the window is scrolled at all
-// (features/shell/ViewportAnchor.tsx:541-549, mounted at components/list/ListFrame.tsx:166, the
-// list frame features/inbox/Inbox.tsx:3697 draws) and scrolls the window by every row the
+// (features/shell/ViewportAnchor.tsx:541-549, mounted as `ListFrame`'s `ViewportAnchor`, in
+// `InboxBody`'s `ListFrame`) and scrolls the window by every row the
 // cleared narrowing draws above that row (ViewportAnchor.tsx:744-748). The window went from 30 px
 // to 797 px and the trigger stood at -668 px; Enter on Clear filters took it from 30 px to
 // 1,740 px, the trigger at -1,611 px.
