@@ -23,7 +23,6 @@ import (
 // interfaces beside it).
 var (
 	_ identity.ProviderConfig     = Config{}
-	_ identity.ListingConfig      = Config{}
 	_ identity.SharingConfig      = Config{}
 	_ identity.ServingConfig      = Config{}
 	_ identity.CheckingConfig     = Config{}

@@ -268,18 +268,15 @@ func (s Settings) Services() []string {
 }
 
 // Reservations is the fixed-name list the configured providers' exchange listings compose,
-// without opening an issuer or reading a key set. A provider may expose ExchangeListings on
-// its configuration; its own constructor remains the source of those listings, exactly as at
-// Open. The settings loader asks only for a declared handover, so an unset setting adds no work
-// and changes no refusal of an otherwise unchanged boot.
+// without opening an issuer or reading a key set. Every configuration lists its exchange
+// identities (identity.ProviderConfig.ExchangeListings), and each provider's own constructor
+// stays the source of those listings, exactly as at Open. The settings loader asks only for a
+// declared handover, so an unset setting adds no work and changes no refusal of an otherwise
+// unchanged boot.
 func (s Settings) Reservations() ([]exchange.Reservation, error) {
 	var listings []exchange.Listing
 	for _, e := range entriesByListing() {
-		config, ok := s.configOf(e.kind).(identity.ListingConfig)
-		if !ok {
-			continue
-		}
-		listed, err := config.ExchangeListings()
+		listed, err := s.configOf(e.kind).ExchangeListings()
 		if err != nil {
 			return nil, err
 		}
