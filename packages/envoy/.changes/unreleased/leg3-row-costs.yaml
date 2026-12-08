@@ -1,0 +1,5 @@
+kind: Fixed
+body: Fleet-announcement tests drive the real publish deadline with the shared fake clock and force concurrent announcement and publication overlap with events instead of repeated database passes. The production ten-second publish bound and announcement assertions are unchanged.
+time: 2026-12-08T19:06:34Z
+custom:
+    Issue: INFRA-6318
