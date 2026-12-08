@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -41,7 +41,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// The variable holds the App's PEM as GKE Secret Sync copies it from Secret Manager,
 		// or the base64 of that PEM; a key that does not parse is refused at load, naming the
 		// variable and the form it came in, and never quoting the value.
-		key, pkcs1 := githubapptest.Key(t)
+		key, pkcs1 := githubtest.Key(t)
 		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {
 			t.Fatal(err)
@@ -143,7 +143,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		// The former setting supplies the same verdict App ID as the current setting.
 		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
+		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
 		if err != nil || reconciler == nil {
@@ -170,7 +170,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 		// Its reader: the pass main starts, which leaves that App's suites out of the record.
 		_, url := testnats.Start(t)
-		_, pemText := githubapptest.Key(t)
+		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
 		if err != nil || reconciler == nil {

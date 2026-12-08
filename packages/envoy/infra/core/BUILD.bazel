@@ -74,7 +74,6 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",

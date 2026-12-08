@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,11 +89,12 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	body, status, header, err := c.Read(ctx, reader, repoPath(owner, repo))
+	body, status, _, err := c.readREST(ctx, http.MethodGet, c.base+repoPath(owner, repo), reader,
+		restOptions{scope: InstallationScope(id)})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
@@ -106,12 +106,9 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 		return "", time.Time{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(id, 10) + "/access_tokens"
-	body, status, header, err = c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, _, _, err = c.readRESTResponse(ctx, http.MethodPost, target, jwt, restOptions{scope: AppScope}, payload)
 	if err != nil {
 		return "", time.Time{}, err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return "", time.Time{}, limited
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(id)
@@ -148,14 +145,14 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 		c.mu.Unlock()
 	}
 	if repositories == nil {
-		// The repository check itself must count under the token's installation.
+		// Register the token before its first request so both counters attribute the request.
 		remember()
-		body, status, header, err := c.request(ctx, InstallationScope(id), http.MethodGet,
-			c.base+"/installation/repositories?per_page=2", "Bearer "+answer.Token, mediaTypeJSON, "", nil, responseLimit)
+		body, status, _, err := c.readREST(ctx, http.MethodGet,
+			c.base+"/installation/repositories?per_page=2", answer.Token, restOptions{scope: InstallationScope(id)})
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+		if err := checkStatus(status, body); err != nil {
 			return "", time.Time{}, fmt.Errorf("read the scoped token's repositories: %w", err)
 		}
 		var visible struct {

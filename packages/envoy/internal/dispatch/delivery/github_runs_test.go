@@ -72,6 +72,7 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 		switch r.URL.Query().Get("page") {
 		case "1":
 			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
 		default:
 			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(5, 11)})
@@ -100,6 +101,7 @@ func TestListWorkflowRunJobsAsksForATokenPerPage(t *testing.T) {
 		switch r.URL.Query().Get("page") {
 		case "1":
 			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(runJobsPageSize)})
 		default:
 			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(5)})
@@ -215,6 +217,7 @@ func TestListWorkflowRunsPaginatesAcrossPages(t *testing.T) {
 		pagesSeen = append(pagesSeen, page)
 		switch page {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 120, "workflow_runs": repeatRunItems(100, 1)})
 		case "2":
 			mustEncode(t, w, map[string]any{"total_count": 120, "workflow_runs": repeatRunItems(20, 101)})
@@ -411,6 +414,7 @@ func TestListWorkflowRunJobsPaginatesAcrossPages(t *testing.T) {
 		pagesSeen = append(pagesSeen, page)
 		switch page {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 110, "jobs": repeatJobItems(100)})
 		case "2":
 			mustEncode(t, w, map[string]any{"total_count": 110, "jobs": repeatJobItems(10)})
@@ -698,6 +702,8 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 		}
 		if page == 2 {
 			artifacts[0]["expired"], artifacts[0]["digest"], artifacts[0]["workflow_run"] = true, nil, nil
+		} else {
+			githubtest.LinkNextPage(w, r, 2)
 		}
 		mustEncode(t, w, map[string]any{"total_count": artifactsPageSize + 1, "artifacts": artifacts})
 	})
@@ -779,6 +785,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 				items := []map[string]any{}
 				if page, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && page <= short.full {
 					items = read.full
+					githubtest.LinkNextPage(w, r, page+1)
 				}
 				mustEncode(t, w, map[string]any{"total_count": short.total, read.key: items})
 			})
@@ -821,6 +828,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 			fake.handle("GET /repos/acme/widgets/actions/runs/7"+read.route, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Query().Get("page") {
 				case "1":
+					githubtest.LinkNextPage(w, r, 2)
 					mustEncode(t, w, map[string]any{"total_count": change.first, read.key: read.full})
 				case "2":
 					mustEncode(t, w, map[string]any{"total_count": change.second, read.key: read.full[:1]})

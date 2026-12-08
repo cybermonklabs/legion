@@ -95,10 +95,9 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            # The test kits are on the list because 14 files of Dispatch's test helper packages
+            # The test kits are on the list because 13 files of Dispatch's test helper packages
             # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
-            # benchtime/buffers.go, docs/docstest/docstest.go,
-            # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
+            # benchtime/buffers.go, docs/docstest/docstest.go, mergewindow/mergewindowtest/harness.go,
             # seven of store/storetest and two of textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
@@ -692,8 +691,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/identity$
@@ -772,8 +771,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -1013,8 +1012,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -1165,8 +1164,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - github.com/sjawhar/envoy/going$
             - github.com/sjawhar/envoy/going/goingtest$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -1298,8 +1297,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -1628,8 +1627,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -1775,8 +1774,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapi$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubreads$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
@@ -2187,7 +2186,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/**.go'
             - '!**/packages/envoy/internal/dispatch/mergewindow/mergewindowtest/**.go'
             - '!**/packages/envoy/internal/dispatch/docs/docstest/**.go'
-            - '!**/packages/envoy/internal/dispatch/githubapp/githubapptest/**.go'
+            - '!**/packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest/**.go'
             - '!**/packages/envoy/going/goingtest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphstore/graphseedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphstore/graphstoretest/**.go'
@@ -2218,7 +2217,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
@@ -2553,6 +2552,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/githubapi/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-github'
+      - linters: [depguard]
+        path: ^internal/dispatch/githubapi/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/refs' is not allowed from list 'dispatch-module-order-github'
       - linters: [depguard]
         path: ^internal/dispatch/githubapp/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/auth' is not allowed from list 'dispatch-module-order-github'

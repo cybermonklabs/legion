@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -636,10 +634,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		// branch that carries it leaves an empty diff (githubapp.Client.CommitOnBranch). So the result
 		// is at another commit, as at a compare that answers ahead, where row 10's failed read leaves
 		// it unknown.
-		notAvailable, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", "compare-not-available.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROR", parityDefaultBranchCheck)
 		pair.github.answersCompare(func(string, string) (int, string) {

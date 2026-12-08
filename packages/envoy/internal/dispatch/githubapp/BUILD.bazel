@@ -13,9 +13,11 @@ go_library(
         "file.go",
         "graphql_wait.go",
         "issue_close_events.go",
+        "pages.go",
         "pull_request_writes.go",
         "pull_requests_token.go",
         "request_counter.go",
+        "rest.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -29,7 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/serverwait",
+        "@com_github_google_go_github_v93//github",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -52,9 +54,13 @@ go_test(
         "export_test.go",
         "file_test.go",
         "graphql_wait_test.go",
+        "installations_test.go",
         "issue_close_events_test.go",
         "limit_record_context_test.go",
+        "limits_classify_test.go",
         "limits_test.go",
+        "objects_test.go",
+        "pages_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
@@ -64,8 +70,8 @@ go_test(
         "shared_fetch_deadline_test.go",
         "shown_body_test.go",
         "shown_err_test.go",
+        "token_bound_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":githubapp"],
     deps = [
         "//packages/envoy/githubrate",
@@ -73,30 +79,15 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_go_github_v93//github",
         "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testdata/compare-ahead.json",
-        "testdata/compare-behind.json",
-        "testdata/compare-diverged.json",
-        "testdata/compare-identical.json",
-        "testdata/compare-not-available.json",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )

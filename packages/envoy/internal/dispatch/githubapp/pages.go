@@ -1,0 +1,444 @@
+package githubapp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/go-github/v93/github"
+)
+
+// PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
+// retry policy, without minting a new token on each retry of the same page.
+type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
+
+type pageWalk struct {
+	perPage, maxPages int
+	capped            error
+	cursor            bool
+}
+
+func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
+	target, err := url.Parse(c.base + path)
+	if err != nil {
+		return nil, nil, ShownErr(err)
+	}
+	q := target.Query()
+	q.Set("per_page", strconv.Itoa(perPage))
+	return target, q, nil
+}
+
+// walkPages keeps the original request path and filters. GitHub's Link may use a
+// repository number instead of its name; only the SDK's page number or cursor is needed.
+// A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
+// A callback may stop without an SDK response when it handles a terminal status itself.
+func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
+	target, q, err := c.pageTarget(path, walk.perPage)
+	if err != nil {
+		return err
+	}
+	if !walk.cursor {
+		q.Set("page", "1")
+	}
+	for count := 1; ; count++ {
+		target.RawQuery = q.Encode()
+		response, stop, err := read(target.String(), count)
+		if err != nil {
+			return err
+		}
+		if stop && response == nil {
+			return nil
+		}
+		if err := c.checkPageLinks(response.Header); err != nil {
+			return err
+		}
+		if stop {
+			return nil
+		}
+		if walk.cursor {
+			if response.Cursor == "" {
+				return nil
+			}
+			q.Set("cursor", response.Cursor)
+		} else {
+			if response.NextPage == 0 {
+				return nil
+			}
+			q.Set("page", strconv.Itoa(response.NextPage))
+		}
+		if walk.maxPages > 0 && count == walk.maxPages {
+			return walk.capped
+		}
+	}
+}
+
+// walkPagesBackward starts at the last page, saving the first response so reaching
+// it needs no extra request. The cap counts requests, including the first.
+func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
+	target, q, err := c.pageTarget(path, perPage)
+	if err != nil {
+		return err
+	}
+	target.RawQuery = q.Encode()
+	firstBody, response, err := read(target.String())
+	if err != nil {
+		return err
+	}
+	if _, err := c.checkPageRelation(response.Header, "last"); err != nil {
+		return err
+	}
+	page := response.LastPage
+	if page == 0 {
+		next, err := c.checkPageRelation(response.Header, "next")
+		if err != nil {
+			return err
+		}
+		if next {
+			return fmt.Errorf("%s link names a next page but no last page", what)
+		}
+		_, err = visit(firstBody)
+		return err
+	}
+	for fetched := 1; fetched < maxPages; fetched++ {
+		q.Set("page", strconv.Itoa(page))
+		target.RawQuery = q.Encode()
+		body, response, err := read(target.String())
+		if err != nil {
+			return err
+		}
+		stop, err := visit(body)
+		if stop || err != nil {
+			return err
+		}
+		if _, err := c.checkPageRelation(response.Header, "prev"); err != nil {
+			return err
+		}
+		page = response.PrevPage
+		if page == 0 {
+			return nil
+		}
+		if _, err := c.checkPageRelation(response.Header, "first"); err != nil {
+			return err
+		}
+		if page == response.FirstPage {
+			_, err := visit(firstBody)
+			return err
+		}
+	}
+	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
+}
+
+// readListPage returns the last attempt's SDK response along with the bounded body.
+func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
+	var response *github.Response
+	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options, nil)
+		response = last
+		return body, status, header, err
+	}
+	if retry == nil {
+		retry = func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+			return ask(ctx)
+		}
+	}
+	body, status, header, err := retry(ctx, ask)
+	return body, status, header, response, err
+}
+
+// ReadListPages visits each bounded HTTP 200 body, following GitHub's next-page links.
+// If before is non-nil, it runs before each page request. Returning true from visit
+// stops the listing.
+func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, limit int64, before func() error, visit func([]byte) (bool, error)) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			if err := before(); err != nil {
+				return nil, false, err
+			}
+		}
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit, raw: true}, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, err
+		}
+		stop, err := visit(body)
+		return response, stop, err
+	})
+}
+
+// nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
+const nextLinkMaxBytes = 2048
+
+// checkPageLinks checks the next targets of a forward walk.
+func (c *Client) checkPageLinks(header http.Header) error {
+	_, err := c.checkPageRelation(header, "next")
+	return err
+}
+
+// checkPageRelation checks the link's size and origin. go-github parses the page
+// values, but does not check where the link points and silently ignores malformed URLs.
+func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
+	rel := `rel="` + relation + `"`
+	var found bool
+	for _, value := range header.Values("Link") {
+		for part := range strings.SplitSeq(value, ",") {
+			href, params, _ := strings.Cut(part, ";")
+			for param := range strings.SplitSeq(params, ";") {
+				if strings.TrimSpace(param) != rel {
+					continue
+				}
+				target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(href), "<"), ">")
+				if len(target) > nextLinkMaxBytes {
+					return false, fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
+				}
+				parsed, err := url.Parse(target)
+				if err != nil {
+					return false, fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
+				}
+				if !c.isAPIOrigin(parsed) {
+					return false, fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), c.base)
+				}
+				found = true
+				break
+			}
+		}
+	}
+	return found, nil
+}
+
+// ActionsPageDecode keeps the items a caller reads and returns the page's count
+// and GitHub's total_count.
+type ActionsPageDecode func([]byte) (count, total int, err error)
+
+// A run can hold a 65,536-character head commit message. The largest of 300
+// runs measured on GitHub was 79,943 bytes, so ten fit in the 1 MiB bound.
+const workflowRunsPageSize = 10
+
+// ListWorkflowRuns lists runs in a created window. When splitAt is nonnegative and
+// the first page reports more runs, it stops after that page so the caller can
+// narrow the window without paying to fetch the remaining pages.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow string, since, until time.Time, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
+	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
+	path := repoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, retry, decode)
+}
+
+// ListWorkflowRunJobs lists the latest attempt's jobs. A short listing is valid.
+func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
+	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
+	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, false, retry, decode)
+	return err
+}
+
+// ListWorkflowRunAttemptJobs lists one attempt's jobs and requires a whole listing.
+func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
+	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
+	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, retry, decode)
+	return err
+}
+
+// ListWorkflowRunArtifacts lists a run's artifacts (optionally filtered by name)
+// and requires a whole listing.
+func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo string, runID int64, name string, perPage int, retry PageRetry, decode ActionsPageDecode) error {
+	path := repoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/artifacts", runID)
+	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
+	if name != "" {
+		path += "?name=" + url.QueryEscape(name)
+		what += fmt.Sprintf(" named %q", name)
+	}
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, retry, decode)
+	return err
+}
+
+// ActionsPageStatusError is a refusal of the listing itself, not of the preceding
+// token lookup. Its StatusError carries GitHub's status and body.
+type ActionsPageStatusError struct{ *StatusError }
+
+func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
+
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, whole bool, retry PageRetry, decode ActionsPageDecode) (int, error) {
+	if c == nil {
+		return 0, ErrNoAppKey
+	}
+	var listed, total, lastPage int
+	err := c.walkPages(path, pageWalk{perPage: perPage}, func(target string, page int) (*github.Response, bool, error) {
+		lastPage = page
+		token, err := c.RepositoryToken(ctx, owner, repo)
+		if err != nil {
+			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
+		}
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		if err == nil && status != http.StatusOK {
+			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("list %s (page %d): %w", what, page, err)
+		}
+		count, pageTotal, err := decode(body)
+		if err != nil {
+			return nil, false, fmt.Errorf("decode %s (page %d): %w", what, page, ShownErr(err))
+		}
+		if whole && page > 1 && pageTotal != total {
+			return nil, false, fmt.Errorf("list %s (page %d): GitHub counts %d items, and counted %d on page 1", what, page, pageTotal, total)
+		}
+		if page == 1 {
+			total = pageTotal
+		}
+		listed += count
+		return response, page == 1 && splitAt >= 0 && total > splitAt, nil
+	})
+	if err == nil && whole && listed < total {
+		err = fmt.Errorf("list %s (page %d): the listing ended with %d of the %d items GitHub counts listed", what, lastPage, listed, total)
+	}
+	return total, err
+}
+
+// PullRequestCommitMessages reads messages in commit order. The request count
+// includes a page that failed to read, but not a token mint that failed before it.
+func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) ([]string, int, error) {
+	if c == nil {
+		return nil, 0, ErrNoAppKey
+	}
+	path := repoPath(owner, repo) + fmt.Sprintf("/pulls/%d/commits", number)
+	var messages []string
+	var read int
+	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages}, func(target string, page int) (*github.Response, bool, error) {
+		current, err := token()
+		if err != nil {
+			return nil, false, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
+		}
+		read++
+		body, status, _, response, err := c.readListPage(ctx, current, target, restOptions{scope: c.TokenScope(current), limit: limit}, retry)
+		if err == nil {
+			err = checkStatus(status, body)
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
+		}
+		var commits []struct {
+			Commit struct {
+				Message string `json:"message"`
+			} `json:"commit"`
+		}
+		if err := json.Unmarshal(body, &commits); err != nil {
+			return nil, false, fmt.Errorf("decode commits of PR #%d page %d: %w", number, page, ShownErr(err))
+		}
+		for _, commit := range commits {
+			messages = append(messages, commit.Commit.Message)
+		}
+		return response, false, nil
+	})
+	return messages, read, err
+}
+
+// BranchRuleResult is a branch's required checks and its validator, if a single short
+// page supplied one. NotModified tells the caller to keep its cached result.
+type BranchRuleResult struct {
+	Required    []string
+	ETag        string
+	NotModified bool
+}
+
+// BranchRuleChecks lists required status contexts and code scanning tools. If a
+// conditional first page returns 304 with a Link, discard its validator and read
+// the first page again unconditionally before following the new listing's links.
+func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
+	if c == nil {
+		return BranchRuleResult{}, ErrNoAppKey
+	}
+	const pageSize = 100
+	path := repoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
+	names := make(map[string]struct{})
+	var result BranchRuleResult
+	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
+	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
+		options := restOptions{scope: c.TokenScope(token)}
+		if page == 1 {
+			options.etag = etag
+		}
+		body, status, header, response, err := c.readListPage(ctx, token, target, options, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		if status == http.StatusNotModified {
+			if options.etag == "" {
+				return nil, false, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
+			}
+			if header.Get("Link") == "" {
+				result.NotModified = true
+				return nil, true, nil
+			}
+			if discardValidator != nil {
+				discardValidator()
+			}
+			options.etag = ""
+			body, status, header, response, err = c.readListPage(ctx, token, target, options, nil)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if err := checkStatus(status, body); err != nil {
+			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
+		}
+		var rules []struct {
+			Type       string `json:"type"`
+			Parameters struct {
+				Checks []struct {
+					Context string `json:"context"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			}
+		}
+		if err := json.Unmarshal(body, &rules); err != nil {
+			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
+		}
+		if rules == nil {
+			return nil, false, fmt.Errorf("branch rules of %s: expected a rules array", branch)
+		}
+		// Only a complete, short first page may be reused. A full first page
+		// can gain another page without changing its validator.
+		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
+			result.ETag = header.Get("ETag")
+		}
+		for _, rule := range rules {
+			switch rule.Type {
+			case "required_status_checks":
+				for _, check := range rule.Parameters.Checks {
+					names[check.Context] = struct{}{}
+				}
+			case "code_scanning":
+				for _, tool := range rule.Parameters.Tools {
+					names[tool.Tool] = struct{}{}
+				}
+			}
+		}
+		return response, false, nil
+	})
+	if err != nil {
+		return BranchRuleResult{}, err
+	}
+	if result.NotModified {
+		return result, nil
+	}
+	delete(names, "")
+	result.Required = make([]string, 0, len(names))
+	for name := range names {
+		result.Required = append(result.Required, name)
+	}
+	slices.Sort(result.Required)
+	return result, nil
+}

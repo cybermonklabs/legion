@@ -21,9 +21,9 @@ const githubPageAttempts = 3
 // just made (1 s, then 2 s), on the clock the read's caller passes (waitBeforeRetry): a test that
 // exercises a retry moves a fake past each wait rather than waiting it out.
 //
-// One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
-// to every call it makes. This file adds none of its own, so a page has one deadline however it
-// is read.
+// The REST transport (githubapp.Client.buildREST) applies the attempt's deadline
+// from callTimeout. This file adds none of its own, so a page has one deadline
+// however it is read.
 const githubPageRetryWait = time.Second
 
 // pageClock is the part of a clock a page read waits on between its tries (waitBeforeRetry), a
@@ -59,16 +59,6 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 	})
 }
 
-// readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
-// client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
-// whose caller decodes only part of it (commitPageLimit). Its waits between tries are on waits,
-// as readGitHubPage's are.
-func readGitHubPageWithin(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.ReadWithin(asked, token, path, limit)
-	})
-}
-
 // queryGitHubPage is readGitHubPage for one GraphQL search page: the same bounded retry on the same
 // clock, each try held the same way. A GraphQL query is a read however GitHub spells it, so
 // retrying one repeats nothing.
@@ -76,6 +66,13 @@ func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.GraphQL(asked, token, query, variables)
 	})
+}
+
+// pageRetry binds the shared paginator's retry hook to the caller's clock.
+func pageRetry(waits pageClock) githubapp.PageRetry {
+	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+		return askGitHubPage(ctx, waits, ask)
+	}
 }
 
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is

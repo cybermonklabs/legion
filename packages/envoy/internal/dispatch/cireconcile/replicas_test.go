@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -147,7 +147,7 @@ func TestTheStopIsInThePassLine(t *testing.T) {
 	// The ledger holds the stand-in's own wait, ninety seconds, from the database's now() at the
 	// write: until and updated_at are stamped by that one statement, so their difference is
 	// exactly the wait the client read against the stand-in's clock.
-	if held := githubapptest.RecordedWait(t, &store.Store{Pool: h.pool}, scope); held != 90*time.Second {
+	if held := ratelimittest.RecordedWait(t, &store.Store{Pool: h.pool}, scope); held != 90*time.Second {
 		t.Fatalf("the ledger holds a limit of %s under %s, want the stand-in's 90 s", held, scope)
 	}
 	// The pass reads its time from ciClock, which nothing moves in this test, so the line's end is

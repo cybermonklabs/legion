@@ -26,7 +26,7 @@ import (
 const rateReadingCaller = "rate_reading"
 
 // runRateReading is Dispatch's GitHub rate reading (githubrate): each pass lists the App's
-// installations and logs one github_rate_reading line for each of them through log, with the
+// installations and logs one github_rate_reading line for each live installation through log, with the
 // installation's permissions as the list named them, the used count, the limit and the reset of
 // its REST core counter and its GraphQL counter, this process's own calls on each since its last
 // reset by caller kind and the GraphQL points those own calls cost by caller kind, read at once
@@ -64,8 +64,9 @@ func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, 
 
 // rateReading is what one process's reading keeps from pass to pass: the App's numeric id and
 // fallback slug from GET /app, the first repository each installation listed, whose answer the
-// core counter is read from, and what it holds of each listed installation (held). A listed
-// installation's current slug takes precedence.
+// core counter is read from, what it holds of each listed installation (held), and each suspended
+// installation it has logged, so the process logs a suspension once. A listed installation's
+// current slug takes precedence.
 type rateReading struct {
 	client        *githubapp.Client
 	log           *slog.Logger
@@ -76,6 +77,7 @@ type rateReading struct {
 	appSlug       string
 	repositories  map[int64]repositoryName
 	installations map[int64]readingHeld
+	suspended     map[int64]struct{}
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
@@ -126,6 +128,7 @@ func newRateReading(client *githubapp.Client, log *slog.Logger, process string, 
 		client: client, log: log, process: process, clock: cmp.Or[clock.Clock](clk, clock.Real()),
 		beforeReset:  beforeReset,
 		repositories: map[int64]repositoryName{}, installations: map[int64]readingHeld{},
+		suspended: map[int64]struct{}{},
 	}
 }
 
@@ -151,17 +154,13 @@ type repositoryName struct {
 	owner, name string
 }
 
-// pass reads every installation the App lists now and logs a line for each, and returns the
-// resets of the installations listed that are ahead and not yet tried in their last minute, for
-// githubrate.NextWithin. It reads the installations with such a reset in its last minute first, so the
-// reading that must land before a reset is not kept behind the rest, and still reads every one. A
-// reading that fails logs its line with the error instead of the counters, so a pass logs as many
-// lines as the list held, and keeps the resets read before of every counter it did not read. A
-// list that fails logs one line for each installation it holds (refusedList), and one that holds
-// no installation logs one line saying so, so no pass is silent: a failed list keeps every known
-// reset, marking tried each in its last minute, and an empty one, which lists no installation,
-// forgets them all. A pass cut short by the end of ctx, the process stopping, logs nothing
-// further.
+// pass reads and logs each live installation the App lists. It returns future resets not yet
+// tried in their last minute, for githubrate.NextWithin, and reads installations about to reset
+// first. It skips suspended installations and logs each suspension once per process.
+// A failed counter read logs an error and preserves the previous reset. A failed list
+// (refusedList) logs one line for each known installation and marks resets tried in their last
+// minute. If no installations are known, the error names none. A list with no live installation
+// logs one error and forgets all resets. No pass is silent unless ctx ends before it can log.
 func (r *rateReading) pass(ctx context.Context) []time.Time {
 	installations, err := r.client.ReadInstallations(ctx)
 	if ctx.Err() != nil {
@@ -187,9 +186,21 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	slices.SortStableFunc(installations, func(a, b githubapp.Installation) int {
 		return lastMinuteFirst(r.inLastMinute(start, a.ID), r.inLastMinute(start, b.ID))
 	})
-	listed := make(map[int64]repositoryName, len(installations))
-	known := make(map[int64]readingHeld, len(installations))
+	var listed map[int64]repositoryName
+	var known map[int64]readingHeld
 	for _, installation := range installations {
+		if !installation.Live() {
+			if _, logged := r.suspended[installation.ID]; !logged {
+				r.suspended[installation.ID] = struct{}{}
+				r.log.Info("dispatch: skipped a suspended GitHub App installation",
+					"installation_id", strconv.FormatInt(installation.ID, 10), "owner", installation.AccountLogin)
+			}
+			continue
+		}
+		if known == nil {
+			listed = make(map[int64]repositoryName, len(installations))
+			known = make(map[int64]readingHeld, len(installations))
+		}
 		reading := line
 		reading.Owner = installation.AccountLogin
 		reading.InstallationID = strconv.FormatInt(installation.ID, 10)
@@ -226,7 +237,18 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			listed[installation.ID] = repository
 		}
 	}
-	// An installation no longer listed is forgotten with its repository and what the reading held.
+	if len(known) == 0 {
+		if line.Installations == 0 {
+			line.Error = "GET /app/installations listed no installation of the App"
+		} else {
+			line.Error = fmt.Sprintf("GET /app/installations listed only suspended installations (%d total)", line.Installations)
+		}
+		clear(r.repositories)
+		clear(r.installations)
+		githubrate.Write(r.log, line)
+		return nil
+	}
+	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed
 	r.installations = known
 	return r.untriedResets()
