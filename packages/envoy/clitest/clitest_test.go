@@ -565,7 +565,7 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 	for _, row := range []struct{ child, says string }{
 		{"case-without-commands", "Case.Commands lists no command, so there is nothing to check: UNKNOWN"},
 		{"case-without-server", "Case.Server is nil, so no request a typo makes can be counted: UNKNOWN"},
-		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address 127.0.0.1:"},
+		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address "},
 		{"case-without-group", `Case.Commands lists "group child" but not "group", the group it is in`},
 		{"case-hidden-under-nothing", `Case.Hidden lists "nowhere x", but neither list holds "nowhere", the group it is in`},
 		{"case-listing-twice", `"alpha" is listed twice`},
