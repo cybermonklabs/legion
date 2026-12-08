@@ -49,14 +49,8 @@ func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				revision := ""
-				for _, setting := range info.Settings {
-					if setting.Key == "vcs.revision" {
-						revision = setting.Value
-					}
-				}
-				if revision != rev {
-					t.Fatalf("prebuilt %s revision %q, want --base-commit %s; build it from that checkout with VCS stamping", name, revision, rev)
+				if err := rankBaseBuildIdentity(info.Settings, rev); err != nil {
+					t.Fatalf("prebuilt %s %v; build it from that checkout with VCS stamping", name, err)
 				}
 			}
 		}

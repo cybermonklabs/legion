@@ -306,11 +306,10 @@ func applyThroughMirror(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 }
 
 // awaitingRoot records LEGION-100 waiting on waiting beside LEGION-759 holding a row of its own.
-// LEGION-100 carries a row from before this change. An unanswered person wait reserves none, so a
-// pass that finds it still waiting releases that row; once answered, the run resumes as its
-// permitted continuation (record.Continues). Its tree lifecycle stands open under the workflow,
-// as a tree whose architect has run must: a root of no live tree recorded at a running status is
-// one the INFRA-129 net takes out of the workflow (admit's unslotted).
+// LEGION-100 starts with a counted row. An unanswered person wait reserves none, so a pass
+// releases that row. Its permit restores the row on resume. Its tree lifecycle is open under the
+// workflow, as a tree whose architect has run must be: unslotted releases a running-status root
+// whose tree has no live workflow lifecycle.
 func awaitingRoot(t *testing.T, pool *pgxpool.Pool, waiting record.Awaiting) {
 	t.Helper()
 	// A gate wait names the document it waits on, as every wait the workflow starts does.

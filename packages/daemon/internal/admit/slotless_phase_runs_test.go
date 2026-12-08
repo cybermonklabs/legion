@@ -73,12 +73,11 @@ func theOneStart(t *testing.T, pool *pgxpool.Pool, issue string) midPhaseStart {
 }
 
 // startSlotless sends an entry's explicit task through the engine's existing owed-entry path,
-// so both the transition and these retry rows read the same alternate SlotRule.
-func startSlotless(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, role claim.Role, task string) {
+// so transition and retry rows use the calling test's actual SlotRule.
+func startSlotless(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key string, role claim.Role, task string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		engine := slotlessAdmission(t, 1).engine
 		issue, err := records.Issue(t.Context(), tx, key)
 		if err != nil || issue == nil {
 			t.Fatalf("read %s: %v", key, err)
@@ -222,12 +221,12 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Run("a retry past the review is written over the queued start", func(t *testing.T) {
 		const retried = "LEGION-500"
 		slotlessRoot(t, pool, retried, phase.Retro, "in_progress", "F")
-		startSlotless(t, pool, retried, phase.Retro, claim.RoleImplementer, "Run the retro.")
+		startSlotless(t, pool, admission.engine, retried, claim.RoleImplementer, "Run the retro.")
 		if start := theOneStart(t, pool, retried); start.task != "Run the retro." || start.needsSlot || !start.claimable {
 			t.Fatalf("the first start of %s = %+v, want the retro's task, marked for no row and claimable at once", retried, start)
 		}
 
-		startSlotless(t, pool, retried, phase.Retro, claim.RoleImplementer, "Run the retro again.")
+		startSlotless(t, pool, admission.engine, retried, claim.RoleImplementer, "Run the retro again.")
 
 		start := theOneStart(t, pool, retried)
 		if start.role != claim.RoleImplementer || start.task != "Run the retro again." || start.needsSlot || !start.claimable {
@@ -243,10 +242,10 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Run("a row a live lease holds is not written over", func(t *testing.T) {
 		const leased = "LEGION-510"
 		slotlessRoot(t, pool, leased, phase.Merging, "in_progress", "G")
-		startSlotless(t, pool, leased, phase.Merging, claim.RoleMerger, "Merge the change.")
+		startSlotless(t, pool, admission.engine, leased, claim.RoleMerger, "Merge the change.")
 		leaseStart(t, pool, leased)
 
-		startSlotless(t, pool, leased, phase.Merging, claim.RoleMerger, "Merge the change again.")
+		startSlotless(t, pool, admission.engine, leased, claim.RoleMerger, "Merge the change again.")
 
 		starts := startsOf(t, pool, leased)
 		if len(starts) != 2 || starts[0].task != "Merge the change." || starts[1].role != claim.RoleMerger ||
@@ -265,7 +264,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	t.Run("a start that waits for a row is written over no queued one that waits for none", func(t *testing.T) {
 		const ahead, behind = "LEGION-520", "LEGION-530"
 		slotlessRoot(t, pool, behind, phase.Retro, "in_progress", "H")
-		startSlotless(t, pool, behind, phase.Retro, claim.RoleImplementer, "Run the retro.")
+		startSlotless(t, pool, admission.engine, behind, claim.RoleImplementer, "Run the retro.")
 		slotlessRoot(t, pool, ahead, phase.Implementing, "in_progress", "I")
 		oweMemberStart(t, pool, ahead, ahead, phase.Implementing)
 
@@ -273,7 +272,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 		sentBack := issue(t, pool, behind)
 		sentBack.Phase, sentBack.Status, sentBack.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 		putIssue(t, pool, sentBack)
-		startSlotless(t, pool, behind, phase.Implementing, claim.RoleImplementer, "Write the change again.")
+		startSlotless(t, pool, admission.engine, behind, claim.RoleImplementer, "Write the change again.")
 
 		starts := startsOf(t, pool, behind)
 		if len(starts) != 2 || starts[0].task != "Run the retro." || starts[0].needsSlot ||

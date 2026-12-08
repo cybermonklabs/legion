@@ -1,6 +1,8 @@
 package admit
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -9,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -280,6 +284,107 @@ func TestTheCeilingCountsRunnableRunsOnce(t *testing.T) {
 // across rollback. The first pass, not every boot, takes that project's legacy runs into the rule.
 func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 	t.Parallel()
+	for _, ceiling := range []int{0, 1} {
+		for _, catchUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("deferred legacy acceptance/cap=%d/catch-up=%t", ceiling, catchUp), func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := quiet(t, ceiling)
+				p0Tree(t, pool, "LEGION-850", "b", record.P2)
+				if ceiling != 0 {
+					seedSlotted(t, pool, "LEGION-851", "a")
+				}
+				p0Queued(t, pool, "LEGION-852", "c", record.P0, nil)
+				if catchUp {
+					admission.HoldForCatchUp("LEGION-850")
+				}
+				listed := []dispatch.IssueSummary{
+					{Key: "LEGION-850", ResolvedRepo: "acme/widgets", Title: "LEGION-850",
+						Status: "needs_review", Rank: "b", HandedOver: handed, LastSeq: 2},
+					{Key: "LEGION-852", ResolvedRepo: "acme/widgets", Title: "LEGION-852",
+						Status: "todo", Rank: "c", HandedOver: handed},
+				}
+				if ceiling != 0 {
+					listed = append(listed, dispatch.IssueSummary{Key: "LEGION-851", ResolvedRepo: "acme/widgets",
+						Title: "LEGION-851", Status: "in_progress", Rank: "a", HandedOver: handed, LastSeq: 1})
+				}
+				reconcileWithPosition(t, pool, admission, listed, 5, 0, false)
+				permit := issue(t, pool, "LEGION-850").RunPermit
+				if permit == nil || !admission.held("LEGION-850") || holdsSlot(t, pool, "LEGION-850") {
+					t.Fatal("deferred legacy acceptance must have permission, a consumer hold and no row")
+				}
+				position := intake.DispatchConsumerPosition{AckFloorStream: 5}
+				rollback := errors.New("roll back the caught-up release")
+				err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					ctx, settle := intake.OpenSettlers(ctx, admission)
+					if _, err := admission.Apply(ctx, tx, position); err != nil {
+						return err
+					}
+					if err := settle(ctx, tx); err != nil {
+						return err
+					}
+					return rollback
+				})
+				if !errors.Is(err, rollback) || !admission.held("LEGION-850") || holdsSlot(t, pool, "LEGION-850") {
+					t.Fatalf("rolled-back release lost its hold or kept its row: %v", err)
+				}
+				// An unrelated fact must not inherit the rolled-back release's effective holds.
+				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "still-held", intake.DispatchIssue{
+					Key: "LEGION-852", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
+					Status: "todo", Title: "A title edit while another root is held", Rank: "c", HandedOver: true,
+				}, admission.engine, admission); err != nil {
+					t.Fatal(err)
+				}
+				if holdsSlot(t, pool, "LEGION-850") {
+					t.Fatal("a later fact inherited the rolled-back hold release")
+				}
+				// Use the real fact boundary without answering its rank ask or polling afterwards.
+				if _, err := intake.ApplyFact(t.Context(), pool, "dispatch", "caught-up", position, admission); err != nil {
+					t.Fatal(err)
+				}
+				got := issue(t, pool, "LEGION-850")
+				if admission.held(got.Key) || !record.Continues(got) || *got.RunPermit != *permit ||
+					holdsSlot(t, pool, got.Key) == catchUp {
+					t.Fatalf("release committed permit %+v, row %t, consumer hold %t; catch-up hold %t",
+						got.RunPermit, holdsSlot(t, pool, got.Key), admission.held(got.Key), catchUp)
+				}
+				if record.Continues(issue(t, pool, "LEGION-852")) || holdsSlot(t, pool, "LEGION-852") || len(startsOf(t, pool, "LEGION-852")) != 0 {
+					t.Fatal("the release admitted new work under its stale rank")
+				}
+				wantCount := ceiling
+				if !catchUp {
+					wantCount++
+				}
+				if held := slots(t, pool); len(held) != wantCount {
+					t.Fatalf("release counted %d rows, want %d: %+v", len(held), wantCount, held)
+				}
+			})
+		}
+	}
+	t.Run("a rolled-back cutover is retried", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 0)
+		p0Tree(t, pool, "LEGION-853", "a", record.P2)
+		rollback := errors.New("roll back the first cutover")
+		err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			ctx, settle := intake.OpenSettlers(ctx, admission)
+			if _, err := admission.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
+				return err
+			}
+			if err := settle(ctx, tx); err != nil {
+				return err
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) || record.Continues(issue(t, pool, "LEGION-853")) || holdsSlot(t, pool, "LEGION-853") {
+			t.Fatalf("rolled-back first pass left durable permission or capacity: %v", err)
+		}
+		if _, err := intake.ApplyFact(t.Context(), pool, "controller", "retry-cutover", intake.ControllerTick{}, admission); err != nil {
+			t.Fatal(err)
+		}
+		if got := issue(t, pool, "LEGION-853"); !record.Continues(got) || !holdsSlot(t, pool, got.Key) {
+			t.Fatalf("retry skipped the rolled-back cutover: %+v", got.RunPermit)
+		}
+	})
 	pool := migratedPool(t)
 	first := ruledAdmission(t, 0, record.MainRule, silent())
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-830", "a", phase.Implementing, nil)
@@ -306,7 +411,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 	p0Queued(t, pool, "LEGION-831", "b", record.P0, nil)
 	// The old release kept no row in unbound acceptance, and the run owes no start. It must
 	// still count as runnable at upgrade rather than disappearing from the ceiling's count.
-	p0Tree(t, pool, "LEGION-832", "c", record.P2, true)
+	p0Tree(t, pool, "LEGION-832", "c", record.P2)
 	p0Queued(t, pool, "LEGION-833", "d", record.P0, func(issue *record.Issue) {
 		issue.Phase, issue.Generation, issue.HandedOverFrom = phase.Accepting, 2, "LEGION-OLD"
 	})

@@ -48,7 +48,7 @@ func registeredPatterns(t *testing.T) []string {
 // this daemon answers. A route an entry removed (RemovedRoutes) may be one NewServer no longer
 // registers: its answer keeps the row the contracts below that entry record, and the route itself
 // is answered as every unknown route is.
-func TestEveryRouteOfTheAnswerTableIsARegisteredRoute(t *testing.T) {
+func TestEveryLiveRouteOfTheAnswerTableIsRegistered(t *testing.T) {
 	patterns := registeredPatterns(t)
 	registered := make(map[string]bool, len(patterns))
 	for _, pattern := range patterns {

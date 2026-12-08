@@ -80,7 +80,6 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// A root waiting for its tree to be opened, ranked below ACME-1 and above the other three
 	// holders, while the cap is full.
 	seedWaitingForProject(t, pool, acmeProject, "ACME-4", "b")
-	seedFixtureRank(t, pool, admission)
 
 	tickThrough(t, pool, admission, "tick-slots")
 

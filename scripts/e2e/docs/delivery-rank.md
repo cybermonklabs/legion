@@ -45,7 +45,8 @@ These optional inputs also avoid builds inside the existing driver:
 
 Only inputs used by the selected steps are read.
 With no relevant prebuilt input, the existing source-build route remains available, including `--base-commit`.
-With prebuilt base inputs, `--base-commit` still requires their own `vcs.revision` to match that revision; an unstamped or different binary is refused.
+With prebuilt base inputs, `--base-commit` requires their own `vcs.revision` to match and `vcs.modified` to be `false`.
+Dirty builds and binaries missing either stamp are refused.
 The archived server must still answer the rank route with 404; the current daemon must record `RankReasonNoRoute` and start no new run despite free capacity.
 
 The continuation-aware order cases are `c-order-case-1`, `c-order-case-2`, `c-order-case-3`, `c-order-case-4-priority-first` and `c-order-case-4-board-rank-alone`.

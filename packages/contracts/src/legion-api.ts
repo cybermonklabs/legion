@@ -1437,28 +1437,26 @@ const legionSlotsReading = z.object({
   line: nonEmptyString.optional(),
 });
 
-/** `api.PauseActorView` — who paused the project or ended its pause (contract 178), and who set the
- * P0 bound while the daemon runs (the P0 start's contract entry): the controller, with the session it acted from,
- * or the operator, who acts from none. The daemon's store holds these two shapes and no other
- * (`project_pauses_by_session` and `project_pauses_ended_by_session` in its migration
- * `20261115194357_project_pause`, `project_p0_bound_changes_by_session` in
- * `20261125181828_p0_bound`), so a controller's entry always names its session, and the reader
- * requires it: the controller's `read_state` summary names the session of each controller it prints
- * (LEGION_ANSWER_READS). */
+/** `api.PauseActorView` — who paused the project or ended its pause (contract 178):
+ * the controller, with its session, or the operator, who acts from none.
+ * The store's project_pauses_by_session and project_pauses_ended_by_session constraints
+ * require the controller's session, which the read_state summary reads. */
 const legionPauseActor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("controller"), session: nonEmptyString }),
   z.object({ kind: z.literal("operator") }),
 ]);
 
+const legacyP0BoundNumber = z.number().int().positive().max(2147483647);
+
 /** Read-only compatibility shape for P0-bound history from an older daemon and for the immutable
  * P0-bound answer records. New daemons serve no active bound. Unread data fields are optional;
  * actor kind remains a discriminator, and mixed-build reads preserve historical values received. */
 const legionP0Bound = z.object({
-  bound: z.number().int().positive().max(2147483647).nullable().optional(),
-  configured: z.number().int().positive().max(2147483647).nullable().optional(),
+  bound: legacyP0BoundNumber.nullable().optional(),
+  configured: legacyP0BoundNumber.nullable().optional(),
   live: z
     .object({
-      bound: z.number().int().positive().max(2147483647).nullable().optional(),
+      bound: legacyP0BoundNumber.nullable().optional(),
       setBy: z
         .discriminatedUnion("kind", [
           z.object({ kind: z.literal("controller"), session: nonEmptyString.optional() }),

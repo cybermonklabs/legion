@@ -122,9 +122,8 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	seedWaiting(t, pool, competitor, "C")
 }
 
-// An issue keeps its admission slot from the reviewer's approval through its acceptance and its
-// merge: accepting, retro and merging keep the slot the issue held in reviewing when the
-// effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's
+// An issue keeps its admission row from reviewing through runnable acceptance, retro and
+// merging, independently of the review binding (record.SlotRule.KeepsSlotAt). Each worker's
 // start waits on that slot, which the issue already holds, so it is claimable as soon as it is written.
 //
 // Every case runs under a full cap with a competitor that has never started (competing): a new run
@@ -271,9 +270,9 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 
 		// A merger's start written in merging, as a retry or the repair of a worker with no task
 		// writes one (workflow.StartOrOwe).
-		startSlotless(t, pool, merging, phase.Merging, claim.RoleMerger, "Merge the change.")
+		startSlotless(t, pool, admission.engine, merging, claim.RoleMerger, "Merge the change.")
 		tick(t, pool, admission, "pass-in-merging")
-		claimableFor(t, pool, merging, claim.RoleMerger, "the merge of work merging before it held a slot is not stopped")
+		onItsSlot(t, pool, merging, claim.RoleMerger, "the merger retry uses the restored counted row")
 		unstartedAtCeiling(t, pool, competitor)
 		if !holdsSlot(t, pool, holder) {
 			t.Fatalf("slots = %#v, want %s keeping its slot", slots(t, pool), holder)
@@ -320,11 +319,8 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		unstartedAtCeiling(t, pool, control)
 	})
 
-	// A plan whose task has no acceptance step moves from its review's approval straight to its
-	// retro, so the transition that writes the approval's binding also writes the retro's start,
-	// which reads the binding from the task's scope. The start is marked for the slot only where the
-	// approval writes the binding on the scope itself (workflow's transition, oweSlot on s.issue),
-	// not on a copy of the scope's issue.
+	// A plan without an acceptance step moves from review approval straight to retro.
+	// That transition writes the legacy approval metadata and the next counted start together.
 	t.Run("an approval straight to the retro starts the retro on the slot the approval kept", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)

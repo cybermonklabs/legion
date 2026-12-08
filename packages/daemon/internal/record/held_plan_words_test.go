@@ -89,7 +89,7 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 // stopped task that keeps its slot but has no slot row, since such an issue should stand in the
 // active set and its absence from it is the gap unclassified reports. Under the daemon's own rule
 // a task stopped in accepting, retro or merging is such a control: that rule keeps its row there.
-// A word above the two new ones that is true of the issue still answers first.
+// Any earlier matching word in the ladder still answers first.
 func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 	parked := linePartIssue("LEGION-73", "LEGION-73", "backlog", phase.Admitted, "LEGION-73")
 	doneChild := planChild("LEGION-42", "LEGION-40", "LEGION-41", DoneStatus, phase.Done)
@@ -228,7 +228,7 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 }
 
 // A merged issue whose close waits stands in verifying, a phase no role works that keeps no slot
-// under any rule, so the ladder reads its own word for it (close_waits) and names nobody, not
+// under either tested rule, so the ladder reads its own word for it (close_waits) and names nobody, not
 // at_work, whose sentence that the issue's workers run is false of it. The control is an issue in
 // merging under a rule that keeps no slot there: it is not held either and so reads at_work. Under
 // the daemon's own rule the same merging issue keeps its slot, and with no row reads the gap

@@ -365,7 +365,7 @@ func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
+func TestRankP0BandGrantsNoCapacityException(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")

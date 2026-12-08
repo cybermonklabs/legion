@@ -670,7 +670,7 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 // A permitted parent returns before work that has never started, without waiting for capacity.
 // Its row and next start return above a full ceiling, without changing the original holder.
 // Accepting still counts that holder; only its actual end releases its row.
-func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
+func TestAReturnedParentResumesAboveTheCeilingBeforeWorkThatNeverStarted(t *testing.T) {
 	t.Parallel()
 	const unstarted = "LEGION-395"
 	pool := migratedPool(t)

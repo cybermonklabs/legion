@@ -751,9 +751,8 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// Two slots, so the cap holds nothing back here. The root, whose planning starts when its
-	// new gate opens, takes one at re-admission. The carried child resumes its merger but takes
-	// no slot because it has no live binding (record.KeepsSlot).
+	// Two slots let the re-admitted root and carried child each earn a current-generation row.
+	// Runnable merging counts even without a live approval binding.
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
 	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"

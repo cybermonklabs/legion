@@ -84,7 +84,7 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 // waiting line: a push to the branch a recorded pull request names, which the workflow records on
 // that pull request's record as a push waiting for its head to arrive, admits the root waiting
 // for the free slot.
-func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T) {
+func TestAFactThatWritesAnIssueRecordRunsAdmissionAndPromotesTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, nil)

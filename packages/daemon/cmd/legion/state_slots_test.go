@@ -341,12 +341,6 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	if got, stated := slotsReadingJSON(t, *tickReading, true), slotsReadingJSON(t, *jsonReading, true); got != stated {
 		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", got, stated)
 	}
-	// The P0 holders are one count wherever they are read: the reading's `p0` in the JSON and in
-	// the tick notice.
-	if tickReading.P0 != jsonReading.P0 {
-		t.Errorf("the P0 holders are the tick notice's slots.p0 %d and legion state --json's admission.slots.p0 %d: one count",
-			tickReading.P0, jsonReading.P0)
-	}
 
 	// The text is the JSON's line, printed as the first line after the admission count line, and
 	// every number and oldest time in it is the JSON's.

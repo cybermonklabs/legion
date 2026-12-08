@@ -340,7 +340,7 @@ func appendKeptMoment(form []byte, at *time.Time) []byte {
 // P0Holders is the legacy number copied from the newest admission block Dispatch recorded,
 // from a whole read or a state event. The board never computes it or subtracts it from SlotsInUse.
 // A daemon that has retired the P0 capacity split sends no number, so this is null rather than a
-// fabricated zero; older daemon bodies retain their recorded value (dispatch://INFRA-5636).
+// fabricated zero; older daemon bodies retain their recorded value.
 //
 // The two facts fields are read apart, the first of this project's own rows and the second of the
 // deployment's one consumer, so a reader can tell a project with no Legion work (rows: none,

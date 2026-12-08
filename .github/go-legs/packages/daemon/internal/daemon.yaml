@@ -1401,7 +1401,6 @@
   - TestANoticeThePauseHeldWakesItsArchitectWithThatPause  # 2.4 s
   - TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule  # 0.2 s
   - TestANoticeWrittenAfterTheRelaunchIsNotHeldBehindAWaitingCopy  # 0.6 s
-  - TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive  # 4.5 s
   - TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttempts  # 0.3 s
   - TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt  # 0.2 s
   - TestAPairWhoseReadsDoNotAnswerIsLeft  # 0.4 s

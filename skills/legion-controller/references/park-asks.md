@@ -41,6 +41,10 @@ Choose it at the first ask, and after that copy it from that ask's comment, whic
 A labelled root the daemon queued or runs, which the weekly plan says to defer, is parked at your next pass only when the plan's line names a person's request: `set_status` to `backlog` (`icebox` for longer) at its `sequence` (`skill://legion-controller/references/session.md#sequence`), citing that request in a comment. A plan row with no such request moves nothing. Ask instead:
 
 1. Find your earlier ask: step 1 of [Ask](#ask), with `Asked whether to defer: ` for `Asked whether to park: `, its second line the plan row. Open or resolved with no answer, or your reply starts `Deferred` or `Let run`: do nothing. Answered with no reply of yours: step 4. Your reply starts `Not deferred`: step 2.
-2. Check that Legion runs the root: it carries the label, stands in `admission.active` or `admission.waiting`, and its `phase` is not `done`. If not, do nothing. Else open a `dispatch ask` naming the root and the plan row, options `Defer it` and `Let it run`, follow it, and comment on the root: first line `Asked whether to defer: the person answers in this ask, which quotes the plan row below (dispatch://<ASK KEY>/ask/<id>)`, second line the plan row exactly.
+2. Check that the labelled root stands in `admission.trees` and its `phase` is not `done`.
+   If not, do nothing.
+   Otherwise, open a `dispatch ask` naming the root and plan row, with options `Defer it` and `Let it run`.
+   Follow the ask.
+   Comment on the root: first line `Asked whether to defer: the person answers in this ask, which quotes the plan row below (dispatch://<ASK KEY>/ask/<id>)`, then the exact plan row.
 3. Name the row and the ask in the day's report while it is open.
 4. On `Defer it` while step 2's check holds, park the root as above, citing the answer. On `Let it run`, move nothing and take the deferral off that plan row with `dispatch doc-edit`. Reply under the ask, first line exactly `Deferred the tree that <what its root delivers> (dispatch://<root>)`, `Not deferred: the tree that <what its root delivers> (dispatch://<root>) is not one Legion runs now` or `Let run the tree that <what its root delivers> (dispatch://<root>)` (`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`).

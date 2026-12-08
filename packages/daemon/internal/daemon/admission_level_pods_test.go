@@ -148,7 +148,11 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 	}
 
 	for _, name := range admissionSandboxCreations(kube) {
-		pod := admissionRenderedPod(t, kube, name)
+		seen, found := kube.controllerSandboxPodOf(name)
+		pod := seen.pod
+		if !found || pod.Name == "" {
+			t.Fatalf("no actual rendered pod %s", name)
+		}
 		if pod.Spec.PriorityClassName != "legion" || pod.Spec.Priority != nil {
 			t.Fatalf("priority-only pod exception: %s has class %q, priority %v; want the configured class legion and no numeric override", name, pod.Spec.PriorityClassName, pod.Spec.Priority)
 		}
@@ -187,22 +191,4 @@ func admissionSandboxCreations(kube *issueSandboxAPI) []string {
 	kube.mu.Lock()
 	defer kube.mu.Unlock()
 	return slices.Clone(kube.created)
-}
-
-func admissionRenderedPod(t *testing.T, kube *issueSandboxAPI, name string) corev1.Pod {
-	t.Helper()
-	kube.mu.Lock()
-	encoded, err := json.Marshal(kube.objects["pods"][name])
-	kube.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pod corev1.Pod
-	if err := json.Unmarshal(encoded, &pod); err != nil {
-		t.Fatal(err)
-	}
-	if pod.Name == "" {
-		t.Fatalf("no actual rendered pod %s", name)
-	}
-	return pod
 }

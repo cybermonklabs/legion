@@ -731,10 +731,9 @@ type LineFacts struct {
 	RankCurrent bool
 	// RankReason is why this line has no current decision.
 	RankReason string
-	// RankFallback says that the line has no current decision because Dispatch serves no
-	// delivery-rank route (RankReasonNoRoute), so JudgeLine ordered it as the daemon did before the
-	// reader release (LineBeforeRank): admission promotes from it while it goes on asking for a
-	// decision, as it does from a line a current decision orders.
+	// RankFallback says Dispatch serves no delivery-rank route (RankReasonNoRoute).
+	// JudgeLine retains the legacy order (LineBeforeRank) for display only. New runs require a
+	// current decision; permitted continuations need no rank admission.
 	RankFallback bool
 	// Held is the unfinished blockers of each issue a Dispatch blocker holds where it stands, by
 	// key: the issues whose first phase the line must not offer a slot to, however long they
@@ -1099,8 +1098,8 @@ func readAcceptingAdmissions(ctx context.Context, tx pgx.Tx, store Store, issues
 		root, known := byKey[member.Tree]
 		lifecycle := facts.Lifecycles[root.Key]
 		if !known || member.Key == root.Key || root.Tree != root.Key || !InWorkflow(member) ||
-			!InWorkflow(root) || root.Lingers() || root.Readmitted() == nil || root.TreeRun() != root.Generation ||
-			root.MembersOwed || !lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle, facts.Gates[root.Key]) {
+			!InWorkflow(root) || root.Readmitted() == nil || root.TreeRun() != root.Generation ||
+			root.MembersOwed || !TreeRuns(root, lifecycle, facts.Gates[root.Key]) {
 			continue
 		}
 		keys = append(keys, key)

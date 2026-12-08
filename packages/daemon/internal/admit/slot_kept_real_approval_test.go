@@ -22,15 +22,9 @@ import (
 // mergeable, and its reviewer's round completed on that head. It answers the slot.
 func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits ...string) record.Slot {
 	t.Helper()
-	return reviewedRootOnPR(t, pool, key, index, 42, waits...)
-}
-
-// reviewedRootOnPR is reviewedRoot with a distinct pull request number in a shared repository.
-func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, number int, waits ...string) record.Slot {
-	t.Helper()
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
-	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
+	pwPullRequest(t, pool, key, record.PullRequestOpen)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
 		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour),
 		Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
@@ -261,10 +255,197 @@ func signOffForKeptSlot(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 		admission.engine, admission)
 }
 
-// claimableWithoutSlot checks the outbox lists a phase worker's start with no slot mark.
-func claimableWithoutSlot(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, why string) {
-	t.Helper()
-	if start := claimableFor(t, pool, key, role, why); start.needsSlot {
-		t.Fatalf("the start of %s = %+v, want no slot mark: %s", key, start, why)
+// The stored approval still serves rollback readers. Exercise its invalidation at committed
+// workflow boundaries, independently of the permit-based capacity rule.
+func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
+	t.Parallel()
+	const work = pathsChild
+	setup := func(t *testing.T, withPlan, member bool) (*pgxpool.Pool, *Admission, record.SlotBinding) {
+		t.Helper()
+		pool, admission := migratedPool(t), pwAdmission(t, 1)
+		reviewedRoot(t, pool, work, 0)
+		if member {
+			slotlessRoot(t, pool, pathsRoot, phase.Implementing, "in_progress", "A")
+			child := issue(t, pool, work)
+			child.Tree, child.Parent = pathsRoot, new(pathsRoot)
+			putIssue(t, pool, child)
+			seedMirrorChild(t, pool, work, "needs_review", pathsRoot)
+		}
+		if withPlan {
+			seedKeptSlotPlan(t, pool, work, 2, "implementer", "reviewer", "acceptance:owner")
+		}
+		competing(t, pool, "LEGION-300")
+		approve(t, pool, admission, work)
+		binding := issue(t, pool, work).LiveSlotBinding()
+		if binding == nil || binding.PullRequest != 42 || binding.Head != "head-42" {
+			t.Fatalf("real effective approval wrote binding %+v", binding)
+		}
+		return pool, admission, *binding
 	}
+	assertBinding := func(t *testing.T, pool *pgxpool.Pool, key string, want *record.SlotBinding) {
+		t.Helper()
+		got := issue(t, pool, key).SlotBinding
+		if want == nil {
+			if got != nil {
+				t.Fatalf("%s retained persisted approval %+v", key, got)
+			}
+		} else if got == nil || *got != *want {
+			t.Fatalf("%s has persisted approval %+v, want unchanged %+v", key, got, want)
+		}
+	}
+	status := func(key, to string, seq int64) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
+			Type: "issue.updated", Status: to, Title: key, Rank: "B", HandedOver: true}
+	}
+	t.Run("replacement pull request", func(t *testing.T) {
+		pool, admission, _ := setup(t, false, false)
+		signOffForKeptSlot(t, pool, admission, work)
+		pwApplied(t, pool, admission, "github", "replacement", intake.PullRequestOpened{Repo: "acme/widgets", Number: 43,
+			Branch: claim.IssueBranch(work), Base: "main", HeadSHA: "head-43", UpdatedAt: fixedNow.Add(time.Minute)})
+		standsIn(t, pool, work, phase.Retro, "replacement records a PR without moving the task")
+		assertBinding(t, pool, work, nil)
+	})
+	for _, change := range []string{"restart", "steps", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			pool, admission, binding := setup(t, true, false)
+			pwApplied(t, pool, admission, "api", "stop", intake.TaskStopped{
+				Issue: work, Task: "a", By: architectClaim(t, work), Generation: 1})
+			if got := issue(t, pool, work); !record.HeldFor(got, record.HoldTaskStopped) {
+				t.Fatalf("task did not stop: %+v", got.Hold)
+			}
+			assertBinding(t, pool, work, &binding)
+			if change == "restart" {
+				pwApplied(t, pool, admission, "dispatch", "restart", status(work, "todo", 2))
+			} else {
+				task := "a"
+				if change == "replacement" {
+					task = "b"
+				}
+				applyOwnersCall(t, pool, admission, "new-plan", intake.PlanGiven{Issue: work, Generation: 1,
+					GivenBy: architectClaim(t, work), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: 2,
+						Tasks: []plan.Task{{ID: task, Text: "Build the replacement widget.", Steps: []plan.Step{{Role: "implementer"}}}}}})
+				if got := taskOf(t, pool, work); got.Task != task || got.PlanVersion != 2 || got.Place.Position != 1 {
+					t.Fatalf("new plan left task %+v", got)
+				}
+				if change == "replacement" {
+					var old int
+					if err := pool.QueryRow(t.Context(), "select count(*) from plan_tasks where issue = $1 and task = 'a'", work).Scan(&old); err != nil || old != 0 {
+						t.Fatalf("removed task a still has %d rows: %v", old, err)
+					}
+				}
+			}
+			standsIn(t, pool, work, phase.Implementing, "new attempt starts at its first step")
+			assertBinding(t, pool, work, nil)
+		})
+	}
+	t.Run("tree generation resets unchanged members too", func(t *testing.T) {
+		pool, admission, binding := setup(t, false, true)
+		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
+		assertBinding(t, pool, work, &binding)
+		generation := issue(t, pool, work).Generation
+		pwApplied(t, pool, admission, "dispatch", "rerun-tree", status(pathsRoot, "todo", 3))
+		if got := issue(t, pool, work); got.Generation != generation {
+			t.Fatalf("member generation changed from %d to %d before its readmission", generation, got.Generation)
+		}
+		assertBinding(t, pool, work, nil)
+	})
+	t.Run("workflow leave and rerun", func(t *testing.T) {
+		pool, admission, _ := setup(t, false, false)
+		pwApplied(t, pool, admission, "dispatch", "leave", status(work, "backlog", 2))
+		standsIn(t, pool, work, phase.Done, "root left the workflow")
+		assertBinding(t, pool, work, nil)
+		pwApplied(t, pool, admission, "dispatch", "rerun", status(work, "todo", 3))
+		if got := issue(t, pool, work); got.Generation != 2 {
+			t.Fatalf("rerun generation = %d, want 2", got.Generation)
+		}
+		assertBinding(t, pool, work, nil)
+	})
+	for _, lingering := range []bool{false, true} {
+		name := "merge in running tree"
+		if lingering {
+			name = "merge in lingering tree"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool, admission, binding := setup(t, false, true)
+			signOffForKeptSlot(t, pool, admission, work)
+			runStart(t, pool, work)
+			completeKeptRetro(t, pool, admission, work)
+			standsIn(t, pool, work, phase.Merging, "retro completed")
+			if lingering {
+				pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
+			}
+			assertBinding(t, pool, work, &binding)
+			pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{
+				Repo: "acme/widgets", Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42"})
+			standsIn(t, pool, work, phase.Verifying, "merge waits for its checks")
+			assertBinding(t, pool, work, nil)
+		})
+	}
+	t.Run("adoption without carrying a task", func(t *testing.T) {
+		pool, admission, binding := setup(t, false, true)
+		pwApplied(t, pool, admission, "dispatch", "close-tree", status(pathsRoot, "done", 2))
+		pwApplied(t, pool, admission, "timer", "linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
+		child := issue(t, pool, work)
+		child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
+		putIssue(t, pool, child)
+		assertBinding(t, pool, work, &binding)
+		const target = "LEGION-400"
+		slotlessRoot(t, pool, target, phase.Accepting, "needs_review", "A")
+		pwApplied(t, pool, admission, "api", "adopt", intake.ChildAdoption{Tree: target,
+			Children: []intake.AdoptedChild{{Issue: work, Parent: target, Seq: 2}}})
+		if got := issue(t, pool, work); got.Tree != target || got.Generation != 2 || got.Phase != phase.Done {
+			t.Fatalf("adoption without task left %+v", got)
+		}
+		assertBinding(t, pool, work, nil)
+	})
+	t.Run("ordinary send-back retains approval", func(t *testing.T) {
+		pool, admission, binding := setup(t, false, false)
+		signOffForKeptSlot(t, pool, admission, work)
+		runStart(t, pool, work)
+		sendBackKeptWork(t, pool, admission, work, phase.Retro)
+		standsIn(t, pool, work, phase.Implementing, "send-back restarts implementation without ending the task")
+		assertBinding(t, pool, work, &binding)
+	})
+	t.Run("text-only plan edit retains approval", func(t *testing.T) {
+		pool, admission, binding := setup(t, true, false)
+		applyOwnersCall(t, pool, admission, "text-edit", intake.PlanGiven{Issue: work, Generation: 1,
+			GivenBy: architectClaim(t, work), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: 2,
+				Tasks: []plan.Task{{ID: "a", Text: "Reword the same widget task.", Steps: []plan.Step{
+					{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"},
+				}}}}})
+		standsIn(t, pool, work, phase.Accepting, "text edit keeps the current task")
+		if got := taskOf(t, pool, work); got.Task != "a" || got.PlanVersion != 2 {
+			t.Fatalf("text edit did not update the same task to version 2: %+v", got)
+		}
+		assertBinding(t, pool, work, &binding)
+	})
+	t.Run("clean forward merge retains approval", func(t *testing.T) {
+		pool, admission, binding := setup(t, false, false)
+		signOffForKeptSlot(t, pool, admission, work)
+		inTx(t, pool, func(tx pgx.Tx) {
+			records := record.NewStore()
+			pr, err := records.PullRequest(t.Context(), tx, work)
+			if err != nil || pr == nil {
+				t.Fatalf("read approved PR: %v", err)
+			}
+			pr.MergeForward = &record.MergeForward{Head: binding.Head, Base: "main", Role: claim.RoleImplementer}
+			if err := records.PutPullRequest(t.Context(), tx, *pr); err != nil {
+				t.Fatal(err)
+			}
+		})
+		const head = "head-with-main"
+		pwApplied(t, pool, admission, "github", "forward-push", intake.PullRequestSynchronized{Repo: "acme/widgets",
+			Number: 42, Branch: claim.IssueBranch(work), Base: "main", Before: binding.Head, HeadSHA: head, UpdatedAt: fixedNow.Add(time.Minute)})
+		inTx(t, pool, func(tx pgx.Tx) {
+			pr, err := record.NewStore().PullRequest(t.Context(), tx, work)
+			if err != nil || pr == nil || pr.HeadSHA != head || pr.MergeForward == nil || pr.MergeForward.Landed != head {
+				t.Fatalf("forward merge did not record its landing: %+v, %v", pr, err)
+			}
+		})
+		pwApplied(t, pool, admission, "github", "forward-clean", intake.PullRequestMergeability{Repo: "acme/widgets",
+			Number: 42, Base: "main", HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			ReadAt: fixedNow.Add(2 * time.Minute)})
+		standsIn(t, pool, work, phase.Retro, "clean forward merge keeps the current task")
+		assertBinding(t, pool, work, &binding)
+	})
 }

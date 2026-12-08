@@ -315,11 +315,10 @@ it.
 
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
 can share a Dispatch project with people and other agents. A root issue is admitted when it carries
-the label, is in `todo`, and a slot is free. A slot is one issue the daemon has started, a root or a
-child, so a tree of four started issues holds four of them. The number of slots is `admission_cap`
-in the daemon's configuration, four by default; an issue that finds no free slot waits in line, and
-a labelled `todo` root takes its place in that line by its Dispatch priority and then in the
-project board's order.
+the label, is in `todo`, and the ceiling and admission signals allow a new run.
+A slot counts one permitted run with runnable work, whether a root or a child.
+The safety ceiling is `admission_cap` in the daemon's configuration, four by default.
+A labelled `todo` root waits for its first admission in Dispatch's shared delivery-rank order.
 
 The admission cap is a safety ceiling on new runs, not on continuations.
 Every runnable run counts once, whatever its priority, including accepting, retro and merging.
@@ -368,12 +367,10 @@ An unfinished start prerequisite can inherit a higher band from the rank of an i
 Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
-If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
-The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
-That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
-Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
-The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
-A P0 start needs no free regular slot.
+If the decision is not current, the daemon lists the waiting issues but starts no new run.
+This includes a Dispatch release with no delivery-rank route.
+The legacy line order remains available for display only while the daemon asks for a current decision.
+Permitted continuations resume without a rank decision.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.
 An issue that already holds its slot needs no free slot.
@@ -397,10 +394,10 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head its last pull request merged: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
-not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
-does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
-work it out from the order.
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run.
+An unanswered person or design wait remains in `admission.trees` and `admission.held`, with `why.state: unlisted` and its `waitingOn` detail.
+An issue at work whose worker runs, one `held`, or one outside the workflow carries no `why`.
+The daemon says why each other issue stands where it does, without relying on list order.
 
 An issue gets the label in one of three ways:
 

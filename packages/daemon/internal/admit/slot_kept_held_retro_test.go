@@ -16,11 +16,8 @@ import (
 // reserves nothing. The child's close starts the parent's retro, and the parent's permit takes
 // its row back in the same fact, whatever the count.
 //
-// Two issues whose work came back compete for the slots the hold and the close free: the first
-// takes the slot the parent's hold gave back, and the second stands in the line ahead of the
-// parent, since its owed start is older than the retro start the child's close writes. The second
-// is a new run and the parent a run that continues, so the parent takes its row first and the
-// second still finds the ceiling full.
+// Two unstarted issues compete for capacity released by the wait. The first takes that row.
+// The second remains queued when the parent returns as a continuation above the full ceiling.
 func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

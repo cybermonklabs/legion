@@ -170,7 +170,7 @@ func TestARootWaitingOnAPersonGivesBackItsRowAndKeepsPermission(t *testing.T) {
 
 // A person's answer resumes the permitted root in that pass, above a full ceiling if the row it
 // released is already in use. The resume is a handout, so only the next hand-back starts a wait.
-func TestAnAnsweredRootResumesAtOnceAndKeepsItsRow(t *testing.T) {
+func TestAnAnsweredRootResumesAtOnceAndRestoresItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	// The other holder and LEGION-300 use both rows while the root waits.

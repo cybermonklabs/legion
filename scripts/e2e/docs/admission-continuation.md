@@ -23,7 +23,8 @@ LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector and pg_textsearch>' \
   bash scripts/e2e/admission-continuation.sh
 ```
 
-`TestAdmissionContinuationLive` is untagged, so its driver builds without `-tags e2e`; delivery-rank's driver keeps its tag.
+`TestAdmissionContinuationLive` is untagged and works with either the explicit untagged driver above or the helper's default `-tags e2e` driver.
+The delivery-rank driver requires that tag.
 
 In a shared issue pod, a build that takes over 180 seconds runs outside the pod.
 Run the builds and proofs one at a time.
@@ -102,6 +103,13 @@ mkdir -p "$LEGION_E2E_ADMISSION_EVIDENCE_DIR"
 GOMAXPROCS=2 go -C packages/daemon test -p=1 -c -o "$TMPDIR/daemon-proof" ./internal/daemon
 timeout 180s "$TMPDIR/daemon-proof" -test.count=1 -test.v -test.timeout=170s \
   -test.run '^TestAnOldAndANewDaemonOverOneDispatch$'
+```
+
+The later-project legacy cutover has a separate admission-package check:
+
+```sh
+GOMAXPROCS=2 go -C packages/daemon test -p=1 -count=1 -v -timeout=170s \
+  ./internal/admit -run '^TestRunsInFlightAtTheReleaseContinue$'
 ```
 
 `LEGION_TEST_PG_DSN` remains required and is the only database input.

@@ -118,10 +118,11 @@ still with them; so does a question or the request you wait on being retracted b
 settlement, closed by anyone who is not a person, or handed back to your turn, once nothing else is
 with the person. A root waiting on a person gets no `design-approved` notice: when the task says
 "this resume is your design-approved wake", act on it as on `design-approved`.
-Your root holds its admission slot throughout that wait, since a root in `awaiting_person` keeps the one the
-daemon gave it ([Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label)), so that resume takes no slot
-and comes however full the cap is. An answered root stands in the admission line until the pass
-that resumes it, and nothing is sent to you about that wait: your
+Your root releases its admission row while it waits on a person and keeps its run permission
+([Admission and the `legion` label](https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label)).
+Its resume takes that row back without waiting for capacity, however full the ceiling is.
+An answered root remains in the admission line until the same pass resumes it.
+Nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
 fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`

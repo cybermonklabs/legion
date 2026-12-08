@@ -640,9 +640,9 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 // where it decides:
 //
 //  1. an issue waiting on a person (record.Issue.AwaitingPerson, a root in awaiting_person,
-//     answered or not) waits by design wherever the walk placed it: it keeps its slot while it
-//     waits (record.KeepsSlot, the ruling on dispatch://INFRA-1909), and once answered it
-//     stands in the line as well, so neither membership says anything of why it stands still;
+//     answered or not) waits by design wherever the walk placed it. It releases its row while
+//     waiting and keeps its permit. Once answered, its continuation resumes without waiting
+//     for capacity.
 //  2. an issue whose work merged and whose close waits (phase.Verifying) is not asked here.
 //     everyIssueWaitsByDesign reads that wait first, whatever lineCanMove answers
 //     (lineHolds.waitsForItsChecks, which tells a close that waits on an open child nobody
@@ -938,8 +938,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 // already started, so it waits for nothing of the daemon's and its tree is told like any other
 // stall, save where it gave its slot back to wait on another issue (waitsOnWorkOutsideItsTree
 // says which of those waits leave a tree unnamed). A running issue whose merge is pending
-// stands in merging. It keeps a slot only with a live approval binding
-// (record.SlotRule.KeepsSlotAt) and is not in the line either way. Its tree is named once every claim
+// stands in merging. MainRule keeps its runnable row independently of a review binding.
+// It is not in the waiting line. Its tree is named once every claim
 // of the tree is at rest and nothing of it has moved inside the bound. A merger at work keeps
 // such a tree unnamed. That is read from the claim and never from the phase
 // (record.TreeQuiet.AtWork, which the caller asks before this walk).

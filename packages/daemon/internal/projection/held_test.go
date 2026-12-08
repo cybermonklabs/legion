@@ -76,9 +76,9 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // task_stopped (record.HeldAtWork, record.HeldTaskStopped), so the two projections together read
 // every word.
 //
-// Four controls stand beside them, each an issue that must take no held row: a slot holder, a
+// Five controls stand beside them, each an issue that must take no held row: a slot holder, a
 // root a person answered, which waits in the line on no row since a person's wait reserves none,
-// and two of the running tree's ordinary shapes, which the disjointness of the lists turns on, each
+// and three of the running tree's ordinary shapes, which the disjointness of the lists turns on, each
 // in the state the admission pass leaves it in: a root whose design gate is shut holds its slot
 // and stands in active, and a root whose children go first and one an unfinished link holds have
 // each given their slot back for that wait (admit.releaseSlotsForWaits) and stand in waiting, with
@@ -129,7 +129,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	// start while LEGION-172 stands there, whatever row it holds. LEGION-174 is at work in
 	// implementing, a phase that keeps a slot, but holds no row and is not in the line. LEGION-175
 	// is at work with a slot. LEGION-176, merged and waiting in verifying for its close, holds no
-	// slot under any rule and reads close_waits (record.HeldCloseWaits).
+	// slot under either tested rule and reads close_waits (record.HeldCloseWaits).
 	openRoot := treeRoot("LEGION-170", "todo", phase.Admitted)
 	openRoot.ReleasedForWaitAt = &releasedAt
 	blockedChild := treeMember("LEGION-171", "LEGION-170", "LEGION-170", "todo", phase.Admitted)

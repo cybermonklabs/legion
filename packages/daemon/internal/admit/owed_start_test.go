@@ -190,9 +190,7 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase
-		// Both starts wait for their own first-admission row under MainRule.
-		waits bool
-	}{testing_: {role: claim.RoleTester, phase: phase.Testing, waits: true}, retro: {role: claim.RoleImplementer, phase: phase.Retro, waits: true}} {
+	}{testing_: {role: claim.RoleTester, phase: phase.Testing}, retro: {role: claim.RoleImplementer, phase: phase.Retro}} {
 		// The re-admission rewrites no phase: the phase a member's record carries is the phase it
 		// stands in, since the merge is what ends merging and no phase of this workflow waits for
 		// one.
@@ -209,9 +207,8 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 			t.Fatalf("the starts of %s = %+v, want the %s one, carrying its resume task: the only role of it that has run is the one whose phase it stands in",
 				child, starts, want.role)
 		}
-		if starts[0].needsSlot != want.waits || starts[0].claimable == want.waits {
-			t.Fatalf("the start of %s = %+v, want it marked for a slot = %t and claimable = %t: a start waits for the row its phase keeps, and runs at once where its phase keeps none",
-				child, starts[0], want.waits, !want.waits)
+		if !starts[0].needsSlot || starts[0].claimable {
+			t.Fatalf("the start of %s = %+v, want its first-admission row marked for a slot and unclaimable", child, starts[0])
 		}
 	}
 	for token, state := range claimStates(t, pool) {

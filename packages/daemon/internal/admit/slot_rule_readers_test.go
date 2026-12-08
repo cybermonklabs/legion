@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -254,7 +252,7 @@ func statusIn(stands phase.Phase) string {
 // that places it.
 //
 // No priority level is a choice of the rule: the ceiling counts every holder alike, and no level
-// starts a run outside it (dispatch://INFRA-8575). The intake's decode, admit's record of each
+// starts a run outside it. The intake's decode, admit's record of each
 // observation and the engine's write of a fact carry the priority to the record and read no rule.
 // No row.
 func slotRuleReaders() []slotRuleReader {
@@ -463,18 +461,6 @@ func acmeQueuedRoot(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	seedMirrorIn(t, pool, acmeProject, key, "todo")
 }
 
-// acmeChild records key as a member of root's running tree, filed under root, standing in stands
-// with the Dispatch status status and the board's rank rank, with its mirror row. It writes no
-// slot, as acmeRoot writes none.
-func acmeChild(t *testing.T, pool *pgxpool.Pool, key, root string, stands phase.Phase, status, rank string) {
-	t.Helper()
-	parent := root
-	putIssue(t, pool, record.Issue{Key: key, Tree: root, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: acmeProject, Title: key, Phase: stands, Generation: 1, Status: status,
-		DispatchStatus: status, Rank: rank, LastDispatchSeq: 1})
-	seedMirrorIn(t, pool, acmeProject, key, status)
-}
-
 // acmeProjectToken is acmeProject as the claim-keyed tables spell it (claim.ProjectToken).
 func acmeProjectToken(t *testing.T) string {
 	t.Helper()
@@ -493,16 +479,6 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 		t.Fatalf("the %s token of %s: %v", role, key, err)
 	}
 	return token
-}
-
-// signOffOf is the sign-off of key's own architect, as the route writes it: its claim, the
-// generation these fixtures seed (1) and the run of the step the issue stands in, which is the
-// zero entry for a root no step record of this fixture holds. The workflow judges all three again
-// under the fact lock (intake.ArchitectRequest), so a sign-off that named none of them would be
-// refused as one of an architect outside the tree.
-func signOffOf(t *testing.T, key string) intake.SignOff {
-	t.Helper()
-	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1}
 }
 
 // approvedGate registers root's design gate with a person's approval on its document's current
@@ -629,15 +605,6 @@ func phaseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return key + " stands in " + string(issue(t, pool, key).Phase)
 }
 
-// treeWord says whether key's tree stands open.
-func treeWord(t *testing.T, pool *pgxpool.Pool, key string) string {
-	t.Helper()
-	if treeOpenForProject(t, pool, acmeProject, key) {
-		return "the tree of " + key + " is open"
-	}
-	return "the tree of " + key + " is not open"
-}
-
 // openedWord is which of keys have a tree standing open.
 func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 	t.Helper()
@@ -662,84 +629,4 @@ func lineKeys(line []record.LineEntry) []string {
 		keys[i] = entry.Issue.Key
 	}
 	return keys
-}
-
-// heldWord is the word the rows a judgement left behind give key: the first row of key, as the
-// held list keeps it (record.HeldList).
-func heldWord(held []record.HeldIssue, key string) string {
-	for _, row := range held {
-		if row.Issue == key {
-			return key + " is held as " + string(row.Reason)
-		}
-	}
-	return key + " is held by no word"
-}
-
-// startsWord is the supervise starts key holds, each with the role it starts, whether it carries a
-// task, whether it waits for a slot and whether a lane may run it now.
-func startsWord(key string, starts []midPhaseStart) string {
-	if len(starts) == 0 {
-		return key + " has no start"
-	}
-	described := make([]string, 0, len(starts))
-	for _, start := range starts {
-		task, slot, lane := "no task", "waits for no slot", "a lane may run"
-		if start.task != "" {
-			task = "a task"
-		}
-		if start.needsSlot {
-			slot = "waits for a slot"
-		}
-		if !start.claimable {
-			lane = "no lane may run"
-		}
-		described = append(described, fmt.Sprintf("a start of the %s carrying %s, which %s and %s", start.role, task, slot, lane))
-	}
-	return key + " has " + strings.Join(described, "; ")
-}
-
-// owedWord says whether the project owes key a start that waits for a slot
-// (record.Store.OwedStarts, the read the line's returned part is built from).
-func owedWord(t *testing.T, pool *pgxpool.Pool, key string) string {
-	t.Helper()
-	var owes bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		owed, err := record.NewStore().OwedStarts(context.Background(), tx, acmeProject)
-		if err != nil {
-			t.Fatalf("list the starts %s owes: %v", acmeProject, err)
-		}
-		owes = slices.ContainsFunc(owed, func(start record.OwedStart) bool { return start.Issue == key })
-	})
-	if owes {
-		return "the project owes " + key + " a start that waits for a slot"
-	}
-	return "the project owes " + key + " no start that waits for a slot"
-}
-
-// stalledWord is the roots the tree-stalled notices name.
-func stalledWord(roots []string) string {
-	if len(roots) == 0 {
-		return "the controller is told of no stopped tree"
-	}
-	return "the controller is told that [" + strings.Join(roots, " ") + "] stopped"
-}
-
-// whyWord is the answer of `why` the state, read under rule, serves key (projection.Project).
-func whyWord(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, key string) string {
-	t.Helper()
-	var state string
-	inTx(t, pool, func(tx pgx.Tx) {
-		projected, err := projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(),
-			Project: acmeProject, Steps: config.DesignGate("").Steps(), Now: fixedNow, SlotRule: rule})
-		if err != nil {
-			t.Fatalf("project the state: %v", err)
-		}
-		if why := projected.Issues[key].Why; why != nil {
-			state = string(why.State)
-		}
-	})
-	if state == "" {
-		return key + " is served no why"
-	}
-	return key + " is served why " + state
 }

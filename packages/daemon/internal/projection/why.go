@@ -182,9 +182,9 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// are working now before it names the rest, and reads the close of a merged issue
 			// in verifying. The two working kinds carry no answer, because `why` answers for an
 			// issue that is not working now: an issue holding one of the cap's slots, which
-			// `admission.active` names, and an issue working in accepting, retro or merging with
-			// no slot bound by the effective review approval of its head, which stands in
-			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
+			// `admission.active` names, and work whose caller-supplied SlotRule leaves its phase
+			// slotless (atWorkInSlotlessPhase). MainRule counts every runnable post-review phase.
+			// The one slot holder that is not working
 			// now is an issue whose next change's start waits for the head its last pull request
 			// merged, which reads `waiting` while no place has given one.
 			if _, placed := active[issue.Key]; placed {

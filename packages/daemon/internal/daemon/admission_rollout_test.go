@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const admissionOldBinaryEnv = "LEGION_E2E_ADMISSION_OLD_BIN"
@@ -432,16 +433,23 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 	stop := launcher.startBase(r)
 	defer stop()
 
-	// Boot producers may still record facts after health answers (delivery-rank reads and the
-	// Dispatch echo of the boot's gated-steps publish). They do not use the API's fact source.
-	// Count settings and outbox rows as before, but attribute facts to the HTTP boundary:
-	// the retired handlers applied P0BoundChanged through api.server.apply under source "api".
+	// Only HTTP API facts use source "api". Boot publications and deliveries may still change
+	// outbox after health answers, so freeze its population across both observations.
+	observing := testwait.Context(t)
+	observation, err := r.pool.BeginTx(observing, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observation.Rollback(t.Context())
+	if _, err := observation.Exec(observing, "lock table outbox in share mode"); err != nil {
+		t.Fatal(err)
+	}
 	// ApplyFact commits its processed row with any settings or outbox work the fact writes.
 	// None of these requests redeems a claim grant or invokes the handoff's GitHub read.
 	// The exact no-route refusal below also rejects a retired success or success-shaped no-op.
 	writes := func() [3]int {
 		var counts [3]int
-		if err := r.pool.QueryRow(t.Context(), `select
+		if err := observation.QueryRow(observing, `select
 			(select count(*) from project_p0_bound_changes),
 			(select count(*) from outbox),
 			(select count(*) from processed_events where source = 'api')`).Scan(&counts[0], &counts[1], &counts[2]); err != nil {
@@ -463,6 +471,9 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 	admissionRetiredTool(t, r.d.base, trace)
 	if after := writes(); after != before {
 		t.Fatalf("retired operations wrote settings/outbox/API facts: before %v, after %v", before, after)
+	}
+	if err := observation.Rollback(observing); err != nil {
+		t.Fatal(err)
 	}
 
 	holder := r.create(asSession, "Legacy config ordinary holder", map[string]any{"labels": []string{"legion"}, "force": true})

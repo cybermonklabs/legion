@@ -206,7 +206,7 @@ type IdleRoot struct {
 	LingerUntil *time.Time
 	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
 	// whether that person has answered, which leaves the root waiting only for the admission pass
-	// that resumes it on the slot it holds.
+	// that resumes it and restores its row without a free-capacity check.
 	AwaitingPerson bool
 	Answered       bool
 }

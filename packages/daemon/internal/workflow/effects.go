@@ -1333,7 +1333,7 @@ const (
 //
 // A start whose issue keeps one of the cap's slots in the phase it starts is marked for it,
 // and the outbox holds such a row unclaimable while the issue holds no slot (store.go's
-// outboxInOrder). A start in accepting, retro or merging requires a live binding for that mark.
+// outboxInOrder). MainRule marks accepting, retro and merging independently of review bindings.
 // The cap counts the issues the daemon has started that keep a slot, each holding its row from
 // its start while it stands where the rule keeps one, except while it waits on another issue
 // (record.KeepsSlot, blockers.waitsOf), so a start claimable at once

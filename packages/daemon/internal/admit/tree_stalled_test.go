@@ -688,7 +688,7 @@ func loneTree(t *testing.T, standing phase.Phase, pr record.PullRequestState, be
 
 // lineMoves is the stall measure's liveness clause (lineCanMove) for the project, read as the
 // pass reads it: over the live records, the slots, the line one judgement builds
-// (blockers.JudgeLine) and the trees R6 counts at work (workingTrees), under no P0 bound.
+// (blockers.JudgeLine) and the trees the measure counts at work (workingTrees).
 func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var moves bool
@@ -1729,7 +1729,7 @@ func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 
 // A person wait releases capacity. A carried, unpermitted post-review phase can use that
 // capacity for its first admission, and the stall measure must agree with the promotion.
-func TestAFullCapWithAHandedOverRootPastItsReviewStillMoves(t *testing.T) {
+func TestAPersonWaitFreesCapacityForACarriedRootsFirstAdmission(t *testing.T) {
 	t.Parallel()
 	const (
 		awaiting = "LEGION-930"

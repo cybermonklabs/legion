@@ -640,10 +640,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// Every issue of a live tree carries that tree's quiet time (contract 111): `treeMovedAt`,
 	// the newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long
 	// it has been still at the instant the rest of this state is measured at. The pair is the
-	// tree's, so every issue of one tree carries the same two values — a child in accepting,
-	// retro or merging with no slot bound by the effective review approval of its head, and a
-	// done child recorded under the tree among them. What has stopped is the tree, not the issue
-	// a reader happens to hold.
+	// tree's, so every issue of one tree carries the same two values, including post-review
+	// work and done children recorded under the tree. What has stopped is the tree, not whichever
+	// issue a reader happens to hold.
 	// A tree that is no longer live is measured for nobody: its root is in no `admission.trees`
 	// entry, there is nothing of the deployment's left to wait on, and each of its issues carries
 	// neither key.

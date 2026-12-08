@@ -42,12 +42,9 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	}
 }
 
-// The slots reading counts its P0 holders by Issue.AdmissionPriority, so a holder is P0 by the
-// priority Dispatch resolves for it where Dispatch sent one, and by its own priority otherwise,
-// and never by its tree root's. Every holder is also a slot in use, counted once by the ceiling
-// (CapCounted) and in one of the five states, so the line says how many slots are in use and how
-// many of them are P0, and a P0 holder is no holder apart.
-func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
+// Legacy readers still receive the P0 census by resolved priority, falling back to own priority
+// only when Dispatch supplied none. Every holder also counts once in the shared ceiling.
+func TestSlotsReadingCountsAllHoldersTogetherAndPreservesLegacyP0Census(t *testing.T) {
 	resolved := func(p Priority, from string) Resolved { return Resolved{Priority: p, From: from, Known: true} }
 	holder := func(key string, own Priority, dispatch Resolved) SlotHolder {
 		return SlotHolder{Issue: Issue{Key: key, Tree: key, Priority: own, Resolved: dispatch}, State: HolderIdle}

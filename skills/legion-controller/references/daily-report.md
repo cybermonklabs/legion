@@ -56,7 +56,9 @@ A day with nothing finished says so in one sentence; when the lists do not fit, 
   Each tree whose next step waits on a person's answer (a park, deferral, finding or any other ask), with that ask's `dispatch://` reference, while the ask is open.
 
 - **Asks resolved with no answer.**
-  For each root in `admission.active` or `admission.waiting`, the newest `Asked whether to park:` and `Asked whether to defer:` comment of each key (step 1 of `skill://legion-controller/references/park-asks.md`, once with each prefix) whose ask was resolved with no answer, unless its wait has ended.
+  For each root in `admission.trees`, read the newest `Asked whether to park:` and `Asked whether to defer:` comment of each key.
+  Use step 1 of `skill://legion-controller/references/park-asks.md`, once with each prefix.
+  Report each ask resolved with no answer, unless its wait has ended.
 
 - **Free slots**, counted in issues, as `skill://legion-controller/references/admission.md#free-slots` says.
 
