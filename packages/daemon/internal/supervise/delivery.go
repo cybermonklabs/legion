@@ -622,6 +622,11 @@ func pendingID(p *Delivery) string {
 // delivery's queued time, and a second task of the entry it names keeps the time the first was
 // queued at (EntryHandshake.queued).
 //
+// Before a new entry's task can take the slot, its phase, run and entry are judged under the
+// machine's lock (phaseHolds). Once queued, that delivery owns the slot until its turn retires it
+// or its phase or run ends. A later entry of the same phase and run waits behind it rather than
+// discarding the held task; the completion fence judges the entry the worker actually took.
+//
 // One request carrying an entry is not decided by it: one marked a resend
 // (RequestDeliver.ResendEntry), which is the held phase's retry
 // (record.SuperviseRequest.ResendEntry, workflow.Engine.restart). That start hands the role the
@@ -803,6 +808,17 @@ func pendingID(p *Delivery) string {
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
 	queued := m.given(request)
+	if !queued && request.Entry > 0 {
+		holds, err := m.phaseHolds(ctx, Delivery{Phase: request.Phase, Generation: request.Generation, Entry: request.Entry})
+		if err != nil {
+			return err
+		}
+		if !holds {
+			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is not given to the claim",
+				"delivery", id, "phase", request.Phase, "generation", request.Generation, "entry", request.Entry)
+			return nil
+		}
+	}
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil

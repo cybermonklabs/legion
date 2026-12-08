@@ -1390,15 +1390,15 @@ type Deps struct {
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
-	// PhaseHolds says whether d, a delivery queued for c, is still the work of c's issue: the
-	// workflow enqueues a task for the phase, run and entry its issue was in, and the outbox refuses
-	// to start a role for a phase or an entry the issue has left (daemon/outbox.go), so a delivery
-	// queued before the phase, the run or the entry moved on is that same staleness one step later
-	// and is dropped rather than sent. The same answer judges a start's work before the claim is
-	// brought back for it (StartWork), as a delivery of that phase and run. It is asked only about a
-	// delivery or a start that names a phase; a task an operator delivered by hand names none and is
-	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
-	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
+	// PhaseHolds says whether d is still the work of c's issue. Before queue gives a new entry's
+	// task to the claim, the workflow checks its phase, run and entry against the record, closing
+	// the window after the outbox's start fence. Once c.Pending holds d, it keeps that entry's
+	// work ahead of later entries of the same phase and run; the answer still drops it where its
+	// phase or run ends. The completion fence judges the entry the worker took.
+	// The same answer judges a start before the claim is brought back (StartWork), as a delivery
+	// of its phase and run. It is asked only about a delivery or start that names a phase; an
+	// operator's task names none and is never put to it. Generation 0 names no run, entry 0 no
+	// entry, and nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
