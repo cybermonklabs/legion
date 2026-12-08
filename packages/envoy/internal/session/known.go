@@ -84,6 +84,10 @@ const (
 	knownBucketRetryMax   = 5 * time.Minute
 )
 
+// repairAttemptTimeout bounds one background repair's hold of repairMu, independently of the
+// store's lifetime. A lookup, create or watcher move that outlasts it is left for a later attempt.
+const repairAttemptTimeout = 30 * time.Second
+
 // KnownSession is one record of the envoy_known_sessions bucket, keyed by session id: a session
 // that registered within KnownSessionRetention, whether it is registered now or not. Its Topics
 // are the topics the session's interest row stores (store.Interest.Topics), and its session
@@ -137,6 +141,8 @@ type knownSessionsOpts struct {
 	// clock arms the background repair's waits between attempts (repairUntilStopped): the wall
 	// clock (clock.Real) unless a test sets a fake (withKnownSessionTimers, export_test.go).
 	clock envoyclock.Clock
+	// attemptBound replaces the background attempt's timeout only in tests.
+	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
 	// (withKnownSessionRetry, export_test.go).
@@ -238,6 +244,8 @@ type KnownSessions struct {
 	// struct literal, is the wall clock (repairUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
+	// attemptBound is nil in production, which uses repairAttemptTimeout (attemptContext).
+	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
 	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
 	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
@@ -307,9 +315,8 @@ type KnownSessions struct {
 	// and only while none runs (armRepair), and only the goroutine itself retires it, in the same
 	// hold as the attempt that found nothing left to repair. It is a ctxlock.Mutex so that a
 	// reconnect hook's run waits for it only while the run lasts (LockContext): the retry holds it
-	// through an attempt whose request takes no context, and on a connection that dropped with that
-	// request unanswered the attempt waits out the request's own bound, which would hold every other
-	// hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
+	// through an attempt bounded by repairAttemptTimeout, and waiting out that attempt would hold
+	// every other hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
 	repairMu  ctxlock.Mutex
 	repairing bool
 	// moveFailed is set by a move to a recovered connection that failed and cleared by the next
@@ -334,6 +341,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		clock:        opts.clock,
 		log:          opts.log,
+		attemptBound: opts.attemptBound,
 		replicas:     opts.replicas,
 		openWait:     opts.openWait,
 		serveWait:    opts.serveWait,
@@ -438,7 +446,9 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	if _, err := opening.KeyValue(bus.KnownSessionBucket); errors.Is(err, nats.ErrBucketNotFound) {
+	if _, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
+		return opening.KeyValue(bus.KnownSessionBucket)
+	}); errors.Is(err, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,
 			TTL:      KnownSessionRetention,
@@ -567,16 +577,28 @@ func (s *KnownSessions) repairUntilStopped() {
 	}
 }
 
+// attemptContext bounds a background repair independently of the store's lifetime. Tests can
+// replace its deadline to end an attempt without waiting for the wall clock.
+func (s *KnownSessions) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.attemptBound != nil {
+		return s.attemptBound(ctx)
+	}
+	return context.WithTimeout(ctx, repairAttemptTimeout)
+}
+
 // retryRepair is the background retry's attempt (attemptRepair), which retires the retry when it
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
-// another caller's lands between them either. The attempt runs until the store stops
-// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
+// another caller's lands between them either. The attempt ends at repairAttemptTimeout or when
+// the store stops (untilStopped), so a stalled bucket lookup, create or watcher move releases
+// repairMu without waiting for the store's lifetime to end.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
+	ctx, cancelAttempt := s.attemptContext(ctx)
+	defer cancelAttempt()
 	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
 		s.repairing = false
