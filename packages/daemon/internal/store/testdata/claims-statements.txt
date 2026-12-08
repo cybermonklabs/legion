@@ -91,6 +91,7 @@ internal/store issueStopFences 1 same issue
 internal/store liveClaimsOf 1 changed live
 internal/store lockedClaim 1 same token
 internal/store lockedClaim 2 same issue
+internal/store markClaimSignOffTx 1 same token
 internal/store pendingTreeClaims 1 changed tree-live
 internal/store putBackARetakenConfirmation 1 same token
 internal/store readIdleView 1 same issue

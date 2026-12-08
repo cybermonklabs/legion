@@ -180,7 +180,7 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
 // testdata/claims-statements-at-main.txt holds each text of each statement of the measurement's
-// main source, 15ee484dd5f491f2fa659b6c9439bbeb737783da, one line per text. Regenerate it with
+// main source, 3871546b5842246dac6039af2dc84464127747f9, one line per text. Regenerate it with
 // historical walker a68109f6b4d313c483be319289e8779be8dfbdee, its maxCombinations raised from 64
 // to 1024 (main's mergeHistory sends a text in 120 combinations), and `go test ./internal/textcheck/
 // -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>

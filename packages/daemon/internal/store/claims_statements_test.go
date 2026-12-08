@@ -683,6 +683,12 @@ func writeRows() []planRow {
 			_, err := f.st.PutClaimStep(ctx, planToken, supervise.StepRecord{At: at, Tool: "bash", CallID: "call-1", StartedAt: at})
 			return err
 		}),
+		one("internal/store markClaimSignOffTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := markClaimSignOffTx(ctx, tx, planToken, 100, at, 1)
+				return err
+			})
+		}),
 		one("internal/store upsertClaim 1", pgplan.Bound{Allowance: 1}, upsert(existing)),
 		one("internal/store upsertClaim 1", pgplan.Bound{}, upsert(fresh)),
 	}
