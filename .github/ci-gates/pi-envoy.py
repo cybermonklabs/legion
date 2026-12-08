@@ -4,6 +4,24 @@ GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     ("packages/pi-envoy/**", f"{at('pi-envoy', 'Typecheck pi-envoy')}, test and pack in packages/pi-envoy"),
     ("packages/pi-shared/src/**", "packages/pi-envoy/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts; the bundle inlines it"),
     ("packages/pi-shared/test/**", "`packages/pi-envoy/extensions/dispatch-first-omp.test.ts#@legion/pi-shared/test/omp-harness`, `packages/pi-envoy/src/skills-guard.test.ts#@legion/pi-shared/test/skills-guard`, `packages/pi-envoy/scripts/prepack.test.ts#@legion/pi-shared/test/skills-guard`"),
+    ("packages/pi-legion/src/classify.ts", "`packages/pi-legion/src/stall-exits.ts#LegionSessionKind` imports it, and "
+                                          f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles stall-exits.ts through "
+                                          "`packages/pi-legion/test/stall-watchdog-pane.ts#stallExitsFile` and "
+                                          "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge`"),
+    ("packages/pi-legion/src/stall-abort.ts", "`packages/pi-legion/test/stall-watchdog-pane.ts#STALL_RESTART_MESSAGE` imports it, and "
+                                             f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles that helper through "
+                                             "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge`"),
+    ("packages/pi-legion/src/stall-evidence.ts", "`packages/pi-legion/test/stall-watchdog-pane.ts#StallWatchRecord` imports it, and "
+                                                f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles that helper through "
+                                                "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge`"),
+    ("packages/pi-legion/src/stall-exits.ts", "`packages/pi-legion/test/stall-watchdog-pane.ts#stallExitsFile` imports it, and "
+                                             f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles that helper through "
+                                             "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge`"),
+    ("packages/pi-legion/test/stall-watchdog-pane.ts", "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge` imports it, and "
+                                                     f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles that test"),
+    ("packages/pi-legion/test/transcript-entries.ts", "`packages/pi-legion/test/stall-watchdog-pane.ts#transcriptEntries` imports it, and "
+                                                    f"{at('pi-envoy', 'Typecheck pi-envoy')} compiles that helper through "
+                                                    "`packages/pi-envoy/test/resume-real-host-rare-omp.test.ts#warmedWedge`"),
     (TEST_FIXTURES_SRC, "packages/pi-envoy's extensions and src tests import @legion/test-fixtures"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     ("packages/envoy-client/test/**", "`packages/pi-envoy/extensions/envoy.test.ts#@legion/envoy-client/test/` imports modules of that directory, keyed-layer, route-answers and nats-server among them, and `packages/pi-envoy/extensions/askgate/decision-record.test.ts#fakeRecordClient` and `packages/pi-envoy/extensions/askgate/decision-record.test.ts#recordNotFound` its fake-dispatch"),

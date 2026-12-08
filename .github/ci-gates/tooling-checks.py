@@ -35,6 +35,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                                                   f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
     ("packages/pi-envoy/src/stop-withdrawn.ts", "`scripts/e2e/lib/dispatch-live-stop.ts#STOP_WITHDRAWN_ENTRY` imports it, and "
                                               f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that helper"),
+    ("packages/pi-envoy/src/custom-entries.ts", "`packages/pi-envoy/src/stop-withdrawn.ts#customEntryData` imports it, and "
+                                               f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles stop-withdrawn.ts "
+                                               "through `scripts/e2e/lib/dispatch-live-stop.ts#STOP_WITHDRAWN_ENTRY`"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`scripts/e2e/plan-pointer-drive.ts#workerPane` imports it, and "
                                                                   f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} "
                                                                   "compiles that driver"),

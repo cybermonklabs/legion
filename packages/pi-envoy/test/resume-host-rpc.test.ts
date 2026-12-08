@@ -4,9 +4,8 @@ import * as path from "node:path";
 import { type Cleanup, spawnRpc } from "@legion/pi-shared/test/omp-harness";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { RESUME_PROOF_ROOT } from "./resume-host-contract";
 
-const directories = temporaryDirectories("resume-rpc-framing", { root: RESUME_PROOF_ROOT });
+const directories = temporaryDirectories("resume-rpc-framing");
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
