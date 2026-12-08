@@ -200,7 +200,9 @@ func TestCensusReadsTheAttributesAPendingAlterTypeGivesACompositeType(t *testing
 // once, naming the extension; the same statements with no update of vector refuse nothing. A
 // pending drop extension keeps the types of the extension among an untyped literal's candidates,
 // which reads more, never less: after drop extension hstore, an untyped literal is still refused
-// naming ghstore and hstore. The vector fixture creates vector where the database lacks it. An
+// naming ghstore and hstore. A create extension after a pending drop of the same extension runs
+// the install script again and is refused, while create extension if not exists of the installed
+// hstore refuses nothing. The vector fixture creates vector where the database lacks it. An
 // update needs the extension's owner or a superuser, which the test's role need not be, so the
 // migrations that update vector do not run.
 func TestCensusRefusesTheTypesOfAnExtensionAPendingAlterExtensionUpdates(t *testing.T) {
@@ -212,10 +214,7 @@ func TestCensusRefusesTheTypesOfAnExtensionAPendingAlterExtensionUpdates(t *test
 			reason: "which a pending alter extension update changes", naming: "vector"}
 	}
 	t.Run("vector", func(t *testing.T) {
-		conn, check := codeDatabases(t, ctx, `
-create extension if not exists vector;
-create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
-`)
+		conn, check := codeDatabases(t, ctx, vectorFixtureSQL)
 		runRoutes(t, ctx, conn, check, []routeRow{
 			updated("a coercion to a type of the extension", []string{update, "select '[1,2]'::vector;"}, 1),
 			updated("a coercion to a type of the extension after its update in the same migration", []string{update + "\nselect '[1,2]'::vector;"}, 2),
@@ -232,6 +231,10 @@ create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled =
 		runInputRows(t, ctx, conn, check, []inputRow{
 			{routeRow: routeRow{name: "an untyped literal after a pending drop extension", migrations: []string{"drop extension hstore cascade;", "select length('1');"}, runs: true},
 				statement: 1, inputs: []typeInput{{typ: "ghstore", function: "ghstore_in"}, {typ: "hstore", function: "hstore_in"}}},
+			{routeRow: routeRow{name: "a create extension after a pending drop of it", migrations: []string{"drop extension hstore cascade;\ncreate extension hstore;"},
+				refusal: codeRefusal(2), reason: "creates the extension hstore: the census cannot read the extension's install script", runs: true}},
+			{routeRow: routeRow{name: "control: create extension if not exists of the installed extension", migrations: []string{"create extension if not exists hstore;"},
+				refusesNothing: true, runs: true}},
 		})
 	})
 }

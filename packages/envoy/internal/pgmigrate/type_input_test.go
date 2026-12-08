@@ -357,6 +357,13 @@ func TestCensusReadsAnOperatorAndACastTheCatalogHolds(t *testing.T) {
 	}, nil)
 }
 
+// vectorFixtureSQL creates vector where the database lacks it, and vecs, an empty table with a
+// plain-stored vector column that holds no page.
+const vectorFixtureSQL = `
+create extension if not exists vector;
+create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
+`
+
 // The census admits a coercion to vector, whose input function vector_in and whose cast
 // functions each call a symbol of pgvector's library the census knows writes no table
 // (vectorSymbols): an insert into vecs, a table whose vector column is stored plain, so it holds no
@@ -366,10 +373,7 @@ func TestCensusReadsAnOperatorAndACastTheCatalogHolds(t *testing.T) {
 func TestCensusAdmitsACoercionToVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn, check := codeDatabases(t, ctx, `
-create extension if not exists vector;
-create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
-`)
+	conn, check := codeDatabases(t, ctx, vectorFixtureSQL)
 	runRoutes(t, ctx, conn, check, []routeRow{
 		{name: "control: an array cast to vector", migrations: []string{"insert into vecs (id, v) values (1, ARRAY[1,2]::vector);"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
@@ -390,8 +394,9 @@ create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled =
 // no implementation a pending definition names; an alter extension vector update, in the same
 // migration and an earlier one; and an alter extension vector drop of it. The fixture creates
 // vector where the database lacks it. The statement that refuses nothing runs on a copy of the
-// fixture, in a transaction rolled back; the others need the test's role to own vector or its
-// functions, which it need not, so they do not run.
+// fixture, in a transaction rolled back; the refusal rows do not run. In particular,
+// hnswhandler(null) does not resolve: its argument type is internal, to which Postgres cannot
+// cast the unknown null.
 func TestCensusJudgesAFunctionOfVectorByItsLibraryAndSymbol(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -416,8 +421,10 @@ create table hvecs (id int, h halfvec(2) storage plain) with (autovacuum_enabled
 		refused("a pending create or replace of the function of the same symbol", []string{
 			"create or replace function l2_norm(halfvec) returns double precision language c immutable strict parallel safe as '$libdir/vector', 'halfvec_l2_norm';\n" + norm},
 			2, "l2_norm"),
-		refused("a pending update of the extension", []string{update + "\n" + norm}, 2, "l2_norm"),
-		refused("an update of the extension an earlier pending migration makes", []string{update, norm}, 1, "l2_norm"),
+		{name: "a pending update of the extension", migrations: []string{update + "\n" + norm},
+			refusal: codeRefusal(2), reason: "the function belongs to the extension vector, which a pending alter extension update changes"},
+		{name: "an update of the extension an earlier pending migration makes", migrations: []string{update, norm},
+			refusal: codeRefusal(1), reason: "the function belongs to the extension vector, which a pending alter extension update changes"},
 		refused("a pending drop of the function from the extension", []string{"alter extension vector drop function l2_norm(halfvec);\n" + norm}, 2, "l2_norm"),
 	}, nil)
 }
@@ -430,29 +437,40 @@ create function public.vector_size(vector) returns integer language c volatile s
 create function public.vector_size_short(vector) returns integer language c immutable strict as 'vector', 'vector_dims';
 `
 
+// vectorMemberTypeSQL creates vecalias, a base type in public that belongs to no extension,
+// whose input function vecalias_in, a function in c of the reviewed symbol vector_in in
+// $libdir/vector, the fixture makes a member of vector.
+const vectorMemberTypeSQL = `
+create type public.vecalias;
+create function public.vecalias_in(cstring, oid, integer) returns public.vecalias language c immutable strict as '$libdir/vector', 'vector_in';
+create function public.vecalias_out(public.vecalias) returns cstring language c immutable strict as '$libdir/vector', 'vector_out';
+create type public.vecalias (input = public.vecalias_in, output = public.vecalias_out, internallength = variable, storage = external);
+alter extension vector add function public.vecalias_in(cstring, oid, integer);
+`
+
 // A function in c of a reviewed symbol of $libdir/vector writes no table whatever its SQL name,
 // its volatility, and whether an extension holds it: a call of vector_size, a volatile function
 // outside vector of the symbol vector_dims, refuses nothing. The library must be vector's as
 // pg_proc.probin names it, exactly: a call of vector_size_short, the same symbol in the library
-// vector, is refused. Each migration runs on a copy of the fixture, in a transaction rolled back.
-// A function in c needs a superuser, so the test fails under any other login rather than skip,
-// since a skipped run reports ok.
+// vector, is refused. An untyped literal can be read as vecalias, whose input function belongs to
+// vector while vecalias does not: with no update it refuses nothing, and after a pending alter
+// extension vector update it is refused naming that input function's update. Each migration that
+// runs, runs on a copy of the fixture, in a transaction rolled back. A function in c needs a
+// superuser, so the test fails under any other login rather than skip, since a skipped run
+// reports ok.
 func TestCensusJudgesAFunctionInCByItsExactLibraryWhateverItsNameAndExtension(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn, check := codeDatabases(t, ctx, `
-create extension if not exists vector;
-create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
-`)
-	for _, db := range []*pgx.Conn{conn, check} {
-		if _, err := db.Exec(ctx, vectorAliasSQL); err != nil {
-			t.Fatalf("create the functions in c, which needs a superuser: %v", err)
-		}
-	}
+	conn, check := codeDatabases(t, ctx, vectorFixtureSQL+vectorAliasSQL+vectorMemberTypeSQL)
 	runRoutes(t, ctx, conn, check, []routeRow{
 		{name: "control: a function outside the extension of a reviewed symbol", migrations: []string{"select vector_size(v) from vecs;"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
 		{name: "the same symbol in a library of another name", migrations: []string{"select vector_size_short(v) from vecs;"},
 			refusal: codeRefusal(1), reason: unknownNative("vector_size_short"), runs: true},
+		{name: "control: an untyped literal a member input function of vector can read", migrations: []string{"select length('1');"},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+		{name: "an untyped literal after an update of its candidate input function's extension", migrations: []string{
+			"alter extension vector update;\nselect length('1');"},
+			refusal: codeRefusal(2), reason: "vecalias, whose input function vecalias_in(cstring, oid, integer): the function belongs to the extension vector, which a pending alter extension update changes"},
 	}, nil)
 }

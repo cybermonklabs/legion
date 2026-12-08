@@ -59,11 +59,13 @@ type codeReader struct {
 	literals     []*codeLiteralInput
 	literalsRead bool
 	// extensions are extensions whose pending create or update can introduce types the census
-	// cannot read. updatedExtensions also invalidates catalog types, for the functions of each
-	// such extension the library and symbol rule of nativeReason, and its aggregates
-	// (codeFollower.aggregate).
+	// cannot read. updatedExtensions invalidates their catalog types and every function of
+	// those extensions, whose definitions an update script can replace (updatedFunction).
 	extensions        []string
 	updatedExtensions map[string]bool
+	// installedExtensions says, for each extension a pending create or drop extension names,
+	// whether it is installed after the last such statement (createExtension, dropExtension).
+	installedExtensions map[string]bool
 	// pathSchemas holds, by search path, the current_schema() of a body whose search path it is,
 	// read once for each (schemaOf).
 	pathSchemas map[string]*string
@@ -99,11 +101,11 @@ type codeFunction struct {
 	// does not call a strict input function for a null literal.
 	strict bool
 	// library and symbol are pg_proc.probin and pg_proc.prosrc of a catalog function in c: the
-	// shared library and the C function in it that Postgres calls. extension is the extension a
-	// catalog function in c or a catalog aggregate is a member of (pg_depend deptype e), or the one
-	// a pending alter extension … add gives it (changeMembership). Each is "" for any other
-	// function and for a pending definition, a create or replace over a catalog function included
-	// (nativeReason, codeFollower.aggregate).
+	// shared library and the C function in it that Postgres calls. Both are "" for any other
+	// function and for a pending definition, including a create or replace of a catalog function.
+	// extension is the extension a catalog function with oid 16384 or above belongs to
+	// (pg_depend deptype e), or "". A create or replace keeps it; a pending alter extension …
+	// add or drop sets or clears it for any function (changeMembership).
 	library, symbol, extension string
 	// aggregate is what an aggregate runs (codeAggregate), nil for any other function.
 	aggregate *codeAggregate
@@ -118,8 +120,8 @@ func (f *codeFunction) native() bool { return f.language == "internal" || f.lang
 // a user's object (16384).
 func (f *codeFunction) builtin() bool { return f.oid > 0 && f.oid < 16384 }
 
-// judgedNative says the census judges f by the native rule (nativeReason) rather than read its
-// body: a native, or a built-in no pending statement changed.
+// judgedNative says the census reads no body of f: it judges f by the native rule (nativeReason)
+// or, for an aggregate, follows the functions it runs (codeFollower.aggregate).
 func (f *codeFunction) judgedNative() bool {
 	return f.native() || f.builtin() && !f.changed
 }
@@ -235,7 +237,7 @@ func newCodeReader(ctx context.Context, q Querier, schema *string) *codeReader {
 		types: map[string][]codeType{}, typeNames: map[string]bool{},
 		domains: map[uint32]*codeDomain{}, domainNames: map[string]*codeDomain{}, typeDomains: map[uint32][]uint32{},
 		typeDefs: map[string]*codeTypeDef{}, inputTypes: map[uint32]*codeInputType{},
-		updatedExtensions: map[string]bool{}, deferred: map[string][]func() error{}, pathSchemas: map[string]*string{}, memo: newParseMemo()}
+		updatedExtensions: map[string]bool{}, installedExtensions: map[string]bool{}, deferred: map[string][]func() error{}, pathSchemas: map[string]*string{}, memo: newParseMemo()}
 }
 
 // loadTypes reads every type of the catalog named name, once.
@@ -365,15 +367,15 @@ func nameParts(parts []*pg_query.Node) (schema, name string) {
 
 // Every catalog function is identified by oid, including when a trigger, operator or cast loads
 // it before a call does. Loading its former name never resurrects a dropped or renamed function.
-// A function in c also carries its library and its symbol, a function in c and an aggregate the
-// extension it is a member of (codeFunction.library), and an aggregate what pg_aggregate names
+// A function in c also carries its library and symbol, every function with oid 16384 or above
+// the extension it belongs to (codeFunction.extension), and an aggregate what pg_aggregate names
 // for it (catalogAggregate). Each subquery runs within the one query, for those rows alone.
 const codeFunctionColumns = `p.oid, n.nspname::text, p.proname::text, l.lanname::text,
 	p.provolatile::text, p.prokind::text, p.proargtypes::oid[],
 	array(select format_type(a, null) from unnest(p.proargtypes) a), p.pronargdefaults::int,
 	p.provariadic <> 0, coalesce(p.proconfig, '{}'), p.proisstrict,
 	case when l.lanname = 'c' then coalesce(p.probin, '') else '' end, case when l.lanname = 'c' then p.prosrc else '' end,
-	case when l.lanname = 'c' or p.prokind = 'a' then coalesce((select fe.extname::text from pg_depend fd join pg_extension fe on fe.oid = fd.refobjid
+	case when p.oid >= 16384 then coalesce((select fe.extname::text from pg_depend fd join pg_extension fe on fe.oid = fd.refobjid
 		where fd.classid = 'pg_proc'::regclass and fd.objid = p.oid and fd.refclassid = 'pg_extension'::regclass and fd.deptype = 'e'), '') else '' end,
 	case when p.prokind = 'a' then (select array[fa.aggtransfn::oid, fa.aggfinalfn::oid, fa.aggcombinefn::oid, fa.aggserialfn::oid,
 			fa.aggdeserialfn::oid, fa.aggmtransfn::oid, fa.aggminvtransfn::oid, fa.aggmfinalfn::oid, coalesce(fo.oprcode::oid, 0::oid),
@@ -654,19 +656,37 @@ func (c *codeReader) createFunction(n *pg_query.CreateFunctionStmt, text string,
 		body, err = statementsOfText(functionBody(n))
 		f.parsedBody = &parsed[[]statement]{body, err}
 	}
-	key := codeName(schema, name)
-	for _, old := range c.functions[key] {
+	c.define(f, c.replaceable(f))
+	return body, nil
+}
+
+// replaceable is the function a pending create or replace of f replaces: the one the census has
+// not dropped of f's schema, name and argument types; nil where there is none.
+func (c *codeReader) replaceable(f *codeFunction) *codeFunction {
+	for _, old := range c.functions[codeName(f.schema, f.name)] {
 		if !old.dropped && slices.Equal(old.args, f.args) {
-			oid := old.oid
-			*old = *f
-			old.oid = oid
-			old.changed = true
-			old.replaced = true
-			return body, nil
+			return old
 		}
 	}
-	c.functions[key] = append(c.functions[key], f)
-	return body, nil
+	return nil
+}
+
+// define stores f, a pending create function or create aggregate, and answers the function it
+// stored: over old (replaceable), where f replaces one, keeping old's oid and the extension it
+// is a member of, as Postgres's ProcedureCreate keeps both through create or replace, and
+// otherwise as a function of its own.
+func (c *codeReader) define(f, old *codeFunction) *codeFunction {
+	if old == nil {
+		key := codeName(f.schema, f.name)
+		c.functions[key] = append(c.functions[key], f)
+		return f
+	}
+	oid, extension := old.oid, old.extension
+	*old = *f
+	old.oid, old.extension = oid, extension
+	old.changed = true
+	old.replaced = true
+	return old
 }
 
 // functionBody is the string body a create function's as option gives (its first part, the one
@@ -1292,6 +1312,21 @@ func (c *codeReader) operator(n *pg_query.DefineStmt, path []string) error {
 	return nil
 }
 
+// operatorOf is the operator named name of signature that the census has not dropped, in the
+// first schema of path that holds one; nil where none does. Each schema holds at most one such
+// operator: the catalog's are unique by schema, name and signature, and operator drops the one a
+// pending create operator replaces.
+func (c *codeReader) operatorOf(name, signature string, path []string) *codeOperator {
+	for _, schema := range path {
+		for _, op := range c.operators[name] {
+			if !op.dropped && op.schema == schema && op.signature == signature {
+				return op
+			}
+		}
+	}
+	return nil
+}
+
 // loadCasts reads, once, the catalog's casts to target, each with its function, which it keeps
 // for functionOID.
 func (c *codeReader) loadCasts(target string) error {
@@ -1322,6 +1357,17 @@ func (c *codeReader) loadCasts(target string) error {
 	return rows.Err()
 }
 
+// updatedFunction says why the census does not trust fn after a pending alter extension … update
+// of the extension fn belongs to, whose update script can replace fn's definition; "" where no
+// such update is pending. A call reads it before any body (codeFollower.function), and an untyped
+// literal before the native rule of a candidate input function (codeFollower.literal).
+func (c *codeReader) updatedFunction(fn *codeFunction) string {
+	if !c.updatedExtensions[fn.extension] {
+		return ""
+	}
+	return "the function belongs to the extension " + fn.extension + ", which a pending alter extension update changes, whose update script can replace the function's definition"
+}
+
 // nativeReason says why the census does not know the effect of the native function f, or "" where
 // f writes no table. Volatility admits only initdb's unchanged stable or immutable functions: an
 // extension or a pending definition can declare any C function stable, so volatility alone is no
@@ -1334,8 +1380,7 @@ func (c *codeReader) loadCasts(target string) error {
 // Any other function writes no table only where the catalog's implementation is one of pgvector's
 // pure computations: its library is vectorLibrary and its symbol one of vectorSymbols, whatever its
 // name, its volatility, and the extension that holds it, if one does, and that extension's version.
-// A pending statement that changed it (changed), or a pending alter extension update of the
-// extension it is a member of, whose script can replace it (updatedExtensions), takes that away.
+// A pending statement that changed it (changed) takes that away.
 // Any other library or symbol is refused.
 func (c *codeReader) nativeReason(f *codeFunction) string {
 	if f.builtin() {
@@ -1349,7 +1394,7 @@ func (c *codeReader) nativeReason(f *codeFunction) string {
 		if _, ok := volatileNativeEffects[key]; ok && !f.replaced {
 			return ""
 		}
-	} else if !f.changed && f.library == vectorLibrary && vectorSymbols[f.symbol] && !c.updatedExtensions[f.extension] {
+	} else if !f.changed && f.library == vectorLibrary && vectorSymbols[f.symbol] {
 		return ""
 	}
 	return f.name + " is a native function whose effect the census does not know"

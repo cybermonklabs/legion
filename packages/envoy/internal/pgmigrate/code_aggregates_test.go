@@ -12,10 +12,10 @@ import (
 // writing_less; final_writes, combine_writes and sort_writes, aggregates of built-in transition
 // functions whose final function, combine function and sort operator write; step_writes, whose
 // transition function writes; quiet_sum, which writes nothing; recursive_writes, whose
-// transition function calls it again and writes; and ordered_step, ordered_final and
-// extra_final, an ordered-set aggregate's transition function and final function of its one
-// direct argument, and a final function of an aggregate's state and its one argument, the last
-// two of which write.
+// transition function calls it again and writes, and whose final function writes; and
+// ordered_step, ordered_final and extra_final, an ordered-set aggregate's transition function and
+// final function of its one direct argument, and a final function of an aggregate's state and its
+// one argument, the last two of which write.
 const aggregateFixtureSQL = `
 create extension if not exists vector;
 create function census_flag() returns integer language plpgsql as $$ begin ` + writesBig + `; return 1; end $$;
@@ -35,7 +35,7 @@ create aggregate step_writes(integer) (sfunc = writing_step, stype = integer, in
 create aggregate quiet_sum(integer) (sfunc = int4pl, stype = integer, initcond = '0');
 create function recursive_step(state integer, value integer) returns integer language plpgsql as $$
 	begin if value > 0 then perform recursive_writes(value - 1); end if; perform census_flag(); return state; end $$;
-create aggregate recursive_writes(integer) (sfunc = recursive_step, stype = integer, initcond = '0');
+create aggregate recursive_writes(integer) (sfunc = recursive_step, stype = integer, initcond = '0', finalfunc = writing_final);
 create function ordered_step(state integer, value integer) returns integer language sql as $$ select state $$;
 create function ordered_final(state integer, fraction integer) returns integer language plpgsql as $$ begin perform census_flag(); return state; end $$;
 create function extra_final(state integer, value integer) returns integer language plpgsql as $$ begin perform census_flag(); return state; end $$;
@@ -54,8 +54,9 @@ func bigThrough(route ...string) []reached {
 // whose final function writes, one whose combine function writes and one whose sort operator's
 // function writes each reach big through that function, though its transition function is a
 // built-in. An aggregate whose transition function calls the aggregate again ends its walk and
-// reaches big. Each census refuses big for its size. An aggregate of built-in functions refuses
-// nothing. Each migration runs on a copy of the fixture, in a transaction rolled back.
+// reaches big, without reading the final function under that nested call's route. Each census
+// refuses big for its size. An aggregate of built-in functions refuses nothing. Each migration
+// runs on a copy of the fixture, in a transaction rolled back.
 func TestCensusFollowsEveryFunctionAnAggregateRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,7 +73,8 @@ func TestCensusFollowsEveryFunctionAnAggregateRuns(t *testing.T) {
 		{name: "a sort operator whose function writes", migrations: []string{"select sort_writes(1);"},
 			reaches: bigThrough("(statement 1 calls sort_writes(integer), whose sort operator's function writing_less("), runs: true},
 		{name: "a transition function that calls its aggregate", migrations: []string{"select recursive_writes(1);"},
-			reaches: bigThrough("(statement 1 calls recursive_writes(integer), whose transition function recursive_step("), runs: true},
+			reaches: bigThrough("(statement 1 calls recursive_writes(integer), whose transition function recursive_step("), runs: true,
+			notRoutes: []string{", which calls recursive_writes(integer), whose final function"}},
 		{name: "control: an aggregate of built-in functions", migrations: []string{"select quiet_sum(id) from small;"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
 	}, nil)
@@ -150,7 +152,12 @@ func TestCensusReadsPendingAggregateDefinitionsInStatementOrder(t *testing.T) {
 			refusal: codeRefusal(2), reason: "replaces writing_final(integer), which is no aggregate, as Postgres refuses"},
 		{name: "an aggregate of an extension a later pending statement updates", migrations: []string{
 			"alter extension vector add aggregate quiet_sum(integer);\nalter extension vector update;\nselect quiet_sum(id) from small;"},
-			refusal: codeRefusal(3), reason: "the aggregate belongs to the extension vector, which a pending alter extension update changes"},
+			refusal: codeRefusal(3), reason: "the function belongs to the extension vector, which a pending alter extension update changes"},
+		{name: "a replaced aggregate keeps its extension through a pending update", migrations: []string{
+			"alter extension vector add aggregate quiet_sum(integer);\n" +
+				"create or replace aggregate quiet_sum(integer) (sfunc = int4pl, stype = integer, initcond = '0');\n" +
+				"alter extension vector update;\nselect quiet_sum(id) from small;"},
+			refusal: codeRefusal(4), reason: "the function belongs to the extension vector, which a pending alter extension update changes"},
 		{name: "control: an aggregate of an extension no pending statement updates", migrations: []string{
 			"alter extension vector add aggregate quiet_sum(integer);\nselect quiet_sum(id) from small;"},
 			notRead: []string{"big"}, refusesNothing: true},
@@ -220,13 +227,14 @@ func TestCensusReadsAnAggregatesInitialConditionWithItsStateTypesInputFunction(t
 // combine functions are each a built-in or a symbol of vectorSymbols (halfvec's combine function,
 // halfvec_combine, is the symbol vector_combine). So each refuses nothing, and so do sum and avg
 // of a vector and of a halfvec column. The fixture creates vector where the database lacks it.
+// A create extension if not exists of that installed vector leaves the types, functions and
+// aggregate callbacks trusted: the same vector expression and aggregates refuse nothing before
+// or after it and reach no written table.
 // Each migration runs on a copy of the fixture, in a transaction rolled back.
 func TestCensusAdmitsSumAndAvgWithVectorInstalled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn, check := codeDatabases(t, ctx, `
-create extension if not exists vector;
-create table vecs (id int, v vector(2) storage plain) with (autovacuum_enabled = off);
+	conn, check := codeDatabases(t, ctx, vectorFixtureSQL+`
 create table hvecs (id int, h halfvec(2) storage plain) with (autovacuum_enabled = off);
 `)
 	runRoutes(t, ctx, conn, check, []routeRow{
@@ -236,5 +244,11 @@ create table hvecs (id int, h halfvec(2) storage plain) with (autovacuum_enabled
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
 		{name: "control: sum and avg of a halfvec column", migrations: []string{"select sum(h), avg(h) from hvecs;"},
 			notRead: []string{"big"}, refusesNothing: true, runs: true},
+		{name: "control: vector expressions and aggregates alone", migrations: []string{
+			"select sum(v), avg(v), l2_distance(sum(v), '[1,2]'::vector) from vecs;"},
+			notRead: []string{"big", "vecs"}, refusesNothing: true, runs: true},
+		{name: "an installed extension's no-op create keeps its definitions trusted", migrations: []string{
+			"create extension if not exists vector;\nselect sum(v), avg(v), l2_distance(sum(v), '[1,2]'::vector) from vecs;"},
+			notRead: []string{"big", "vecs"}, refusesNothing: true, runs: true},
 	}, nil)
 }

@@ -120,10 +120,10 @@ func (t *codeInputType) castKey() string {
 	return ""
 }
 
-// codeInputPart is a type that reading a literal of another type reads, with the words that name
-// it in a route: a catalog type (oid), a pending definition's type name, bound under path, a
-// pending type (def), or one the census has resolved (t). attribute is the attribute of a
-// composite type the part is the type of.
+// codeInputPart is a type that reading a literal of another type, or an aggregate's initial
+// condition, reads, with the words that name it in a route: a catalog type (oid), a pending
+// definition's type name, bound under path, a pending type (def), or one the census has resolved
+// (t). attribute is the attribute of a composite type the part is the type of.
 type codeInputPart struct {
 	words     string
 	attribute string
@@ -769,29 +769,41 @@ func (c *codeReader) alterTypeAttributes(n *pg_query.AlterTableStmt, path []stri
 	return err
 }
 
-// createExtension reads a pending create extension: one of an extension the catalog does not hold
-// creates types whose input functions the census does not read (extensions).
-func (c *codeReader) createExtension(n *pg_query.CreateExtensionStmt) error {
-	if slices.Contains(c.extensions, n.GetExtname()) {
-		return nil
+// createExtension reads a pending create extension and says whether it runs an install script
+// the census cannot read: it does where the extension is not installed at that point, by the
+// catalog or an earlier pending create, or an earlier pending drop extension removed it. A new
+// extension also introduces unread types (extensions).
+func (c *codeReader) createExtension(n *pg_query.CreateExtensionStmt) (bool, error) {
+	name := n.GetExtname()
+	held, known := c.installedExtensions[name]
+	if !known {
+		if err := c.q.QueryRow(c.ctx, `select exists(select from pg_extension where extname = $1)`, name).Scan(&held); err != nil {
+			return false, fmt.Errorf("read the extension %s: %w", name, err)
+		}
 	}
-	var held bool
-	if err := c.q.QueryRow(c.ctx, `select exists(select from pg_extension where extname = $1)`, n.GetExtname()).Scan(&held); err != nil {
-		return fmt.Errorf("read the extension %s: %w", n.GetExtname(), err)
+	c.installedExtensions[name] = true
+	if held {
+		return false, nil
 	}
-	if !held {
-		c.extensions = append(c.extensions, n.GetExtname())
+	if !slices.Contains(c.extensions, name) {
+		c.extensions = append(c.extensions, name)
 	}
-	return nil
+	return true, nil
+}
+
+// dropExtension reads a pending drop extension of name: a later create of it runs its install
+// script again (createExtension). The census keeps the dropped extension's catalog types among an
+// untyped literal's candidates, which reads more, never less.
+func (c *codeReader) dropExtension(name string) {
+	c.installedExtensions[name] = false
 }
 
 // updateExtension reads a pending alter extension … update, whose update script can change the
 // functions of the extension, the input functions of its types among them: from it on, the census
 // reads the types of the extension as a pending create extension of it makes them (extensions,
-// codeFollower.typeInput), admits none of its functions by their library and symbol
-// (nativeReason), and refuses each of its aggregates (codeFollower.aggregate). A pending drop
-// extension leaves the extension's types candidates of an untyped literal, which reads more,
-// never less.
+// codeFollower.typeInput), and refuses every function of the extension (codeFollower.function).
+// A pending drop extension leaves the extension's types candidates of an untyped literal
+// (dropExtension).
 func (c *codeReader) updateExtension(name string) {
 	c.updatedExtensions[name] = true
 	if !slices.Contains(c.extensions, name) {
@@ -1071,8 +1083,7 @@ func (f *codeFollower) copiedValues(r *codeRelation, listed []string, route stri
 		case t != nil:
 			f.typeInput(t, step+t.display, false, s, map[any]bool{})
 		case part.typeName != nil:
-			display := strings.Join(names(part.typeName.GetNames()), ".")
-			f.unresolvedType(display, step+display)
+			f.unresolvedName(part.typeName, step)
 		}
 	}
 	if listed != nil {
@@ -1258,6 +1269,12 @@ func (f *codeFollower) unresolvedType(display, route string) {
 	}
 }
 
+// unresolvedName refuses a type by its name, after the route prefix step (unresolvedType).
+func (f *codeFollower) unresolvedName(n *pg_query.TypeName, step string) {
+	display := strings.Join(names(n.GetNames()), ".")
+	f.unresolvedType(display, step+display)
+}
+
 // typeInput follows what reading a literal of t runs, the step route names: t's input function,
 // then each type it reads (codeInputType.parts) and each function it calls beside it, and, where
 // checks, the checks of each domain among them. seen holds the types the route has read, so each
@@ -1291,24 +1308,10 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 		if part != nil {
 			f.typeInput(part, route+", which reads "+p.words+" "+part.display, checks, s, seen)
 		} else if p.typeName != nil {
-			display := strings.Join(names(p.typeName.GetNames()), ".")
-			f.unresolvedType(display, route+", which reads "+p.words+" "+display)
+			f.unresolvedName(p.typeName, route+", which reads "+p.words+" ")
 		}
 	}
-	for _, call := range t.calls {
-		if f.err != nil {
-			return
-		}
-		fn, err := f.c.functionOf(call.function, call.oid)
-		if f.fail(err) {
-			return
-		}
-		if fn == nil {
-			f.refuse(route+", which runs "+call.words, "a call it cannot resolve to one body")
-			continue
-		}
-		f.function(fn, route+", which runs "+call.words+" "+fn.label(), s)
-	}
+	f.followCalls(t.calls, route+", which runs ", s)
 	if !checks || f.err != nil {
 		return
 	}
@@ -1329,13 +1332,15 @@ func (f *codeFollower) typeInput(t *codeInputType, route string, checks bool, s 
 // literal follows what an untyped literal in s runs: a string, or, where null, a null, for which
 // Postgres calls an input function only where it is not strict. The census does not resolve the
 // type Postgres reads it as, so it takes every function an untyped literal can run
-// (literalInputs): each it judges by the native rule (nativeReason) is held to it, and each other
-// is followed as a call. It also follows every domain's checks (literalDomains), which domain_in
-// runs. One refusal names each type whose function has an effect the census does not know, and
-// each extension whose pending create or update can introduce unread types, sorted. A follower
-// reads the literals of one generation of the model under one path once, and the domains' checks
-// once for a string and a null alike: it keeps a walk of the checks once that walk has ended, so a
-// literal a check holds, which the walk reaches before it ends, still walks them.
+// (literalInputs): each it judges by the native rule is held to the extension-update rule
+// (updatedFunction), then to the native rule (nativeReason), and each other is followed as a
+// call, which applies the same update rule. It also follows every domain's checks
+// (literalDomains), which domain_in runs. One refusal names each type whose function has an
+// effect the census does not know, and each extension whose pending create or update can
+// introduce unread types, sorted. A follower reads the literals of one generation of the model
+// under one path once, and the domains' checks once for a string and a null alike: it keeps a
+// walk of the checks once that walk has ended, so a literal a check holds, which the walk
+// reaches before it ends, still walks them.
 func (f *codeFollower) literal(s codeScope, null bool) {
 	path := f.path(s)
 	key := strconv.FormatUint(f.c.generation, 10) + "\x00" + strconv.FormatBool(null) + "\x00" + strings.Join(path, "\x00") + "\x01" + strings.Join(s.runtimePath, "\x00")
@@ -1364,7 +1369,11 @@ func (f *codeFollower) literal(s codeScope, null bool) {
 			f.function(fn, route+", such as "+in.types+", whose "+in.words+" "+fn.label(), s)
 			continue
 		}
-		if why := f.c.nativeReason(fn); why != "" {
+		why := f.c.updatedFunction(fn)
+		if why == "" {
+			why = f.c.nativeReason(fn)
+		}
+		if why != "" {
 			unknown = append(unknown, in.types+", whose "+in.words+" "+fn.label()+": "+why)
 		}
 	}

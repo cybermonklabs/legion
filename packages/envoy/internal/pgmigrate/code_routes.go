@@ -417,10 +417,14 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		f.fail(f.c.createRange(n, f.path(s)))
 		return
 	case *pg_query.CreateExtensionStmt:
-		f.fail(f.c.createExtension(n))
+		installs, err := f.c.createExtension(n)
+		if !f.fail(err) && installs {
+			f.refuse(s.step("creates the extension "+n.GetExtname()), "the census cannot read the extension's install script")
+		}
 		return
 	case *pg_query.AlterExtensionStmt:
 		f.c.updateExtension(n.GetExtname())
+		f.refuse(s.step("updates the extension "+n.GetExtname()), "the census cannot read the extension's update script")
 		return
 	case *pg_query.AlterExtensionContentsStmt:
 		switch n.GetObjtype() {
@@ -457,7 +461,7 @@ func (f *codeFollower) message(m protoreflect.Message, s codeScope, text string)
 		analyze := false
 		for _, option := range n.GetOptions() {
 			d := option.GetDefElem()
-			if d.GetDefname() == "analyze" && (d.GetArg() == nil || d.GetArg().GetBoolean().GetBoolval() || d.GetArg().GetInteger().GetIval() != 0 || d.GetArg().GetString_().GetSval() == "true") {
+			if d.GetDefname() == "analyze" && defBoolean(d) {
 				analyze = true
 				break
 			}
@@ -592,6 +596,10 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 		f.refuse(route, "a call it cannot resolve to one body")
 		return
 	}
+	if why := f.c.updatedFunction(fn); why != "" {
+		f.refuse(route, why)
+		return
+	}
 	if fn.aggregate != nil {
 		f.aggregate(fn, route, s)
 		return
@@ -635,10 +643,7 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 		path = fn.boundPath
 	}
 	active := codeVisit{function: fn, path: strings.Join(path, "\x00") + "\x01" + strings.Join(runtimePath, "\x00")}
-	if generation, running := f.active[active]; running {
-		if generation != f.c.generation {
-			f.refuse(route, "a recursive call whose definition changes while the census reads it")
-		}
+	if f.recursing(active, route) {
 		return
 	}
 	key := active
@@ -660,6 +665,34 @@ func (f *codeFollower) function(fn *codeFunction, route string, s codeScope) {
 	}
 	for _, statement := range fn.bodyStatements {
 		f.bodySQL(statement, body)
+	}
+}
+
+// recursing skips a back edge to a function the census is following, refusing it where a pending
+// statement changed the model during that walk.
+func (f *codeFollower) recursing(visit codeVisit, route string) bool {
+	generation, running := f.active[visit]
+	if running && generation != f.c.generation {
+		f.refuse(route, "a recursive call whose definition changes while the census reads it")
+	}
+	return running
+}
+
+// followCalls follows each callback, with step naming the route up to its words.
+func (f *codeFollower) followCalls(calls []codeInputCall, step string, s codeScope) {
+	for _, call := range calls {
+		if f.err != nil {
+			return
+		}
+		fn, err := f.c.functionOf(call.function, call.oid)
+		if f.fail(err) {
+			return
+		}
+		if fn == nil {
+			f.refuse(step+call.words, "a call it cannot resolve to one body")
+			continue
+		}
+		f.function(fn, step+call.words+" "+fn.label(), s)
 	}
 }
 
@@ -1441,17 +1474,8 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 			if f.fail(f.c.loadOperators(name)) {
 				return
 			}
-			for _, schema := range path {
-				found := false
-				for _, op := range f.c.operators[name] {
-					if !op.dropped && op.schema == schema && op.signature == strings.Join(signature, ",") {
-						op.dropped = true
-						found = true
-					}
-				}
-				if found {
-					break
-				}
+			if op := f.c.operatorOf(name, strings.Join(signature, ","), path); op != nil {
+				op.dropped = true
 			}
 		}
 	case pg_query.ObjectType_OBJECT_CAST:
@@ -1476,6 +1500,10 @@ func (f *codeFollower) drop(n *pg_query.DropStmt, s codeScope) {
 					cast.dropped = true
 				}
 			}
+		}
+	case pg_query.ObjectType_OBJECT_EXTENSION:
+		for _, o := range n.GetObjects() {
+			f.c.dropExtension(o.GetString_().GetSval())
 		}
 	}
 }

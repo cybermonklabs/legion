@@ -1358,20 +1358,28 @@ func TestTheSendRequestKeysCarryLeavesALaterConcurrentIndexItsExemption(t *testi
 	}
 }
 
-// btreeGinVersion is one create extension that names no table, so the census admits it at any size
-// of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
-// counts 0. The database is at 20261121060636, so every migration from 20261121130000 to
-// 20261125005337 is pending before it, 20261123080000, which writes graph_nodes and graph_tuples,
-// among them. Only this migration's entry is read, never the verdict of the whole set, for the
-// reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
-func TestCensusAdmitsTheBtreeGinMigrationAtAnyTableSize(t *testing.T) {
+// btreeGinVersion names no table and its census counts 0 at any table size, but its unread
+// install script is refused where the database lacks btree_gin. Where the database already holds
+// it, create extension if not exists runs no script and is admitted. The database is at
+// 20261121060636, so earlier migrations are pending too; only this entry's verdict is read.
+func TestCensusRefusesTheBtreeGinMigrationWhoseScriptItCannotRead(t *testing.T) {
 	t.Parallel()
-	report, i, entry := pendingCensus(t, 20261121060636, btreeGinVersion, btreeGinVersion, pgmigrate.CensusOptions{TableLimit: 1})
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261121060636)
+	var held bool
+	if err := store.Pool.QueryRow(ctx, "select exists(select from pg_extension where extname = 'btree_gin')").Scan(&held); err != nil {
+		t.Fatalf("read whether the database holds btree_gin: %v", err)
+	}
+	var want []string
+	if !held {
+		want = unreadExtensionInstalls["20261125125703_btree_gin.up.sql"].refusals
+	}
+	report, i, entry := pendingEntry(t, store, btreeGinVersion, btreeGinVersion, pgmigrate.CensusOptions{TableLimit: 1})
 	if i == 0 {
 		t.Fatalf("%s is the first pending migration, and the test needs another pending before it; report:\n%s", entry.Migration.Name, reportText(report))
 	}
-	if len(entry.Refusals) != 0 || len(entry.Tables) != 0 {
-		t.Fatalf("%s at a table limit of 1 byte: refusals %q, tables %+v; want neither", entry.Migration.Name, entry.Refusals, entry.Tables)
+	if !slices.Equal(refusals(&pgmigrate.Report{Pending: []pgmigrate.MigrationCensus{*entry}}), want) || len(entry.Tables) != 0 {
+		t.Fatalf("%s at a table limit of 1 byte: refusals %q, tables %+v; want exactly %q and no table", entry.Migration.Name, entry.Refusals, entry.Tables, want)
 	}
 	if entry.Count == nil || *entry.Count != 0 {
 		t.Fatalf("%s's census does not count 0; report:\n%s", entry.Migration.Name, reportText(report))
@@ -1986,15 +1994,27 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 	}
 }
 
-// embeddingsCoreRefusalsWithoutVector are the two refusals of 0072_embeddings_core's census on a
-// database that lacks vector at 0072's schema, as refusals prints them: 0072's create extension if
-// not exists vector is pending there, and the census refuses the untyped literal of each of its
-// statements 2 and 5, since Postgres can read it as a type that pending create makes, whose input
-// function the census does not read (TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration
-// says when it applies).
-var embeddingsCoreRefusalsWithoutVector = []string{
-	`0072_embeddings_core.up.sql: the census cannot read the code that statement 2 of the migration ("create table embeddings (") runs: statement 2 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read`,
-	`0072_embeddings_core.up.sql: the census cannot read the code that statement 5 of the migration ("create table embeddings_backfill_progress (") runs: statement 5 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read`,
+// unreadExtensionInstalls are the shipped censuses whose install script the census cannot read,
+// with the extension each installs and exactly the refusals on a database that lacks it.
+// Production recorded both migrations, and the census does not check an empty database.
+var unreadExtensionInstalls = map[string]struct {
+	extension string
+	refusals  []string
+}{
+	"0072_embeddings_core.up.sql": {
+		extension: "vector",
+		refusals: []string{
+			`0072_embeddings_core.up.sql: the census cannot read the code that statement 1 of the migration ("create extension if not exists vector") runs: statement 1 creates the extension vector: the census cannot read the extension's install script`,
+			`0072_embeddings_core.up.sql: the census cannot read the code that statement 2 of the migration ("create table embeddings (") runs: statement 2 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read`,
+			`0072_embeddings_core.up.sql: the census cannot read the code that statement 5 of the migration ("create table embeddings_backfill_progress (") runs: statement 5 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read`,
+		},
+	},
+	"20261125125703_btree_gin.up.sql": {
+		extension: "btree_gin",
+		refusals: []string{
+			`20261125125703_btree_gin.up.sql: the census cannot read the code that statement 1 of the migration ("create extension if not exists btree_gin") runs: statement 1 creates the extension btree_gin: the census cannot read the extension's install script`,
+		},
+	},
 }
 
 // Every census the repository ships answers one integer at the schema just before its migration:
@@ -2011,23 +2031,14 @@ var embeddingsCoreRefusalsWithoutVector = []string{
 // a database carrying exactly the shipped migrations below its own. Every census is in exactly one
 // run, and a run applies each migration once.
 //
-// 0072_embeddings_core's census is the one whose verdict depends on the server: it is refused
-// where the run's database lacks vector at 0072's schema, as every database of a server whose
-// template1 lacks vector does, CI's among them. 0072 runs create extension if not exists vector
-// and then two statements that hold an untyped literal, 2 and 5; at its schema the create is
-// pending, and a pending create extension runs an install script the census does not read, so
-// the census cannot know the input functions of the types it creates, any of which Postgres can
-// read an untyped literal as, and refuses both statements (internal/pgmigrate's
-// readsOtherwiseThanMain lists 0072 for a database without vector, with both readings and why).
-// There 0072's census must still answer its one integer, and be refused with exactly those two
-// refusals (embeddingsCoreRefusalsWithoutVector). The test reads whether the database holds
-// vector from the catalog (pg_extension) at 0072's schema, before its census; where it does, as
-// every database on an issue pod's test server does, since that server's template1 holds it, the
-// create creates nothing, and 0072's census answers unrefused, as every other census must. No
-// other census can meet this: every later schema holds vector, which 0072 created, and the one
-// other shipped migration that creates an extension, 20261125125703_btree_gin, holds no statement
-// after its create. Production recorded 0072 long ago, and the census does not check an empty
-// database, so the refusal costs no deploy.
+// The verdicts of 0072_embeddings_core and 20261125125703_btree_gin depend on the database's
+// installed extensions. Each runs create extension if not exists: where the database lacks that
+// extension, the census refuses its unread install script. 0072 also refuses the untyped literals
+// of statements 2 and 5, which can take types the script creates. Each census must answer one
+// integer, with exactly the refusals of unreadExtensionInstalls where the extension is absent,
+// and unrefused where it is installed. The test reads pg_extension at each migration's schema.
+// internal/pgmigrate's readsOtherwiseThanMain lists both readings for each migration. Production
+// recorded both, and the census does not check an empty database, so the refusals cost no deploy.
 //
 // Each census takes the shipped set as the test binary loaded it once (shippedMigrations), cut
 // after the census's own migration (censusOf). Load reads each file alone and orders the set by
@@ -2075,19 +2086,19 @@ func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 					migration := shipped[i]
 					migrateAbove(t, store, through, migration.Version-1)
 					through = migration.Version - 1
-					// want is the refusals the census must give: none, but for 0072's on a schema
-					// without vector.
+					// An install runs no script where the extension is already installed.
 					var want []string
-					if migration.Name == "0072_embeddings_core.up.sql" {
-						var holdsVector bool
-						if err := store.Pool.QueryRow(ctx, "select exists(select from pg_extension where extname = 'vector')").Scan(&holdsVector); err != nil {
-							t.Fatalf("read whether the database holds vector at schema %d: %v", migration.Version-1, err)
+					install, installs := unreadExtensionInstalls[migration.Name]
+					if installs {
+						var held bool
+						if err := store.Pool.QueryRow(ctx, "select exists(select from pg_extension where extname = $1)", install.extension).Scan(&held); err != nil {
+							t.Fatalf("read whether the database holds %s at schema %d: %v", install.extension, migration.Version-1, err)
 						}
-						if holdsVector {
-							t.Logf("the database holds vector at schema %d, so %s must answer one integer, unrefused", migration.Version-1, migration.CensusName)
+						if held {
+							t.Logf("the database holds %s at schema %d, so %s must answer one integer, unrefused", install.extension, migration.Version-1, migration.CensusName)
 						} else {
-							t.Logf("the database lacks vector at schema %d, so %s must answer one integer, refused with exactly embeddingsCoreRefusalsWithoutVector", migration.Version-1, migration.CensusName)
-							want = embeddingsCoreRefusalsWithoutVector
+							t.Logf("the database lacks %s at schema %d, so %s must answer one integer, refused with exactly %q", install.extension, migration.Version-1, migration.CensusName, install.refusals)
+							want = install.refusals
 						}
 					}
 					report, err := censusOf(ctx, pgmigrate.Locking{}, url, shipped[:i+1:i+1], pgmigrate.CensusOptions{})
@@ -2098,7 +2109,7 @@ func TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration(t *testing.T) {
 						if want == nil {
 							t.Errorf("%s did not answer one integer at schema %d:\n%s", migration.CensusName, migration.Version-1, reportText(report))
 						} else {
-							t.Errorf("%s did not answer one integer at schema %d, which lacks vector, refused with exactly %q:\n%s", migration.CensusName, migration.Version-1, want, reportText(report))
+							t.Errorf("%s did not answer one integer at schema %d, which lacks %s, refused with exactly %q:\n%s", migration.CensusName, migration.Version-1, install.extension, want, reportText(report))
 						}
 					}
 					answered.Add(1)

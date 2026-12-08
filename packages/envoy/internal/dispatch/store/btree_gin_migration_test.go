@@ -68,8 +68,8 @@ func TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem(t *testing.T) {
 // space aside. A version clause would name a version that a server may not ship. A schema clause
 // would name a schema of its own, where the migrations create every other object, vector included,
 // in the first schema of the search_path the runner pins. Any other statement can name a table,
-// which the pre-deploy census refuses above its limit
-// (TestCensusAdmitsTheBtreeGinMigrationAtAnyTableSize).
+// which the pre-deploy census refuses above its limit. The install script itself is refused where
+// btree_gin is absent (TestCensusRefusesTheBtreeGinMigrationWhoseScriptItCannotRead).
 func TestTheBtreeGinMigrationIsOneCreateExtensionStatement(t *testing.T) {
 	t.Parallel()
 	const want = "create extension if not exists btree_gin"

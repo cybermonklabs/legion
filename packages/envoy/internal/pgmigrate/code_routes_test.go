@@ -68,6 +68,8 @@ type routeRow struct {
 	refusal, reason, naming string
 	// notRead are tables the census must not read at all.
 	notRead []string
+	// notRoutes are route fragments the report must not contain.
+	notRoutes []string
 	// refusesNothing says the census refuses nothing; admits names a table the last migration's
 	// census admits for bounded writes, refusing nothing.
 	refusesNothing bool
@@ -155,6 +157,11 @@ func checkRoutes(t *testing.T, ctx context.Context, conn, check *pgx.Conn, row r
 			t.Errorf("the census of %q reads %s, which nothing it runs writes:\n%s", row.migrations, table, report)
 		}
 	}
+	for _, route := range row.notRoutes {
+		if strings.Contains(report, route) {
+			t.Errorf("the census of %q follows a route containing %q:\n%s", row.migrations, route, report)
+		}
+	}
 	if row.refusesNothing && len(refusals) != 0 {
 		t.Errorf("the census of %q refused %q; want no refusal", row.migrations, refusals)
 	}
@@ -205,6 +212,9 @@ func runRoutes(t *testing.T, ctx context.Context, conn, check *pgx.Conn, rows []
 // would run at each statement: a call before the function's definition, and a call after the
 // function is dropped, resolve to no body and are refused; a function replaced between two calls
 // reads each body at its call. A function that writes no table reaches none and refuses nothing.
+// EXPLAIN ANALYZE ON runs a call that writes big; EXPLAIN without ANALYZE only plans it. A SQL
+// function added to an extension is refused after a pending update of that extension, which can
+// replace its body; without the update the census follows the body.
 // Each migration Postgres runs runs on a copy of the fixture, in a transaction rolled back.
 func TestCensusReadsTheTablesACalledFunctionWrites(t *testing.T) {
 	t.Parallel()
@@ -240,6 +250,16 @@ func TestCensusReadsTheTablesACalledFunctionWrites(t *testing.T) {
 		{name: "a call in an insert's values", migrations: []string{returningF + "insert into small (id) values (f());"}, reaches: big("(statement 2 calls f("), runs: true},
 		{name: "a function an earlier pending migration creates", migrations: []string{sqlF, "select f();"}, reaches: big("(statement 1 calls f("), runs: true},
 		{name: "a function the catalog holds", migrations: []string{"select cat_f();"}, reaches: big("(statement 1 calls cat_f("), runs: true},
+		{name: "explain analyze on runs a function that writes big", migrations: []string{"explain (analyze on) select cat_f();"},
+			reaches: big("(statement 1 calls cat_f("), runs: true},
+		{name: "control: explain without analyze only plans the call", migrations: []string{"explain select cat_f();"},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
+		{name: "a SQL function of an extension a later pending statement updates", migrations: []string{
+			"alter extension vector add function cat_f();\nalter extension vector update;\nselect cat_f();"},
+			refusal: codeRefusal(3), reason: "the function belongs to the extension vector, which a pending alter extension update changes"},
+		{name: "control: a SQL function of an extension no pending statement updates", migrations: []string{
+			"alter extension vector add function cat_f();\nselect cat_f();"},
+			reaches: big("(statement 2 calls cat_f(")},
 		{name: "a call before the function's definition", migrations: []string{"select f();\n" + sqlF},
 			refusal: codeRefusal(1), reason: "a call it cannot resolve to one body"},
 		{name: "a function replaced between two calls", migrations: []string{
@@ -456,10 +476,13 @@ func TestCensusRefusesAReviewedTriggerWhoseFunctionNowWritesAnotherTable(t *test
 // clock_timestamp() and pg_current_xact_id() refuse nothing. A migration that Postgres runs runs
 // on a copy of the fixture, in a transaction rolled back; a native a migration creates, and an
 // alter of a built-in, need a superuser, which the test's role is not.
+// A new extension's install script and every extension update script are unread code and are
+// refused. A create if not exists of vector, which the fixture holds, runs no script and refuses
+// nothing. The hstore install runs on the check database; the vector update need not.
 func TestCensusRefusesCodeItCannotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn, check := codeDatabases(t, ctx, "")
+	conn, check := codeDatabases(t, ctx, vectorFixtureSQL)
 	const native = "create function public.l3132_now() returns timestamptz language internal "
 	runRoutes(t, ctx, conn, check, []routeRow{
 		{name: "a body that executes SQL built from a value it reads", migrations: []string{
@@ -486,6 +509,12 @@ func TestCensusRefusesCodeItCannotRead(t *testing.T) {
 			refusal: codeRefusal(1), reason: "a call it cannot resolve to one body"},
 		{name: "a plperl function", migrations: []string{"create function f() returns void language plperl as $$ return; $$;\nselect f();"},
 			refusal: codeRefusal(2), reason: "its body is in the language plperl, which the census cannot read"},
+		{name: "an extension install script the census cannot read", migrations: []string{"create extension hstore;"},
+			refusal: codeRefusal(1), reason: "creates the extension hstore: the census cannot read the extension's install script", runs: true},
+		{name: "an extension update script the census cannot read", migrations: []string{"alter extension vector update;"},
+			refusal: codeRefusal(1), reason: "updates the extension vector: the census cannot read the extension's update script"},
+		{name: "control: create if not exists of an installed extension", migrations: []string{"create extension if not exists vector;"},
+			notRead: []string{"big"}, refusesNothing: true, runs: true},
 		{name: "control: now()", migrations: []string{"select now();"}, refusesNothing: true, runs: true},
 		{name: "control: pg_notify", migrations: []string{"select pg_notify('c', 'x');"}, refusesNothing: true, runs: true},
 		{name: "control: gen_random_uuid()", migrations: []string{"select gen_random_uuid();"}, refusesNothing: true, runs: true},

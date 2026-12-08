@@ -236,7 +236,7 @@
   - TestAskReplyBackfillsTerminateOnACyclicReplyChain  # 2.2 s
   - TestBlockRefListedFindsItsTargetByTheNodeIDIndex  # 1.4 s
   - TestCensusAdmitsTheBackfillIndexes  # 4.5 s
-  - TestCensusAdmitsTheBtreeGinMigrationAtAnyTableSize  # 4.4 s
+  - TestCensusRefusesTheBtreeGinMigrationWhoseScriptItCannotRead  # 4.4 s
   - TestCensusAdmitsTheShippedRenderStampMigrationAboveTheLimit  # 1.0 s
   - TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape  # 8.6 s
   - TestCensusAndTheRunnerResolveNamesAlikeAfterStoredCodeChangesTheSession  # 5.4 s

@@ -21,32 +21,41 @@ import (
 
 // readOtherwise is one store migration the census reads otherwise than main's reader did: the
 // set (storeMigrationSets) and the migration's file name, main's reading and the census's, each
-// as readingText writes it, and why main's reading was wrong. withoutVector says the entry holds
-// only for a replay database that lacks the extension vector before its first migration, which
-// the test reads from the catalog (pg_extension) once for each set: on a database that holds
-// vector by then, as one made from a template1 that holds it does, the entry is not expected,
-// and the migration must read as main read it.
+// as readingText writes it, and why main's reading was wrong. withoutExtension names an extension
+// the replay database must lack before its first migration for this entry to hold. The test reads
+// pg_extension once per set; where that extension is already installed, the migration must read
+// as main read it.
 type readOtherwise struct {
-	set, migration string
-	atMain, atHead string
-	why            string
-	withoutVector  bool
+	set, migration   string
+	atMain, atHead   string
+	why              string
+	withoutExtension string
+}
+
+func (e readOtherwise) expected(holdsExtension bool) bool {
+	return e.withoutExtension == "" || !holdsExtension
 }
 
 // readsOtherwiseThanMain lists each store migration whose reading by CensusTables differs from
 // main's (atMainCensusTables). TestTheCensusReadsEveryStoreMigrationAsMainDid holds each entry to
-// the two readings it names and fails for an entry no migration meets, so the list stays true. An
-// entry marked withoutVector is held to that only where its set's replay database lacks vector
-// before the first migration, as CI's server's databases do; on an issue pod's test server, whose
-// template1 holds vector, the test expects no such entry, nor reports it as unmet.
+// the two readings it names and fails for an entry no migration meets, so the list stays true.
+// An entry naming withoutExtension holds only where its replay database lacks that extension.
 var readsOtherwiseThanMain = []readOtherwise{
 	{
-		set:           "dispatch",
-		migration:     "0072_embeddings_core.up.sql",
-		atMain:        "[embeddings]",
-		atHead:        "[embeddings]; error: the census cannot read the code that statement 2 of the migration (\"create table embeddings (\") runs: statement 2 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read; the census cannot read the code that statement 5 of the migration (\"create table embeddings_backfill_progress (\") runs: statement 5 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read",
-		why:           "the census refuses the untyped literals of its statements 2 and 5 because its create extension if not exists vector is pending there, and a pending create extension runs an install script the census does not read, so the input functions of the types it creates are unknown there (R4's candidate rule); main read no type input; production recorded 0072 long ago, and the census does not check an empty database, so the refusal costs nothing in production",
-		withoutVector: true,
+		set:              "dispatch",
+		migration:        "0072_embeddings_core.up.sql",
+		atMain:           "[embeddings]",
+		atHead:           "[embeddings]; error: the census cannot read the code that statement 1 of the migration (\"create extension if not exists vector\") runs: statement 1 creates the extension vector: the census cannot read the extension's install script; the census cannot read the code that statement 2 of the migration (\"create table embeddings (\") runs: statement 2 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read; the census cannot read the code that statement 5 of the migration (\"create table embeddings_backfill_progress (\") runs: statement 5 holds an untyped literal, which Postgres can read as any type: the types of the extension vector, which a pending create extension creates, whose input functions the census does not read",
+		why:              "the census cannot read vector's install script, so it refuses the create extension and the untyped literals of statements 2 and 5, which can take types that script creates (the untyped-literal candidate rule, cmd/dispatch/README.md, \"the input functions a literal runs\"); main read no script or type input; production recorded 0072 long ago, and the census does not check an empty database, so the refusal costs nothing in production",
+		withoutExtension: "vector",
+	},
+	{
+		set:              "dispatch",
+		migration:        "20261125125703_btree_gin.up.sql",
+		atMain:           "[]",
+		atHead:           "[]; error: the census cannot read the code that statement 1 of the migration (\"create extension if not exists btree_gin\") runs: statement 1 creates the extension btree_gin: the census cannot read the extension's install script",
+		why:              "the census cannot read btree_gin's install script, so it refuses the create extension; main read no script; production recorded this migration, and the census does not check an empty database, so the refusal costs nothing in production",
+		withoutExtension: "btree_gin",
 	},
 	{
 		set:       "dispatch",
@@ -104,16 +113,14 @@ func readingText(tables []TouchedTable, err error) string {
 // wrong. Each set applies in a database of its own, in version order, each migration as a runner
 // applies it: a transactional one with Exec in a transaction that also records its version, a
 // non-transactional one with ExecNonTransactional and then the record, and then ResetSession.
-// Before the first migration, the test reads from the catalog (pg_extension) whether the set's
-// database holds vector, which a database made from a template1 that holds it does: each database
-// on an issue pod's test server holds it, and none on CI's server does. An entry marked
-// withoutVector is expected only where the database lacks vector; where it holds vector, the
-// entry's migration must read as main read it, and the test logs that it does. Before each
-// migration applies, the test reads it with CensusTables and with main's reader
+// Before the first migration, the test reads the set's installed extensions from pg_extension.
+// An entry naming withoutExtension is expected only where that extension is absent; where it is
+// installed, the entry's migration must read as main read it, and the test logs that it does.
+// Before each migration applies, the test reads it with CensusTables and with main's reader
 // (atMainCensusTables) against the catalog as the earlier migrations left it, which is the catalog
 // a census of that migration reads, and compares the two readings. A migration whose readings
-// differ and that the list does not name, or names only for a database without vector where the
-// database holds it, fails the test, with both readings; one an expected entry names must give the
+// differ and that the list does not name, or names only for a database without an extension that
+// the database holds, fails the test, with both readings; one an expected entry names must give the
 // entry's two readings, and the test logs the entry. An expected entry no migration meets fails
 // the test. The test logs, for each set, how many migrations it read, how many read as main read
 // them, and how many are on the list.
@@ -126,8 +133,8 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 		listed[[2]string{entry.set, entry.migration}] = entry
 	}
 	met := map[[2]string]bool{}
-	// heldVector is whether each set's database held vector before its first migration.
-	heldVector := map[string]bool{}
+	// heldExtensions are each set's extensions before its first migration.
+	heldExtensions := map[string][]string{}
 	for _, set := range storeMigrationSets {
 		t.Run(set.name, func(t *testing.T) {
 			migrations, err := Load(os.DirFS(set.dir), "migrations")
@@ -135,11 +142,15 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 				t.Fatalf("load %s/migrations: %v", set.dir, err)
 			}
 			conn := connect(t, ctx, testdb.DatabaseOn(t, server, "", "pgmigrate_main_reading"))
-			var holdsVector bool
-			if err := conn.QueryRow(ctx, "select exists(select from pg_extension where extname = 'vector')").Scan(&holdsVector); err != nil {
-				t.Fatalf("read whether the database holds vector: %v", err)
+			rows, err := conn.Query(ctx, "select extname::text from pg_extension")
+			if err != nil {
+				t.Fatalf("read the database's extensions: %v", err)
 			}
-			heldVector[set.name] = holdsVector
+			extensions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read the database's extension names: %v", err)
+			}
+			heldExtensions[set.name] = extensions
 			if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key)"); err != nil {
 				t.Fatalf("create schema_migrations: %v", err)
 			}
@@ -149,9 +160,9 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 				atMain := readingText(atMainCensusTables(ctx, conn, migration.SQL))
 				key := [2]string{set.name, migration.Name}
 				entry, ok := listed[key]
-				notExpected := ok && entry.withoutVector && holdsVector
+				expected := ok && entry.expected(slices.Contains(extensions, entry.withoutExtension))
 				switch {
-				case ok && !notExpected:
+				case expected:
 					met[key] = true
 					onList++
 					if entry.atMain != atMain || entry.atHead != head {
@@ -162,13 +173,13 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 					}
 				case head == atMain:
 					equal++
-					if notExpected {
-						t.Logf("%s %s: main and the census each read %s on a database that held vector before its first migration, where readsOtherwiseThanMain's entry for it, which holds only for a database without vector, is not expected",
-							set.name, migration.Name, head)
+					if ok {
+						t.Logf("%s %s: main and the census each read %s on a database that held %s before its first migration, where readsOtherwiseThanMain's entry for a database without it is not expected",
+							set.name, migration.Name, head, entry.withoutExtension)
 					}
-				case notExpected:
-					t.Errorf("%s %s: main reads %s and the census %s on a database that held vector before its first migration, where readsOtherwiseThanMain's entry for it, which holds only for a database without vector, is not expected; read it as main did there",
-						set.name, migration.Name, atMain, head)
+				case ok:
+					t.Errorf("%s %s: main reads %s and the census %s on a database that held %s before its first migration, where readsOtherwiseThanMain's entry for a database without it is not expected; read it as main did there",
+						set.name, migration.Name, atMain, head, entry.withoutExtension)
 				default:
 					t.Errorf("%s %s: main reads %s and the census %s; list it in readsOtherwiseThanMain with why main's reading was wrong, or read it as main did",
 						set.name, migration.Name, atMain, head)
@@ -179,7 +190,7 @@ func TestTheCensusReadsEveryStoreMigrationAsMainDid(t *testing.T) {
 		})
 	}
 	for _, entry := range readsOtherwiseThanMain {
-		if entry.withoutVector && heldVector[entry.set] {
+		if !entry.expected(slices.Contains(heldExtensions[entry.set], entry.withoutExtension)) {
 			continue
 		}
 		if !met[[2]string{entry.set, entry.migration}] {

@@ -32,11 +32,6 @@ var aggregateCalls = [...]string{"transition function", "final function", "combi
 // where agginitval is set, then aggmtranstype where aggminitval is.
 var aggregateInitials = [...]string{"initial condition", "moving-aggregate initial condition"}
 
-// aggregateUpdated is why the census refuses an aggregate of an extension that a pending alter
-// extension … update changes: the update script can replace the aggregate's definition, which the
-// census does not read.
-const aggregateUpdated = "which a pending alter extension update changes, whose update script can replace the aggregate's definition"
-
 // catalogAggregate is the catalog's aggregate whose pg_aggregate row codeFunctionColumns read
 // into oids: the oid of each function of aggregateCalls, then of each state type of
 // aggregateInitials, 0 where it is not set.
@@ -182,20 +177,13 @@ func (c *codeReader) createAggregate(n *pg_query.DefineStmt, path []string) (*co
 			a.why = "its definition names " + word + ", which the census does not read"
 		}
 	}
-	state, moving := "", ""
-	if stype != nil {
-		key, _, err := c.typeOf(stype, path)
-		if err != nil {
-			return nil, err
-		}
-		state = key
+	state, _, err := c.typeOf(stype, path)
+	if err != nil {
+		return nil, err
 	}
-	if mstype != nil {
-		key, _, err := c.typeOf(mstype, path)
-		if err != nil {
-			return nil, err
-		}
-		moving = key
+	moving, _, err := c.typeOf(mstype, path)
+	if err != nil {
+		return nil, err
 	}
 	direct = min(direct, len(f.args))
 	aggregated := f.args[direct:]
@@ -239,31 +227,22 @@ func (c *codeReader) createAggregate(n *pg_query.DefineStmt, path []string) (*co
 		}
 		a.calls = append(a.calls, call)
 	}
-	bound := slices.Clone(path)
-	if initial {
-		a.initial = append(a.initial, codeInputPart{words: aggregateInitials[0], typeName: stype, path: bound})
-	}
-	if movingInitial {
-		a.initial = append(a.initial, codeInputPart{words: aggregateInitials[1], typeName: mstype, path: bound})
-	}
-	key := codeName(schema, name)
-	for _, old := range c.functions[key] {
-		if !old.dropped && slices.Equal(old.args, f.args) {
-			// Postgres refuses to replace a function of another kind with an aggregate (cannot
-			// change routine kind); a callback bound to that function would be the aggregate.
-			if old.kind != "a" {
-				a.why = "a pending create or replace aggregate replaces " + old.label() + ", which is no aggregate, as Postgres refuses"
-			}
-			oid := old.oid
-			*old = *f
-			old.oid = oid
-			old.changed = true
-			old.replaced = true
-			return old, nil
+	if initial || movingInitial {
+		bound := slices.Clone(path)
+		if initial {
+			a.initial = append(a.initial, codeInputPart{words: aggregateInitials[0], typeName: stype, path: bound})
+		}
+		if movingInitial {
+			a.initial = append(a.initial, codeInputPart{words: aggregateInitials[1], typeName: mstype, path: bound})
 		}
 	}
-	c.functions[key] = append(c.functions[key], f)
-	return f, nil
+	old := c.replaceable(f)
+	// Postgres refuses to replace a function of another kind with an aggregate (cannot change
+	// routine kind); a callback bound to that function would be the aggregate.
+	if old != nil && old.kind != "a" {
+		a.why = "a pending create or replace aggregate replaces " + old.label() + ", which is no aggregate, as Postgres refuses"
+	}
+	return c.define(f, old), nil
 }
 
 // prepend is first, then rest, in a slice of its own.
@@ -348,18 +327,12 @@ func (c *codeReader) sortOperatorCall(parts []*pg_query.Node, args, path []strin
 		path = []string{schema}
 	}
 	if len(args) == 1 {
-		signature := args[0] + "," + args[0]
-		for _, schema := range path {
-			for _, op := range c.operators[name] {
-				if op.dropped || op.schema != schema || op.signature != signature {
-					continue
-				}
-				if op.functionOID != 0 {
-					return codeInputCall{words: words, oid: op.functionOID}, nil
-				}
-				fn, err := c.objectFunction(0, op.function, op.path)
-				return boundCall(words, parts, fn), err
+		if op := c.operatorOf(name, args[0]+","+args[0], path); op != nil {
+			if op.functionOID != 0 {
+				return codeInputCall{words: words, oid: op.functionOID}, nil
 			}
+			fn, err := c.objectFunction(0, op.function, op.path)
+			return boundCall(words, parts, fn), err
 		}
 	}
 	return boundCall(words, parts, nil), nil
@@ -368,44 +341,22 @@ func (c *codeReader) sortOperatorCall(parts []*pg_query.Node, args, path []strin
 // aggregate follows what a call of the aggregate fn runs, the step route names: each function
 // pg_aggregate names for it, judged or followed as a call (function), then the input function of
 // each state type whose initial condition is set (initialStates). Its own pg_proc row decides
-// nothing. An aggregate of an extension a pending alter extension … update changes is refused,
-// since the update script can replace its definition. A call of the aggregate that its own
-// callbacks make, while the census follows them, is a back edge it skips, as function skips one:
-// the outer call reads every callback.
+// nothing. A call of the aggregate that its own callbacks make, while the census follows them,
+// is a back edge it skips, as function skips one: the outer call reads every callback.
 func (f *codeFollower) aggregate(fn *codeFunction, route string, s codeScope) {
 	a := fn.aggregate
 	if a.why != "" {
 		f.refuse(route, a.why)
 		return
 	}
-	if fn.extension != "" && f.c.updatedExtensions[fn.extension] {
-		f.refuse(route, "the aggregate belongs to the extension "+fn.extension+", "+aggregateUpdated)
-		return
-	}
 	// An aggregate's visit has no path: Postgres bound its callbacks as it stored it.
 	visit := codeVisit{function: fn}
-	if generation, running := f.active[visit]; running {
-		if generation != f.c.generation {
-			f.refuse(route, "a recursive call whose definition changes while the census reads it")
-		}
+	if f.recursing(visit, route) {
 		return
 	}
 	f.active[visit] = f.c.generation
 	defer delete(f.active, visit)
-	for _, call := range a.calls {
-		if f.err != nil {
-			return
-		}
-		callback, err := f.c.functionOf(call.function, call.oid)
-		if f.fail(err) {
-			return
-		}
-		if callback == nil {
-			f.refuse(route+", whose "+call.words, "a call it cannot resolve to one body")
-			continue
-		}
-		f.function(callback, route+", whose "+call.words+" "+callback.label(), s)
-	}
+	f.followCalls(a.calls, route+", whose ", s)
 	f.initialStates(a, route, true, s)
 }
 
@@ -427,8 +378,7 @@ func (f *codeFollower) initialStates(a *codeAggregate, route string, running boo
 		step := route + ", which reads its " + part.words + " as "
 		switch {
 		case t == nil:
-			display := strings.Join(names(part.typeName.GetNames()), ".")
-			f.unresolvedType(display, step+display)
+			f.unresolvedName(part.typeName, step)
 		case t.pseudo && running:
 			f.refuse(step+t.display, "a pseudo-type state, which takes a type of the call's arguments that the census does not resolve")
 		case !t.pseudo:
