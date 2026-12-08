@@ -18,14 +18,14 @@ name: CI job lint
 # changes job's filters, Setup Bun, the install and bun.lock check, the comparison base, the
 # Dispatch module mode and the base's .gitattributes blob. The base and mode steps may fetch
 # with a depth, so they finish before any pooled command starts.
-# After setup-go and install-mise, ci-lint queues `mise run --continue-on-error ci:lint`.
-# Its seven tasks load no Go package and write no path the go-notices restore extracts.
-# Five more commands follow that restore, before any can write its paths. The last, ci-lint-go,
-# queues `mise run --continue-on-error ci:lint-go` after a plain module-dependency step.
-# The restore, module step and ci-lint-go run when go_notices matches or `changes` did not succeed.
-# The notices step and release-path check keep that filter too. setup-go, install-mise, the
-# restore, the module step and both mise commands use !cancelled(), so an earlier failure
-# does not hide the checks' results.
+# ci-lint, `mise run --continue-on-error ci:lint`, follows setup-go and install-mise: its seven
+# tasks load no Go package and write no path the go-notices restore extracts. Five more follow that
+# restore, which finishes before any of them can write its paths; the last, ci-lint-go,
+# `mise run --continue-on-error ci:lint-go`, also follows a plain module-dependency step. The
+# restore, the module step, the notices step, the release-path check and ci-lint-go run only when
+# go_notices matches or `changes` did not succeed. setup-go, install-mise, the restore, the module
+# step and both mise commands use !cancelled(), so an earlier failure does not hide the checks'
+# results.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -111,8 +111,8 @@ jobs:
       # commit even if main moves between them. Its fetch is bounded at 3 minutes, as ci.yaml's
       # base step's is. It is a plain step before the base fetch and mode steps below and
       # before the pool: fetches with a depth write .git/shallow under a lock and cannot overlap.
-      # !cancelled() keeps this preparation running after an earlier failure, as the mise step
-      # does, so its checks still receive the base.
+      # !cancelled() keeps this preparation running after an earlier failure, as both mise steps
+      # do, so its checks still receive the base.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find main's commit under this merge group
         id: base
@@ -322,8 +322,8 @@ jobs:
           .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
 
       # No setup-go cache: the go-notices family below holds the module and build caches.
-      # Both pooled mise commands use this Go: ci:lint locates gofmt with it, and ci:lint-go
-      # loads packages with it. The module-preparation step also uses it.
+      # Every later Go command of this job takes the Go this step leaves on PATH:
+      # the module step's, ci:lint's gofmt lookup and ci:lint-go's package loads among them.
       - id: setup-go
         if: ${{ !cancelled() }}
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -433,7 +433,7 @@ jobs:
       # It runs when the go_notices filter matches, and whenever `changes` did not succeed.
       # That filter names every Go and module file and the binary's package directories, and
       # release.yaml, the check and the two scripts it runs too, so a change to any runs it.
-      # Both use the go_notices filter, so the selected restore finishes before this check starts.
+      # The restore runs under the same condition, so it has finished whenever this check starts.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh

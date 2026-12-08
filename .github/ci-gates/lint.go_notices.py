@@ -1,11 +1,11 @@
 # The go_notices filter's gate: what job lint reads.
 #
-# The boundary task, check:golangci-boundaries, is the root mise.toml's ci:lint-go, which lint's
-# step LINT_GO_STEP runs under this filter, after the go-notices restore and the module step,
-# which this filter gates too. The module step lists the deps of dispatch-modules, of the lint's
-# patterns and of prove's extra real imports before the task runs with GOPROXY=off. Rule 4 of
-# check-ci-filters.sh needs a Run for each of those go commands, so their Runs are here and
-# go_notices takes their Go closure. go list is outside the simple form: the module step is
+# The boundary task, check:golangci-boundaries, is the one task of the root mise.toml's ci:lint-go,
+# which lint's step LINT_GO_STEP runs under this filter, after the go-notices restore and the
+# module step, which this filter gates too. The module step lists the deps of dispatch-modules, of
+# the lint's patterns and of prove's extra real imports before the task runs with GOPROXY=off.
+# Rule 4 of check-ci-filters.sh needs a Run for each of those go commands, so their Runs are here
+# and go_notices takes their Go closure. go list is outside the simple form: the module step is
 # pinned whole, in build mode (golangci-lint's run.tests is false).
 #
 # The mode script runs in a preparation step of its own and reads whether the change edits the

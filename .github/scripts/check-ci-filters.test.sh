@@ -6771,13 +6771,14 @@ check "and one to only .github/scripts/go-cpu-runner.py" \
 check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
   "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
 
-# The boundary task is ci:lint-go, which lint runs under go_notices after the module step, so its
-# inputs and its preparation's select go_notices, and its preparation's go commands carry the
-# filter's Go closure. The module step reads the package list and builds dispatch-modules; the
-# mode step reads the changes to the configuration and list, through its own script and fetch
-# helper. The task reads the module notes, the baseline beside the command's source, and the root
-# mise.toml and mise.lock, which hold the task and golangci-lint's pin and asset. A file no step
-# under the filter reads must not cross-build the notices and release commands.
+# The boundary task is ci:lint-go's one task, which lint runs under go_notices after the module
+# step, so its inputs and its preparation's select go_notices, and its preparation's go commands
+# carry the filter's Go closure. The module step reads the package list and builds
+# dispatch-modules; the mode step reads the changes to the configuration and list, through its own
+# script and fetch helper. The task reads the module notes, the baseline beside the command's
+# source, and the root mise.toml and mise.lock, which hold the task and golangci-lint's pin and
+# asset. A file no step under the filter reads must not cross-build the notices and release
+# commands.
 echo "case: Dispatch boundary task and preparation inputs select go_notices, but the web entry does not"
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp

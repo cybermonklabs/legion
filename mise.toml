@@ -11,13 +11,12 @@
 "aqua:open-policy-agent/conftest" = "0.71.1"
 
 # The repository's one list of checks: each check task runs its tool's own command with its
-# configuration file in the repository. ci:lint and ci:lint-go are the lint job's checks, which
-# that job runs as `mise run --continue-on-error ci:lint` on every run and as
-# `mise run --continue-on-error ci:lint-go` under the go_notices filter, and check:fast is every
-# check task, which the check before a push runs. No task installs or downloads anything: tools
-# come from `mise install --locked` and node_modules from `bun install --frozen-lockfile`, run
-# before `mise run`, and each tool that could fetch runs with its fetch off (GOPROXY=off and
-# GOTOOLCHAIN=local for Go, --no-install for Bun, GIT_NO_LAZY_FETCH=1 for the Git checks).
+# configuration file in the repository. ci:lint and ci:lint-go are the lint job's checks, and
+# check:fast is every check task, which the check before a push runs. No task installs or
+# downloads anything: tools come from `mise install --locked` and node_modules from
+# `bun install --frozen-lockfile`, run before `mise run`, and each tool that could fetch runs with
+# its fetch off (GOPROXY=off and GOTOOLCHAIN=local for Go, --no-install for Bun,
+# GIT_NO_LAZY_FETCH=1 for the Git checks).
 # A task with `sources` has `outputs = []` too: with `sources` and no `outputs`, mise skips the
 # task while its sources are unchanged and so reuses an old verdict, while with `outputs = []` it
 # runs the task on every invocation, and `sources` only select it for `mise run --affected`.
@@ -194,8 +193,8 @@ depends = [
 ]
 
 # The lint job's check tasks but check:golangci-boundaries, none of which loads a Go package: the
-# lint job's step "Run the lint tasks" runs them on every run, right after setup-go and
-# install-mise, as `mise run --continue-on-error ci:lint`.
+# lint job's step "Run the lint tasks" runs them on every run as
+# `mise run --continue-on-error ci:lint`.
 [tasks."ci:lint"]
 description = "The check tasks of CI's lint job that run on every lint run"
 depends = [

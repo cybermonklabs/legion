@@ -15,11 +15,7 @@ A reader takes the record as whole only when those two numbers agree, and the wa
 
 The job uploads those files, with each entry's `.name`, `.started`, `.ended` (the exact moment its command returned, `date +%s.%N`), `.seconds`, `.exit` and `.bound` and the wait's `judged` (how many harnesses it judged, which tells a job that queued none from one whose record was lost), as the artifact `harness-times-<job id>` with `.github/actions/harness-times-upload` (`if: always()`, so a failed, timed-out or cancelled job keeps what was stamped).
 A job with a second pool would keep that pool's directory under `$RUNNER_TEMP/harness-pool/`, and the upload would keep its record in the same artifact under that directory's name, while `.github/scripts/harness_case_times.py` reads the top-level pool.
-No job keeps a second pool.
-Lint runs the check tasks of the root `mise.toml` as two entries of its one pool.
-`ci-lint` runs `mise run --continue-on-error ci:lint` on every run.
-`ci-lint-go` runs `mise run --continue-on-error ci:lint-go` only when `go_notices` matches or `changes` did not succeed.
-A contributor's `mise run check:fast` runs all eight tasks in a checkout, outside any pool.
+No job keeps a second pool: lint runs the check tasks of the root `mise.toml` as two entries of its pool, `ci-lint` (`mise run --continue-on-error ci:lint`) and the filtered `ci-lint-go` (`mise run --continue-on-error ci:lint-go`), and a contributor's `mise run check:fast` runs the same tasks in a checkout, outside any pool.
 The harnesses' own logs are not uploaded: `.lines` carries every line's text beside its time, and the wait step still prints each log into the job's log.
 A job may also keep the runner's load beside them: envoy-go-checks starts `.github/scripts/runner-load.sh` before it queues its first harness and stops it before the upload, which then carries `runner-load.tsv`, one line a second of `/proc/stat`'s processor ticks, context switches, forks and run queue, and the kernel's pressure stall totals for the processors, I/O and memory.
 An entry whose CPU is far below its wall waited, and the lines between its `.started` and `.ended` say on what: the difference of the first and the last gives the processors' busy, iowait and steal shares and the share of the interval in which tasks stalled, and `procs_running` above the processor count in most of them is a wait for a processor.

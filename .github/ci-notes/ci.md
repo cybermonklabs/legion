@@ -2920,11 +2920,8 @@ The one exception is a rename inside the claim of another module that already he
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
 It is a task of the lint job, not a job of its own.
-A lint check runs on every pull request and in every merge group whatever its job's time (`.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue`), and the lint job already runs on both with Go set up, so the task adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
-The group task ci:lint-go, the go-notices restore and the module step run when `go_notices` matched or `changes` did not succeed.
-The other seven check tasks run in ci:lint on every lint run.
-The filter holds every input of the boundary task (`.github/ci-gates/lint.go_notices.py#GATE`).
-When `changes` succeeds, a change outside that filter skips the restore, module step and task.
+The lint job runs on every pull request and in every merge group whatever its time (`.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue`), with Go set up, so the task adds no job, no runner allocation and no queue wait, and repeats no checkout or setup.
+The go-notices restore and the module step run under the same condition as ci:lint-go, and the filter holds every input of the boundary task (`.github/ci-gates/lint.go_notices.py#GATE`).
 The module step runs after the go-notices restore, since its go commands write the module cache that restore names (`.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names`), and so lists the modules that entry holds, those the release builds of this same module use among them, rather than downloading them.
 `ci-caches.yaml`'s notices job, which fills that entry, also builds `./cmd/dispatch-modules` and the packages that `patterns` prints, so golangci-lint's load reads a warm build cache.
 The entry holds no golangci-lint: install-mise installs the release binary that mise.toml pins, held to mise.lock's checksum, so no run builds golangci-lint.
@@ -3322,7 +3319,7 @@ which and why:
 .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
 .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
 
-lint uses two entries in the same pool (.github/ci-notes/ci-job-lint.md#the-check-tasks-of-the-root-misetoml).
+lint runs the check tasks of the root mise.toml as two entries of its pool (.github/ci-notes/ci-job-lint.md#the-check-tasks-of-the-root-misetoml).
 `ci-lint` runs `mise run --continue-on-error ci:lint`, the seven tasks that load no Go package, on every lint run.
 `ci-lint-go` runs `mise run --continue-on-error ci:lint-go`, check:golangci-boundaries alone, when go_notices matches or `changes` did not succeed.
 The pool times and judges each entry, which fails when its mise command fails.

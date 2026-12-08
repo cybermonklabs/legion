@@ -8,7 +8,7 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 
 ## Which steps run in the pool, and in which group
 
-lint queues twenty-nine independent check commands through the harness pool, longest first, in three groups.
+lint queues up to twenty-nine independent check commands through the harness pool, longest first, in three groups.
 Twenty-three are queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the comparison base, the Dispatch module mode and the base's .gitattributes blob.
 They are check-image-trigger-paths, daemon-api-contract, check-ts-filters, check-image-build-inputs, worker-tar-test, census-names, check-editor-imports, check-bun-version, check-playwright-version, check-bun-workspace-manifests, check-zod-version, check-gh-version, check-gitleaks-version, check-azure-cli-lock, check-ci-images-tree, check-ci-tools, check-action-pins, check-plugin-names, check-kept-for-one-release, check-fireevent-reasons, check-readers-place, check-release-credentials and changelog-fold-orphans.
 The install gives them node_modules, and the bun.lock check finishes rewriting bun.lock before any pooled command reads it.
@@ -21,7 +21,6 @@ Five are queued after the `go-notices` restore, since no Go command may write th
 The citation check's test and check share one command, ci-citations (`&&`, so the check runs only when its test passes).
 ci-lint-go runs `mise run --continue-on-error ci:lint-go`, which is check:golangci-boundaries alone, after a plain step prepares that task's module dependencies.
 The restore, the module step, go-release-notices, check-legion-release-paths and ci-lint-go run only when the `go_notices` filter matched or `changes` did not succeed.
-A checkout runs all eight check tasks with `mise run check:fast`.
 setup-go, install-mise, the restore, the module step and both mise commands use `!cancelled()`, so an earlier failure does not hide the tasks' results.
 The job's pool wait judges every queued command before "Keep the bun test reports".
 
@@ -31,8 +30,7 @@ The root mise.toml is the one list of the lint job's linter and format checks.
 Each check task runs its tool's own command with its configuration file in the repository: check:census, check:tool-pins, check:shellcheck, check:biome, check:gofmt, check:golangci-boundaries, check:actionlint and check:guide-line-breaks.
 The group task ci:lint depends on seven of them, every check task but check:golangci-boundaries, and the lint job runs it on every lint run as `mise run --continue-on-error ci:lint`, which runs every task and fails naming each task that failed.
 The group task ci:lint-go depends on check:golangci-boundaries alone, and the lint job runs it as `mise run --continue-on-error ci:lint-go` only when the `go_notices` filter matched or `changes` did not succeed.
-That filter holds every input of the task (`.github/ci-gates/lint.go_notices.py#GATE`), and the go-notices restore and module step use the same condition.
-When `changes` succeeds, a change outside that filter skips the restore, module step and task.
+That filter holds every input of the task (`.github/ci-gates/lint.go_notices.py#GATE`).
 The group task check:fast depends on every check task of the file, all eight today, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
@@ -80,7 +78,7 @@ install-mise builds each tool's mise spec from the same row's `primary` and `ver
 
 A later check is a task of the root mise.toml and of no other file, and it runs its tool's own command with its configuration file in the repository.
 The task goes in the `depends` of check:fast and in the `depends` of the `ci:<job>` group of the CI job that runs it: for the lint job, ci:lint, which runs on every lint run, or ci:lint-go, which runs under the `go_notices` filter.
-A task in ci:lint starts before the go-notices restore, so it loads no Go package and writes no path that the restore extracts.
+A task in ci:lint loads no Go package and writes no path that the go-notices restore extracts, since it starts before that restore.
 A task in ci:lint-go adds each of its inputs to the reads of `.github/ci-gates/lint.go_notices.py#GATE`, so that a change to any of them selects the filter and runs the task.
 Its graph installs and downloads nothing: what it needs that a checkout lacks comes from a preparation step of that job, before the `mise run` command of its group, and a tool that can fetch runs with its fetch off.
 Its tool is a pin in the tools table of mise.toml with mise.lock's entries for the four platforms, or a tool that the job already prepares.
