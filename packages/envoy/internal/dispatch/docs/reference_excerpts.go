@@ -366,17 +366,17 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // fleetOwesExcerptsByRow reports whether any live server process (processes.ExcerptsOwedByRow,
 // read through db, the version write's transaction) is of a build that reads the excerpts a
 // document owes from each of its refs rows alone: one of a build before the owed row
-// (reference_excerpt_owed), which registers no excerpts_owed_by_document. Such a process serves a
-// mention's stored excerpt while its row's excerpt_version is set, whatever the document's owed
-// row says, and its reconciliation lists a document only by a null row, so a version that owes its
-// document whole sets each mention row null as well while one lives (replaceVersionRefs). A
-// process of that build that registers after this read owes the document's rows in its first
-// MarkStaleExcerpts pass only when that pass sees this version: its walk reads without locks, so a
-// pass that reads before this write commits leaves the rows stamped, and that process serves the
-// older stamped excerpts until the block-index pass this write queues records the version. That
-// window is short and of the same class as a rollback's (refs.StoredExcerpts). Once no process of
-// that build can serve, the gate reads false on every write and the release after this one can
-// delete it with ClearExcerpts' call.
+// (reference_excerpt_owed), which registers no row in server_process_excerpts_owed_by_document.
+// Such a process serves a mention's stored excerpt while its row's excerpt_version is set,
+// whatever the document's owed row says, and its reconciliation lists a document only by a null
+// row, so a version that owes its document whole sets each mention row null as well while one
+// lives (replaceVersionRefs). A process of that build that registers after this read owes the
+// document's rows in its first MarkStaleExcerpts pass only when that pass sees this version: its
+// walk reads without locks, so a pass that reads before this write commits leaves the rows
+// stamped, and that process serves the older stamped excerpts until the block-index pass this
+// write queues records the version. That window is short and of the same class as a rollback's
+// (refs.StoredExcerpts). Once no process of that build can serve, the gate reads false on every
+// write and the release after this one can delete it with ClearExcerpts' call.
 func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
