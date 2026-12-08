@@ -18,6 +18,7 @@ import {
   badgeSelectWrapper,
 } from "./badge-select";
 import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
+import { PRIORITY_DESCRIPTION } from "./priority-description";
 import { PrioritySource } from "./PrioritySource";
 import { type IssuePriorityWrite, useIssuePriority } from "./useIssuePriority";
 
@@ -83,10 +84,10 @@ export function PriorityControl({
  * own, so a press on the key follows the link and a press on the badge opens the list. The list
  * picks the issue's own priority, so for an inherited one it marks Unset, and a pick of a level
  * makes that level the issue's own. The trigger shows the level the issue works at, and for an
- * inherited one a hidden line describes it ("P0, from ACME-1", `aria-describedby`), so a screen
- * reader hears where that level comes from as well. While a pick of none waits for Dispatch's
- * answer, the control keeps the priority it drew and reads busy (`aria-busy`, and a quieter
- * look), since only the answer says what the issue inherits then.
+ * inherited one its hidden description starts with the source ("P0, from ACME-1"). Every numeric
+ * level has the shared classification description, without visible help text. While a pick of
+ * none waits for Dispatch's answer, the control keeps the priority it drew and reads busy
+ * (`aria-busy`, and a quieter look), since only the answer says what the issue inherits then.
  *
  * `variant="header"` draws the new issue page header's shape (the prototype's `.prio`): three
  * bars filled by how urgent the priority is, beside `P1` in the ink, or the word Priority in the
@@ -122,9 +123,8 @@ export function PriorityEditor({
         : pageLabelChip;
   const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
-  // The list's value is the issue's own priority, so an inherited one needs words of its own.
-  // An own priority or none draws no hidden line, and its trigger keeps no description.
-  const sourceId = useId();
+  // Describe every numeric level, keeping an inherited level's source before its meaning.
+  const descriptionId = useId();
   const inheritedWords =
     from === null || priority === null
       ? null
@@ -164,7 +164,7 @@ export function PriorityEditor({
                 ? badgeSelectTrigger
                 : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={priority === null ? undefined : descriptionId}
           value={value}
         >
           {variant === "header" ? (
@@ -190,9 +190,10 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
-          <span className="sr-only" id={sourceId}>
-            {inheritedWords}
+        {priority === null ? null : (
+          <span className="sr-only" id={descriptionId}>
+            {inheritedWords === null ? null : `${inheritedWords}. `}
+            {PRIORITY_DESCRIPTION}
           </span>
         )}
       </span>

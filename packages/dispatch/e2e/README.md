@@ -476,6 +476,13 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
+## Numeric priority descriptions
+
+From this package, `bun run e2e -- e2e/priority-classification.e2e.ts --project=chromium` reads the same child's inherited numeric priority on the Issues list, its issue page, its project's board and the Inbox, signed in as the seed's reader.
+The small seed uses the server's API, and each surface's classification, delivery-rank, effects and retirement steps read Chromium's accessibility description without importing the production words.
+The row attaches those readings as JSON; the code-effects read and the shared list-parts census remain separate checks.
+This real-stack row has no pull-request lane tag.
+
 ## The Issues list's quiet-event check
 
 `e2e/issues-list-events.e2e.ts` is check c-quiet of the Issues list contract (Verification v19).
