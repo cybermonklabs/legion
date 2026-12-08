@@ -15,7 +15,7 @@ body: |-
     route reads the test record before it decides `TESTED_HEAD_REQUIRED`. The daemon keeps no
     serial, rather than 0, on a phase row that holds none (`phases.states_serial` null), and the
     testing move decides nothing on a tester's row that holds none. A tester on a plugin below
-    contract entry `20261201005038` may name `returnTo` whatever verdict it sends, which the daemon
+    contract entry `20261208004537` may name `returnTo` whatever verdict it sends, which the daemon
     still ignores.
 time: 2026-12-07T08:16:11Z
 custom:

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    Daemon API contract entry `20261201005038` testing-completion removes the verdict from phase completions. Dispatch's check states at the tested commit decide the testing move.
+    Daemon API contract entry `20261208004537` testing-completion removes the verdict from phase completions. Dispatch's check states at the tested commit decide the testing move.
     A tester on an older contract can finish its current turn. The daemon ignores its verdict.
     While the issue stands in testing, the daemon refuses a tester's completion that names no commit (`400 TESTED_HEAD_REQUIRED`). It records nothing, regardless of the plugin contract.
     Production check reports still carry a verdict.

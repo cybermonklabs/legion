@@ -4,7 +4,7 @@
 
 This release moves an issue out of `testing` by the states Dispatch publishes for the issue's `before_merge` checks as `check.state_changed` events.
 While the issue stands in `testing`, the tester's completion must name the tested head (`TESTED_HEAD_REQUIRED`).
-The route refuses a verdict on a phase completion (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261201005038`.
+The route refuses a verdict on a phase completion (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261208004537`.
 The workflow still records pass or fail on a deployment-defined step.
 The daemon keeps the `check_states_serial` of the `test` record the tester's completion names, and the move waits until it holds the issue's state events through that serial.
 A test record written while its issue had no state event carries serial 0, which passes that wait at once.

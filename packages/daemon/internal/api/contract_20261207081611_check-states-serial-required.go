@@ -13,7 +13,7 @@ package api
 // tester writes again a record written before Dispatch stored one, and the completion that follows
 // moves the issue. The route reads the test record before it decides TESTED_HEAD_REQUIRED, so a
 // record that carries no serial is refused for its serial first. A tester below contract entry
-// 20261201005038 may name returnTo whatever verdict it sends, which the route still takes and
+// 20261208004537 may name returnTo whatever verdict it sends, which the route still takes and
 // ignores. This entry adds no table row.
 const checkStatesSerialRequiredContract = 20261207081611
 

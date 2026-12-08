@@ -1,7 +1,7 @@
 package api
 
 // 20261130212544 testing-moves-by-check-states: POST /legion/v1/handoff/complete ignores an older
-// tester's verdict. At or above contract entry 20261201005038 the route refuses a phase
+// tester's verdict. At or above contract entry 20261208004537 the route refuses a phase
 // completion with a verdict (VERDICT_NOT_TAKEN). Dispatch's check states, carried by
 // check.state_changed events at the head the tester's test record names, decide testing once
 // the daemon holds every state event through the record's check_states_serial. The move waits
