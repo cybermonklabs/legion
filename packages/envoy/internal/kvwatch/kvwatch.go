@@ -146,9 +146,9 @@ type Watcher struct {
 
 	// after arms the wait between a stop nobody asked for and the ERROR that says no repair came,
 	// the wait before a read is read again, the wait before a scheduled read, the wait before the
-	// next stream probe and the bound on draining a discarded watcher: time.AfterFunc unless
-	// WithAfterFunc replaced it, so a test fires those waits itself. idleAfter arms the scan's idle
-	// wait: after, unless WithScanIdleAfterFunc replaced it.
+	// next stream probe, the bound on draining a discarded watcher and the bound of a WaitCaughtUp
+	// barrier: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits itself.
+	// idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -442,27 +443,28 @@ func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *
 }
 
 // A copy that took a chunk but stalled before taking its manifest skips the collection past the
-// grace with one WARN and deletes nothing, even while it still reports Following.
+// grace with one WARN and deletes nothing, even while it still reports Following. The barrier
+// arms its production kvchunk.WriteBound through kvwatch.WithAfterFunc; the test keeps that wait
+// in kvwatchtest.Waits and fires it with the manifest still held.
 func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
+	t.Parallel()
 	const id = "ses_interest_chunk_stalled"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	conn := kvchunktest.SmallPayloadNATS(t)
-	clock := &manualClock{at: time.Now()}
+	clock := &manualClock{at: registryClockStart}
 	logs := &lockedBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
-	reg, err := Open(ctx, conn, WithReplicas(1), WithClock(clock.Now), WithLogger(log))
+	reg, err := openOnScanClock(t, ctx, conn, WithReplicas(1), WithClock(clock.Now), WithLogger(log))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(reg.StopWatch)
 	reg.watcher.End(ctx)
 	kv := reg.watcher.KV()
 	cache := &holdingCache{Cache: interestCache{reg}}
 	gate := cache.holdApply(t, id)
 	defer gate.open()
-	reg.watcher = kvwatch.New("interest registry", kv, cache, kvwatch.WithLogger(log))
-	reg.chunkBarrierWait = 20 * time.Millisecond
+	waits := &kvwatchtest.Waits{}
+	reg.watcher = kvwatch.New("interest registry", kv, cache, kvwatch.WithLogger(log), kvwatch.WithAfterFunc(waits.After))
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
 
@@ -500,16 +502,30 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 		t.Fatal("the stalled copy no longer reports Following")
 	}
 	clock.Set(clock.Now().Add(kvchunk.Grace + time.Second))
-	collected, err := reg.collectInterestChunks(ctx)
-	if err != nil {
-		t.Fatalf("collect chunks: %v", err)
+	type collection struct {
+		collected int
+		err       error
+	}
+	collections := make(chan collection, 1)
+	go func() {
+		collected, err := reg.collectInterestChunks(ctx)
+		collections <- collection{collected: collected, err: err}
+	}()
+	barrier := testwait.Until(t, fmt.Sprintf("the collection's barrier to arm its wait of %s", kvchunk.WriteBound), func() (*kvwatchtest.Wait, bool) {
+		wait := waits.Armed()
+		return wait, wait != nil && wait.Delay() == kvchunk.WriteBound
+	})
+	barrier.Fire()
+	result := testwait.Receive(t, "the collection to answer once its barrier's bound passed", collections)
+	if result.err != nil {
+		t.Fatalf("collect chunks: %v", result.err)
 	}
 	if live := kvchunktest.LiveChunkKeys(t, kv.Legacy()); !slices.Equal(live, written.Layout.Keys()) {
 		t.Fatalf("collection deleted chunks the manifest still names: collected %d, live %v, want %v",
-			collected, live, written.Layout.Keys())
+			result.collected, live, written.Layout.Keys())
 	}
-	if collected != 0 {
-		t.Fatalf("collected %d chunks, want none", collected)
+	if result.collected != 0 {
+		t.Fatalf("collected %d chunks, want none", result.collected)
 	}
 	const msg = "interest registry skipped chunk collection: its cache is behind its bucket"
 	warning := fmt.Sprintf("level=WARN msg=%q store=%q applied_seq=%d last_seq=%d",
