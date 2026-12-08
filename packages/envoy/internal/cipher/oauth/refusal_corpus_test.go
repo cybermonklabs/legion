@@ -191,6 +191,7 @@ var corpusCodes = map[string]*oauth2.RFC6749Error{
 }
 
 func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "refusal-codes.json")
 	var want []string
 	for _, value := range corpusCodes {
@@ -220,6 +221,7 @@ func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 }
 
 func TestEveryLibraryErrorTheTokenEndpointReturnsIsInTheCodeCorpus(t *testing.T) {
+	t.Parallel()
 	used := regexp.MustCompile(`oauth2\.(Err[A-Z][A-Za-z]*)`)
 	found := 0
 	for _, source := range []string{"exchange.go", "provider.go", "clientauth.go"} {
@@ -314,6 +316,7 @@ func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) strin
 // TestDispatchSignInOffIsTheCorpusRefusal: the one refusal every step of a Dispatch sign-in answers
 // on a broker that serves none is the corpus's, code and words, and is invalid_scope.
 func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
+	t.Parallel()
 	refusal := oauth.DispatchSignInOff()
 	if refusal.Code != brokerRefusals[0].code || refusal.Message != brokerRefusals[0].format || refusal.OAuthError != "invalid_scope" || refusal.Status != 400 {
 		t.Fatalf("oauth.DispatchSignInOff() = %+v, want 400 invalid_scope %s %q", refusal, brokerRefusals[0].code, brokerRefusals[0].format)
@@ -321,6 +324,7 @@ func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 }
 
 func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("testdata", "refusal-descriptions.json")
 	want := corpusDescriptions(t)
 	if os.Getenv("UPDATE_REFUSAL_CORPUS") == "1" {
@@ -346,6 +350,7 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 }
 
 func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
+	t.Parallel()
 	sources := map[string]string{}
 	read := func(path string) string {
 		text, ok := sources[path]
@@ -399,6 +404,7 @@ func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
 // readCIRun reads from the token to must fill a row too, and the forms are read off ParseCIRun
 // itself, one claim of a run broken at a time (runClaimRefusal).
 func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
+	t.Parallel()
 	withheld := map[string]bool{"%w: the subject token is not a person's Google identity token (%v)": true}
 	listed := map[string]bool{}
 	for _, refusal := range policyRefusals {
