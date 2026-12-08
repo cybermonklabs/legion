@@ -1393,6 +1393,28 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
         OwnerCasesRun,
         { ...caseRun, declares: { ...caseRun.declares, uploadPrecondition: null } },
       ],
+      "a row without the approval-carry declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: without(OWNER_CASES_ROW.declares, "approvalCarriesVersion"),
+        },
+      ],
+      "a case.json without the approval-carry declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: without(caseRun.declares, "approvalCarriesVersion") },
+      ],
+      "a row with a nonboolean approval-carry declaration": [
+        RunRow,
+        {
+          ...OWNER_CASES_ROW,
+          declares: { ...OWNER_CASES_ROW.declares, approvalCarriesVersion: "false" },
+        },
+      ],
+      "a case.json with a nonboolean approval-carry declaration": [
+        OwnerCasesRun,
+        { ...caseRun, declares: { ...caseRun.declares, approvalCarriesVersion: null } },
+      ],
       "unknown api form": [RunRow, { ...OWNER_CASES_ROW, glue: "unknown" }],
       "unknown docs form": [RunRow, { ...OWNER_CASES_ROW, docsGlue: "unknown" }],
       "missing filing count": [RunRow, without(OWNER_CASES_ROW, "uncheckedFilings")],

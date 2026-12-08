@@ -1039,8 +1039,9 @@ const FILE_PRECONDITION_REFUSAL =
  *  its check of who writes an issue's spec (`refuseSpecWriter`), its conversion of a file or
  *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION), and its refusal of a
  *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
- *  Version fields decide whether file versions carry tokens; artifactUploadInput's precondition
- *  field decides whether uploads read a precondition. */
+ *  Version fields decide whether file versions carry tokens, and ArtifactApproval's CarriesVersion
+ *  field whether approval answers name carry versions; artifactUploadInput's precondition field
+ *  decides whether uploads read a precondition. */
 export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
@@ -1068,5 +1069,7 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
       "Token"
     )(model).some(({ code }) => /^Token\s+\*string\b/.test(code)),
     uploadPrecondition: declaredMember("artifactUploadInput", "precondition")(api).length !== 0,
+    approvalCarriesVersion:
+      declaredMember("ArtifactApproval", "CarriesVersion")(model).length !== 0,
   };
 }

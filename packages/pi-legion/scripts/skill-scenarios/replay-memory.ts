@@ -141,6 +141,20 @@ export class RunMemory {
     return this.#parser;
   }
 
+  /** A replay-built approval at `latest`, with a carry version only where the served model
+   *  declares it: the held value, else null because the run records no carry. Captured answers
+   *  served without rebuilding keep their own keys. */
+  answeredApproval(approval: Json | undefined, latest: number): Json {
+    const { carries_version: carriesVersion, ...held } = approval ?? {};
+    return {
+      ...held,
+      latest_version: latest,
+      ...(this.#parser.build.declares.approvalCarriesVersion
+        ? { carries_version: carriesVersion ?? null }
+        : {}),
+    };
+  }
+
   /** A made-up time: the case's cut plus the time the run has taken. */
   now(): string {
     return new Date(this.#at + (performance.now() - this.#started)).toISOString();
@@ -343,16 +357,17 @@ export class RunMemory {
     };
   }
 
-  /** An artifact read, with its approval derived from the latest version. Only reads answer it. */
+  /** An artifact read, with its approval derived from the latest version (`answeredApproval`).
+   *  Only reads answer it. */
   #artifact(doc: HeldDocument): Json {
     const latest = doc.versions.at(-1);
     return {
       ...this.artifactRow(doc),
       ...(doc.approval === undefined
         ? doc.artifact.kind === "doc" && latest !== undefined
-          ? { approval: { state: "draft", latest_version: latest.number } }
+          ? { approval: this.answeredApproval({ state: "draft" }, latest.number) }
           : {}
-        : { approval: { ...doc.approval, latest_version: latest?.number ?? 0 } }),
+        : { approval: this.answeredApproval(doc.approval, latest?.number ?? 0) }),
     };
   }
 

@@ -419,6 +419,7 @@ function fakeBuild(builds: string[], commit: string) {
         filePreconditionRefusal: false,
         fileVersionTokens: true,
         uploadPrecondition: true,
+        approvalCarriesVersion: true,
       },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
@@ -616,6 +617,7 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
       filePreconditionRefusal: planted.includes("filePreconditionRefusal"),
       fileVersionTokens: false,
       uploadPrecondition: false,
+      approvalCarriesVersion: false,
     });
   }
   expect(built.declares).toEqual({
@@ -625,6 +627,7 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
     filePreconditionRefusal: false,
     fileVersionTokens: true,
     uploadPrecondition: true,
+    approvalCarriesVersion: true,
   });
   expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
 });
@@ -669,6 +672,30 @@ test("file-version tokens follow the model Version field", () => {
     writeFileSync(path.join(model, "model.go"), source);
     writeFileSync(path.join(model, "model_test.go"), `type Version struct {\n${field}\n}`);
     expect(parserDeclarations(module).fileVersionTokens).toBe(tokens);
+  }
+});
+
+// The field belongs to ArtifactApproval, not another struct, a comment, a literal or a test.
+test("approval carry versions follow the model ArtifactApproval field", () => {
+  const field = 'CarriesVersion *int `json:"carries_version"`';
+  const declaration = `type ArtifactApproval struct {\n${field}\n}`;
+  expect(parserDeclarations(ENVOY_MODULE).approvalCarriesVersion).toBeTrue();
+  for (const [source, carries] of [
+    [declaration, true],
+    ["type ArtifactApproval struct {\nState string\n}", false],
+    [`type Other struct {\n${field}\n}\ntype ArtifactApproval struct {\n}`, false],
+    [`type ArtifactApproval struct {\n// ${field}\n}`, false],
+    [`type ArtifactApproval struct {\n/*\n${field}\n*/\n}`, false],
+    [`/*\n${declaration}\n*/`, false],
+    [`const example = \`\n${declaration}\n\``, false],
+    [`const example = ${JSON.stringify(declaration)}`, false],
+  ] as const) {
+    const module = apiModule();
+    const model = path.join(module, "internal", "dispatch", "model");
+    mkdirSync(model, { recursive: true });
+    writeFileSync(path.join(model, "model.go"), source);
+    writeFileSync(path.join(model, "model_test.go"), declaration);
+    expect(parserDeclarations(module).approvalCarriesVersion).toBe(carries);
   }
 });
 

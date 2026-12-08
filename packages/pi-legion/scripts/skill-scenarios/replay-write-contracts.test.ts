@@ -1713,6 +1713,7 @@ for (const form of [false, true]) {
     expect(artifactRead(writes.memory, answer.body.artifact.id).approval).toEqual({
       state: "draft",
       latest_version: 1,
+      carries_version: null,
     });
   });
 
@@ -1736,6 +1737,7 @@ for (const form of [false, true]) {
       state: "stale",
       approved_version: 1,
       latest_version: 2,
+      carries_version: null,
     });
   });
 
@@ -1755,10 +1757,80 @@ for (const form of [false, true]) {
       expect(artifactRead(writes.memory, file.id).approval).toEqual({
         state: "draft",
         latest_version: 2,
+        carries_version: null,
       });
     });
   }
 }
+
+// Approval answers built by the replay take their keys from the served model, including after
+// the request is stored. The repository build supplies the declaring-field control.
+test(
+  "approval requests and artifact reads omit carry versions when the served model declares none",
+  ...rowWithLimit(async () => {
+    for (const [build, carries] of [
+      [await historical(), false],
+      [parser, true],
+    ] as const) {
+      expect(build.declares.approvalCarriesVersion).toBe(carries);
+      const writes = replay(reads(), build);
+      const route = `/api/v1/artifacts/${artifact.id}/approval-requests`;
+      for (const status of [201, 200]) {
+        const answer = await send(writes, "POST", route, { actor });
+        expect(answer.status).toBe(status);
+        expect(isJson(answer.body.approval)).toBeTrue();
+        if (!isJson(answer.body.approval)) throw new Error("the request answered no approval");
+        expect(answer.body.approval).toMatchObject({ state: "awaiting", latest_version: 1 });
+        expect("carries_version" in answer.body.approval).toBe(carries);
+        if (carries) expect(answer.body.approval.carries_version).toBeNull();
+        const held = artifactRead(writes.memory, artifact.id).approval;
+        expect(held).toMatchObject({ state: "awaiting", latest_version: 1 });
+        expect("carries_version" in held).toBe(carries);
+        if (carries) expect(held.carries_version).toBeNull();
+      }
+      const approved = {
+        ...artifact,
+        approval: { state: "approved", version: 1, by: actor, at },
+      };
+      const settled = replay(reads({ artifacts: [approved] }), build);
+      const answer = await send(settled, "POST", route, { actor });
+      expect([answer.status, answer.body.ask]).toEqual([200, null]);
+      expect(isJson(answer.body.approval)).toBeTrue();
+      if (!isJson(answer.body.approval)) throw new Error("the request answered no approval");
+      expect(answer.body.approval).toMatchObject(approved.approval);
+      expect("carries_version" in answer.body.approval).toBe(carries);
+      const held = artifactRead(settled.memory, artifact.id).approval;
+      expect(held).toMatchObject(approved.approval);
+      expect("carries_version" in held).toBe(carries);
+      const uploaded = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(false, "draft.md")
+      );
+      expect(uploaded.status).toBe(201);
+      if (!isJson(uploaded.body.artifact)) throw new Error("the fixture made no artifact");
+      const draft = artifactRead(writes.memory, uploaded.body.artifact.id).approval;
+      expect(draft).toMatchObject({ state: "draft", latest_version: 1 });
+      expect("carries_version" in draft).toBe(carries);
+    }
+  }, PARSER_BUILD)
+);
+
+test("a replay-built approval keeps the held carry version only where its model declares it", () => {
+  const approval = { state: "approved", version: 1, carries_version: 2 };
+  for (const carries of [false, true]) {
+    const memory = replay(reads(), declaring({ approvalCarriesVersion: carries })).memory;
+    const answer = memory.answeredApproval(approval, 3);
+    expect(answer).toEqual({
+      state: "approved",
+      version: 1,
+      latest_version: 3,
+      ...(carries ? { carries_version: 2 } : {}),
+    });
+    expect(approval).toEqual({ state: "approved", version: 1, carries_version: 2 });
+  }
+});
 
 // documentRole has no primary test. The primary spec has no role because its slug is `spec`, not
 // because it is primary. These direct fixtures keep that distinction observable.

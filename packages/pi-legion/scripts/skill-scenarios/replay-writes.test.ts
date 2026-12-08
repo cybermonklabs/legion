@@ -2891,7 +2891,13 @@ test("an approval request with include_verification names both documents on its 
     actor,
   });
   const { approval, ask } = Asked.parse(sent.body);
-  const requested = { state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" };
+  const requested = {
+    state: "awaiting",
+    requested_by: actor,
+    ask_id: ask.id,
+    waiting_on: "human",
+    carries_version: null,
+  };
   expect([sent.status, ask.question, ask.approval, ask.options, ask.urgency, approval]).toEqual([
     201,
     "Approve spec.md (version 1) and verification.md (version 1)? Both ready.",
@@ -2932,6 +2938,7 @@ test("an approval request with include_verification names both documents on its 
       ask_id: singleAsk.id,
       waiting_on: "human",
       latest_version: 1,
+      carries_version: null,
     },
     undefined,
   ]);

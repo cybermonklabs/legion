@@ -3011,6 +3011,7 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
             filePreconditionRefusal: true,
             fileVersionTokens: false,
             uploadPrecondition: true,
+            approvalCarriesVersion: false,
           },
         }
       );

@@ -153,7 +153,7 @@ const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | 
 var builtFrom string
 
 // What the served api and model packages declare, stamped by dispatch-blocks.ts with -ldflags -X.
-var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition string
+var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
 
 type declarations struct {
 	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
@@ -162,6 +162,7 @@ type declarations struct {
 	FilePreconditionRefusal  bool `json:"filePreconditionRefusal"`
 	FileVersionTokens        bool `json:"fileVersionTokens"`
 	UploadPrecondition       bool `json:"uploadPrecondition"`
+	ApprovalCarriesVersion   bool `json:"approvalCarriesVersion"`
 }
 
 // request is every command's input; each command reads the members its line in the header names.
@@ -334,6 +335,7 @@ func main() {
 				FilePreconditionRefusal:  filePreconditionRefusal == "true",
 				FileVersionTokens:        fileVersionTokens == "true",
 				UploadPrecondition:       uploadPrecondition == "true",
+				ApprovalCarriesVersion:   approvalCarriesVersion == "true",
 			},
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)

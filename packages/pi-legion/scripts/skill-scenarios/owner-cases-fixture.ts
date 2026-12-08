@@ -117,6 +117,7 @@ export const OWNER_CASES_ROW_FIXTURE = {
     filePreconditionRefusal: false,
     fileVersionTokens: true,
     uploadPrecondition: true,
+    approvalCarriesVersion: true,
   },
   ownerTextReads: [],
   brokenPointers: [],

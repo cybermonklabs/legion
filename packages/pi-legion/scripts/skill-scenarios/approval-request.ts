@@ -146,7 +146,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   for (const { doc: each } of named) memory.store(each);
   if (settled) {
     return new Answer(200, {
-      approval: { ...before, latest_version: latest },
+      approval: memory.answeredApproval(before, latest),
       artifact_id: id,
       ask: null,
       coverage: null,
@@ -216,14 +216,10 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   // The answer's approval is the document's as it stood before the request, as the request
   // leaves it (approvalAfterRequest): awaiting the request, which waits on the human.
   return new Answer(stood ? 200 : 201, {
-    approval: {
-      ...before,
-      state: "awaiting",
-      requested_by: actor,
-      ask_id: ask.id,
-      waiting_on: "human",
-      latest_version: latest,
-    },
+    approval: memory.answeredApproval(
+      { ...before, state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" },
+      latest
+    ),
     artifact_id: id,
     ask,
     coverage: null,
