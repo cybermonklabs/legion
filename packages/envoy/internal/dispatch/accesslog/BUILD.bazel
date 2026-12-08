@@ -18,6 +18,7 @@ go_test(
     srcs = ["accesslog_test.go"],
     embed = [":accesslog"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/logtest",
