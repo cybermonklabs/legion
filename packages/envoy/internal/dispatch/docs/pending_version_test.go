@@ -27,7 +27,7 @@ func TestOnlyAPendingArtifactSkipsItsStoredVersionRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			address := refs.DocumentAddress{RefKey: "DOC-1/new", IssueKey: "DOC-1", Project: "DOC"}

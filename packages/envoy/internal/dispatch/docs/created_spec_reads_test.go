@@ -33,7 +33,7 @@ func TestOnlyACreatedSpecSkipsItsOwnStoredRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			id := storedID

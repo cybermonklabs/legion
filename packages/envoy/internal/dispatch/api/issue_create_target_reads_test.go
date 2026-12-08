@@ -28,7 +28,7 @@ func TestACreateReadsItsUnkeyedTargetsBeforeItsProjectOwnerLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(context.Background())
+	defer func() { _ = holder.Rollback(context.Background()) }()
 	if err := store.LockOwner(ctx, holder, store.ProjectOwner(project)); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestACreatesSelfBlockerStillPrecedesItsStoredTargetRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	targets := []string{"ABSENT-1", "PRELOCK-1"}
 	read := readCreateBlockerTargets(ctx, tx, "PRELOCK", "", targets)
 	if read.err == nil {

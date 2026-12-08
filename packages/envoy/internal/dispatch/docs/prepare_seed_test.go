@@ -231,7 +231,7 @@ func TestPrepareSeedKeepsDashboardMentionsAtEveryServerOrigin(t *testing.T) {
 			located := versionMentions(reader, seed.rendered.markdown, preparedReferences(seed.rendered, seed.rendered.markdown, row.origins))
 			var issues []text.Located
 			for _, mention := range located {
-				if mention.Ref.Kind == "issue" {
+				if mention.Kind == "issue" {
 					issues = append(issues, mention)
 				}
 			}
@@ -239,7 +239,7 @@ func TestPrepareSeedKeepsDashboardMentionsAtEveryServerOrigin(t *testing.T) {
 				t.Fatalf("prepared dashboard mentions = %+v, want %d issue references", located, row.want)
 			}
 			for _, mention := range issues {
-				if !strings.Contains(seed.rendered.markdown[mention.Offset:], "/issues/"+mention.Ref.IssueKey) {
+				if !strings.Contains(seed.rendered.markdown[mention.Offset:], "/issues/"+mention.IssueKey) {
 					t.Errorf("mention %+v does not start at its dashboard URL", mention)
 				}
 			}
@@ -270,7 +270,7 @@ func TestASeedPreparedUnderOtherOriginsIndexesAsUnderTheServicesOwn(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		joined, ledger := service.Join(ctx, tx)
 		defer ledger.Discard()
 		actor := model.Actor{Kind: "user", ID: "alice"}

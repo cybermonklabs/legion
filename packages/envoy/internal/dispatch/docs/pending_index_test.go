@@ -37,7 +37,7 @@ func TestOnlyAPendingArtifactSkipsTheSixPriorIndexReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			if row.upload {
@@ -101,7 +101,7 @@ func TestAPendingArtifactsSecondIndexKeepsTheFirstPlansState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	var artifactID string
@@ -231,7 +231,7 @@ func pendingIndexMatchesStored(t *testing.T, spec bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		joined, ledger := service.Join(ctx, tx)
 		defer ledger.Discard()
 		issue, project := "DOC-1", "DOC"

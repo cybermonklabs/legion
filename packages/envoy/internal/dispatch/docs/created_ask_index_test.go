@@ -30,7 +30,7 @@ func TestOnlyACreatedAsksMintedIDSkipsItsPriorIndexReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			at, err := ledger.Now(joined)
@@ -38,13 +38,14 @@ func TestOnlyACreatedAsksMintedIDSkipsItsPriorIndexReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := uuid.NewString()
-			if state == "created" {
+			switch state {
+			case "created":
 				opening, err := ledger.ReadAskOpening(joined, mustPrepareSeed(t, ":::ask{#q1}\nWhich owner?\n:::\n"))
 				if err != nil {
 					t.Fatal(err)
 				}
 				id = opening.ids[0]
-			} else if state == "stored" {
+			case "stored":
 				if _, err := tx.Exec(ctx, `
 					insert into asks (id, issue_key, author, question)
 					values ($1::uuid, 'DOC-1', '{"kind":"user","id":"alice"}', 'Which owner?')
@@ -91,7 +92,7 @@ func TestACreatedAsksSecondPlanKeepsTheFirstPlansState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	opening, err := ledger.ReadAskOpening(joined, mustPrepareSeed(t, ":::ask{#q1}\nWhich owner?\n:::\n"))
@@ -146,7 +147,7 @@ func TestACreatedSpecsDeferredIndexReusesItsPreLockFleetRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	prepared := mustPrepareSeed(t, "First paragraph.\n\nSecond paragraph.\n")
