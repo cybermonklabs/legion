@@ -1,11 +1,13 @@
 // Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
 // both begin from, the check each makes of what a start left of it, the drift table each start
 // corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
-// its restore (narrow.go), and the close of a client through the shared wait. The bus's own tests
-// cannot import it (it imports the bus) and keep their own copies: the fixture
+// its restore (narrow.go), the close of a client through the shared wait, and the options that set
+// a client's request wait and start hang guard to the time left to the test's give-up (Answered).
+// The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
-// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
-// internal/bus/keeper_test.go. Their full-stream tests use testnats.FillStream, except
+// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, closeClient in
+// internal/bus/keeper_test.go, and answered in internal/bus/clock_options_test.go. Their
+// full-stream tests use testnats.FillStream, except
 // TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a single-server stream, where
 // nats-server checks the store with no clustered in-flight count, and it reads back every envelope
 // it filled by stream sequence. Every test outside package bus takes these from here.

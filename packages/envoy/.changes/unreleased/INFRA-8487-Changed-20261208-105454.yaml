@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The listener's role lane and Dispatch's document rooms now live in packages of their own,
+  `internal/bus/rolelane` and `internal/bus/rooms`, each with a Bazel test target of its own.
+time: 2026-12-08T10:54:54Z
+custom:
+    Issue: INFRA-8487

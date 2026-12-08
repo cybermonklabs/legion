@@ -284,7 +284,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 // shutdownSignalLine is the message the listener logs when a signal begins its shutdown.
 const shutdownSignalLine = "received signal, shutting down"
 
-// roleLaneConnection is the name of the listener's role lane connection (bus.ConnectRoleLane),
+// roleLaneConnection is the name of the listener's role lane connection (rolelane.ConnectRoleLane),
 // which the role lane's drain closes (roleLane.drain).
 const roleLaneConnection = "envoy-role-lane"
 
