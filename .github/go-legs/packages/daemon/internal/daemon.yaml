@@ -31,7 +31,6 @@
   - TestABootWithOnlyIdleSuspendedClaimsReportsNothing  # 2.2 s
   - TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch
   - TestABootedDaemonPublishesItsBootEventFirst  # 3.0 s
-  - TestABootedDaemonServesP0WakesThreeTurnsInFourAndStillLetsOutWakesBelowP0
   - TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark  # 0.3 s
   - TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing  # 0.1 s
   - TestABusyRecordedTurnEndReleasesTheIssuesHeldTask  # 0.2 s

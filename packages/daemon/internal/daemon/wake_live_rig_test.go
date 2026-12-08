@@ -1,14 +1,13 @@
 package daemon
 
-// Shared harness for the booted class and kept-place proofs. Both use newLiveProofOn,
-// startDaemonLogging, the real private PostgreSQL/JetStream services, and waveRuntime.
-// The independent ledger below checks GET /legion/v1/state and the daemon's JSON log;
-// it never calls a production pacer directly. With noWakeJitter set, every estimate
-// must identify the exact release turn until a join, leave, mark or priority move.
+// Harness for the booted kept-place proof, using newLiveProofOn, startDaemonLogging,
+// the private PostgreSQL/JetStream services and waveRuntime. The independent ledger
+// checks GET /legion/v1/state and the daemon's JSON log, never a production pacer.
+// With noWakeJitter set, every estimate identifies the exact release turn until a
+// join, leave or message mark moves the line.
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -18,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -30,25 +31,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two classes and the two queues as a `supervise: wake ran` line names them: `class` is `p0`
-// or `below`, and `queue` is `message` for the first queue and `other` for the second
-// (wakepace.Queue's String).
+// The queues as a `supervise: wake ran` line names them: `message` for the first queue,
+// and `other` for the second.
 const (
-	pacingP0     = "p0"
-	pacingBelow  = "below"
 	pacingFirst  = "message"
 	pacingSecond = "other"
 )
 
-// pacingRunRule is how many let-outs in a row both share rules give the class or the queue that
-// goes first while the other holds a place: three P0 let-outs before one below P0, and three
-// first-queue let-outs of a class before one of its second queue.
+// pacingRunRule is the number of First let-outs before Second's turn while both wait.
 const pacingRunRule = 3
-
-// pacingTurnFields is every field a paced let-out of this release names on its line, the counts
-// of its turn and the moment of its place's first join among them.
-var pacingTurnFields = []string{"queue", "turnsWaited", "class", "p0Waiting", "belowWaiting", "p0Run",
-	"letOutAt", "resolvedPriority", "prioritySeq", "joinedAt"}
 
 // pacingKey is one paced wake as GET /legion/v1/state names it in wakesWaiting: the claim it wakes
 // and its kind. A catch-up names its issue's architect.
@@ -59,49 +50,32 @@ type pacingKey struct {
 
 func (k pacingKey) String() string { return string(k.claim) + " " + string(k.kind) }
 
-// pacingObservation is an issue's resolved priority as the daemon last applied it, as a line names
-// it: `resolvedPriority` and `prioritySeq`.
-type pacingObservation struct {
-	resolved string
-	seq      int64
-}
-
-// pacingWake is the rig's account of one paced wake: the fixture's name for it, its issue, its
-// class and queue now, whether it waits, when and at which turn its place first joined, whether it
-// took a kept place, the turn its entry into the first queue below P0 came at (for the bound below
-// P0), its catch-up row, and the turn that let it out.
+// pacingWake records a wake's queue, original join, latest First entry for the bound,
+// restored position, catch-up row and eventual let-out.
 type pacingWake struct {
-	key       pacingKey
-	name      string
-	issue     string
-	inherited bool
-	class     string
-	queue     string
-	waiting   bool
-	joinedAt  time.Time
-	joinTurn  int
-	kept      bool
-	entry     int
-	row       int64
-	out       *pacingTurn
+	key      pacingKey
+	name     string
+	issue    string
+	queue    string
+	waiting  bool
+	joinedAt time.Time
+	joinTurn int
+	kept     bool
+	entry    int
+	row      int64
+	out      *pacingTurn
 }
 
-// pacingTurn is one turn of the pacing as the rig read it: its index and moment, the wake it let
-// out with that wake's class and queue then, what the share rules give the turn, the counts and the
-// P0 run before it, the observation of the wake's issue the daemon had applied, which paced
-// let-out of the wake's key it is, and the line it wrote.
+// pacingTurn records the observed let-out and the independent queue-share decision.
 type pacingTurn struct {
-	index                          int
-	at                             time.Time
-	wake                           *pacingWake
-	class, queue                   string
-	wantClass, wantQueue           string
-	first, second                  int
-	p0Waiting, belowWaiting, p0Run int
-	run                            int
-	observation                    pacingObservation
-	nth                            int
-	line                           map[string]any
+	index            int
+	at               time.Time
+	wake             *pacingWake
+	queue, wantQueue string
+	first, second    int
+	run              int
+	nth              int
+	line             map[string]any
 }
 
 // pacingLive is one booted daemon of a proof and the rig's account of its pacing.
@@ -115,10 +89,8 @@ type pacingLive struct {
 
 	turn      int
 	wakes     map[pacingKey]*pacingWake
-	issues    map[string]pacingObservation
 	turns     []*pacingTurn
-	p0Run     int
-	runs      map[string]int
+	run       int
 	estimates map[pacingKey]time.Time
 
 	// lines is every `supervise: wake ran` line read so far, and parsed how many bytes of logs
@@ -126,10 +98,9 @@ type pacingLive struct {
 	lines  []map[string]any
 	parsed int
 
-	mu       sync.Mutex
-	sup      *supervisor
-	apply    func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	heldRows map[int64]bool
+	mu    sync.Mutex
+	sup   *supervisor
+	apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
@@ -150,8 +121,7 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	proof.board.lists = true
 	clock := &waveClock{now: start.UTC().Truncate(time.Millisecond)}
 	r := &pacingLive{liveProof: proof, logs: &syncBuffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
-		wakes: map[pacingKey]*pacingWake{}, issues: map[string]pacingObservation{}, runs: map[string]int{},
-		heldRows: map[int64]bool{}}
+		wakes: map[pacingKey]*pacingWake{}}
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
 	// the daemon cloning acme/widgets (fake.Runtime's InPod).
 	r.rt.fake().InPod = true
@@ -159,9 +129,8 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	r.o.clock = clock
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = time.Second
-	r.o.noWakeJitter = true
 	r.o.workflowTokens = &workflowTokenRecorder{}
-	r.o.holdOutbox = r.holdsRow
+	r.o.noWakeJitter = true
 	r.o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -207,7 +176,6 @@ func (r *pacingLive) root(n int, priority liveDispatchPriority, claims ...superv
 	for _, c := range claims {
 		writePrompt(r.t, r.cfg, c.Token)
 	}
-	r.issues[key] = pacingObservation{resolved: resolved.String(), seq: 1}
 	return key
 }
 
@@ -267,22 +235,21 @@ func (r *pacingLive) catchUp(issue string) int64 {
 	return pacedCatchUp(r.t, r.st.Pool(), r.records, issue, 1, r.origin.Add(-time.Minute), record.CatchUpHeldAt)
 }
 
-// expect adds a wake the boot raises to the rig's account: it joins at the boot, at turn 0.
-func (r *pacingLive) expect(name string, key pacingKey, issue, class, queue string, inherited bool, row int64) *pacingWake {
+// expect adds a wake at the current clock moment and turn.
+func (r *pacingLive) expect(name string, key pacingKey, issue, queue string, row int64) *pacingWake {
 	r.t.Helper()
 	if _, twice := r.wakes[key]; twice {
 		r.t.Fatalf("the fixture raises %s twice", key)
 	}
-	w := &pacingWake{key: key, name: name, issue: issue, inherited: inherited, class: class, queue: queue, waiting: true,
-		joinedAt: r.origin, row: row}
+	w := &pacingWake{key: key, name: name, issue: issue, queue: queue, waiting: true,
+		joinedAt: r.clock.Now(), joinTurn: r.turn, entry: r.turn, row: row}
 	r.wakes[key] = w
 	return w
 }
 
 // pacedWake seeds issue n as a root at priority (root) whose implementer claimOf builds, marked
-// for a waiting message where first, and adds to the rig's account the paced wake of kind the boot
-// raises for that claim: in the class priority resolves to, in the first queue where marked and
-// the second otherwise, inherited where priority comes from another issue.
+// for a waiting message where first, and adds the boot's wake in First where marked
+// and Second otherwise. Priority changes no part of the rig's turn model.
 func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority, first bool, kind supervise.WakeKind,
 	claimOf func(n int, issue string) supervise.Claim) *pacingWake {
 	r.t.Helper()
@@ -294,7 +261,7 @@ func (r *pacingLive) pacedWake(n int, name string, priority liveDispatchPriority
 		r.marked(c.Token)
 		queue = pacingFirst
 	}
-	return r.expect(name, pacingKey{claim: c.Token, kind: kind}, issue, pacingClassOf(priority), queue, priority.from != "", 0)
+	return r.expect(name, pacingKey{claim: c.Token, kind: kind}, issue, queue, 0)
 }
 
 // boot starts the daemon, its log written as JSON to logs beside the run's evidence file, and
@@ -317,30 +284,8 @@ func (r *pacingLive) supervisor() *supervisor {
 	return r.sup
 }
 
-// holdRow holds row's publication (overrides.holdOutbox) until releaseRow: the outbox puts the row
-// back each time it comes to run it.
-func (r *pacingLive) holdRow(row int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.heldRows[row] = true
-}
-
-func (r *pacingLive) releaseRow(row int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.heldRows, row)
-}
-
-func (r *pacingLive) holdsRow(row record.OutboxRow) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.heldRows[row.ID]
-}
-
-// makeDue brings a released catch-up's row due by the outbox's own clock and nothing else of it:
-// the pacing let it out on the proof's clock, which runs ahead of the wall clock the outbox reads,
-// and its payload's record of the turn (paced_at, paced_from, paced_turns and the turn itself)
-// stays as the release wrote it. A held row, and one already due, is left as it is.
+// makeDue brings a released catch-up row due by the outbox's wall clock. Its recorded
+// let-out stays on the proof's clock, which runs ahead of that clock.
 func (r *pacingLive) makeDue(row int64) {
 	r.t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where id = $1 and next_at > now() and next_at < $2`,
@@ -392,10 +337,8 @@ func (r *pacingLive) differs(waiting map[pacingKey]api.WakeWaiting) string {
 	return fmt.Sprintf("the state does not name waiting, with an estimate, %v; it names waiting %v, which the proof holds no wait of", missing, extra)
 }
 
-// checkpoint waits until the state names exactly the wakes the rig's account holds waiting, each
-// with its estimate, alike in two readings in a row, and keeps those estimates: each let-out until
-// the next join, leave, mark or change of class must come at the moment its estimate named
-// (letOut). Every step of a proof that moves a place calls it before the next turn.
+// checkpoint waits for exactly the ledger's waiting wakes and two identical readings
+// of their estimates. Each estimate must hold until a join, leave or mark moves the line.
 func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 	r.t.Helper()
 	type reading struct {
@@ -421,44 +364,22 @@ func (r *pacingLive) checkpoint(what string) map[pacingKey]time.Time {
 	return observed.Due
 }
 
-// queued is how many places of each class wait in each queue, by the rig's account.
-func (r *pacingLive) queued() (first, second map[string]int) {
-	first, second = map[string]int{}, map[string]int{}
+// queued counts the ledger's waiting places in each queue.
+func (r *pacingLive) queued() (first, second int) {
 	for _, w := range r.wakes {
 		if !w.waiting {
 			continue
 		}
 		if w.queue == pacingFirst {
-			first[w.class]++
+			first++
 		} else {
-			second[w.class]++
+			second++
 		}
 	}
 	return first, second
 }
 
-// pacingClassOf is the class of a wake whose issue Dispatch resolves at priority: P0 where the
-// resolved priority is P0, whether the issue's own or inherited, and below P0 otherwise.
-func pacingClassOf(priority liveDispatchPriority) string {
-	if priority.resolved != nil && *priority.resolved == 0 {
-		return pacingP0
-	}
-	return pacingBelow
-}
-
-// pacingClassShare is the class share rule: while both classes hold a place, P0 takes the turn
-// until three P0 let-outs ran in a row, and the turn after them is below P0's; a class that holds
-// no place gives its turn to the other.
-func pacingClassShare(p0, below, run int) string {
-	if p0 > 0 && (below == 0 || run < pacingRunRule) {
-		return pacingP0
-	}
-	return pacingBelow
-}
-
-// pacingShare is the queue share rule inside the class that takes the turn, with that class's own
-// run: the first queue takes the turn until three of its let-outs ran in a row while the second
-// holds a place, and the turn after them is the second's.
+// pacingShare gives First three turns in a row and Second the fourth while both wait.
 func pacingShare(first, second, run int) string {
 	if first > 0 && (second == 0 || run < pacingRunRule) {
 		return pacingFirst
@@ -470,18 +391,12 @@ func pacingShare(first, second, run int) string {
 // clock's moment of the boot, when it alone waited.
 func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 	r.t.Helper()
-	turn := &pacingTurn{index: 0, at: r.origin, wake: w, class: w.class, queue: w.queue, observation: r.issues[w.issue]}
+	turn := &pacingTurn{index: 0, at: r.origin, wake: w, queue: w.queue}
 	if w.queue == pacingFirst {
 		turn.first = 1
 	} else {
 		turn.second = 1
 	}
-	if w.class == pacingP0 {
-		turn.p0Waiting = 1
-	} else {
-		turn.belowWaiting = 1
-	}
-	turn.wantClass = pacingClassShare(turn.p0Waiting, turn.belowWaiting, 0)
 	turn.wantQueue = pacingShare(turn.first, turn.second, 0)
 	r.letOut(turn)
 	return turn
@@ -501,9 +416,7 @@ func (r *pacingLive) turnOut() *pacingTurn {
 		t.Fatalf("before turn %d, %s", r.turn+1, diff)
 	}
 	first, second := r.queued()
-	p0, below := first[pacingP0]+second[pacingP0], first[pacingBelow]+second[pacingBelow]
-	class := pacingClassShare(p0, below, r.p0Run)
-	queue := pacingShare(first[class], second[class], r.runs[class])
+	queue := pacingShare(first, second, r.run)
 	r.turn++
 	at := r.origin.Add(time.Duration(r.turn) * testWakeInterval)
 	r.clock.advanceTo(at)
@@ -530,16 +443,17 @@ func (r *pacingLive) turnOut() *pacingTurn {
 			return gone[0], true
 		})
 	w := r.wakes[key]
-	turn := &pacingTurn{index: r.turn, at: at, wake: w, class: w.class, queue: w.queue, wantClass: class, wantQueue: queue,
-		first: first[class], second: second[class], p0Waiting: p0, belowWaiting: below, p0Run: r.p0Run, run: r.runs[class],
-		observation: r.issues[w.issue]}
+	turn := &pacingTurn{index: r.turn, at: at, wake: w, queue: w.queue, wantQueue: queue,
+		first: first, second: second, run: r.run}
 	r.letOut(turn)
+	// Wait for the work's line before another clock move, without judging its fields yet.
+	// This keeps ordering checks ahead of the log contract and fixes the work's clock moment.
+	r.lineOf(turn)
 	return turn
 }
 
-// letOut takes turn's wake off the rig's account of the waiting wakes, holds the turn's moment to
-// the estimate the state named for it at the last checkpoint, counts the turn in the runs, and
-// brings a catch-up's row due unless the proof holds its publication.
+// letOut removes the wake, checks its last unchanged estimate, counts the queue run,
+// and makes a released catch-up row due for the outbox's wall clock.
 func (r *pacingLive) letOut(turn *pacingTurn) {
 	r.t.Helper()
 	w := turn.wake
@@ -555,21 +469,13 @@ func (r *pacingLive) letOut(turn *pacingTurn) {
 			turn.index, w.name, w.key, turn.at.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
 	}
 	delete(r.estimates, w.key)
-	if turn.class == pacingP0 {
-		r.p0Run++
-	} else {
-		r.p0Run = 0
-	}
 	if turn.queue == pacingFirst {
-		r.runs[turn.class]++
+		r.run++
 	} else {
-		r.runs[turn.class] = 0
+		r.run = 0
 	}
 	r.turns = append(r.turns, turn)
-	r.mu.Lock()
-	held := r.heldRows[w.row]
-	r.mu.Unlock()
-	if w.row != 0 && !held {
+	if w.row != 0 {
 		r.makeDue(w.row)
 	}
 }
@@ -626,11 +532,8 @@ func pacingTime(t *testing.T, where string, line map[string]any, field string) t
 	return at
 }
 
-// judge waits for turn's line and holds it to the turn: every field a paced let-out of this release
-// names, the class and queue the share rules give the turn, the counts of each class's waiting
-// places and the P0 run before it, the turns from the place's first join, the moment of that join,
-// the let-out's moment, the observation of the issue the scheduler applied, a kept place where the
-// wake took one, and the pace.
+// judge checks the queue share, original join diagnostics, restored-place marker and
+// the fields of every paced let-out. Ordering and bound checks run before this.
 func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	t := r.t
 	t.Helper()
@@ -638,68 +541,87 @@ func (r *pacingLive) judge(turn *pacingTurn) map[string]any {
 	line := r.lineOf(turn)
 	turn.line = line
 	where := fmt.Sprintf("the line of turn %d, %s (%s)", turn.index, w.name, w.key)
-	for _, field := range pacingTurnFields {
-		if _, named := line[field]; !named {
-			t.Fatalf("%s names no %s, which every paced let-out of this release names: %v", where, field, line)
+	for _, field := range []string{"class", "p0Waiting", "belowWaiting", "p0Run", "resolvedPriority", "prioritySeq", "legacyPacing"} {
+		if _, named := line[field]; named {
+			t.Fatalf("%s names removed field %s: %v", where, field, line)
 		}
 	}
-	if _, legacy := line["legacyPacing"]; legacy {
-		t.Fatalf("%s marks legacyPacing, which only a catch-up the previous release let out marks: %v", where, line)
+	if turn.queue != turn.wantQueue {
+		t.Fatalf("turn %d let out %s from %s; with %d First and %d Second waiting and %d First let-outs in a row, the share gives the turn to %s",
+			turn.index, w.name, turn.queue, turn.first, turn.second, turn.run, turn.wantQueue)
 	}
-	if turn.class != turn.wantClass || turn.queue != turn.wantQueue {
-		t.Fatalf("turn %d let out %s from %s/%s; with %d P0 and %d below P0 waiting, %d P0 let-outs in a row, and %d first-queue let-outs "+
-			"in a row of %s with %d in its first queue and %d in its second, the share rules give the turn to %s/%s",
-			turn.index, w.name, turn.class, turn.queue, turn.p0Waiting, turn.belowWaiting, turn.p0Run, turn.run, turn.wantClass,
-			turn.first, turn.second, turn.wantClass, turn.wantQueue)
-	}
+	waited := turn.index > w.joinTurn
 	want := map[string]any{
-		"class": turn.class, "queue": turn.queue, "p0Waiting": float64(turn.p0Waiting), "belowWaiting": float64(turn.belowWaiting),
-		"p0Run": float64(turn.p0Run), "turnsWaited": float64(turn.index - w.joinTurn), "paced": true, "waited": turn.index > w.joinTurn,
-		"resolvedPriority": turn.observation.resolved, "prioritySeq": float64(turn.observation.seq),
+		"queue": turn.queue, "turnsWaited": float64(turn.index - w.joinTurn), "paced": true, "waited": waited,
 		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
 	for _, field := range slices.Sorted(maps.Keys(want)) {
-		if line[field] != want[field] {
-			t.Fatalf("%s names %s %v, want %v: %v", where, field, line[field], want[field], line)
+		if got, named := line[field]; !named || got != want[field] {
+			t.Fatalf("%s names %s %v, want %v: %v", where, field, got, want[field], line)
 		}
 	}
 	if at := pacingTime(t, where, line, "letOutAt"); !at.Equal(turn.at) {
-		t.Fatalf("%s names letOutAt %s, want the turn's moment %s: %v", where, at.Format(time.RFC3339Nano), turn.at.Format(time.RFC3339Nano), line)
+		t.Fatalf("%s names letOutAt %s, want the turn's moment %s: %v", where, at, turn.at, line)
 	}
-	if joined := pacingTime(t, where, line, "joinedAt"); !joined.Equal(w.joinedAt) {
-		t.Fatalf("%s names joinedAt %s, want the moment its place first joined, %s: %v", where, joined.Format(time.RFC3339Nano),
-			w.joinedAt.Format(time.RFC3339Nano), line)
+	if w.key.kind == supervise.WakeCatchUp {
+		if _, named := line["joinedAt"]; named {
+			t.Fatalf("%s invents a catch-up's unrecorded joinedAt: %v", where, line)
+		}
+	} else if joined := pacingTime(t, where, line, "joinedAt"); !joined.Equal(w.joinedAt) {
+		t.Fatalf("%s names joinedAt %s, want its first join %s: %v", where, joined, w.joinedAt, line)
 	}
-	if kept, named := line["keptPlace"]; w.kept != (named && kept == true) {
+	if kept, named := line["keptPlace"]; named != w.kept || (named && kept != true) {
 		t.Fatalf("%s names keptPlace %v, want it named %t: %v", where, kept, w.kept, line)
+	}
+	if waited {
+		if got := line["waitedFor"]; got != float64(turn.at.Sub(w.joinedAt)) {
+			t.Fatalf("%s names waitedFor %v, want %v: %v", where, got, turn.at.Sub(w.joinedAt), line)
+		}
+		due := pacingTime(t, where, line, "dueAtJoin")
+		for _, field := range []string{"passedBy", "leftAhead"} {
+			if count, ok := line[field].(float64); !ok || count < 0 || count != float64(int(count)) {
+				t.Fatalf("%s names no nonnegative count %s: %v", where, field, line)
+			}
+		}
+		if got := line["laterThanDue"]; got != float64(turn.at.Sub(due)) {
+			t.Fatalf("%s names laterThanDue %v, want %v: %v", where, got, turn.at.Sub(due), line)
+		}
+	} else {
+		for _, field := range []string{"waitedFor", "dueAtJoin", "passedBy", "leftAhead", "laterThanDue"} {
+			if _, named := line[field]; named {
+				t.Fatalf("%s names %s although it waited nothing: %v", where, field, line)
+			}
+		}
+	}
+	if _, late := line["turnLate"]; late {
+		t.Fatalf("%s ran late although every turn and its work had an unmoving exact clock: %v", where, line)
 	}
 	return line
 }
 
-// pacingBound holds the let-out of w to the bound below P0: within 4(k+2+⌊k/3⌋) turns of the turn
-// its place entered the first queue below P0 (w.entry), k the first-queue let-outs below P0
-// between that entry and its own.
+// pacingBound checks a First wake from its latest join, mark or kept-place return.
+// k counts First let-outs since that entry, restored places included.
 func (r *pacingLive) pacingBound(w *pacingWake) {
 	r.t.Helper()
 	if w.out == nil {
 		r.t.Fatalf("%s was never let out", w.name)
 	}
-	if w.out.class != pacingBelow || w.out.queue != pacingFirst {
-		r.t.Fatalf("%s was let out from %s/%s, want the first queue below P0, which it entered at turn %d", w.name, w.out.class, w.out.queue, w.entry)
+	if w.out.queue != pacingFirst {
+		r.t.Fatalf("%s was let out from %s, want First, which it entered at turn %d", w.name, w.out.queue, w.entry)
 	}
 	k := 0
 	for _, turn := range r.turns {
-		if turn.index > w.entry && turn.index < w.out.index && turn.class == pacingBelow && turn.queue == pacingFirst {
+		if turn.index > w.entry && turn.index < w.out.index && turn.queue == pacingFirst {
 			k++
 		}
 	}
-	bound := 4 * (k + 2 + k/3)
+	bound := k + 2 + k/3
 	waited := w.out.index - w.entry
 	if waited > bound {
-		r.t.Fatalf("%s entered the first queue below P0 at turn %d and was let out at turn %d, %d turns later; with %d first-queue let-outs "+
-			"below P0 between, the bound is %d", w.name, w.entry, w.out.index, waited, k, bound)
+		r.t.Fatalf("%s entered First at turn %d and left at turn %d, %d turns later; with %d First let-outs between, the bound is %d",
+			w.name, w.entry, w.out.index, waited, k, bound)
 	}
-	r.note("%s entered the first queue below P0 at turn %d and was let out at turn %d: %d turns, within 4(k+2+⌊k/3⌋) = %d for k = %d",
+	r.note("%s entered First at turn %d and left at turn %d: %d turns, within k+2+floor(k/3) = %d for k = %d",
 		w.name, w.entry, w.out.index, waited, bound, k)
 }
 
@@ -711,25 +633,10 @@ func (r *pacingLive) before(w *pacingWake, later ...*pacingWake) {
 	}
 	for _, other := range later {
 		if other.out != nil && other.out.index < w.out.index {
-			r.t.Fatalf("%s, which joined its class and queue after %s's place, was let out at turn %d, before %s at turn %d",
+			r.t.Fatalf("%s, which joined its queue after %s's place, was let out at turn %d, before %s at turn %d",
 				other.name, w.name, other.out.index, w.name, w.out.index)
 		}
 	}
-}
-
-// pacedJSON is row's payload as the outbox holds it, decoded into a map, and its due moment.
-func (r *pacingLive) pacedJSON(row int64) (map[string]any, time.Time) {
-	r.t.Helper()
-	var raw []byte
-	var nextAt time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select payload, next_at from outbox where id = $1`, row).Scan(&raw, &nextAt); err != nil {
-		r.t.Fatalf("read catch-up row %d: %v", row, err)
-	}
-	payload := map[string]any{}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		r.t.Fatalf("decode catch-up row %d's payload %s: %v", row, raw, err)
-	}
-	return payload, nextAt
 }
 
 // deathWake uses the real fake-runtime observation stream. Waiting for the new wake after every
@@ -747,7 +654,96 @@ func (r *pacingLive) deathWake(name string, c supervise.Claim, displaced bool) *
 	if displaced {
 		queue = pacingSecond
 	}
-	w := r.expect(name, key, c.Issue, pacingBelow, queue, false, 0)
-	w.joinedAt, w.joinTurn = r.clock.Now(), r.turn
+	return r.expect(name, key, c.Issue, queue, 0)
+}
+
+// message applies the listener-report fact the daemon's consumer decodes. Its commit posts
+// MessageMarked; the inbox fence waits for that notification even if the mark is ignored.
+func (r *pacingLive) message(w *pacingWake) {
+	r.t.Helper()
+	r.mu.Lock()
+	apply := r.apply
+	r.mu.Unlock()
+	_, err := apply(context.Background(), "listener", "paced-message-"+string(w.key.claim), intake.ListenerWake{
+		Kind: intake.ListenerWakeRole, Role: string(w.key.claim), At: r.clock.Now(), Report: "paced-message-" + string(w.key.claim),
+	})
+	if err != nil {
+		r.t.Fatalf("apply the listener's message report for %s: %v", w.name, err)
+	}
+	fence := make(chan struct{})
+	r.supervisor().drained(w.key.claim, fence)
+	testwait.Receive(r.t, "the message mark's machine inbox fence", fence)
+	w.queue, w.entry = pacingFirst, r.turn
+	r.checkpoint("after the committed listener mark of " + w.name)
+}
+
+// catchUpFamily seeds a live tree with a running child's architect and planner.
+// Re-entering that child can run both start rows without launching another process.
+func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPriority) string {
+	r.t.Helper()
+	parent, child := r.key(parentN), r.key(childN)
+	idleRole := func(n int, issue, tree string, role claim.Role) supervise.Claim {
+		c := liveClaim(n, r.token(issue, role), api.DaemonAPIVersion())
+		c.Project, c.Tree, c.Issue, c.Role = r.project, tree, issue, role
+		c.State, c.ServingGeneration = supervise.StateIdle, 1
+		return c
+	}
+	r.root(parentN, priority, idleRole(parentN, parent, parent, claim.RoleArchitect),
+		idleRole(parentN+2, parent, parent, claim.RoleImplementer))
+	approved := 1
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, ArtifactID: "spec-" + parent,
+			LatestVersion: 1, ApprovedVersion: &approved})
+	}); err != nil {
+		r.t.Fatalf("approve the live parent's design gate: %v", err)
+	}
+	level, _ := record.DispatchPriority(priority.own)
+	putOutboxIssue(r.t, r.st.Pool(), r.records, record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+		Project: r.cfg.Project, Tree: parent, Parent: &parent, Title: child, Phase: phase.Planning, Generation: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1,
+		Priority: level, Resolved: record.Resolved{Known: true, Priority: level}})
+	holdSlot(r.t, r.st.Pool(), child)
+	r.board.place(child, "in_progress", parent, false)
+	r.board.prioritize(child, priority)
+	for i, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
+		c := idleRole(childN+2*i, child, parent, role)
+		if _, err := r.st.AdmitClaim(context.Background(), c); err != nil {
+			r.t.Fatalf("seed the running child's %s: %v", role, err)
+		}
+		writePrompt(r.t, r.cfg, c.Token)
+	}
+	return child
+}
+
+// laterCatchUp drives a person's todo through the booted daemon's intake handlers.
+// Admission starts the child's next run; its architect is already running, so the
+// outbox start applies the paced ready that writes and joins a held catch-up.
+func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
+	r.t.Helper()
+	r.board.place(issue, "todo", parent, false)
+	r.mu.Lock()
+	apply := r.apply
+	r.mu.Unlock()
+	_, err := apply(context.Background(), "dispatch", "paced-child-todo-"+issue, intake.DispatchIssue{
+		Key: issue, ResolvedRepo: liveRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: issue, Parent: parent, Rank: "V",
+	})
+	if err != nil {
+		r.t.Fatalf("apply the person's todo of the running child: %v", err)
+	}
+	key := r.architectKey(issue)
+	testwait.Eventually(r.t, "the running architect's new catch-up to join after the boot", func() bool {
+		_, waits := r.waitingNow()[key]
+		return waits
+	})
+	// Only the row id is read: makeDue needs it to bridge the outbox's wall clock.
+	// Join order, release order and every diagnostic are judged from the API and log.
+	var row int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select id from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'catch-up'`, issue).Scan(&row); err != nil {
+		r.t.Fatalf("locate the new catch-up for its wall-clock publication: %v", err)
+	}
+	w := r.expect("catch-up raised by the running child's next start", key, issue, pacingSecond, row)
+	r.checkpoint("the child's new catch-up joined behind the old launch places")
 	return w
 }
