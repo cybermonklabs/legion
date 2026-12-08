@@ -1,0 +1,25 @@
+diff --git a/parser/BUILD.bazel b/parser/BUILD.bazel
+index 4d8ac30..2f27609 100644
+--- a/parser/BUILD.bazel
++++ b/parser/BUILD.bazel
+@@ -1,4 +1,12 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library")
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
++cc_library(
++    name = "headers",
++    hdrs = glob(["include/**/*.h"]),
++    includes = ["include"],
++    visibility = ["//visibility:private"],
++)
+
+go_library(
+     name = "parser",
+@@ -10,6 +18,7 @@ go_library(
+         "xxhash.c",
+     ],
+     cgo = True,
++    cdeps = [":headers"],
+     clinkopts = [""],
+     copts = [
+         "-Iparser/include -Iparser/include/postgres -g -fstack-protector -std=gnu99 -Wno-unknown-warning-option -Wno-typedef-redefinition -DXXH_NAMESPACE=PG_QUERY_",
