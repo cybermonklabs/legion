@@ -1128,71 +1128,70 @@ class Execution:
 
 
 def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[list[Execution], list[str]]:
-    """The executions an event file holds, and what it lacks."""
+    """The executions an event file holds, and what it lacks, without retaining its raw lines."""
     executions, problems = [], []
     open_ones: dict[str, Execution] = {}
     try:
-        data = path.read_bytes()
+        with path.open("rb") as events:
+            for number_, raw in enumerate(events, 1):
+                if raw.endswith(b"\n"):
+                    raw = raw[:-1]
+                else:
+                    problems.insert(0, f"{job.name}: {rel} ends inside a line: a truncated event file")
+                if not raw.strip():
+                    continue
+                try:
+                    event = json.loads(raw)
+                except ValueError:
+                    problems.append(f"{job.name}: {rel} holds text that is no event, at its record {number_}: a truncated event file")
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                package = event.get("Package")
+                if not isinstance(package, str):
+                    continue
+                action, test = event.get("Action"), event.get("Test")
+                moment = parse_time(event.get("Time"))
+                if action == "start" and not test:
+                    if moment is None:
+                        continue
+                    if package in open_ones:
+                        executions.append(open_ones.pop(package))
+                    open_ones[package] = Execution(job, rel, package, moment, case)
+                    continue
+                execution = open_ones.get(package)
+                if execution is None:
+                    continue
+                if event.get("FailedBuild"):
+                    execution.failed_build = True
+                if test:
+                    entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
+                                                              "elapsed": None, "end": None})
+                    if action == "run":
+                        entry["ran"] = True
+                    elif action == "pause":
+                        entry["paused"] = True
+                    elif action == "cont" and "/" not in test:
+                        if execution.first_cont is None and moment is not None:
+                            execution.first_cont = moment
+                    elif action in ("pass", "fail", "skip"):
+                        entry["result"], entry["end"] = action, moment
+                        entry["elapsed"] = event.get("Elapsed") if number(event.get("Elapsed")) else None
+                    continue
+                output = event.get("Output")
+                if isinstance(output, str):
+                    if "[no test files]" in output:
+                        execution.no_tests = True
+                    if "[build failed]" in output or "[setup failed]" in output:
+                        execution.failed_build = True
+                    if output.startswith("ok") and "(cached)" in output:
+                        execution.cached = True
+                if action in ("pass", "fail", "skip") and moment is not None:
+                    execution.end, execution.result = moment, action
+                    execution.elapsed = event.get("Elapsed") if number(event.get("Elapsed")) else moment - execution.start
+                    executions.append(open_ones.pop(package))
     except OSError as error:
         return [], [f"{job.name}: {rel} cannot be read: {error}"]
-    lines = data.split(b"\n")
-    if lines and lines[-1] == b"":
-        lines.pop()
-    elif lines:
-        problems.append(f"{job.name}: {rel} ends inside a line: a truncated event file")
-    for number_, raw in enumerate(lines, 1):
-        if not raw.strip():
-            continue
-        try:
-            event = json.loads(raw)
-        except ValueError:
-            problems.append(f"{job.name}: {rel} holds text that is no event, at its record {number_}: a truncated event file")
-            continue
-        if not isinstance(event, dict):
-            continue
-        package = event.get("Package")
-        if not isinstance(package, str):
-            continue
-        action, test = event.get("Action"), event.get("Test")
-        moment = parse_time(event.get("Time"))
-        if action == "start" and not test:
-            if moment is None:
-                continue
-            if package in open_ones:
-                executions.append(open_ones.pop(package))
-            open_ones[package] = Execution(job, rel, package, moment, case)
-            continue
-        execution = open_ones.get(package)
-        if execution is None:
-            continue
-        if event.get("FailedBuild"):
-            execution.failed_build = True
-        if test:
-            entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
-                                                      "elapsed": None, "end": None})
-            if action == "run":
-                entry["ran"] = True
-            elif action == "pause":
-                entry["paused"] = True
-            elif action == "cont" and "/" not in test:
-                if execution.first_cont is None and moment is not None:
-                    execution.first_cont = moment
-            elif action in ("pass", "fail", "skip"):
-                entry["result"], entry["end"] = action, moment
-                entry["elapsed"] = event.get("Elapsed") if number(event.get("Elapsed")) else None
-            continue
-        output = event.get("Output")
-        if isinstance(output, str):
-            if "[no test files]" in output:
-                execution.no_tests = True
-            if "[build failed]" in output or "[setup failed]" in output:
-                execution.failed_build = True
-            if output.startswith("ok") and "(cached)" in output:
-                execution.cached = True
-        if action in ("pass", "fail", "skip") and moment is not None:
-            execution.end, execution.result = moment, action
-            execution.elapsed = event.get("Elapsed") if number(event.get("Elapsed")) else moment - execution.start
-            executions.append(open_ones.pop(package))
     for execution in open_ones.values():
         executions.append(execution)
     return executions, problems
@@ -2801,10 +2800,15 @@ class Document:
             "tip is the first parent of the merge commit each of its runs checked out: every run, before and after, "
             "merged its head into that commit of main.", "",
             "A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists "
-            "the cut job's own service log over its tests, and the second each binary of the cut's package in that job "
-            "with each of its servers' log during its window and the number of the job's other binaries on that "
-            "server. Each figure is the whole server's log, and none is summed with another window or with the job's "
-            "figure.", ""])
+            "the cut job's own service log over its tests where its resolved workflow and job give it a Postgres "
+            "service. When both resolve and give it no Postgres service, the server cell names `not applicable` and "
+            "the workflow file and job, leaving the service WAL value blank, never 0. An unresolved workflow or job "
+            "does not establish inapplicability, so missing service readings still fail `check`. Jobs with their own "
+            "Postgres service still need valid service readings. The second table lists each binary of the cut's "
+            "package in that job with each of its servers' log during its window and the number of the job's other "
+            "binaries on that server. Every binary window still needs its server's WAL readings, including for a job "
+            "with no own Postgres service. Each figure is the whole server's log, and none is summed with another "
+            "window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.", ""])
         rows, totals, windows = [], [], []
         for cut in self.cut_results():
             times = [shown(value) for value in cut["before"]] + [""] * (2 - len(cut["before"]))

@@ -290,7 +290,13 @@ A create span with no `strategy` attribute is a file copy, since every helper's 
 `collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
 `report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
 A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
-`check` takes a side as evidence only when it holds two distinct CI attempts of one commit, and, for a cut `--wal-trial` names, only when each of its runs holds the job's own service log and each binary window of the cut's package.
+`check` takes a side as evidence only when it holds two distinct CI attempts of one commit.
+For a cut `--wal-trial` names, each run needs every binary window of the cut's package and a valid own-service log where applicable.
+When the workflow and job both resolve and give the job no Postgres service, its service total is `not applicable`: the table names the workflow file and job and leaves the WAL value blank, never 0.
+Every binary window still needs its server's WAL readings, including for a job with no own Postgres service.
+An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`.
+A job with its own Postgres service still needs valid service readings.
+This changes no historical missing reading, failed run or trial verdict.
 `kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
 It fails on a lost occurrence, a new skip or failure, or a changed result.
 The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.
