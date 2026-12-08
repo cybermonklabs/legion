@@ -5,7 +5,7 @@ import { createElement, type ReactNode } from "react";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { architectureTree } from "../../__tests__/search-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { ArchitectureComponentRead } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { architectureQuery, useReferenceTarget } from "./reference-target";
