@@ -1,6 +1,7 @@
 package pins
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ const browserDockerfilePath = ".github/docker/browser.Dockerfile"
 // browser-image-publish.yaml builds and publishes changed recipes on main.
 // Passing the key from the row would leave the recipe hash unchanged.
 func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
-	row, ok := rowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
+	row, ok := RowNamed(ParseRows(readTree(t, CIToolsPath)), "pgdg-key")
 	if !ok || row.Fields["digest"] == "" {
 		t.Fatalf("%s holds no pgdg-key row with a digest", CIToolsPath)
 	}
@@ -60,6 +61,27 @@ func TestBrowserImageKeyIsThePgdgKeyRow(t *testing.T) {
 	if len(found) != 1 || found[0].Default != row.Fields["digest"] {
 		t.Errorf("%s declares ARG PGDG_KEY_SHA256 as %+v, and the pgdg-key row of %s (line %d) holds the digest %s: write that digest as the one ARG's default",
 			browserDockerfilePath, found, CIToolsPath, row.Line, row.Fields["digest"])
+	}
+}
+
+func TestBrowserPackageLockMatchesBaseImage(t *testing.T) {
+	const lockPath = ".github/docker/browser-packages.lock.json"
+	var lock struct {
+		BaseImage string `json:"base_image"`
+	}
+	if err := json.Unmarshal([]byte(readTree(t, lockPath)), &lock); err != nil {
+		t.Fatal(err)
+	}
+	var base string
+	for _, line := range strings.Split(readTree(t, browserDockerfilePath), "\n") {
+		words := strings.Fields(line)
+		if len(words) >= 2 && strings.EqualFold(words[0], "FROM") {
+			base = words[1]
+		}
+	}
+	if base == "" || lock.BaseImage != base {
+		t.Fatalf("%s base_image = %q, want final FROM %q of %s; resolve the package closure against the new base",
+			lockPath, lock.BaseImage, base, browserDockerfilePath)
 	}
 }
 

@@ -115,9 +115,9 @@
 #  10. a `built` row whose pinned image was built from another build recipe than the one this
 #      tree holds, unless this run's change edits that recipe. THE RECIPE IS NOT THE DOCKERFILE
 #      ALONE: it is the row's Dockerfile path, every file of its context directory,
-#      .github/workflows/browser-image.yaml and .github/scripts/browser-image.sh. One function hashes
-#      it, .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
-#      holds and why each part of it is in there are written; that workflow stamps the hash into
+#      the build workflow, shared helper and browser-input preparation sources and key row.
+#      One function hashes it, .github/scripts/ci_images.py's recipe_sha256, whose docstring
+#      explains every input; that workflow stamps the hash into
 #      the image it builds, as the label legion.browser-image.source-sha256, and this rule reads
 #      the label back out of the image at the row's own digest and holds it equal to the hash of
 #      the recipe this tree holds.
@@ -320,6 +320,7 @@ import yaml
 from ci_images import (
     BUILD_HELPER,
     BUILD_WORKFLOW,
+    PREPARATION_PATHS,
     BUILT,
     DIGEST,
     SOURCE_LABEL,
@@ -390,7 +391,7 @@ PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
 # the recipe.
 RECIPE_BASE = os.environ.get("RECIPE_BASE", "")
 # The one Dockerfile BUILD_WORKFLOW builds, and the label that build writes the hash of its
-# whole recipe into: the Dockerfile path, its context, workflow and shared helper.
+# whole recipe into: the Dockerfile path, context, workflow, helper and preparation inputs.
 # Rule 8 holds each built row to that file. Another Dockerfile path hashes differently
 # even within the same context, so no image built from that other path can use this label.
 # Rule 10 reads the image's label at the row's digest, and so is
@@ -944,10 +945,11 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
     """The sha256 of the recipe of `dockerfile` as RECIPE_BASE holds it, under the hash rule
     RECIPE_BASE holds, and, where that cannot be read, the refusal that says so.
 
-    The Dockerfile directory, BUILD_WORKFLOW, BUILD_HELPER (when present) and that commit's
+    The Dockerfile directory, workflow, helper, preparation paths and that commit's
     RULE_MODULE are extracted together. The base's own recipe_sha256 runs in that scratch
     directory with its own module on PYTHONPATH, so changing the hash rule counts as a recipe
-    edit too. Older rules need no helper. A rule that requires an absent helper fails closed.
+    edit too. Older rules need no helper or preparation files; absent paths are not extracted.
+    A rule that requires an absent input fails closed.
     The base is the merge base of the plan's declared base with main: main underneath the whole
     merge group, or underneath the stack a pull request sits on.
     The files are extracted with tarfile's `data` filter, and git is the only
@@ -960,7 +962,8 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
     import tarfile
     import tempfile
 
-    paths = [Path(dockerfile).parent.as_posix(), BUILD_WORKFLOW, RULE_MODULE, BUILD_HELPER]
+    paths = [Path(dockerfile).parent.as_posix(), BUILD_WORKFLOW, RULE_MODULE, BUILD_HELPER,
+             *PREPARATION_PATHS]
     listed = subprocess.run(
         ["git", "ls-tree", "-r", "--name-only", RECIPE_BASE, "--", *paths],
         capture_output=True, text=True,
@@ -1092,7 +1095,13 @@ if MODE == PACKAGE:
                 )
                 continue
             recipe = Path(source).parent.as_posix()
-            tree_sha256 = recipe_sha256(source, BUILD_WORKFLOW)
+            try:
+                tree_sha256 = recipe_sha256(source, BUILD_WORKFLOW)
+            except (OSError, ValueError, yaml.YAMLError) as error:
+                problems.append(
+                    f"{CI_IMAGES}:{line}: this tree's build recipe could not be hashed: {error}"
+                )
+                continue
             if read.label == tree_sha256:
                 compared += 1
                 continue
@@ -1126,7 +1135,7 @@ if MODE == PACKAGE:
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe}, "
-                f"{BUILD_WORKFLOW} and {BUILD_HELPER} hash to sha256 {tree_sha256} as this tree holds them, and "
+                f"{BUILD_WORKFLOW}, {BUILD_HELPER} and the preparation inputs hash to sha256 {tree_sha256} as this tree holds them, and "
                 f"{carried}. "
                 f"{BUILD_WORKFLOW} writes that recipe's own sha256 into the image it builds, "
                 f"as that label, so the two differ when a file of the recipe changed and no "

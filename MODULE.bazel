@@ -130,6 +130,13 @@ ci_tool(
 )
 
 ci_tool(
+    name = "browser_pgdg_key",
+    archive_type = "file",
+    executables = {"key": "apt.postgresql.org.asc"},
+    rows = {"amd64": "pgdg-key", "arm64": "pgdg-key"},
+)
+
+ci_tool(
     name = "changie",
     executables = {"changie": "changie"},
     rows = {
@@ -289,6 +296,15 @@ go_fuzz_corpus(
 # bazel/deb/packages.lock.json, each first on the PATH of a target that holds it. PostgreSQL 18's
 # run through runners that put the libraries the runner image lacks first on the library path.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+# The browser image installs these original archives offline, running their maintainer scripts.
+# Only amd64 hosts fetch its linux/amd64 closure; other hosts analyse an empty archive target.
+deb_archives = use_repo_rule("//bazel/deb:repositories.bzl", "deb_archives")
+
+deb_archives(
+    name = "browser_deb_archives",
+    lock = "//:.github/docker/browser-packages.lock.json",
+)
 
 deb_package(
     name = "patch",

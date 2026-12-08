@@ -17,8 +17,11 @@ A row one reader counts as built and another as copied would be copied from a Do
 """
 
 import hashlib
+import json
 import re
 from pathlib import Path, PurePosixPath
+
+import yaml
 
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
@@ -143,15 +146,51 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
 BUILD_HELPER = ".github/scripts/browser-image.sh"
 SOURCE_LABEL = "legion.browser-image.source-sha256"
+# These paths also delimit the historical recipe that rule 10 extracts.
+PREPARATION_PATHS = (
+    ".github/ci-tools.yaml",
+    "tools/go.mod",
+    "tools/bazelci/cmd/browser-inputs",
+    "tools/bazelci/pins",
+)
+
+
+def preparation_sources() -> list[Path]:
+    """The module and non-test Go sources compiled by browser-inputs."""
+    sources = [Path("tools/go.mod")]
+    for directory in PREPARATION_PATHS[2:]:
+        package = sorted(
+            path for path in Path(directory).rglob("*.go")
+            if not path.name.endswith("_test.go") and path.is_file()
+        )
+        if not package:
+            raise FileNotFoundError(f"{directory} holds no preparation Go source")
+        sources.extend(package)
+    return sources
+
+
+def preparation_key_row() -> bytes:
+    """The first pgdg-key row, as browser-inputs reads it through pins.ParseRows.
+
+    check-ci-tools.sh holds the manifest's YAML fields to that line reader.
+    Other tool rows and the moving image output pin are not recipe inputs.
+    """
+    path = Path(".github/ci-tools.yaml")
+    document = yaml.safe_load(path.read_text())
+    for row in document.get("pins", []):
+        if row.get("name") == "pgdg-key":
+            return json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    raise ValueError(f"{path} holds no pgdg-key preparation row")
 
 
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and BUILD_HELPER's shared build/probe code.
+    in, the workflow file that runs the build, BUILD_HELPER's shared build/probe code, and the
+    preparation command's module, non-test Go sources and pgdg-key tool row.
     All paths are relative to the repository root, where every reader runs.
 
-    Context files are folded in path order, followed by the workflow and helper.
+    Context files are folded in path order, followed by the workflow, helper and preparation.
     Each file contributes its path and the sha256 of its bytes, separated by NULs.
     A byte edit, addition or rename therefore changes the recipe hash.
 
@@ -167,6 +206,12 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     Each part decides the build or its loaded-image proof. The shared helper is outside the
     context, but changing its build arguments or probe must change the recipe label too.
     Rule 10 extracts it with the base's recipe and runs that base's own hash rule.
+    Preparation runs outside Docker's context, but its lock (already in that context), Go
+    command, imported pins package, tools/go.mod and pgdg-key row decide the mounted inputs.
+    Hash all non-test Go files so adding a compiled source changes the recipe too.
+    Only the pgdg-key row of ci-tools.yaml is read: an unrelated tool bump changes no browser
+    preparation input. Never read ci-images.yaml here, since pinning the output must not
+    change the recipe that produced it.
     The Dockerfile and every other context file matter because the build reads them: a `COPY` takes a context
     file into the image, and a context file no `COPY` names today is one the next edit of the
     Dockerfile can name. The workflow matters because the build is more than its Dockerfile: its
@@ -200,7 +245,7 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
-    for path in (*context, Path(workflow), Path(BUILD_HELPER)):
+    for path in (*context, Path(workflow), Path(BUILD_HELPER), *preparation_sources()):
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
         # keeps one file's bytes from running into the next one's.
@@ -208,4 +253,7 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         folded.update(b"\0")
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
         folded.update(b"\0")
+    folded.update(b".github/ci-tools.yaml#pgdg-key\0")
+    folded.update(hashlib.sha256(preparation_key_row()).hexdigest().encode())
+    folded.update(b"\0")
     return folded.hexdigest()

@@ -216,7 +216,8 @@ harness_test(
 
 # Job test: the CI image check. Its package case reads this repository's image list and
 # holds its built row to ci_images.recipe_sha256: the Dockerfile path, context, workflow
-# and shared build/probe helper.
+# and shared build/probe helper, plus the preparation command's sources, module and key row.
+# Candidate lifecycle cases run the real preparer on local fixture bytes, not the image's archives.
 harness_test(
     name = "check_ci_images_test",
     src = "check-ci-images.test.sh",
@@ -229,9 +230,14 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//:github_docker",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
+    tools = ["browser_inputs_binary"],
 )
 
 # Job test: the CI image mirror. A case hashes this repository's recipe as the check above does.
@@ -246,8 +252,12 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//:github_docker",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
 )
 
@@ -1684,8 +1694,12 @@ step_test(
         "ci_images.py",
         "workflow_paths.py",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//:github_docker",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
     tags = [
         "no-sandbox",

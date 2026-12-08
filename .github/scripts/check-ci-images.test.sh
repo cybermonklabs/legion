@@ -27,6 +27,8 @@
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled. The keyed
 # base cases clone and fetch over file://, and the helper cases put a stand-in docker first on
 # PATH, so they run no real build, probe or registry read.
+# The lifecycle cases stage a tiny local fixture with the real browser-inputs executable.
+# Outside Bazel, BROWSER_INPUTS must name its compiled executable by absolute path.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -42,6 +44,10 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-images.sh"
+if [[ ${BROWSER_INPUTS:-} != /* ]] || [ ! -f "${BROWSER_INPUTS:-}" ] || [ ! -x "${BROWSER_INPUTS:-}" ]; then
+  echo 'check-ci-images.test.sh: set BROWSER_INPUTS to the absolute path of the compiled browser-inputs executable' >&2
+  exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -134,6 +140,22 @@ fixture() {
   cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
   cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
   cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
+  mkdir -p "$root/tools/bazelci/cmd/browser-inputs" "$root/tools/bazelci/pins"
+  printf 'module example.invalid/tools\n\ngo 1.27.3\n' > "$root/tools/go.mod"
+  printf 'package main\n' > "$root/tools/bazelci/cmd/browser-inputs/main.go"
+  local source
+  for source in rows buildargs inventory; do
+    printf 'package pins\n' > "$root/tools/bazelci/pins/$source.go"
+  done
+  printf '{}\n' > "$root/.github/docker/browser-packages.lock.json"
+  cat > "$root/.github/ci-tools.yaml" <<'YAML'
+pins:
+  - name: pgdg-key
+    url: https://example.invalid/key.asc
+    digest: 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+  - name: unrelated-tool
+    version: old
+YAML
   echo "1.3.14" > "$root/.bun-version"
   # Rule 11: the ci configuration's one string of the workflows' `services:` images, and its one
   # string of the settings those servers start with, quoted whole as the real file's is; the
@@ -364,7 +386,7 @@ YAML
 }
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the Dockerfile's own
-# path, every context file, the workflow and the shared build/probe helper — which is what
+# path, every context file, the workflow, helper and preparation inputs — which is what
 # the build writes into the image and what rule 10 holds that label to. The rule is
 # .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
 # because a second copy of the rule here would be a hash this test demands and no build ever
@@ -652,6 +674,60 @@ published=$(recipe "$root")
 LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+echo "case: every preparation input changes the browser recipe"
+for input in .github/docker/browser-packages.lock.json tools/go.mod \
+  tools/bazelci/cmd/browser-inputs/main.go tools/bazelci/pins/rows.go \
+  tools/bazelci/pins/buildargs.go tools/bazelci/pins/inventory.go .github/ci-tools.yaml; do
+  root=$(fixture "recipe-preparation-${input//\//-}")
+  before=$(recipe "$root")
+  if [ "$input" = .github/ci-tools.yaml ]; then
+    sed -i 's|https://example.invalid/key.asc|https://example.invalid/rotated.asc|' "$root/$input"
+  else
+    printf '\n' >> "$root/$input"
+  fi
+  after=$(recipe "$root")
+  check "$input changes identity ($before -> $after)" "$(is "$(is "$before" "$after")" false)"
+done
+
+root=$(fixture recipe-preparation-add-rename)
+before=$(recipe "$root")
+printf 'package pins\n' > "$root/tools/bazelci/pins/extra.go"
+added=$(recipe "$root")
+check "a newly compiled preparation source changes identity" "$(is "$(is "$before" "$added")" false)"
+mv "$root/tools/bazelci/pins/extra.go" "$root/tools/bazelci/pins/renamed.go"
+check "renaming a preparation source changes identity" "$(is "$(is "$added" "$(recipe "$root")")" false)"
+
+root=$(fixture recipe-unrelated-files)
+browser_row "$root"
+before=$(recipe "$root")
+printf 'unrelated\n' > "$root/README.md"
+printf 'package pins\n' > "$root/tools/bazelci/pins/rows_test.go"
+sed -i 's/version: old/version: new/' "$root/.github/ci-tools.yaml"
+sed -i "s/$BROWSER/$UNKNOWN/" "$root/.github/ci-images.yaml"
+check "unrelated files, tests, tool rows and the output pin leave identity unchanged" "$(is "$(recipe "$root")" "$before")"
+
+echo "case: an unchanged preparation recipe extracts every historical input"
+root=$(fixture recipe-preparation-base)
+browser_row "$root"
+base=$(commit_base "$root")
+stale=8888888888888888888888888888888888888888888888888888888888888888
+RECIPE_BASE=$base LABELS="$BROWSER=$stale" run_check package "$root"
+check "the stale pin is refused" "$(is "$status" 1)"
+check "all preparation paths were extracted under the base's own hash rule" "$(contains "$out" "This change leaves the recipe as $base holds it")"
+printf '\n' >> "$root/tools/bazelci/pins/rows.go"
+RECIPE_BASE=$base LABELS="$BROWSER=$stale" run_check package "$root"
+check "a preparation edit can retain the unchanged base pin" "$(is "$status" 0)"
+sed -i "s/$BROWSER/$UNKNOWN/" "$root/.github/ci-images.yaml"
+RECIPE_BASE=$base LABELS="$UNKNOWN=$stale" run_check package "$root"
+check "a preparation edit cannot replace the base pin" "$(is "$status" 1)"
+
+root=$(fixture recipe-preparation-missing)
+browser_row "$root"
+rm "$root/tools/go.mod"
+LABELS="$BROWSER=$stale" run_check package "$root"
+check "a missing preparation input fails closed" "$(is "$status" 1)"
+check "the refusal names that input" "$(contains "$out" 'build recipe could not be hashed: .*tools/go.mod')"
 
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
 # The package still holds the old image after this edit. Rule 10 checks that the pin
@@ -1599,6 +1675,34 @@ jobs:
             provenance-add-gha=false
             image=$REGISTRY@$NATS
 YAML
+mkdir -p "$work/candidate-archives"
+printf 'original archive' > "$work/candidate-archives/a.deb"
+printf 'the PGDG key' > "$work/candidate-key.asc"
+archive_sha=$(sha256sum "$work/candidate-archives/a.deb" | cut -d' ' -f1)
+archive_size=$(wc -c < "$work/candidate-archives/a.deb")
+key_sha=$(sha256sum "$work/candidate-key.asc" | cut -d' ' -f1)
+cat > "$root/.github/docker/browser-packages.lock.json" <<JSON
+{
+  "architecture": "amd64",
+  "packages": [
+    {
+      "name": "fixture",
+      "version": "1",
+      "architecture": "amd64",
+      "filename": "a.deb",
+      "size": $archive_size,
+      "sha256": "$archive_sha",
+      "urls": ["https://example.invalid/a.deb"]
+    }
+  ]
+}
+JSON
+cat > "$root/.github/ci-tools.yaml" <<YAML
+pins:
+  - name: pgdg-key
+    url: https://example.invalid/key.asc
+    digest: $key_sha
+YAML
 mkdir -p "$work/candidate-bin"
 cat > "$work/candidate-bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -1609,6 +1713,25 @@ case "$1 ${2:-}" in
     touch "$DOCKER_STATE/builder" "$DOCKER_STATE/created" ;;
   'buildx build')
     [ -f "$DOCKER_STATE/builder" ]
+    context=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --build-context)
+          context=${2#browser_inputs=}
+          [ "$context" != "$2" ]
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ "$context" = "$TEST_TMPDIR/browser-inputs" ]
+    [ -d "$context/debs" ]
+    [ -f "$context/manifest.sha256" ]
+    archive_sha=$(sha256sum "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" | cut -d' ' -f1)
+    printf '%s  debs/0-%s.deb\n' "$archive_sha" "$archive_sha" | cmp - "$context/manifest.sha256"
+    (cd "$context" && sha256sum --check --strict manifest.sha256)
+    cmp "$BROWSER_DEB_ARCHIVES_ROOT/a.deb" "$context/debs/0-$archive_sha.deb"
+    cmp "$BROWSER_PGDG_KEY" "$context/apt.postgresql.org.asc"
+    touch "$DOCKER_STATE/staged"
     [ "$BUILD_STATUS" = 0 ] || exit "$BUILD_STATUS"
     touch "$DOCKER_STATE/loaded" ;;
   'run --rm')
@@ -1634,6 +1757,8 @@ run_candidate() {
   mkdir -p "$state"
   set +e
   out=$(env -u TEST_TMPDIR PATH="$work/candidate-bin:$PATH" DOCKER_STATE="$state" \
+    TEST_SRCDIR="$work" BROWSER_INPUTS="$BROWSER_INPUTS" \
+    BROWSER_DEB_ARCHIVES_ROOT="$work/candidate-archives" BROWSER_PGDG_KEY="$work/candidate-key.asc" \
     BROWSER_CANDIDATE=browser-candidate:fixture BUILD_STATUS=0 PROBE_STATUS=0 "$@" 2>&1)
   status=$?
   set -e
@@ -1642,6 +1767,7 @@ state="$work/candidate-success"
 run_candidate "$state" TEST_TMPDIR="$root" \
   bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
 check "the candidate build and probe succeed" "$(is "$status" 0)"
+check "the build stages its pinned inputs before Docker" "$([ -f "$state/staged" ] && echo true || echo false)"
 check "the built image reaches the successful probe" \
   "$([ -f "$state/loaded" ] && [ -f "$state/probed" ] && echo true || echo false)"
 check "the successful probe's builder is removed" \

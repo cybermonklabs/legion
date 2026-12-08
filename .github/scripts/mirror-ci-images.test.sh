@@ -425,6 +425,12 @@ pin_fixture() {
   mkdir -p "$root/.github/docker" "$root/.github/workflows"
   printf 'FROM scratch\n' > "$root/.github/docker/browser.Dockerfile"
   printf 'name: Browser Image\non: [workflow_call]\n' > "$root/.github/workflows/browser-image.yaml"
+  mkdir -p "$root/tools/bazelci/cmd/browser-inputs" "$root/tools/bazelci/pins"
+  printf 'module example.invalid/tools\n\ngo 1.27.3\n' > "$root/tools/go.mod"
+  printf 'package main\n' > "$root/tools/bazelci/cmd/browser-inputs/main.go"
+  printf 'package pins\n' > "$root/tools/bazelci/pins/rows.go"
+  printf 'pins:\n  - name: pgdg-key\n    url: https://example.invalid/key.asc\n    digest: key\n' \
+    > "$root/.github/ci-tools.yaml"
   cat > "$root/.github/workflows/dispatch-browser.yaml" <<YAML
 jobs:
   shard:
@@ -596,7 +602,7 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
             tags.write(f"{registry}:{row['tag']}\t{row['digest']}\n")
         package.write(f"{row['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
-# Dockerfile belongs to: its path, context, workflow and shared build/probe helper.
+# Dockerfile belongs to: its path, context, workflow, helper and preparation inputs.
 # The workflow or native helper stamps that hash into the image.
 # The gate's rule 10 reads it from the pinned digest.
 # The stand-in head prints the label after the status.

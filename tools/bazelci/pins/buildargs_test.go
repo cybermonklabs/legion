@@ -178,7 +178,7 @@ func TestBuildArgsOfTheTreeAreTheDockerfilesPins(t *testing.T) {
 // version with the row's integrity. A bump of the row runs `npm install --package-lock-only
 // --ignore-scripts` there, and a lock left at the old release fails here.
 func TestClaudeCodePinIsWrittenFromTheRow(t *testing.T) {
-	found, ok := rowNamed(ParseRows(readTree(t, CIToolsPath)), "claude-code")
+	found, ok := RowNamed(ParseRows(readTree(t, CIToolsPath)), "claude-code")
 	row := found.Fields
 	if !ok || row["version"] == "" || row["integrity"] == "" {
 		t.Fatalf("%s holds no claude-code row with a version and an integrity: %v", CIToolsPath, row)

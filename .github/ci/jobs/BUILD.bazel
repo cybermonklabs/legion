@@ -298,11 +298,16 @@ job_steps_test(
 job_steps_test(
     name = "browser-image_steps",
     data = [
+        ":action_setup_bazel",
         "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//:.github/workflows/browser-image.yaml",
         "//.github/scripts:browser-image.sh",
         "//.github/scripts:ci_images.py",
         "//:github_docker",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:all_files",
+        "//tools/bazelci/pins:all_files",
     ],
 )
 

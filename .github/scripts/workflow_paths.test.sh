@@ -151,4 +151,16 @@ ln -s ../../elsewhere "$root/packages/app/linked"
 check "every file, by its path from the working directory, with no skipped directory and no symlinked one" \
   "$(is "$(cd "$root" && walked)" 'elsewhere/file.txt package.json packages/app/src/index.ts')"
 
+echo "case: named contexts parse only source instructions and leading mount flags"
+for command in ENV CMD LABEL; do
+  check "$command ignores literal apostrophes" \
+    "$(is "$(py 'print(wp.named_context_sources(sys.argv[1], sys.argv[2]))' "$command" "it's literal")" '[]')"
+done
+check "named RUN mounts share the bind-mount grammar" \
+  "$(is "$(py 'print(wp.named_context_sources("RUN", sys.argv[1]))' '--network=none --mount=type=bind,from=inputs,src=debs,dst=/debs true')" "[('inputs', 'debs')]")"
+check "main RUN mounts share the same aliases" \
+  "$(is "$(py 'print(wp.bind_mounts(sys.argv[1]))' '--network=none --mount=src=debs,dst=/debs true')" "[('debs', '/debs')]")"
+check "shell arguments are not instruction mounts" \
+  "$(is "$(py 'print(wp.named_context_sources("RUN", sys.argv[1]), wp.bind_mounts(sys.argv[1]))' 'echo --mount=from=inputs,src=debs,dst=/debs')" '[] []')"
+
 summary "workflow_paths.py, the path model the CI path checks import"

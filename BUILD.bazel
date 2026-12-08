@@ -482,6 +482,10 @@ exports_files(
     ],
 )
 
+# The browser archive repository reads this lock before the image target's timed execution.
+# keep
+exports_files([".github/docker/browser-packages.lock.json"])
+
 # Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
 # target), the image targets' context files (.dockerignore, which shapes the root context), and
 # actionlint's configuration (//.github/scripts:actionlint).
@@ -535,7 +539,7 @@ filegroup(
 # The existing browser-image build/probe target. Its small context remains .github/docker.
 # The loaded candidate carries the same recipe label as main's build, then runs the shared
 # PostgreSQL/vector, weed and installed-browser-directory probe. Nothing here publishes.
-# Workflow, hash-rule and helper changes must invalidate this target, not only the steps target.
+# Every recipe input must invalidate this target, including preparation outside Docker.
 step_test(
     name = "browser_image",
     timeout = "moderate",
@@ -546,15 +550,20 @@ step_test(
         ".github/docker/browser.Dockerfile",
     ],
     data = [
+        ".github/ci-tools.yaml",
         ".github/workflows/browser-image.yaml",
         ":github_docker",
         "//.github/scripts:browser-image.sh",
         "//.github/scripts:ci_images.py",
+        "//tools:go.mod",
+        "//tools/bazelci/cmd/browser-inputs:go_files",
+        "//tools/bazelci/pins:go_files",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["browser_inputs"],
 )
 
 # deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
@@ -1184,6 +1193,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/browser-inputs:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",

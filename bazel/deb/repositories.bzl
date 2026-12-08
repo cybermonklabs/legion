@@ -1,4 +1,4 @@
-"""The repository rule of the Ubuntu and PostgreSQL packages a test runs: deb_package.
+"""Pinned Debian packages, unpacked for test tools or retained as original installation archives.
 
 deb_package: the packages of one entry of packages.lock.json for the host's machine, each a .deb
   fetched by its address in snapshot.ubuntu.com's dated snapshot of Ubuntu 24.04 (or the pool of
@@ -22,6 +22,10 @@ deb_package: the packages of one entry of packages.lock.json for the host's mach
   target that holds psql gives it pg_dump and pg_restore too. Without it, the program is
   root/<path> itself, the compiled program a caller that refuses a script wrapper
   (scripts/e2e/stage1-skeleton.sh's tmux) runs.
+
+deb_archives: the original .debs of a package closure for an offline image build, under archives/.
+  Only amd64 hosts fetch the browser image's amd64 closure; other hosts get the same targets and
+  an empty archive directory, so whole-tree analysis never fetches packages they cannot install.
 """
 
 load("//bazel/tools:repositories.bzl", "host_machine")
@@ -102,4 +106,48 @@ deb_package = repository_rule(
         "package": attr.string(mandatory = True, doc = "The lock's entry."),
     },
     doc = "Ubuntu 24.04 (and PostgreSQL) packages from a pinned snapshot, unpacked, with a runner for each program.",
+)
+
+def _deb_archives_impl(rctx):
+    lock = json.decode(rctx.read(rctx.attr.lock))
+    architecture = lock["architecture"]
+    filenames = {}
+    pending = []
+    for pkg in lock["packages"]:
+        if pkg["architecture"] not in [architecture, "all"]:
+            fail("deb_archives: %s has architecture %s, not %s or all" % (pkg["filename"], pkg["architecture"], architecture))
+        filename = pkg["filename"]
+        if "/" in filename or "\\" in filename or "\n" in filename or not filename.endswith(".deb") or filename in filenames:
+            fail("deb_archives: invalid or duplicate filename %s" % filename)
+        filenames[filename] = True
+        if rctx.os.arch in ["amd64", "x86_64"]:
+            pending.append(rctx.download(
+                url = pkg["urls"],
+                output = "archives/" + filename,
+                sha256 = pkg["sha256"],
+                block = False,
+            ))
+    for token in pending:
+        token.wait()
+    rctx.file("archives/.root", architecture + "\n" if pending else "no archives for %s\n" % rctx.os.arch)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "files",
+    srcs = glob(["archives/*.deb"], allow_empty = True),
+)
+
+filegroup(
+    name = "root",
+    srcs = ["archives/.root"],
+    data = [":files"],
+)
+""")
+
+deb_archives = repository_rule(
+    implementation = _deb_archives_impl,
+    attrs = {
+        "lock": attr.label(mandatory = True, allow_single_file = True, doc = "The package closure and explicit target architecture, with each original archive's URLs and SHA-256."),
+    },
+    doc = "Original Debian archives for a lock's architecture, retained for offline installation with maintainer scripts.",
 )
