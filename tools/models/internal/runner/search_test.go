@@ -235,7 +235,9 @@ func (s *session) runSearchForTest(t *testing.T, m manifest.Model, stages []stri
 }
 
 // searchStages runs a model's simulate and exhaustive stages side by side, as quintChecks does.
+// It creates the model's checker pool before the stages copy the session, as model does.
 func (s *session) searchStages(ctx context.Context, m selection.Model, d manifest.Depth) error {
+	s.slots = newSlots(s.options.Jobs)
 	st, err := s.quintSearch(ctx, m, d)
 	if err != nil || st == nil {
 		return err

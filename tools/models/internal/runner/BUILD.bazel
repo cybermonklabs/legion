@@ -49,6 +49,7 @@ go_test(
         "build_test.go",
         "check_cancel_test.go",
         "check_concurrency_test.go",
+        "check_slots_test.go",
         "checkpoint_test.go",
         "clock_test.go",
         "depths_test.go",
