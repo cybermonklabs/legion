@@ -42,6 +42,7 @@ import {
   ReplayWriteLine,
   type StandInFault,
 } from "./owner-cases-contracts";
+import { shellWord } from "./rebuild";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { OWNER_CASES } from "./run-names";
@@ -1184,8 +1185,8 @@ test("a write that adds a check block names none stored without the rule where t
       binary,
       [
         "#!/bin/sh",
-        `[ "$1" != check-rule ] || { echo '${checkRule}'; exit 0; }`,
-        `exec '${parser.binary}' "$@"`,
+        `[ "$1" != check-rule ] || { echo ${shellWord(checkRule)}; exit 0; }`,
+        `exec ${shellWord(parser.binary)} "$@"`,
         "",
       ].join("\n"),
       { mode: 0o755 }

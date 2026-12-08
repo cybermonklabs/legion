@@ -9,17 +9,9 @@
  * DOCS_GLUE_SOURCES; the version-blocks glue the checkout's declaration of VersionBlocks chooses,
  * VERSION_BLOCKS_GLUE; the role-name glue the checkout's declaration of Dispatch's refusal of a
  * file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES; the ask-state glue the
- * checkout's declarations of where it keeps an ask's state choose, ASK_GLUE; and each declared
- * glue the checkout's signatures choose: the written-ask glue's, WRITTEN_ASK_GLUE
- * (readWrittenAskBlockStrictly, validateWrittenAskBlocks alone, or pmdoc.AskContentError), the
- * layout glue's, LAYOUT_GLUE (renderTreeWithLayout and adviseRemovedPreconditionBlock, or
- * renderTree and no advice), the read-back glue's, READ_BACK_GLUE (editBatch.readBack, or no
- * read-back and no `written`), the schema glue's, SCHEMA_GLUE (pmdoc.Install, or no install), the
- * input glue's, INPUT_GLUE (each route's input type, or a map of the body's members without that
- * type's refusals), the JSON-body glue's, JSON_BODY_GLUE (decodeJSONBody and
- * replaceFieldsRefusal, or decodeJSON alone), and the blank-upload glue's, BLANK_UPLOAD_GLUE
- * (createRoleNameRefusal and blankWriteToADocumentThatExists, or no refusal). That is how it
- * reaches the steps Dispatch keeps internal.
+ * checkout's declarations of where it keeps an ask's state choose, ASK_GLUE; and the declared
+ * glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts. That is how it reaches the steps
+ * Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
@@ -785,10 +777,10 @@ export class DispatchParser {
    *  `blank-write` refuses a write with no content under a held name only where it does. The
    *  program is asked once. */
   refusesBlankUploads(): boolean {
-    if (this.#refusesBlankUploads === undefined) {
-      const answer = this.#call("blank-write", { name: "", artifact: { slug: "", name: "" } });
-      this.#refusesBlankUploads = this.#refusalOrRead(answer) !== undefined;
-    }
+    this.#refusesBlankUploads ??=
+      this.#refusalOrRead(
+        this.#call("blank-write", { name: "", artifact: { slug: "", name: "" } })
+      ) !== undefined;
     return this.#refusesBlankUploads;
   }
 

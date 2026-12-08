@@ -3,22 +3,18 @@ import { access, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type BuildEnd, DispatchBlocks, ENVOY_MODULE, ParserBuildFailed } from "./dispatch-blocks";
-import { docsGlueForm, glueForm, type ParserBuildForms } from "./dispatch-blocks-glue";
+import { type ParserBuildForms, selectParserBuild } from "./dispatch-blocks-glue";
 import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import { rebuild } from "./rebuild";
 import { RebuildCase } from "./rebuild-case";
 
 const fresh = temporaryDirectories("skill-parser-build");
 
-// Catches a case staged before its parser builds, a check at the owner's commit instead of the
-// served one, a lost first compiler error, or a check whose disposable binary is kept for a run.
-test("the stage refuses an unbuildable parser at the run's commit and records its first error without staging", async () => {
-  const own = "c".repeat(40);
-  const served = "d".repeat(40);
-  const input = RebuildCase.parse({
-    id: "parser-refusal",
+function caseInput(id: string, commit: string, served?: string) {
+  return RebuildCase.parse({
+    id,
     issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
-    commit: own,
+    commit,
     at: "2026-01-01T00:00:00Z",
     session: { path: "/sessions/example.jsonl", entry: "task" },
     world: {
@@ -30,6 +26,39 @@ test("the stage refuses an unbuildable parser at the run's commit and records it
       served,
     },
   });
+}
+
+type StageDependencies = Parameters<typeof rebuild>[3];
+
+function stageDeps(
+  parser: StageDependencies["parser"],
+  put?: StageDependencies["staging"]["put"]
+): StageDependencies {
+  const unreachable = async (): Promise<never> => {
+    throw new Error("the stage continued past the parser check");
+  };
+  return {
+    parser,
+    fetchCommits: unreachable,
+    blockSchema: unreachable,
+    dispatch: unreachable,
+    transcript(): AsyncIterable<string> {
+      throw new Error("the stage read the transcript");
+    },
+    repositoryId: unreachable,
+    scan: unreachable,
+    scanCredentials: unreachable,
+    staging: { put: put ?? unreachable, delete: unreachable },
+    runJobs: unreachable,
+  };
+}
+
+// Catches a case staged before its parser builds, a check at the owner's commit instead of the
+// served one, a lost first compiler error, or a check whose disposable binary is kept for a run.
+test("the stage refuses an unbuildable parser at the run's commit and records its first error without staging", async () => {
+  const own = "c".repeat(40);
+  const served = "d".repeat(40);
+  const input = caseInput("parser-refusal", own, served);
   const directory = fresh();
   const checked: string[] = [];
   const binaries: string[] = [];
@@ -40,53 +69,34 @@ test("the stage refuses an unbuildable parser at the run's commit and records it
   };
   const diagnostic = "internal/dispatch/docs/skill_scenarios.go:17:2: undefined: SeedRendering";
   let result: ParserBuildCheck | undefined;
-  const unreachable = async (): Promise<never> => {
-    throw new Error("the stage continued past the parser refusal");
-  };
-  const deps = {
-    parser: async (commit: string) => {
-      result = await checkParserBuild(commit, {
-        checkout,
-        build(module, builtAt, binary) {
-          binaries.push(binary);
-          throw new ParserBuildFailed(
-            module,
-            builtAt,
-            glueForm(module, builtAt),
-            docsGlueForm(module, builtAt),
-            { exitCode: 1, signal: null },
-            `# example/docs\n${diagnostic}\nsecond compiler error`
-          );
-        },
-      });
-      return result;
-    },
-    fetchCommits: unreachable,
-    blockSchema: unreachable,
-    dispatch: unreachable,
-    transcript(): AsyncIterable<string> {
-      throw new Error("the stage read the transcript");
-    },
-    repositoryId: unreachable,
-    scan: unreachable,
-    scanCredentials: unreachable,
-    staging: { put: unreachable, delete: unreachable },
-    runJobs: unreachable,
-  };
+  const deps = stageDeps(async (commit) => {
+    result = await checkParserBuild(commit, {
+      checkout,
+      build(module, builtAt, binary, selection) {
+        if (selection === undefined) throw new Error("the check supplied no build selection");
+        binaries.push(binary);
+        throw new ParserBuildFailed(
+          module,
+          builtAt,
+          selection.forms.glue,
+          selection.forms.docsGlue,
+          { exitCode: 1, signal: null },
+          `# example/docs\n${diagnostic}\nsecond compiler error`
+        );
+      },
+    });
+    return result;
+  });
   await expect(rebuild(input, directory, {}, deps)).rejects.toThrow(
     `case ${input.id} parser does not build at ${served}: ${diagnostic}`
   );
   expect(checked).toEqual([served]);
-  expect(result).toMatchObject({
+  expect(result).toEqual({
     commit: served,
     built: false,
-    glue: glueForm(ENVOY_MODULE, served),
-    docsGlue: docsGlueForm(ENVOY_MODULE, served),
+    ...selectParserBuild(ENVOY_MODULE, served).forms,
     firstError: diagnostic,
   });
-  expect(result?.versionBlocksGlue).not.toBeNull();
-  expect(result?.roleNameGlue).not.toBeNull();
-  expect(result?.askGlue).not.toBeNull();
   expect((await readFile(path.join(directory, "rebuild.jsonl"), "utf8")).trim()).toBe(
     JSON.stringify({
       case: input.id,
@@ -133,56 +143,29 @@ test("the stage refuses an unbuildable parser at the run's commit and records it
 // which still refuses the case with its first diagnostic.
 test("a build a signal killed or whose module download failed throws with no parser row, and only a compiler diagnostic refuses", async () => {
   const commit = "e".repeat(40);
-  const input = RebuildCase.parse({
-    id: "parser-transient",
-    issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
-    commit,
-    at: "2026-01-01T00:00:00Z",
-    session: { path: "/sessions/example.jsonl", entry: "task" },
-    world: {
-      role: "architect",
-      moment: "planning",
-      steps: ["implementer", "reviewer"],
-      github: [],
-      writes: "answered",
-    },
-  });
+  const input = caseInput("parser-transient", commit);
   const checkout = async (_commit: string, destination: string) => {
     await mkdir(path.join(destination, "packages"), { recursive: true });
     await symlink(ENVOY_MODULE, path.join(destination, "packages", "envoy"));
   };
-  const unreachable = async (): Promise<never> => {
-    throw new Error("the stage continued past the parser check");
-  };
   const stage = (ended: BuildEnd, stderr: string) => {
     const directory = fresh();
-    const deps = {
-      parser: (built: string) =>
-        checkParserBuild(built, {
-          checkout,
-          build(module, builtAt) {
-            throw new ParserBuildFailed(
-              module,
-              builtAt,
-              glueForm(module, builtAt),
-              docsGlueForm(module, builtAt),
-              ended,
-              stderr
-            );
-          },
-        }),
-      fetchCommits: unreachable,
-      blockSchema: unreachable,
-      dispatch: unreachable,
-      transcript(): AsyncIterable<string> {
-        throw new Error("the stage read the transcript");
-      },
-      repositoryId: unreachable,
-      scan: unreachable,
-      scanCredentials: unreachable,
-      staging: { put: unreachable, delete: unreachable },
-      runJobs: unreachable,
-    };
+    const deps = stageDeps((built) =>
+      checkParserBuild(built, {
+        checkout,
+        build(module, builtAt, _binary, selection) {
+          if (selection === undefined) throw new Error("the check supplied no build selection");
+          throw new ParserBuildFailed(
+            module,
+            builtAt,
+            selection.forms.glue,
+            selection.forms.docsGlue,
+            ended,
+            stderr
+          );
+        },
+      })
+    );
     const rows = async () => {
       const record = path.join(directory, "rebuild.jsonl");
       const text = await readFile(record, "utf8").catch(() => "");
@@ -242,20 +225,7 @@ test("a build a signal killed or whose module download failed throws with no par
 // compile the parser. Both an unsupported signature and ambiguous declarations stop before build.
 test("unsupported or ambiguous glue declarations stop staging as rig errors without a parser refusal or upload", async () => {
   const commit = "f".repeat(40);
-  const input = RebuildCase.parse({
-    id: "parser-selector-error",
-    issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
-    commit,
-    at: "2026-01-01T00:00:00Z",
-    session: { path: "/sessions/example.jsonl", entry: "task" },
-    world: {
-      role: "architect",
-      moment: "planning",
-      steps: ["implementer", "reviewer"],
-      github: [],
-      writes: "answered",
-    },
-  });
+  const input = caseInput("parser-selector-error", commit);
   for (const declarations of [
     "func (s *server) writeHandlerError(w http.ResponseWriter, err error, code int) {}",
     [
@@ -266,15 +236,12 @@ test("unsupported or ambiguous glue declarations stop staging as rig errors with
     const directory = fresh();
     let builds = 0;
     let uploads = 0;
-    const unreachable = async (): Promise<never> => {
-      throw new Error("the stage continued past unsupported parser declarations");
-    };
     const result = rebuild(
       input,
       directory,
       {},
-      {
-        parser: (builtAt) =>
+      stageDeps(
+        (builtAt) =>
           checkParserBuild(builtAt, {
             checkout: async (_commit, destination) => {
               const api = path.join(destination, "packages/envoy/internal/dispatch/api");
@@ -286,24 +253,11 @@ test("unsupported or ambiguous glue declarations stop staging as rig errors with
               throw new Error("the builder ran after selection should have failed");
             },
           }),
-        fetchCommits: unreachable,
-        blockSchema: unreachable,
-        dispatch: unreachable,
-        transcript(): AsyncIterable<string> {
-          throw new Error("the stage read the transcript");
-        },
-        repositoryId: unreachable,
-        scan: unreachable,
-        scanCredentials: unreachable,
-        staging: {
-          put: async () => {
-            uploads++;
-            throw new Error("the stage uploaded a case whose glue selection failed");
-          },
-          delete: unreachable,
-        },
-        runJobs: unreachable,
-      }
+        async () => {
+          uploads++;
+          throw new Error("the stage uploaded a case whose glue selection failed");
+        }
+      )
     );
     await expect(result).rejects.toThrow(
       `the parser's build at ${commit} failed for a cause other than Go's compiler refusing it`
