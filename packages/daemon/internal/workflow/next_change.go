@@ -579,6 +579,9 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.recordCheckReasons(ctx, tx, issue, view); err != nil {
 		return err
 	}
+	if view, err = e.closeWait(ctx, tx, issue); err != nil {
+		return err
+	}
 	if !record.AcceptedPhase(record.StandsAt(issue)) {
 		if joined := changeReasons(issue, view); len(joined) > 0 {
 			if err := e.joinReasons(ctx, tx, issue, joined); err != nil {
