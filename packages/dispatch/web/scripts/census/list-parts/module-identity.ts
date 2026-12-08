@@ -1,7 +1,7 @@
 /** Lexical binding identity and written module origins, sharing one checker per census run. */
 import { posix } from "node:path";
 import ts from "typescript";
-import { literal, unwrapped } from "./syntax";
+import { fieldOf, literal, unwrapped } from "./syntax";
 import type { Signal } from "./table";
 
 export type Origin = { module: string; name: string };
@@ -47,13 +47,23 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
   const byModule = new Map([...sources].map(([file, source]) => [moduleKey(file), source]));
   const moduleOf = (node: ts.Node, specifier: string): string =>
     resolved(node.getSourceFile().fileName, specifier);
-  const imported = (node: ts.Node, specifier: string, name: string, seen: Set<ts.Node>): Origin => {
-    const module = moduleOf(node, specifier);
+  const imported = (module: string, name: string, seen: Set<ts.Node>): Origin => {
     const base = { module, name };
     if (canonical.has(module) || name === "*") return base;
+    return exported(module, name, seen) ?? base;
+  };
+  /** Only a written export establishes membership for a star; a direct import still keeps
+   *  its written origin when its target is absent or cannot be followed. */
+  const exported = (module: string, name: string, seen: Set<ts.Node>): Origin | undefined => {
     const source = byModule.get(module) ?? byModule.get(`${module}/index`);
-    if (!source || seen.has(source)) return base;
+    if (!source || seen.has(source)) return undefined;
     seen.add(source);
+    const base = { module, name };
+    const own = checker
+      .getSymbolAtLocation(source)
+      ?.exports?.has(ts.escapeLeadingUnderscores(name));
+    if (canonical.has(module) && own) return base;
+    // Explicit exports and declarations win regardless of where the stars are written.
     for (const statement of source.statements) {
       if (
         ts.isExportDeclaration(statement) &&
@@ -61,20 +71,16 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
         ts.isStringLiteralLike(statement.moduleSpecifier)
       ) {
         const clause = statement.exportClause;
-        if (!clause) {
-          const found = imported(statement, statement.moduleSpecifier.text, name, new Set(seen));
-          if (found.module !== module) return found;
-        } else if (ts.isNamedExports(clause)) {
+        if (clause && ts.isNamedExports(clause)) {
           const item = clause.elements.find((item) => item.name.text === name);
           if (item)
             return imported(
-              statement,
-              statement.moduleSpecifier.text,
+              moduleOf(statement, statement.moduleSpecifier.text),
               (item.propertyName ?? item.name).text,
               seen
             );
-        } else if (clause.name.text === name)
-          return imported(statement, statement.moduleSpecifier.text, "*", seen);
+        } else if (clause && clause.name.text === name)
+          return imported(moduleOf(statement, statement.moduleSpecifier.text), "*", seen);
       } else if (
         ts.isExportDeclaration(statement) &&
         statement.exportClause &&
@@ -85,7 +91,24 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       } else if (name === "default" && ts.isExportAssignment(statement))
         return origin(statement.expression, seen) ?? base;
     }
-    return base;
+    if (own) return base;
+    if (name === "default") return undefined;
+    for (const statement of source.statements) {
+      if (
+        ts.isExportDeclaration(statement) &&
+        !statement.exportClause &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteralLike(statement.moduleSpecifier)
+      ) {
+        const found = exported(
+          moduleOf(statement, statement.moduleSpecifier.text),
+          name,
+          new Set(seen)
+        );
+        if (found) return canonical.has(module) ? base : found;
+      }
+    }
+    return undefined;
   };
   const origin = (input: ts.Node | undefined, seen = new Set<ts.Node>()): Origin | undefined => {
     if (!input || seen.has(input)) return undefined;
@@ -97,18 +120,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const name = ts.isPropertyAccessExpression(input)
         ? input.name.text
         : literal(input.argumentExpression);
-      return owner?.name === "*" && name
-        ? imported(
-            input,
-            owner.module.startsWith("@")
-              ? owner.module
-              : posix
-                  .relative(posix.dirname(input.getSourceFile().fileName), owner.module)
-                  .replace(/^(?!\.)/, "./"),
-            name,
-            seen
-          )
-        : owner;
+      return owner?.name === "*" && name ? imported(owner.module, name, seen) : owner;
     }
     if (
       ts.isCallExpression(input) &&
@@ -125,8 +137,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const statement = declaration.parent.parent.parent;
       if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
         return imported(
-          declaration,
-          statement.moduleSpecifier.text,
+          moduleOf(declaration, statement.moduleSpecifier.text),
           (declaration.propertyName ?? declaration.name).text,
           seen
         );
@@ -136,8 +147,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
         : declaration.parent;
       if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
         return imported(
-          declaration,
-          statement.moduleSpecifier.text,
+          moduleOf(declaration, statement.moduleSpecifier.text),
           ts.isNamespaceImport(declaration) ? "*" : "default",
           seen
         );
@@ -152,11 +162,8 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       const owner = declaration.parent.parent;
       if (ts.isVariableDeclaration(owner)) {
         const found = origin(owner.initializer, seen);
-        if (found?.name === "*")
-          return {
-            module: found.module,
-            name: (declaration.propertyName ?? declaration.name).getText(),
-          };
+        const name = fieldOf(declaration.propertyName ?? declaration.name);
+        if (found?.name === "*" && name) return imported(found.module, name, seen);
       }
     }
     return undefined;

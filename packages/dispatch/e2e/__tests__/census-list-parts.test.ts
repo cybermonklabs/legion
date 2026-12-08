@@ -1487,3 +1487,167 @@ for (const [name, dropped] of [
     },
     rowLimit("short")
   );
+
+const originCases: {
+  name: string;
+  files: Record<string, string>;
+  binding: string;
+  tag?: string;
+  refused: boolean;
+}[] = [
+  {
+    name: "an own issueStatusWord export after stars refuses a private board heading",
+    files: {
+      "features/issue-page/page-words.ts":
+        'export * from "./probe-origin-other"; export function issueStatusWord(status) { return status; }',
+      "features/issue-page/probe-origin-other.ts": "export const unrelated = 1;",
+    },
+    binding: 'import {issueStatusWord as probeWords} from "../issue-page/page-words";',
+    refused: true,
+  },
+  {
+    name: "a statusLabel from a later star refuses a private board heading",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./probe-origin-other"; export * from "./board-model";',
+      "features/project/probe-origin-other.ts": "export const unrelated = 1;",
+    },
+    binding: 'import {statusLabel as probeWords} from "./probe-origin-words";',
+    refused: true,
+  },
+  {
+    name: "a destructured require of a named re-export refuses a private board heading",
+    files: {
+      "features/project/probe-origin-words.ts": 'export {statusLabel} from "./board-model";',
+    },
+    binding: 'const {statusLabel: probeWords} = require("./probe-origin-words");',
+    refused: true,
+  },
+  {
+    name: "an explicit statusLabel re-export after stars refuses a private board heading",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./probe-origin-other"; export {statusLabel} from "./board-model";',
+      "features/project/probe-origin-other.ts": 'export const statusLabel = () => "plain";',
+    },
+    binding: 'import {statusLabel as probeWords} from "./probe-origin-words";',
+    refused: true,
+  },
+  {
+    name: "an own statusLabel export hides a star's status words",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./board-model"; export const statusLabel = () => "plain";',
+    },
+    binding: 'import {statusLabel as probeWords} from "./probe-origin-words";',
+    refused: false,
+  },
+  {
+    name: "a destructured namespace follows a named statusLabel re-export",
+    files: {
+      "features/project/probe-origin-words.ts": 'export {statusLabel} from "./board-model";',
+    },
+    binding:
+      'import * as words from "./probe-origin-words"; const {statusLabel: probeWords} = words;',
+    refused: true,
+  },
+  {
+    name: "a quoted destructured require follows a named statusLabel re-export",
+    files: {
+      "features/project/probe-origin-words.ts": 'export {statusLabel} from "./board-model";',
+    },
+    binding: 'const {"statusLabel": probeWords} = require("./probe-origin-words");',
+    refused: true,
+  },
+  {
+    name: "a destructured dynamic import follows a named statusLabel re-export",
+    files: {
+      "features/project/probe-origin-words.ts": 'export {statusLabel} from "./board-model";',
+    },
+    // A static import cannot exercise destructuring an awaited module namespace.
+    binding: 'const {statusLabel: probeWords} = await import("./probe-origin-words");',
+    refused: true,
+  },
+  {
+    name: "a cyclic first star does not hide a later statusLabel export",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./probe-origin-cycle"; export * from "./board-model";',
+      "features/project/probe-origin-cycle.ts": 'export * from "./probe-origin-words";',
+    },
+    binding: 'import {statusLabel as probeWords} from "./probe-origin-words";',
+    refused: true,
+  },
+  {
+    name: "a first star without an unrelated export does not make it status words",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./board-model"; export * from "./probe-origin-other";',
+      "features/project/probe-origin-other.ts": 'export const unrelated = () => "plain";',
+    },
+    binding: 'import {unrelated as probeWords} from "./probe-origin-words";',
+    refused: false,
+  },
+  {
+    name: "status words resolved after stars inside the canonical status part are accepted",
+    files: {
+      "features/issue-page/page-words.ts":
+        'export * from "./probe-origin-other"; export function issueStatusWord(status) { return status; }',
+      "features/issue-page/probe-origin-other.ts": "export const unrelated = 1;",
+    },
+    binding:
+      'import {issueStatusWord as probeWords} from "../issue-page/page-words"; import {StatusPill} from "../../components/list/status";',
+    tag: "StatusPill",
+    refused: false,
+  },
+  {
+    name: "a canonical status drawing through a later star keeps its ownership",
+    files: {
+      "features/project/probe-origin-words.ts":
+        'export * from "./probe-origin-other"; export * from "../../components/list/status";',
+      "features/project/probe-origin-other.ts": "export const unrelated = 1;",
+    },
+    binding:
+      'import {StatusPill as Mark} from "./probe-origin-words"; import {statusLabel as probeWords} from "./board-model";',
+    tag: "Mark",
+    refused: false,
+  },
+];
+for (const row of originCases)
+  test(
+    row.name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      const rail = "features/project/CollapsedColumn.tsx";
+      built.table.inventory = [
+        { file: board, parts: ["status"] },
+        { file: rail, parts: ["status"] },
+      ];
+      built.files["features/project/board-model.ts"] =
+        "export function statusLabel(status) { return status; }";
+      Object.assign(built.files, row.files);
+      built.files[rail] =
+        `${imports(built.table, rail, ["status"])}export const CollapsedColumn = () => null;\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const tag = row.tag ?? "span";
+      built.files[board] =
+        `${imports(built.table, board, others)}` +
+        'import {CollapsedColumn} from "./CollapsedColumn";\n' +
+        `${row.binding}\n` +
+        `export const ColumnHead = ({column}) => <header><${tag}>{probeWords(column.status)}</${tag}><CollapsedColumn/></header>;\n`;
+      const result = await census(treeOf(built));
+      if (row.refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
