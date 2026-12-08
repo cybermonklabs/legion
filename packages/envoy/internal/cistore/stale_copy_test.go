@@ -103,8 +103,10 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 			defer cleanup()
 			// The store stamps on a fake the passes move (stampsOn), and waits on the real clock:
 			// a write over the stale copy's revision would lose its compare-and-swap and back off.
+			// Its RecordWaits end where t's waits give up (stampsOn): the row records only to set
+			// up the settlement it tests.
 			fake := standingFake()
-			store := openStore(t, conn, WithClock(stampsOn(fake)))
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
 				owner  = "example-org"
 				repo   = "example-repo"
@@ -225,9 +227,11 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 			defer cleanup()
 			// Both stores stamp on one fake the passes move (stampsOn), and wait on the real
 			// clock: the reclaim over the copy behind loses its compare-and-swap and backs off.
+			// Their RecordWaits end where t's waits give up (stampsOn): the row records only to set
+			// up the settlement and the re-arm it tests.
 			fake := standingFake()
-			store := openStore(t, conn, WithClock(stampsOn(fake)))
-			rearming := openStore(t, conn, WithClock(stampsOn(fake)))
+			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
+			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			h := head{owner: "example-org", repo: "example-repo", number: "42", sha: "4444444444444444444444444444444444444444"}
 			if err := recordCheck(store, h.owner, h.repo, h.number, h.sha, "build", "910", "https://example.test/910", "completed", "success", "2026-11-22T19:53:00Z"); err != nil {
 				t.Fatalf("record a finished check: %v", err)
@@ -305,7 +309,7 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	)
 	logger := logging.New("test")
 	fake := standingFake()
-	before := openStore(t, conn, WithClock(stampsOn(fake)))
+	before := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	if err := recordCheck(before, owner, repo, number, settledSHA, "build", "907", "https://example.test/907", "completed", "success", "2026-11-22T19:50:00Z"); err != nil {
 		t.Fatalf("record the settled head's check: %v", err)
 	}
@@ -327,7 +331,7 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	forgetTestSummarizer(before)
 	before.StopWatch()
 
-	after := openStore(t, conn, WithClock(stampsOn(fake)))
+	after := openStore(t, conn, WithClock(stampsOn(t, fake)))
 	pub := &recPub{}
 	z := testSummarizer(after, time.Second)
 	passMinutes(z, pub, logger, fake, 3)

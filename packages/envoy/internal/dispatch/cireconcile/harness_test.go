@@ -114,14 +114,16 @@ type harness struct {
 	// that bound rather than the wall clock (boundByTheTest), and nil until a test asks for it.
 	bound *clocktest.Fake
 	// ciClock is the time the listener's CI store runs its summary loop on (cistore.WithClock):
-	// the loop's grid, its debounce, and the backoff of a claim that lost a compare-and-swap; and
-	// the moments the store stamps on what the listener's webhook writes, its mark among them. The
-	// reconciler's CI writer stamps its records on it too (openWriter), and each Reconciler of the
-	// harness reads its time from it until a test gives one a clock of its own (clockAt,
-	// successorAt), so a record falls due a debounce after a moment on this clock, and a pass
-	// judges a mark's age on it. It moves only while a test waits for what the loop writes or
-	// publishes (driveLoop), so two events a test sends with no such wait between them fall in one
-	// debounce.
+	// the loop's grid, its debounce, and the backoff of a claim that lost a compare-and-swap; the
+	// RecordWait of each KV call of the loop's own pass (its verify and read requests' writes and
+	// deletes, a claim's read of the bucket's stream, a held line's read of its record: cistore's
+	// Store.clock); a webhook record's RecordWait and backoff; and the moments the store stamps on
+	// what the listener's webhook writes, its mark among them. The reconciler's CI writer stamps
+	// its records on it too (openWriter), and each Reconciler of the harness reads its time from it
+	// until a test gives one a clock of its own (clockAt, successorAt), so a record falls due a
+	// debounce after a moment on this clock, and a pass judges a mark's age on it. It moves only
+	// while a test waits for what the loop writes or publishes (driveLoop), so two events a test
+	// sends with no such wait between them fall in one debounce.
 	ciClock *clocktest.Fake
 	summary *summaryWitness
 	// ci is the CI bucket the listener makes, opened once as startListener makes it: the test's
@@ -249,11 +251,16 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // by, or h.reconciler.now where a test advances the reconciler's clock past ciClock), while its
 // pause after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that
 // makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
-// nothing driving the loop would wait for ever on a race it lost.
+// nothing driving the loop would wait for ever on a race it lost. Its RecordWaits, a record's
+// (cistore's update), each listing of the read and verify requests (ReadRequests, VerifyRequests)
+// and an answer's read of the bucket's stream (MarkVerified), end where the test's waits give up
+// (recordsUntilGiveUp), as ciClock would hold them for ever and the real clock would end them at
+// 4 s of a loaded machine; the pass's own bound still ends them first wherever a test bounds the
+// pass.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
+	stamps := cistore.WithWriterClock(recordsUntilGiveUp{Clock: clocktest.WithNow(clock.Real(), now), t: h.t})
 	return func() (Writer, error) {
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
@@ -261,6 +268,26 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Optio
 		}
 		return writer, nil
 	}
+}
+
+// recordsUntilGiveUp is the clock of the harness's writer (openWriter): its Clock, but for the
+// waits a writer arms with WithTimeout, each a RecordWait: a record's (cistore's update), each
+// listing of the read and verify requests (ReadRequests, VerifyRequests) and an answer's read of
+// the bucket's stream (MarkVerified). Each ends where t's waits give up (testwait.GiveUpAt), and
+// never under -timeout 0. RecordWait bounds those calls in production against a bus that never
+// answers; the passes' calls here set up what a test asserts, and a KV call takes the machine's
+// time.
+type recordsUntilGiveUp struct {
+	clock.Clock
+	t testing.TB
+}
+
+// WithTimeout is ctx ended where t's waits give up, whatever the requested duration is.
+func (c recordsUntilGiveUp) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	if giveUp, bounded := testwait.GiveUpAt(c.t); bounded {
+		return context.WithDeadline(ctx, giveUp)
+	}
+	return context.WithCancel(ctx)
 }
 
 // boundByTheTest gives the pass a fake clock. The test ends its deadline at a held read or write,
@@ -346,18 +373,21 @@ func (h *harness) startListener() {
 // Each moment it can move to ends a pass. What is armed on that clock while a test drives the
 // loop is the loop's own: its next pass, armed only between two passes, at the grid instant after
 // a change of a record the store's watch delivered or at the one a record falls due by
-// (cistore.StartSummaryLoop arms it before its pass reports its end); and the backoff of a claim
-// or a mark that lost a compare-and-swap (cistore.Store.casState), armed only inside a running
-// pass, which the move lets go on to its end. The channel is taken before the move, so the end
-// that closes it is that pass's: the next one's, or the running one's. A webhook the listener
-// records arms its RecordWait and the backoff of a write it lost on the same clock (cistore's
-// update), but only while the record is in flight, and no test drives the loop while one is
-// (serve); the reconcile passes' writer waits on the real clock (openWriter). And a pass a move
-// set going loses no compare-and-swap, which would leave it in a backoff only a later move ends:
-// nothing else writes a record while a test drives the loop, since each pass, verify pass and
-// webhook a test runs has returned before the test waits again, and whileWrittenAgain writes only
-// while reads that drive nothing run. A pass that did lose one would hold this wait to the shared
-// wait's give-up, which names it.
+// (cistore.StartSummaryLoop arms it before its pass reports its end); and, armed only inside a
+// running pass, which the move lets go on to its end, the backoff of a claim or a mark that lost a
+// compare-and-swap (cistore.Store.casState) and the RecordWait of each KV call of that pass (its
+// verify and read requests' writes and deletes, a verify request's read from the stream's leader,
+// a claim's read of the bucket's stream, a held line's read of its record), which a move to it
+// ends only where the call has not answered by then. The channel is taken before the move, so the
+// end that closes it is that pass's: the next one's, or the running one's. A webhook the listener
+// records arms its RecordWait and the backoff
+// of a write it lost on the same clock (cistore's update), but only while the record is in flight,
+// and no test drives the loop while one is (serve); the reconcile passes' writer arms nothing there
+// (openWriter). And a pass a move set going loses no compare-and-swap, which would leave it in a
+// backoff only a later move ends: nothing else writes a record while a test drives the loop, since
+// each pass, verify pass and webhook a test runs has returned before the test waits again, and
+// whileWrittenAgain writes only while reads that drive nothing run. A pass that did lose one would
+// hold this wait to the shared wait's give-up, which names it.
 //
 // The reading and the move are one SetWhen, so no moment the loop arms between them is passed over
 // unread.

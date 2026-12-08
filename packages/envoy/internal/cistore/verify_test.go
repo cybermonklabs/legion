@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -34,13 +35,15 @@ var (
 // request's timeout (verifyTimeout, at its production value) and a record's debounce are judged on
 // moments the row sets, never the wall clock's, and a row that needs one of them past moves the
 // fake past it rather than shortening it. The stores' waits run on the real clock (stampsOn), where
-// each bounds a call answered at once in a correct run, and the budget of a write that lost a
-// compare-and-swap is read on the fake, which stands through the call.
+// each bounds a call answered at once in a correct run, but for their RecordWaits, which end where
+// t's waits give up (stampsOn's testStoreClock), since no verifying row measures them; the budget
+// of a write that lost a compare-and-swap is read on the fake, which stands through the call.
 func verifyFake() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC))
 }
 
-// openVerifyingStore is openStore with ENVOY_CI_VERIFY on, stamping on fake (stampsOn).
+// openVerifyingStore is openStore with ENVOY_CI_VERIFY on, stamping on fake, with its RecordWaits
+// ending where t's waits give up (stampsOn).
 func openVerifyingStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *Store {
 	t.Helper()
 	return openVerifyingStoreWithTTL(t, conn, fake, time.Hour)
@@ -49,7 +52,7 @@ func openVerifyingStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *
 // openVerifyingStoreWithTTL is openVerifyingStore with the bucket's expiry ttl.
 func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake, ttl time.Duration) *Store {
 	t.Helper()
-	return openStore(t, conn, WithTTL(ttl), WithVerify(true), WithClock(stampsOn(fake)))
+	return openStore(t, conn, WithTTL(ttl), WithVerify(true), WithClock(stampsOn(t, fake)))
 }
 
 // newVerifyWatch is a process's watch of the verify requests (NewVerifyWatch) for a test, which the
@@ -79,17 +82,21 @@ func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
 // end ends. Its legacy JetStream context waits as long as testnats.MaxWait says, not nats.go's five
 // seconds, so a KV call of the writer's that takes no context (a write's read and
 // compare-and-swap, DoneVerifying's delete) is answered late on a loaded machine rather than
-// failed. Its store's waits run on the real clock, where each bounds a call answered at once in a
-// correct run; a row whose answer loses a compare-and-swap puts the writer's store on a fake it
-// moves through each backoff the write arms (onBackoffFake, drive). opts are OpenWriter's, a clock
-// of the row's own among them (WithWriterClock).
+// failed. Its store runs on testStoreClock: the real clock, where each of its waits bounds a call
+// answered at once in a correct run, but for its RecordWaits (an answer's stream read and record,
+// MarkVerified; a listing of the verify or read requests, VerifyRequests and ReadRequests), which
+// end where t's waits give up, since no row measures them and a KV call a loaded machine holds
+// past RecordWait would fail the row. A row whose answer loses a compare-and-swap puts the writer's
+// store on a fake it moves through each backoff the write arms (onBackoffFake, drive), which
+// replaces that clock. opts are OpenWriter's, given after that clock, so a clock of the row's own
+// among them (WithWriterClock) replaces it too.
 func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writer {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t), opts...)
+	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t), append([]WriterOption{WithWriterClock(UntilGiveUp(t, clock.Real()))}, opts...)...)
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}
@@ -1079,7 +1086,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			fake := verifyFake()
 			s := openVerifyingStore(t, conn, fake)
 			writer := dispatchWriter(t, conn)
-			statuses := dispatchWriter(t, conn, WithWriterClock(stampsOn(clocktest.New(fake.Now()))))
+			statuses := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, clocktest.New(fake.Now()))))
 			readyHead(t, s)
 			if changed, err := recordStatus(t, statuses.store, h.status("ci/build", "success", statusAt)); err != nil || !changed {
 				t.Fatalf("record the status: changed %v, %v", changed, err)
