@@ -50,11 +50,10 @@ const (
 // verdict and the head's check suite all write. The stand-in serves no listing of open pull
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process. A pass is bound
-// at its loop's interval, and one its bound cuts short leaves the head failed rather than read
-// whole, so the process ends each pass where the waits below give up
-// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE), and under -timeout 0, where they never give up, at
-// no end: a pass a loaded machine holds up past the one-second interval still writes the line
-// they wait for.
+// at its loop's interval, and one its bound cuts short leaves the head unread, so the process
+// ends each pass where the waits below give up (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE), and
+// under -timeout 0, where they never give up, at no end: a pass a loaded machine holds up past
+// the one-second interval still writes the line they wait for.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -151,8 +150,7 @@ func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what strin
 
 // awaitCIReconcileHeadRecord waits until bucket's record of the stand-in's one head, key, holds
 // all it serves: the completed run 11 of build, the review App's completed `tester` run 12, and
-// the completed check suite 21, each a success. A pass whose bound cut off its write of the runs
-// writes no suite, so the suite can land a pass later than the runs.
+// the completed check suite 21, each a success.
 func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string) {
 	t.Helper()
 	testwait.Until(t, "the CI bucket's record of the one head holding build's run, the tester verdict and the check suite", func() (string, bool) {
