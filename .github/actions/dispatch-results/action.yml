@@ -108,6 +108,9 @@ runs:
         command_text() { local s=$1; s=${s//'%'/%25}; s=${s//$'\r'/%0D}; printf '%s' "${s//$'\n'/%0A}"; }
         stop() { printf '::notice title=No Dispatch results::%s\n' "$(command_text "$1")"; exit 0; }
         fail() { printf '::error title=Dispatch results not written::%s\n' "$(command_text "$1")"; exit 1; }
+        # repo_file prints the workflow ref $1, <repository>/<path>@<ref>, without its repository
+        # and its ref, and fails where $1 holds neither.
+        repo_file() { local path=${1#"$GITHUB_REPOSITORY/"}; path=${path%@*}; [ "$path" != "$1" ] && printf '%s' "$path"; }
         if { [ -n "$REPORT" ] && [ -n "$OUTCOMES" ]; } || [ -z "$REPORT$OUTCOMES" ]; then
           fail "the action takes the input report or the input outcomes, exactly one"
         fi
@@ -187,8 +190,7 @@ runs:
         payload=$(cut -d. -f2 <<<"$token" | tr -- '-_' '+/')
         case $((${#payload} % 4)) in 2) payload+='==' ;; 3) payload+='=' ;; esac
         claims=$(base64 -d <<<"$payload") || fail "the job's token holds no payload GitHub writes"
-        # The run the token names, in one line and never the token: #7742's first
-        # pull_request_review run reads these claims from it.
+        # The run the token names, in one line and never the token.
         run_named=$(jq -r '"event_name=\(.event_name) ref=\(.ref) base_ref=\(.base_ref) sha=\(.sha) workflow_ref=\(.workflow_ref) job_workflow_ref=\(.job_workflow_ref) job_workflow_sha=\(.job_workflow_sha) check_run_id=\(.check_run_id)"' <<<"$claims" 2>/dev/null) ||
           fail "the job's token holds no payload GitHub writes"
         printf '::notice title=The run the job token names::%s\n' "$(command_text "$run_named")"
@@ -197,9 +199,7 @@ runs:
         job_workflow_sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
         [[ $check_run =~ ^[1-9][0-9]*$ ]] || fail "the job's token names no check run ($check_run)"
         [[ $job_workflow_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of its workflow file ($job_workflow_sha)"
-        workflow_path=${job_workflow_ref#"$GITHUB_REPOSITORY/"}
-        workflow_path=${workflow_path%@*}
-        [ "$workflow_path" != "$job_workflow_ref" ] || fail "the job's workflow file, $job_workflow_ref, is no file of $GITHUB_REPOSITORY"
+        workflow_path=$(repo_file "$job_workflow_ref") || fail "the job's workflow file, $job_workflow_ref, is no file of $GITHUB_REPOSITORY"
         # On pull_request_review the run entered through large-pr-lanes.yaml, whose job that calls
         # ci.yaml starts the name of each of its check runs: spec-check and ci-report read that
         # file, at the commit the token names for it, as --caller-workflow.
@@ -208,9 +208,7 @@ runs:
           workflow_ref=$(jq -r '.workflow_ref // empty' <<<"$claims")
           entry_sha=$(jq -r '.workflow_sha // empty' <<<"$claims")
           [[ $entry_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of the workflow file its run entered through ($entry_sha)"
-          entry_path=${workflow_ref#"$GITHUB_REPOSITORY/"}
-          entry_path=${entry_path%@*}
-          [ "$entry_path" != "$workflow_ref" ] || fail "the workflow file the run entered through, $workflow_ref, is no file of $GITHUB_REPOSITORY"
+          entry_path=$(repo_file "$workflow_ref") || fail "the workflow file the run entered through, $workflow_ref, is no file of $GITHUB_REPOSITORY"
         fi
         run=$(curl --silent --show-error --fail-with-body --max-time 30 --retry 2 --header @- \
           --header 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs/$check_run" \

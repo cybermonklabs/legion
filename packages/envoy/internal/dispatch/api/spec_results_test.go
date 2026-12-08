@@ -235,7 +235,8 @@ type specCheckRunAnswer struct {
 // sha, the status of GitHub's compare of a branch with a commit by "<branch>...<commit>", and the
 // base branch of a pull request by its number. A status set in repositoryStatus, checkRunStatus,
 // filesStatus, workflowStatus, commitStatus or compareStatus answers every read of that kind with
-// it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
+// it, and one set in pathStatus every read of the workflow file at that path, at any commit.
+// truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
 // padding lists that many entries beside the files that are no spec files (nested directories).
 // It counts each read of the repository, of a check run, of a tree, of a blob and of a pull
 // request, so a test can see a cached read made once, and a read that never happened, and keeps
@@ -253,6 +254,7 @@ type specGitHub struct {
 	checkRunStatus   int
 	filesStatus      int
 	workflowStatus   int
+	pathStatus       map[string]int
 	commitStatus     int
 	compareStatus    int
 	truncated        bool
@@ -345,9 +347,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.checkRunReads++
-		if g.checkRunStatus != 0 {
-			w.WriteHeader(g.checkRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.checkRunStatus) {
 			return
 		}
 		var id int64
@@ -364,9 +364,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.treeReads++
-		if g.filesStatus != 0 {
-			w.WriteHeader(g.filesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.filesStatus) {
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -406,9 +404,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		defer g.mu.Unlock()
 		commit, path := r.URL.Query().Get("ref"), r.PathValue("path")
 		g.workflowsAsked = append(g.workflowsAsked, commit+" "+path)
-		if g.workflowStatus != 0 {
-			w.WriteHeader(g.workflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.workflowStatus) || specGitHubRefusal(w, g.pathStatus[path]) {
 			return
 		}
 		content, ok := g.workflows[commit][path]

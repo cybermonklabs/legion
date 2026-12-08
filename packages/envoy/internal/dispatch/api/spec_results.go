@@ -206,6 +206,10 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 //     either pull request event, tested its merge commit, the token's sha, and GitHub names the
 //     pull request's head as the check run's head_sha. GitHub's answer of a check run always names
 //     a whole commit (githubapp.Client.CheckRun refuses one that does not);
+//   - on pull_request_review where the token names no base_ref, the merge commit the run tested,
+//     read above, has exactly two parents, the second of them that head_sha (403
+//     TESTED_HEAD_NOT_THE_CHECK_RUNS): a stale refs/pull/<n>/merge could run an older head while
+//     the run's check runs name the newer one;
 //   - the graph logic takes the files at that commit, and they hold the check;
 //   - the check run's name maps to a job of the file the job ran, read at the token's
 //     job_workflow_sha (checkrunjob.JobOf; on pull_request_review checkrunjob.JobOfCalled, after
@@ -254,8 +258,12 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
+	// merged is the parents of the merge commit a pull_request_review run whose token names no
+	// base_ref tested, which pullRequestBaseRefusal reads, and nil for every other run.
+	var merged []string
 	if token.EventName == "pull_request" || review {
-		if refused := s.pullRequestBaseRefusal(ctx, reader, token); refused != nil {
+		var refused error
+		if merged, refused = s.pullRequestBaseRefusal(ctx, reader, token); refused != nil {
 			s.writeHandlerError(w, r, refused)
 			return
 		}
@@ -280,6 +288,12 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 	if (token.EventName == "merge_group" || token.EventName == "schedule") && checkRun.HeadSHA != token.SHA {
 		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
+		return
+	}
+	if review && token.BaseRef == "" && (len(merged) != 2 || merged[1] != checkRun.HeadSHA) {
+		writeError(w, r, apicode.TestedHeadNotTheCheckRuns, fmt.Sprintf(
+			"this token names no base_ref, and the merge commit %s of %s, which its pull_request_review run tested, has the parents %s, and GitHub names commit %s for this token's check run %d: a pull request's merge commit has two parents, the base the run tested on and the head it tested, and a run writes results only where that head is its check run's, which a stale refs/pull/<n>/merge is not",
+			token.SHA, token.Repository, strings.Join(merged, ", "), checkRun.HeadSHA, token.CheckRun))
 		return
 	}
 	// The result's commit is its check run's, which for a pull request's run is the pull request's
@@ -311,8 +325,11 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 				apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
 			return
 		}
-		named = strings.TrimPrefix(checkRun.Name, calling.Job+checkrunjob.CalledJobSeparator)
 		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
+		if err == nil {
+			// JobOfCalled took this name from CalledName, so CalledName refuses nothing here.
+			named, _ = checkrunjob.CalledName(checkRun.Name, calling)
+		}
 	} else {
 		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
 	}
@@ -365,45 +382,48 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 // one is refused; a pull_request_review run's token names none (run 47834167184), so its base is
 // the first parent of the merge commit the run tested, the token's sha, which must be a commit of
 // the default branch: a person can change the pull request's base after the run started, so the
-// base it reads at the write is no evidence of the one the run tested on.
-func (s *server) pullRequestBaseRefusal(ctx context.Context, reader *specresults.Repository, token model.ActionsRun) error {
+// base it reads at the write is no evidence of the one the run tested on. For such a token it
+// answers the parents of that merge commit too, which recordActionsTokenResult holds to the check
+// run's head_sha once it has read the check run; for every other token, none.
+func (s *server) pullRequestBaseRefusal(ctx context.Context, reader *specresults.Repository, token model.ActionsRun) ([]string, error) {
 	defaultBranch, err := s.specReads.DefaultBranch(ctx, reader)
 	if err != nil {
-		return githubReadRefusal(err, "the repository "+token.Repository,
+		return nil, githubReadRefusal(err, "the repository "+token.Repository,
 			"which names its default branch, the one base of a pull request whose run writes results",
 			apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable)
 	}
 	if token.EventName == "pull_request" || token.BaseRef != "" {
 		if token.BaseRef != defaultBranch {
-			return errorf(apicode.PullRequestBaseNotDefault,
+			return nil, errorf(apicode.PullRequestBaseNotDefault,
 				"this token's pull request is into the branch %q, and the default branch of %s is %q: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold",
 				token.BaseRef, token.Repository, defaultBranch)
 		}
-		return nil
+		return nil, nil
 	}
 	tested := fmt.Sprintf("the merge commit %s of %s, which this token's %s run tested", token.SHA, token.Repository, token.EventName)
-	base, err := s.specReads.FirstParent(ctx, reader, token.SHA)
+	parents, err := s.specReads.Parents(ctx, reader, token.SHA)
 	if err != nil {
-		return githubReadRefusal(err, tested, "whose first parent is the base the run tested on, which must be a commit of the default branch",
+		return nil, githubReadRefusal(err, tested, "whose first parent is the base the run tested on, which must be a commit of the default branch",
 			apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
 	}
-	if base == "" {
-		return errorf(apicode.TestedBaseNotDefault,
+	if len(parents) == 0 {
+		return nil, errorf(apicode.TestedBaseNotDefault,
 			"this token names no base_ref, and %s, has no parent, so it names no base the run tested on: a GitHub Actions token writes the results of a pull request into the default branch alone",
 			tested)
 	}
+	base := parents[0]
 	onDefault, err := s.specReads.OnBranch(ctx, reader, defaultBranch, base)
 	if err != nil {
-		return githubReadRefusal(err, fmt.Sprintf("the compare of %s, the first parent of %s, with %s, the default branch of %s", base, token.SHA, defaultBranch, token.Repository),
+		return nil, githubReadRefusal(err, fmt.Sprintf("the compare of %s, the first parent of %s, with %s, the default branch of %s", base, token.SHA, defaultBranch, token.Repository),
 			"which says whether the base the run tested on is a commit of the default branch",
 			apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
 	}
 	if !onDefault {
-		return errorf(apicode.TestedBaseNotDefault,
+		return nil, errorf(apicode.TestedBaseNotDefault,
 			"this token names no base_ref, and the base its run tested on, %s, the first parent of %s, is no commit of %q, the default branch of %s: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold, whatever its base reads now",
 			base, tested, defaultBranch, token.Repository)
 	}
-	return nil
+	return parents, nil
 }
 
 // checkRunRefusal is the refusal of a result whose read of run's check run, GitHub's, failed with

@@ -272,13 +272,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		jobs := checkrunjob.ReadJobs(content)
-		*job, err = checkrunjob.JobOf(*checkRun, jobs)
 		if *callerFlag != "" {
 			callerContent, _, ok := readWorkflow(stderr, *callerFlag)
 			if !ok {
 				return 2
 			}
 			*job, err = checkrunjob.JobOfCalled(*checkRun, checkrunjob.ReadCaller(callerContent), jobs)
+		} else {
+			*job, err = checkrunjob.JobOf(*checkRun, jobs)
 		}
 		if err != nil {
 			say(stderr, "%s: the check run %q is a run of no job of this file: %s; so no check of %s at %s is its job's, and no result is written", workflow, *checkRun, err, dir, commit)

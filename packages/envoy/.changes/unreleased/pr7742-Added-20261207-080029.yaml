@@ -11,9 +11,10 @@ body: |-
   request's slow jobs of `ci.yaml` at its approval, of the project's default repository; a pull
   request's run only where the token's `base_ref` is the repository's default branch, or, for a
   `pull_request_review` token, which names no `base_ref`, where the first parent of the merge
-  commit the run tested is a commit of the default branch as GitHub's compare reads it; its commit
-  the `head_sha` of the job's check run (for a pull request, the pull request's head), and its
-  check to the job `checkrunjob.JobOf` reads from the check run's name, so a job of a called
+  commit the run tested is a commit of the default branch as GitHub's compare reads it, and that
+  merge commit has exactly two parents, the second of them the job's check run's `head_sha`; its
+  commit the `head_sha` of the job's check run (for a pull request, the pull request's head), and
+  its check to the job `checkrunjob.JobOf` reads from the check run's name, so a job of a called
   workflow, a leg of a matrix job among them, writes too. On `pull_request_review`,
   `checkrunjob.JobOfCalled` reads the name after the name of the job of `large-pr-lanes.yaml` that
   calls `ci.yaml`, read at the token's `workflow_sha`: `approval / envoy-go / envoy-go (leg 3)`
@@ -27,6 +28,8 @@ body: |-
   `DEFAULT_BRANCH_UNREADABLE` where GitHub refuses or does not answer the read of the default
   branch), `TESTED_BASE_NOT_DEFAULT` (with `TESTED_BASE_NOT_SHOWN` and `TESTED_BASE_UNREADABLE`
   for the reads of the merge commit and the compare), `COMMIT_NOT_THE_CHECK_RUNS`,
+  `TESTED_HEAD_NOT_THE_CHECK_RUNS` (the merge commit a `pull_request_review` run tested has other
+  than two parents, or a second parent other than the check run's `head_sha`),
   `CHECK_RUN_JOB_NAME_SHARED` (the job name the check run's name would map to is two jobs'),
   `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name) and `CHECK_RUN_NO_JOB`, beside
   the route's own. The secrets broker's results token writes as before, and such a token is

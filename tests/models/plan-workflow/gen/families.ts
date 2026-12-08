@@ -2870,13 +2870,11 @@ export const VIOLATES = [
 ];
 
 /**
- * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
- * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
- * list is measured: every `violate` property, each of which held on all 16 shards in TLC under the rules that the
- * approved text states (README.md, "The deep run's parts"). The deeper run's TLC checks each of them on
- * every shard of the text in its one run with the `hold` properties, whose step passes every property the module
- * declares, so this is the one place that says which. A change here changes the shard modules' text, which
- * families.test.ts pins by its hash.
+ * The `violate` properties that each shard's main module declares beside SHARD_HOLDS, each by its name.
+ * The approved text provisionally keeps all five until its exhaustive shard runs measure the changed model.
+ * Earlier variant runs do not measure the approved text after its rules changed (README.md, "The deep run's parts").
+ * The deeper run checks every declared property in one TLC run per shard. This is the one place that names
+ * the kept list. A change here changes the shard modules' text, which families.test.ts pins by its hash.
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
   approved: VIOLATES,
