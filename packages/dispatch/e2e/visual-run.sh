@@ -155,11 +155,16 @@ for name in $(env | sed -n 's/^\(DISPATCH_E2E_[A-Za-z0-9_]*\)=.*/\1/p'); do
   fi
 done
 # The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), the base URL
-# a deployed run targets, and CI, which the config reads for its retry count.
+# a deployed run targets, CI (the config reads it for retry count), and the module-timing identity.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT \
-  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
+  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI \
+  GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB RUNNER_NAME GITHUB_SHA; do
   forward="$forward -e $name"
 done
+# GITHUB_ACTIONS also changes Playwright's metadata and color handling. Enable only timing.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  forward="$forward -e DISPATCH_E2E_MODULE_TIMING=1 -e DISPATCH_E2E_MODULE_TIMING_CI=1"
+fi
 
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
 # The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
@@ -180,7 +185,7 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   $forward \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
-  node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+  node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
