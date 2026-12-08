@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // requiredMajor is the major version of PostgreSQL the check runs on: the major of Dispatch's
@@ -39,7 +41,7 @@ func openServer(ctx context.Context, rawURL string) (*server, error) {
 	}
 	admin, err := pgx.Connect(ctx, rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the server at %s: %w", parsed.Host, err)
+		return nil, pgdsn.ConnectError("--database-url", rawURL, err)
 	}
 	var number int
 	var version string
@@ -161,9 +163,10 @@ func (s *server) close() error {
 
 // connect opens one connection to database of this invocation.
 func (s *server) connect(ctx context.Context, database string, set ...string) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, s.databaseURL(database, set...))
+	rawURL := s.databaseURL(database, set...)
+	conn, err := pgx.Connect(ctx, rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("connect to %s: %w", database, err)
+		return nil, pgdsn.ConnectError("--database-url", rawURL, err)
 	}
 	return conn, nil
 }

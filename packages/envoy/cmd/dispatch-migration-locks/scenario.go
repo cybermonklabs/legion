@@ -525,8 +525,8 @@ func (p *probes) failed(kind, trigger string, tx transactionKey, err error) prob
 
 // probe runs one probe of kind on conn: a READ COMMITTED transaction of its own whose lock_timeout
 // is the kind's, the read or write lock's statement timed from its send to its return, then a
-// rollback. It answers an error where the probe failed other than by its own lock_timeout, which
-// ends a loop: one such failure already fails its verdict.
+// rollback. A failed rollback is recorded with any statement failure. An error other than the
+// probe's own lock_timeout ends a loop: one such failure already fails its verdict.
 func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) error {
 	statement, _ := holderStatement(kind, p.relation)
 	timeout := p.timeout(kind)
@@ -556,11 +556,15 @@ func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) 
 	default:
 		result.Err = err.Error()
 	}
+	if rollbackErr != nil {
+		err = errors.Join(err, rollbackErr)
+		result.Err = err.Error()
+	}
 	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took)})
 	if result.Err != "" {
 		return err
 	}
-	return rollbackErr
+	return nil
 }
 
 func (p *probes) record(run probeRun) {

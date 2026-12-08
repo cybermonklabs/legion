@@ -39,6 +39,7 @@
 // apply opens the store on the database the URL names (default: $DISPATCH_MIGRATION_LOCKS_DATABASE_URL)
 // and calls store.MigrateSet on the set in <dir>/migrations, logging as JSON to standard error. Its
 // --index-build-timeout is the concurrent-index retry proof's per-invocation option alone.
+// Invalid command words and flag values are never printed because they can contain a database URL.
 //
 // Exit codes: 0 every added migration passed, or none was added; 1 a rule failed or a migration
 // failed for another reason, naming it; 2 the check could not be taken.
@@ -54,6 +55,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"regexp"
+	"strings"
 	"syscall"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,17 +85,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "apply":
 		return runApply(ctx, args[1:], stderr)
 	}
-	fmt.Fprintf(stderr, "dispatch-migration-locks: unknown command %q\n%s\n", args[0], usage)
+	fmt.Fprintf(stderr, "dispatch-migration-locks: unknown command. Expected check or apply.\n%s\n", usage)
 	return 2
 }
 
 func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("check", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "a PostgreSQL 18 server's URL, on which the check makes and drops databases of its own; unused where the change adds no migration")
 	repository := flags.String("repository", ".", "a directory of the checkout to check")
 	summary := flags.String("summary", "", "a file the summary is appended to as Markdown, such as $GITHUB_STEP_SUMMARY")
 	if err := flags.Parse(args); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stderr, "dispatch-migration-locks: %s. The argument is not printed because it can contain a database URL.\n", flagRefusal(err))
+		}
+		flags.SetOutput(stderr)
+		fmt.Fprintln(stderr, usage)
+		flags.PrintDefaults()
 		return 2
 	}
 	if flags.NArg() != 0 {
@@ -132,6 +141,44 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return code
 }
 
+// flagRefusal follows dispatch-seed's flag diagnostics: name the flag, never its refused value.
+// A pasted URL can occupy the flag name too, so only flagNameShape names are printed.
+func flagRefusal(err error) string {
+	text := err.Error()
+	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
+		at := strings.LastIndex(text, " for flag -")
+		skip := len(" for flag -")
+		if at < 0 {
+			at, skip = strings.LastIndex(text, " for -"), len(" for -")
+		}
+		if at >= 0 {
+			name, _, _ := strings.Cut(text[at+skip:], ":")
+			if flagNameShape.MatchString(name) {
+				return "-" + name + " was given a value it cannot read"
+			}
+		}
+		return "a flag was given a value it cannot read"
+	}
+	for prefix, why := range map[string]string{
+		"flag needs an argument: ":        "needs a value, and none follows it",
+		"flag provided but not defined: ": "is no flag dispatch-migration-locks takes",
+		"bad flag syntax: ":               "has no flag's syntax",
+	} {
+		if word, ok := strings.CutPrefix(text, prefix); ok {
+			dashes := word[:len(word)-len(strings.TrimLeft(word, "-"))]
+			name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
+			if flagNameShape.MatchString(name) {
+				return fmt.Sprintf("%q %s", dashes+name, why)
+			}
+			return "an argument beginning with \"-\" " + why
+		}
+	}
+	return "an argument cannot be read as a flag"
+}
+
+// flagNameShape is a letter followed by letters, digits or dashes.
+var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
 // appendTo appends the output to path as one Markdown block under the job's heading.
 func appendTo(path string, text []byte) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -144,11 +191,17 @@ func appendTo(path string, text []byte) error {
 
 func runApply(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("apply", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	set := flags.String("set", "", "a directory whose migrations/ holds the set to apply")
 	databaseURL := flags.String("database-url", "", "the database's URL (default: $"+childURLVariable+")")
 	indexBuildTimeout := flags.Duration("index-build-timeout", 0, "a concurrent index build's or drop's lock bound for this invocation alone; zero keeps production's")
 	if err := flags.Parse(args); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stderr, "dispatch-migration-locks: %s. The argument is not printed because it can contain a database URL.\n", flagRefusal(err))
+		}
+		flags.SetOutput(stderr)
+		fmt.Fprintln(stderr, usage)
+		flags.PrintDefaults()
 		return 2
 	}
 	if *databaseURL == "" {
@@ -165,12 +218,8 @@ func runApply(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	defer database.Pool.Close()
-	var options []store.MigrateOptions
-	if *indexBuildTimeout != 0 {
-		options = append(options, store.MigrateOptions{IndexBuildTimeout: *indexBuildTimeout})
-	}
 	slog.Info("dispatch-migration-locks: apply", "set", *set, "index_build_timeout", indexBuildTimeout.String())
-	if err := database.MigrateSet(ctx, os.DirFS(*set), options...); err != nil {
+	if err := database.MigrateSet(ctx, os.DirFS(*set), store.MigrateOptions{IndexBuildTimeout: *indexBuildTimeout}); err != nil {
 		slog.Error(applyFailed, "error", err.Error())
 		return 1
 	}

@@ -86,7 +86,7 @@ func TestProbeLifecycle(t *testing.T) {
 					t.Fatalf("the run read no committed SHARE on control_probe: %+v", r.Transactions)
 				}
 				writers := probesOf(r.Probes, tx.Transaction, holdWrite, "granted")
-				if len(writers) < 2 || !writers[0].TimedOut || writers[len(writers)-1].TimedOut {
+				if len(writers) < 2 || !writers[0].TimedOut || writers[len(writers)-1].TimedOut || writers[len(writers)-1].Err != "" {
 					t.Errorf("the writer probes against the held SHARE %+v; want the first timed out at its 500 ms, and more after it, the last granted once the commit released the lock", writers)
 				}
 				readers := probesOf(r.Probes, tx.Transaction, holdRead, "granted")
@@ -119,7 +119,7 @@ func TestProbeLifecycle(t *testing.T) {
 					}
 					rolledBack++
 					writers := probesOf(r.Probes, tx.Transaction, holdWrite, "granted")
-					if len(writers) < 2 || !writers[0].TimedOut || writers[len(writers)-1].TimedOut {
+					if len(writers) < 2 || !writers[0].TimedOut || writers[len(writers)-1].TimedOut || writers[len(writers)-1].Err != "" {
 						t.Errorf("the writer probes against attempt %s's held SHARE %+v; want the first timed out at its 500 ms, and more after it, the last granted once the rollback released the lock", tx.Transaction, writers)
 					}
 				}

@@ -275,7 +275,7 @@ func (s *releaseSource) readFormat(files *token.FileSet, f folder, call *ast.Cal
 			s.unresolvedConstant(files, argument.Pos())
 			return
 		}
-		if !constant || !strings.Contains(formats[0], "%") {
+		if !constant || !slices.ContainsFunc(formats, func(format string) bool { return strings.Contains(format, "%") }) {
 			continue
 		}
 		for _, format := range formats {
