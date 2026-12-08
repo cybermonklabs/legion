@@ -290,6 +290,16 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // the frame, and s2 receiving nothing after its new epoch.
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
+	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
+}
+
+func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *testing.T) {
+	t.Parallel()
+	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, true)
+}
+
+func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T, lateFrame bool) {
+	t.Helper()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
@@ -299,7 +309,18 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	// internal/bus, 5 s), which a loaded server's acknowledgement outlasts.
 	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	var holdFrame atomic.Bool
+	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFrame) }) }
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string {
+		if holdFrame.CompareAndSwap(true, false) {
+			close(frameHeld)
+			<-releaseFrame
+		}
+		return []string{relayReplyReceived}
+	})
+	t.Cleanup(release)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 
@@ -386,6 +407,21 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		}
 		return "the last forgery " + forged + "; the listener's output: " + output, false
 	})
+	if lateFrame {
+		// Keep an epoch-1 delivery inside the stand-in's callback, before it enters
+		// two.frames. Re-registration recreates the deleted consumer, as a lost
+		// consumer followed by a session heartbeat does.
+		holdFrame.Store(true)
+		name, ok := bus.SessionConsumerName(s2.id)
+		if !ok {
+			t.Fatalf("consumer name of %s is invalid", s2.id)
+		}
+		if err := publisher.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
+		}
+		registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+		testwait.Receive(t, "an epoch-1 frame held before the stand-in queues it", frameHeld)
+	}
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
 	// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
@@ -396,6 +432,21 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	newest(heldFrame)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
+	if lateFrame {
+		// handOver logs only after release has forgotten the old run's tokens.
+		// Let its frame enter two.frames after that fact, so the final control
+		// cannot assume the drain above excludes every pre-epoch delivery.
+		testwait.Until(t, "epoch-2 to retire the held epoch-1 frame's token", func() (string, bool) {
+			output := listener.Output.String()
+			for line := range strings.SplitSeq(output, "\n") {
+				if strings.Contains(line, `"session_id":"`+s2.id+`"`) && strings.Contains(line, `"reason":"new_epoch"`) {
+					return line, true
+				}
+			}
+			return output, false
+		})
+		release()
+	}
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
 	two.reply(again, relayReplyDone)
