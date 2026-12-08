@@ -157,7 +157,11 @@ func TestPendingProbeKeepsVisibilityAcrossBatches(t *testing.T) {
 
 // A fallback read's first question crosses its 2 s clock. All 251 candidates
 // belong to another person: 101 in each full batch, then 49 in the final batch.
-// One line must count every cut across all three batches.
+// One line must count every cut across all three batches. The question runs on
+// the 3 s clock of the reader's own rows, so its answer can reach a waiting row
+// together with the fallback clock's end. A row that takes the answer asks about
+// its responsible person on the ended clock. Only live-context access questions
+// are counted (dispatchQuestions): that cache miss fails at once and moves nothing.
 func TestPendingProbeCountsFallbackCutsAcrossBatches(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -170,10 +174,10 @@ func TestPendingProbeCountsFallbackCutsAcrossBatches(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	m.Clock = fake
 	var asked, kinds atomic.Int32
-	m.Projects = kindApart{
+	m.Projects = dispatchQuestions{kindApart{
 		slowAccess: slowAccess{inner: m.Projects, takes: 2500 * time.Millisecond, asked: &asked, clock: fake},
 		inner:      m.Projects, kinds: &kinds,
-	}
+	}}
 	capture := captureRecords(m)
 	ctx := t.Context()
 	got := testwait.Receive(t, "the unmarked probe's fallback rows", onItsOwn(func() ([]PendingSummary, error) {
@@ -200,11 +204,14 @@ func TestPendingProbeCountsFallbackCutsAcrossBatches(t *testing.T) {
 	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 }
 
-// A failed probe has cut 101 of the 151 newer fallback rows when its route clock
-// ends before the next batch. It must neither log that partial count nor take the
-// reader's warning slot. The same reader's next probe completes its lookahead
-// without waiting for CacheTTL and logs all 151 cuts, even though its continuation
-// makes the unmarked handler refuse the list rather than return its first page.
+// TestPendingProbeLogsFallbackCutsOnlyAfterSuccess: a failed probe has cut 101 of the 151 newer
+// fallback rows when its route clock ends before the next batch. It must neither log that partial
+// count nor take the reader's warning slot. The same reader's next probe completes its lookahead
+// without waiting for CacheTTL and logs all 151 cuts, even though its continuation makes the
+// unmarked handler refuse the list rather than return its first page. Only live-context access
+// questions are counted (dispatchQuestions). A late cancel of the list clock's question context
+// may let its answer through. A cache miss on an ended context must fail at once without
+// another question or move of the fake.
 func TestPendingProbeLogsFallbackCutsOnlyAfterSuccess(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -224,10 +231,10 @@ func TestPendingProbeLogsFallbackCutsOnlyAfterSuccess(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	m.Clock = fake
 	var asked, kinds atomic.Int32
-	m.Projects = kindApart{
+	m.Projects = dispatchQuestions{kindApart{
 		slowAccess: slowAccess{inner: projects, takes: 4500 * time.Millisecond, asked: &asked, clock: fake},
 		inner:      projects, kinds: &kinds,
-	}
+	}}
 	capture := captureRecords(m)
 	ctx, cancel := fake.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
@@ -294,6 +301,27 @@ type kindApart struct {
 func (k kindApart) MemberKind(ctx context.Context, person string) (string, error) {
 	k.kinds.Add(1)
 	return k.inner.MemberKind(ctx, person)
+}
+
+// dispatchQuestions is kindApart with calls whose contexts have already ended failed at once,
+// without counting a question or moving its clock. It models a client with no cached answer for
+// such a call: Dispatch is not asked. A probe's exact question count then does not depend on
+// whether a row takes an answer that came in as its clock ended, and so asks its next question
+// on the ended clock.
+type dispatchQuestions struct{ kindApart }
+
+func (d dispatchQuestions) Access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
+	if err := ctx.Err(); err != nil {
+		return projectaccess.Answer{}, err
+	}
+	return d.kindApart.Access(ctx, project, person)
+}
+
+func (d dispatchQuestions) States(ctx context.Context, projects []string) (map[string]projectaccess.Answer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return d.kindApart.States(ctx, projects)
 }
 
 // failForPerson answers every access question about one person with an error, as a Dispatch that
