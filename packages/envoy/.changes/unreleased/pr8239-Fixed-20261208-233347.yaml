@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `roles.Registry.Get` waits for the client's NATS connection before sending a bucket read, matching the pre-send admission rule.
+time: 2026-12-08T23:33:47Z
+custom:
+    Issue: pr8239
