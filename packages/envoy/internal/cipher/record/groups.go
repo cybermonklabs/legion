@@ -82,7 +82,7 @@ func CheckDecider(kind, approver, service, login string, groups Groups) error {
 	login, approver = CanonicalLogin(login), CanonicalLogin(approver)
 	_, judge := JudgeLogin(login)
 	switch {
-	case login == "" || login == AnyoneApprover || judge:
+	case login == "" || login == AnyoneApprover || judge || login == AggregateApprover || approver == AggregateApprover:
 		return ErrNotApprover
 	case kind == KindLauncherCredential && service != "":
 		return nil

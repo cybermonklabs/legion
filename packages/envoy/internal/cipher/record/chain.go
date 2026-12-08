@@ -103,6 +103,14 @@ type ChainVerifier struct {
 	// admits no group's member, which is what enroll.NewChainVerifier does, a machine login's
 	// approver never being a group.
 	Groups Groups
+
+	// FetchKeyState reads the explicitly per-key request and its frozen rows.
+	// It is required by VerifyAggregate; legacy projections are never authority.
+	FetchKeyState func(ctx context.Context, parentRecordID string) (KeyState, error)
+
+	// Revoked checks appended revocations, independently of positive decisions.
+	// A missing reader refuses v2 verification rather than ignoring revocations.
+	Revoked func(ctx context.Context, recordID string) (bool, error)
 }
 
 // Verify re-derives recordID's full issuance chain and returns its parsed Body once every link

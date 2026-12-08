@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -45,6 +46,45 @@ func (s *Store) ChainVerifier(kind, audience string, skew time.Duration) *record
 				return nil, err
 			}
 			return pgx.CollectRows(rows, pgx.RowToStructByName[record.TerminalEvent])
+		},
+		Revoked: func(ctx context.Context, recordID string) (bool, error) {
+			var revoked bool
+			err := s.Pool.QueryRow(ctx, `select exists(select 1 from credential_request_events where record_id=$1 and event='revoked')`, recordID).Scan(&revoked)
+			return revoked, err
+		},
+		FetchKeyState: func(ctx context.Context, parentRecordID string) (record.KeyState, error) {
+			var state record.KeyState
+			var requestID string
+			if err := s.Pool.QueryRow(ctx, `select id, decision_mode, coalesce(aggregate_record_id, '') from requests where record_id=$1`, parentRecordID).
+				Scan(&requestID, &state.Mode, &state.AggregateRecordID); err != nil {
+				return state, err
+			}
+			rows, err := s.Pool.Query(ctx, `select name, decision, coalesce(key_approver, ''), key_lifetime_seconds,
+				coalesce(key_result, ''), coalesce(key_actor, ''), coalesce(decision_record_id, ''),
+				source, airlock_digest, airlock_kind, coalesce(target_account, ''), target_repositories,
+				github_app_field, github_app_read_only, key_revoked_at is not null
+				from request_secrets where request_id=$1 order by name`, requestID)
+			if err != nil {
+				return state, err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var key record.KeyRow
+				var kind []byte
+				if err := rows.Scan(&key.Name, &key.Decision, &key.Approver, &key.LifetimeSeconds, &key.Result,
+					&key.Actor, &key.RecordID, &key.Authority.Source, &key.Authority.ProfileDigest, &kind,
+					&key.Authority.Target.Account, &key.Authority.Target.Repositories,
+					&key.Authority.GitHubAppField, &key.Authority.GitHubAppReadOnly, &key.Revoked); err != nil {
+					return state, err
+				}
+				if len(kind) != 0 {
+					if err := json.Unmarshal(kind, &key.Authority.Kind); err != nil {
+						return state, err
+					}
+				}
+				state.Rows = append(state.Rows, key)
+			}
+			return state, rows.Err()
 		},
 	}
 }
