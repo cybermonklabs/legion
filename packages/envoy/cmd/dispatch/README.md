@@ -3364,8 +3364,9 @@ Then it runs each added migration, one at a time and in the runner's order, on c
 The newest release is the commit that `packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve` prints:
 the newest `legion-envoy-v*` tag that is an ancestor of the merge base, which CI job `dispatch-two-builds` builds as its previous release.
 Sessions hold each existing table that the migration touches and that the release uses.
-The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, triggers and foreign keys.
-The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses, through views, called functions, triggers and foreign keys.
+The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, column defaults, inheritance, triggers and foreign keys.
+The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses through the same catalog reader.
+Each operation follows its own inheritance and partition rules; an UPDATE that moves a row includes its DELETE and INSERT trigger effects, and MERGE follows its UPDATE and DELETE foreign-key actions separately.
 A relation name that the release builds at run time keeps every existing table.
 A table that the migration creates gets no session.
 The log lists the selector's inputs and the tables it kept.

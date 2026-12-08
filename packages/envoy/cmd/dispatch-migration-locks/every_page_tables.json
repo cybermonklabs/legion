@@ -74,7 +74,7 @@
     },
     {
       "relation": "event_horizon",
-      "source": "GET /auth/whoami, which every page asks before its event feed starts: the persisted safe horizon, read where no event-log mark counts yet (events.Horizon.Persisted, internal/dispatch/events/horizon.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+      "source": "GET /auth/whoami reads the persisted safe horizon when no safe event-log mark qualifies, such as a writer spanning process boot (events.Horizon.Persisted, internal/dispatch/events/horizon.go); retained conservatively, not controlled by ordinary repeated whoami: internal/dispatch/routes/whoami_test.go::TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"
     },
     {
       "relation": "events",
@@ -102,7 +102,7 @@
     },
     {
       "relation": "issue_resolved",
-      "source": "GET /api/v1/issues?pinned=true, the desktop sidebar's pinned issues: each pinned issue's stored repository and priority, where the listing reads them stored (listingValuesResolved, internal/dispatch/api/issue_queries.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+      "source": "conservative coverage for the stored/resolved issue-list path (listingSource and listingValuesResolved, internal/dispatch/api/issue_queries.go): issue_resolved is read when advances is named and both projection fills are complete; the shell's GET /api/v1/issues?pinned=true names no advances and uses walking SQL, so that exact request is not evidence of this read"
     },
     {
       "relation": "issues",
@@ -182,7 +182,7 @@
     },
     {
       "relation": "text_trees",
-      "source": "GET /api/v1/inbox with Dispatch-Trees: 1, which the web client sends on every read: the stored display trees of the listed asks' texts (readDisplayTrees, internal/dispatch/api/text_trees.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+      "source": "GET /api/v1/inbox with captured Dispatch-Trees: 1 reads stored display trees for registered text absent from process memory (displayTreeReader.resolve/storedTrees, internal/dispatch/api/text_trees.go); packages/dispatch/e2e/every-page-tables.e2e.ts asserts this SELECT in its cold replay of a unique seeded reply body and its absence in the identical immediate warm replay, without restarting the process"
     },
     {
       "relation": "user_agent_pin",

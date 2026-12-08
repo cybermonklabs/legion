@@ -13,10 +13,14 @@
  *  not their names. Each of those requests, from either width, is then served again alone through
  *  the server's statements hook, as the same signed-in person with the headers the page sent it
  *  with, and each relation its SQL reads must be one the list holds.
+ *  An Inbox reply then gets a unique text through the SQL fixture, with every discovery page
+ *  closed: the captured Inbox request must SELECT text_trees cold and skip that SELECT warm.
+ *  This proves cold process memory for that text, not a process restart.
  *
  *  @stack real the server's statements test hook serves each of the shell's requests again, alone,
  *  as the signed-in person, and reads from the migrated schema's catalog the relations of the SQL
  *  it sent; the requests are the real shell's, over a seeded database */
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { DISPATCH_WEB_BUILD_HEADER, INBOX_THREAD_KINDS } from "@legion/contracts";
@@ -39,6 +43,8 @@ import {
   readRequestStatements,
 } from "./api";
 import { watchLiveSockets } from "./live-socket-watch";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { type BrowserContext, expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -82,7 +88,7 @@ const listedRelations = readListedRelations();
 /** The relations the list holds whatever the shell sends today: the three the rollout's lock
  *  check names, the seven the Inbox count and the unread replies read (the spec's R2 and the
  *  Verification document's c-page-tables), and the identity path's two, which the harness's
- *  development sign-in reads only in part. */
+ *  development sign-in reads only in part; and three conditional reads a warm capture can miss. */
 const NAMED_RELATIONS = [
   "messages",
   "server_processes",
@@ -96,6 +102,9 @@ const NAMED_RELATIONS = [
   "user_agent_reply_read",
   "people",
   "user_sessions",
+  "text_trees",
+  "event_horizon",
+  "issue_resolved",
 ] as const;
 
 /** The shell's compact widths (`COMPACT_VIEWPORT_QUERY`, web/src/features/shell/useDialog.ts):
@@ -246,16 +255,32 @@ function replayFrames(views: ReadonlyMap<string, LiveSubscribe>): string[] {
 /** One every-page request served again through the hook, and what its SQL read. */
 interface Replay {
   readonly request: string;
+  readonly phase: "normal" | "cold" | "warm";
+  readonly method: string;
+  /** Its exact path and query, as sent. */
+  readonly path: string;
+  readonly login: "alice";
+  /** Only the captured REPLAYED_HEADERS, never credentials or the request client. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly frames?: readonly string[];
+  readonly status: number;
+  readonly error_code: string;
   readonly relations: readonly string[];
   readonly reasons: readonly string[];
-  readonly statements: number;
+  readonly statements: readonly string[];
 }
 
 /** Serves `request` again, alone, through the statements hook, with `frames` on a live socket,
  *  and answers the relations its SQL read. It fails unless the replay answered as the page's own
  *  request did - a 2xx, or the socket's 101 - with no refusal, and unless the hook recorded a
- *  statement of it: every one of these requests authenticates a cookie by reading its session. */
-async function replayed(request: SentRequest, frames?: readonly string[]): Promise<Replay> {
+ *  statement of it: every one of these requests authenticates a cookie by reading its session.
+ *  It keeps the full answer in replays before asserting, so a failed replay remains attached. */
+async function replayed(
+  request: SentRequest,
+  replays: Replay[],
+  phase: Replay["phase"] = "normal",
+  frames?: readonly string[]
+): Promise<Replay> {
   const name = `${request.method} ${request.path}`;
   const answer = await readRequestStatements(
     request.client,
@@ -266,6 +291,22 @@ async function replayed(request: SentRequest, frames?: readonly string[]): Promi
     },
     request.headers
   );
+  const statements = answer.statements ?? [];
+  const replay: Replay = {
+    error_code: answer.error_code ?? "",
+    ...(frames === undefined ? {} : { frames }),
+    headers: request.headers,
+    login: "alice",
+    method: request.method,
+    path: request.path,
+    phase,
+    reasons: answer.reasons ?? [],
+    relations: answer.relations ?? [],
+    request: name,
+    statements,
+    status: answer.status,
+  };
+  replays.push(replay);
   const wanted = frames === undefined ? "a 2xx" : "101";
   const served =
     frames === undefined ? answer.status >= 200 && answer.status < 300 : answer.status === 101;
@@ -274,18 +315,12 @@ async function replayed(request: SentRequest, frames?: readonly string[]): Promi
     `${name}, served again through the statements hook, answered ${answer.status} ` +
       `${answer.error_code ?? ""} rather than ${wanted}, so what it read is no page's`
   ).toEqual({ refusal: "", served: true });
-  const statements = answer.statements ?? [];
   expect(
     statements.length,
     `the statements hook recorded no statement of ${name}: a replay it records nothing of reads ` +
       "no relation, which any list holds"
   ).toBeGreaterThan(0);
-  return {
-    reasons: answer.reasons ?? [],
-    relations: answer.relations ?? [],
-    request: name,
-    statements: statements.length,
-  };
+  return replay;
 }
 
 /** A session whose reply alice has not read; the agent routes take a UUID. */
@@ -308,7 +343,7 @@ async function seedTheShell() {
     { question: "Which pages share the shell?" },
     { as: "agent" }
   );
-  await createComment(
+  const askReply = await createComment(
     issue.key,
     { ask_id: ask.id, body: "Every page but an issue's frame." },
     { login: "bob" }
@@ -318,17 +353,17 @@ async function seedTheShell() {
   await createComment(issue.key, { body: "And compact?", reply_to: root.id }, { login: "bob" });
   await setLiveSessions([listedSession(AGENT_SESSION, "Builder")]);
   await seedUnreadReply(AGENT_SESSION, "The shell reads the same requests on every page.");
-  return { ask: ask.id, issue: issue.key, priority: priority.id };
+  return { ask: ask.id, askReply: askReply.id, issue: issue.key, priority: priority.id };
 }
 
 // This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
 // (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 // SLOW(>=2s): three whole page loads at each of two widths, each waited out to its quiet window,
-// then one replay through the statements hook for each of the shell's requests.
+// then each shell request's replay and the Inbox's cold-for-one-text and immediate warm replays.
 test("every relation the shell's every-page requests read, at the desktop and the compact width, is on the migration lock job's list", async ({
   browser,
 }, testInfo) => {
-  // Six loads, each held to its 1.5 s quiet window, and a replay of each shell request.
+  // Six loads, each held to its 1.5 s quiet window, then normal and cold/warm replays.
   test.setTimeout(120_000);
   expect(
     NAMED_RELATIONS.filter((relation) => !listedRelations.has(relation)),
@@ -354,6 +389,7 @@ test("every relation the shell's every-page requests read, at the desktop and th
   ).toContain(seeded.priority);
 
   const contexts: BrowserContext[] = [];
+  const replays: Replay[] = [];
   try {
     // The shell's requests and live views at every width, each as the first page sent it.
     const shell = new Map<string, SentRequest>();
@@ -402,16 +438,48 @@ test("every relation the shell's every-page requests read, at the desktop and th
       [...shell.keys()].filter((key) => !key.startsWith("GET ")),
       "requests every page sends that the statements hook cannot serve again: it replays a GET"
     ).toEqual([]);
-    const replays: Replay[] = [];
     for (const key of [...shell.keys()].sort()) {
       const request = shell.get(key);
-      if (request !== undefined) replays.push(await replayed(request));
+      if (request !== undefined) await replayed(request, replays);
     }
-    if (socket !== undefined) replays.push(await replayed(socket, replayFrames(views)));
+    if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
+
+    const inbox = shell.get("GET /api/v1/inbox");
+    if (inbox === undefined) {
+      throw new Error("No captured common GET /api/v1/inbox to replay cold and warm");
+    }
+    expect(inbox.headers["dispatch-trees"], "the captured Inbox requests display trees").toBe("1");
+    expect(
+      contexts.flatMap((context) => context.pages()),
+      "every discovery page is closed before the unique reply text reaches the database"
+    ).toEqual([]);
+    // An API write or an open page's live-event encoding could warm this text before the cold
+    // replay. Change only this seeded reply's body through SQL, without reading its new text.
+    const body = `An Inbox reply unseen by this process: ${randomUUID()}`;
+    const updated = await sql(
+      `WITH changed AS (UPDATE comments SET body = ${sqlLiteral(body)} ` +
+        `WHERE id = ${sqlLiteral(seeded.askReply)}::uuid RETURNING id) SELECT id FROM changed`
+    );
+    expect(updated, "the SQL fixture updated the seeded ask-thread reply").toBe(seeded.askReply);
+    const cold = await replayed(inbox, replays, "cold");
+    const warm = await replayed(inbox, replays, "warm");
+    // Resolver fallback can list every relation without this SELECT having run. Check the
+    // recorded SQL itself, retaining both replays in the relation-subset check below.
+    const textTreeSelect = /\bselect\b[\s\S]*\bfrom\s+text_trees\b/i;
+    expect(
+      cold.statements.filter((statement) => textTreeSelect.test(statement)),
+      "the cold Inbox replay SELECTs text_trees for a text absent from process memory"
+    ).not.toEqual([]);
+    expect(
+      warm.statements.filter((statement) => textTreeSelect.test(statement)),
+      "the identical immediate warm Inbox replay makes no text_trees SELECT"
+    ).toEqual([]);
 
     console.log(
       "EVERY-PAGE-TABLES: each request every page sends, and the relations its SQL reads\n" +
-        replays.map(({ relations, request }) => `${request}: ${relations.join(", ")}`).join("\n")
+        replays
+          .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
+          .join("\n")
     );
     for (const { reasons, request } of replays) {
       if (reasons.length > 0) {
@@ -420,10 +488,6 @@ test("every relation the shell's every-page requests read, at the desktop and th
         );
       }
     }
-    await testInfo.attach("every-page requests", {
-      body: JSON.stringify(replays, null, 2),
-      contentType: "application/json",
-    });
 
     const unlisted = replays.flatMap(({ reasons, relations, request }) =>
       relations
@@ -440,6 +504,13 @@ test("every relation the shell's every-page requests read, at the desktop and th
         "request that reads it as its source"
     ).toEqual([]);
   } finally {
-    await Promise.all(contexts.map((context) => context.close()));
+    try {
+      await testInfo.attach("every-page requests", {
+        body: JSON.stringify(replays, null, 2),
+        contentType: "application/json",
+      });
+    } finally {
+      await Promise.all(contexts.map((context) => context.close()));
+    }
   }
 });
