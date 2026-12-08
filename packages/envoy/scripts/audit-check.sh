@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
-       audit-check.sh maintenance|locks|schema --binaries DIR --driver FILE --control-manifest FILE --out DIR
+       audit-check.sh maintenance|locks|schema|previous-release --binaries DIR --driver FILE --control-manifest FILE --out DIR
                       [--previous-broker FILE]
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
@@ -182,6 +182,7 @@ scenario_mode() {
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,serving-boot-skips-concurrent,failed-concurrent-unrecorded,old-boot-during-index,old-boot-lock-observations,invalid-index-retry,work-pool-capacity-auth,work-pool-token-redial,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
+	previous-release) check=c-migration-runtime; test=TestThePreviousReleaseServesOnTheExpandedSchema; properties=previous-release-routes,previous-release-legacy-lifetime ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
@@ -243,6 +244,6 @@ scenario_mode() {
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|previous-release) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"

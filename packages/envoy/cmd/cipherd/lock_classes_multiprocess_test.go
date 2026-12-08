@@ -2,6 +2,7 @@
 
 package main
 
+//ci:reads packages/envoy/cmd/cipherd/main.go baselineBootMigrates reads whether the archived release's serving main still migrates at boot
 //ci:reads packages/envoy/internal/cipher/enroll/serving.go legacyLockSQL checks the deployed serving lock statement in the archived release
 //ci:reads packages/envoy/internal/cipher/oauthstore/store.go legacyLockSQL checks the deployed launcher lock statement in the archived release
 //ci:reads packages/envoy/internal/cipher/requests/machine_state.go legacyLockSQL checks the deployed pending-names statement in the archived release
@@ -47,7 +48,7 @@ type deployedLock struct {
 // Every row names the actual HTTP/boot/helper flow, not just a call of the new
 // lock helper. The literal statements are checked against the archived source.
 var deployedLocks = []deployedLock{
-	{"migrate", "broker boot", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"migrate", "head's explicit migrate command; the merge base's serving boot where that release still migrates at boot, else its explicit migrate command", "internal/cipher/store/store.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"serving", "first serving beat after an outage", "internal/cipher/enroll/serving.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 	{"launcher-key", "POST /v1/launcher-credentials/token", "internal/cipher/oauthstore/store.go", "select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))", "hashtextextended('launcher-key ' || $1, 0)"},
 	{"pending-names", "POST /v1/requests requiring a person", "internal/cipher/requests/machine_state.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
@@ -287,7 +288,7 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 		return f.start(t, dsn, "http://127.0.0.1:0", append(f.signInEnv(), extra...)...)
 	}
 	if site.name == "migrate" {
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.Migrate(), []any{int64(8330001)}, func() { start() })
+		excludeMigrationLock(t, builds, build, site, dsn, f, start)
 		return
 	}
 	if site.name == "serving" {
@@ -369,6 +370,114 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 	default:
 		t.Fatalf("missing executable production flow for %s", site.name)
 	}
+}
+
+// excludeMigrationLock drives the migrate class's real flows. Head's serving startup takes no
+// migration lock (TestServeTakesNoMigrationLock holds head's own registry classes while it
+// serves), so head's flow is its explicit migrate command, and head serving must listen beside the
+// merge base's held key. The merge base keeps its own flow: its serving boot where that release
+// still migrates at boot (baselineBootMigrates), else its explicit migrate command.
+func excludeMigrationLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock, dsn string, f approvalFixture, boot func() *brokerProcess) {
+	t.Helper()
+	flow := func() { boot() }
+	site.flow = build.Name + " serving boot"
+	if build.Name == builds.Head.Name || !baselineBootMigrates(t, build.Module) {
+		site.flow = build.Name + " explicit migrate command"
+		flow = func() {
+			if out, err := migrationCommand(t, build.Broker, dsn, migrateCommand).CombinedOutput(); err != nil {
+				t.Fatalf("%s explicit migrate: %v\n%s", build.Name, err, out)
+			}
+		}
+	}
+	t.Logf("migrate class: %s waits on the other release's key", site.flow)
+	if build.Name == builds.Head.Name {
+		headServesWhileMigrationHeld(t, builds, site, dsn, f)
+	}
+	withOtherReleaseLock(t, builds, build, site, dsn, advisory.Migrate(), []any{int64(8330001)}, flow)
+}
+
+// headServesWhileMigrationHeld holds the merge base's migration key, as that release's boot or
+// explicit command holds it, and requires head's real serving startup on the migrated database dsn
+// to listen and answer health while the key stays held: head serving takes no migration lock.
+func headServesWhileMigrationHeld(t *testing.T, builds releasePair, site deployedLock, dsn string, f approvalFixture) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	args := []any{int64(8330001)}
+	if !strings.Contains(site.expression, "$1") {
+		args = nil
+	}
+	var number int64
+	if err := holder.QueryRow(ctx, "select ("+site.expression+")::bigint", args...).Scan(&number); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", number); err != nil {
+		t.Fatal(err)
+	}
+	head := startBroker(t, brokerOptions{Binary: builds.Head.Broker, NoWaitForListening: true, Env: append(f.baseEnv(dsn, "http://127.0.0.1:0"), f.signInEnv()...)})
+	holderPID := int32(holder.PgConn().PID())
+	waited := false
+	listened := testwait.Until(t, "head serving to listen, exit or wait on the merge base's held migration key", func() (bool, bool) {
+		if addr, boot, ok := listeningIn(head.Log()); ok {
+			head.Addr, head.Boot = addr, boot
+			return true, true
+		}
+		select {
+		case <-head.Exited:
+			return false, true
+		default:
+		}
+		if err := holder.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and not granted and $1=any(pg_blocking_pids(pid)))`, holderPID).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
+		return false, waited
+	})
+	health := 0
+	if listened {
+		health = healthStatus(ctx, head.Addr)
+	}
+	var held bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", number).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	stopProbeServing(t, head)
+	runtimeAssertion(t, builds.evidence, "cross-release-lock-exclusion", listened && health == http.StatusOK && held && !waited,
+		"head serving listens and answers health while the merge base's migration key stays held: it takes no migration lock",
+		map[string]any{"class": site.name, "release": builds.Head.Name, "flow": "head serving startup", "listened_while_held": listened, "health": health, "key_held_throughout": held, "waited_on_key": waited})
+}
+
+// baselineBootMigrates reads the archived release's serving main for its boot migration, a call of
+// the store's Migrate. A release from before the read-only serving gate still migrates at boot, so
+// its boot is its migrate-class flow; a later release's startup only reads its versions, and its
+// explicit migrate command is that flow.
+func baselineBootMigrates(t *testing.T, module string) bool {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(module, "cmd/cipherd/main.go"), nil, 0)
+	if err != nil {
+		t.Fatalf("read the archived release's serving main: %v", err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+			continue
+		}
+		migrates := false
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Migrate" {
+					migrates = true
+				}
+			}
+			return !migrates
+		})
+		return migrates
+	}
+	t.Fatal("the archived release's cmd/cipherd/main.go declares no func main")
+	return false
 }
 
 func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
