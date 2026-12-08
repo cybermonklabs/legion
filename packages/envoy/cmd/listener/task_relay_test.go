@@ -27,16 +27,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The task relay's interval and lookup wait in these rows: short, so a row that waits for the
-// relay's next look at the bucket spends a tenth of a second rather than thirty. The watcher's
-// scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the rows that
-// need that read itself, the row about the read and the row about the listener's grant, so no
-// other row meets a read it did not make. Those two run the relays' configuration clock, which the
-// watcher arms its waits on (taskRelay.open), on a clocktest.Fake, and move it to the read.
-const (
-	taskTestInterval = 100 * time.Millisecond
-	taskTestOpenWait = time.Second
-)
+// The task relay's interval in these rows: short, so a row that waits for the relay's next look at
+// the bucket spends a tenth of a second rather than thirty. The relay's lookups wait as long as
+// the other rows' waits do (listenerWaitBound), since a lookup is answered at once, by the bucket
+// or by its absence, and a wait of the row's own would end it early on a loaded runner. The
+// watcher's scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the
+// rows that need that read itself, the row about the read and the row about the listener's grant,
+// so no other row meets a read it did not make. Those two run the relays' configuration clock,
+// which the watcher arms its waits on (taskRelay.open), on a clocktest.Fake, and move it to the
+// read.
+const taskTestInterval = 100 * time.Millisecond
 
 // taskRig is a listener's /v1 routes and session relays over the in-process server (relayRig),
 // with its task relay running beside them.
@@ -67,14 +67,14 @@ func newTaskRigOn(t *testing.T, url, machineID string, readInterval time.Duratio
 
 // newTaskRigAs is newTaskRigOn with its session relays and task relay started under edge, an edge
 // listener's grant (edgeGrant), or nil for every other listener, as main starts them, and on clk,
-// the relays' configuration clock, which the task relay's interval runs on: a clocktest.Fake the
-// row moves, or nil for the real clock main's run on. Every connection it opens, the listener's
-// main and session-consumer connections and the test's view of the session consumers, connects
-// with credentials: the NATS user the listener connects as on a server that names its users, or
-// none on a server with no users.
+// the relays' configuration clock, which the task relay's interval runs on: a clocktest.Fake the row
+// moves, or nil for the real clock's timers with held bounds (holdTaskRigBounds). Every connection it
+// opens, the listener's main and session-consumer connections and the test's view of the session
+// consumers, connects with credentials: the NATS user the listener connects as on a server that
+// names its users, or none on a server with no users.
 func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duration, edge *edgeGrant, clk clock.Clock, credentials ...bus.ConnectOption) *taskRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, credentials...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -83,7 +83,7 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	config := consumers.harness.config
 	config.machineID = machineID
 	config.edge = edge
-	config.clock = clk
+	holdTaskRigBounds(consumers, &config, clk)
 	relays, err := startSessionRelays(consumers.deps.consumers, config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -91,7 +91,7 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	return &taskRig{
 		relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
-		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, taskTestOpenWait),
+		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, listenerWaitBound(t)),
 	}
 }
 
@@ -1035,7 +1035,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		seed, public := testnats.User(t)
 		grant := testnats.StartNkeyGranted(t, public, listenerGrantWithoutTaskBucket("test-machine")...)
 		t.Setenv("NATS_NKEY_SEED", seed)
-		client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+		client, err := bus.ConnectOwningStream([]string{grant.URL}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
@@ -1045,13 +1045,13 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		// when the row moves it.
 		fake := clocktest.New(time.Now())
 		config := rig.harness.config
-		config.clock = fake
+		holdTaskRigBounds(rig, &config, fake)
 		relays, err := startSessionRelays(rig.deps.consumers, config)
 		if err != nil {
 			t.Fatalf("start the session relays: %v", err)
 		}
 		t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
-		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, 200*time.Millisecond)
+		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, listenerWaitBound(t))
 		relays.setOwned(true)
 		refusals := func() int { return logRecords(rig.harness.logs.String(), taskRelayRefusedLine, refusedRecord) }
 		// The relay arms each tick only once the lookup before it has been refused and that
@@ -1312,4 +1312,20 @@ func TestTaskRelayWaitsQuietlyForAnAbsentBucket(t *testing.T) {
 	// The relay's next look, at the next interval, opens the bucket.
 	fake.Advance(taskTestInterval)
 	session.next(t).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 9))
+}
+
+// holdTaskRigBounds sets the relays' configuration clock of a task rig and holds the bounds its
+// routes and relays arm, so none of them ends by itself on a loaded runner: the /v1 routes' own
+// budget (holdRouteBounds), and the bound of each claim read the task relay makes before it relays
+// a key (listenerClaimReadTimeout, on the configuration's clock). clk is the clocktest.Fake a row
+// moves, which holds those bounds while the row moves it less than they last. With none (nil) the
+// configuration takes a held clock whose timers are clock.Real's (holdDeliveryBounds), so the task
+// relay's interval and scheduled read still run in real time.
+func holdTaskRigBounds(rig *sessionConsumerRig, config *listenerDeliveryHandlerConfig, clk clock.Clock) {
+	holdRouteBounds(rig.deps)
+	if clk == nil {
+		holdDeliveryBounds(config)
+		return
+	}
+	config.clock = clk
 }
