@@ -31,9 +31,59 @@ carries #5634 (throwaway run
 ci/envoy-api-redeal-measure, deleted after it; jobs 139781577470 and 139781577002, `go test -json
 -count=1 -race -timeout 70m`): the package took 1,043.1 and 999.0 s, its 2,900 tests summing
 4,893 and 4,753 s, the 221 that run alone 473 and 457 s. Each test weighs the longer of its two
-times, or that over 8 where it runs beside others, and the three groups model 357 s each. A test
-that runs alone is still the floor of its leg, and the longest is now that one at 95 s, so three
-legs are far from it.
+times, or that over 8 where it runs beside others, and the three groups modeled 357 s each. The
+longest test that ran alone was then that one at 95 s.
+
+The current cut uses the top-level tests' elapsed times from the three `test.log` artifacts of
+[47948815737](https://github.com/cybermonklabs/legion/actions/runs/47948815737) at `e1d913cc`
+(jobs 147086430368, 147086430455 and 147086430411, legs 1–3). That run timed all 4,074 tests the
+race legs run: 929, 915 and 2,230 before the cut. The targets took 267.4, 327.6 and 1,988.2 s.
+Of the package's 4,129 top-level tests, another 48 need a non-race build, three need `basebuild`,
+and four are the repository walks and module-wide source guards the BUILD file skips here.
+
+The cut keeps the earlier serial/parallel weighting, with eight slots (`apiTestParallelism`),
+but accounts for parallel subtests and the long-test tail. A parallel test's slot demand is its
+own elapsed time plus its paused descendants' elapsed times; a parent's reported elapsed alone
+leaves out its parallel subtests. Each leg models `S + P / 8 + 7 * L / 8`, where `S` is its
+serial tests' elapsed sum, `P` its parallel tests' slot-demand sum, and `L` the largest such
+demand. The tail term keeps a long test from being modeled as though eight slots could divide it.
+This is a conservative scheduling estimate at the recorded load, not a measured new leg time;
+setup, compilation and a change in contention are outside it.
+
+| Race leg | Tests after the cut | Modeled seconds before | Modeled seconds after |
+| --- | ---: | ---: | ---: |
+| 1 (`api_group1_test`) | 148 | 437.8 | 1,458.3 |
+| 2 (`api_group2_test`) | 1,093 | 406.5 | 1,458.2 |
+| 3 (`api_test`, the remainder) | 2,833 | 2,590.5 | 1,414.3 |
+
+The cut minimizes the number of names in the first two groups while keeping each estimate
+within 10% of its scenario's mean and the last leg at least 3% lighter than either other leg.
+Those groups hold 1,241 names, down from 1,844: heavy tests take explicit names, while the many
+light tests stay in the remainder. That keeps the one `-test.skip` argument small.
+The two `-test.run` arguments and the skip argument each stay below 98,304 bytes, three quarters
+of Linux's 131,072-byte single-argument limit. Their sizes include the terminating NUL:
+
+| Argument | Bytes at `e1d913cc` | Bytes after the cut |
+| --- | ---: | ---: |
+| Group 1 `-test.run` | 47,646 | 7,803 |
+| Group 2 `-test.run` | 47,181 | 57,782 |
+| `api_test` `-test.skip` | 94,999 | 65,757 |
+
+The five long tests spread across the legs: `TestSearchAnswersMainsRowsOrderTotalAndReachable`
+in leg 1; `TestAPriorityListAnswersAsTheMergeBaseAnswers` and
+`TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold` in leg 2; and the two
+`TestAPriorityListAnswersAsTheMergeBaseAnswersBefore*` tests in leg 3.
+`TestASearchAtACutKeepsMainsWindowsAndAnswers` stays away from the long search test, in leg 3:
+its own elapsed is 0.01 s, but its parallel subtests bring its slot demand to 1,028.18 s.
+The PostgreSQL restore test stays in group 2, whose target gets the PostgreSQL 18 client.
+
+The partition also balances the separately recorded, heavier load of
+[47949092700](https://github.com/cybermonklabs/legion/actions/runs/47949092700), attempt 1
+(jobs 147085062989, 147085062984 and 147085062927): the same model changes from 280.6, 312.4 and
+4,825.0 s to 2,426.0, 2,716.5 and 2,266.6 s. That run did not finish the search-at-a-cut oracle;
+these sensitivity estimates use its completed PR-run measurement, not an upper bound for that
+unfinished test. PR-run readings remain the primary estimates. The last leg is lighter in both
+scenarios to leave room for a test added later, and untimed tests keep their original leg.
 
 The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_test_part` target
 per earlier group and the package's own `api_test` skipping them so it runs the last group and any
