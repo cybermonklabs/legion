@@ -1,6 +1,6 @@
 -- 20261202165325_legion_fences.up.sql — the Legion fence: the record of each daemon project's fence,
--- what each server process registers of it, and the trigger that keeps a build that does not check
--- it from starting once a fence stands.
+-- what each server process registers of it, and the function of the trigger that keeps a build that
+-- does not check it from starting once a fence stands.
 --
 -- A write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch refuses an epoch below
 -- the fence of the daemon's project with 409 STALE_EPOCH, before the write has any effect and again
@@ -12,18 +12,32 @@
 -- transaction, and the session that raised it. No row is a fence of 0. A row goes with nothing: a
 -- project keeps its fence as long as it exists.
 --
--- server_processes (migration 0135) gains fence_protocol: 1 for a process whose build checks the
--- fence (processes.FenceProtocol, which processes.admit writes), and 0, the default, for a row of a
--- build before this one, which names its columns in every insert and select it makes on the table
--- and so never names this one. A raise answers 503 FENCE_NOT_CHECKED while any row reads 0, live or
--- not yet pruned (processes.EarlierFenceBuilds).
+-- server_process_fence_protocols holds one row per server process of a build that registers
+-- whether it checks the fence, keyed by its instance (server_processes.instance): fence_protocol, 1
+-- for a process whose build checks the fence (processes.FenceProtocol). processes.admit takes the
+-- process's own server_processes row for update, where there is one, and then writes this row, in
+-- the same transaction as the server_processes row and before it, in a statement of its own, so
+-- the trigger below reads it (a BEFORE INSERT trigger does not see a row that a sibling CTE of the
+-- same statement inserts); deregistration and prune delete both in one statement, the
+-- server_processes row first, so the row lock keeps admission and prune in one lock order.
+-- A server_processes row with no row here at 1 is a process of a build that does not check the
+-- fence: a build before this one writes no row here. A raise answers 503 FENCE_NOT_CHECKED while
+-- any such server_processes row stands, live or not yet pruned (processes.EarlierFenceBuilds).
 --
--- legion_fence_activation, the function of the trigger server_processes_legion_fence_activation, runs
--- for each row an insert makes at fence_protocol 0, BEFORE INSERT. Postgres fires a BEFORE INSERT
--- trigger for `insert ... on conflict ... do update` too, whether or not the row exists, so it runs
--- for an earlier build's registration (its admit) and for each return of its lapsed or pruned row
--- (its heartbeat's admit) alike, and this relies on that. It refuses, with an errcode of its own in
--- the class LF, which no SQLSTATE of PostgreSQL's takes:
+-- The table has no foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on
+-- server_processes, which waits on the heartbeats. Where an earlier build deletes a
+-- server_processes row (its prune), that process's row here stays, and readers ignore it, since each
+-- reads from server_processes rows.
+--
+-- legion_fence_activation is the function of the trigger server_processes_legion_fence_activation,
+-- which migration 20261208055908_server_processes_legion_fence_trigger creates on server_processes,
+-- BEFORE INSERT, for each row an insert makes. Postgres fires a BEFORE INSERT trigger for
+-- `insert ... on conflict ... do update` too, whether or not the row exists, so it runs for an
+-- earlier build's registration (its admit) and for each return of its lapsed or pruned row (its
+-- heartbeat's admit) alike, and this relies on that. A row whose instance has a row in
+-- server_process_fence_protocols at 1, which this build's admit wrote before the insert, it
+-- returns at once, taking no lock. Any other row, a process that registered no fence protocol,
+-- it refuses, with an errcode of its own in the class LF, which no SQLSTATE of PostgreSQL's takes:
 --
 --   - LF001, a transaction at an isolation level other than read committed, whatever the fences
 --     are: at repeatable read or serializable its read of legion_fences below would read the
@@ -49,16 +63,16 @@
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
 -- public must not be able to put a name of its own ahead of these.
 --
--- The release before this one never reads legion_fences or fence_protocol, and while no fence
--- stands, which is until this build raises one, the trigger refuses none of its rows: so the two
--- run against this schema at once (cmd/dispatch/README.md, "Database migrations", "Two builds at
--- once"). Rolled back to that release with a fence standing, its boot is refused at its
--- registration, which is the point; delete every row of legion_fences first to roll back.
+-- The release before this one never reads legion_fences or server_process_fence_protocols, and
+-- while no fence stands, which is until this build raises one, the trigger refuses none of its
+-- rows: so the two run against this schema at once (cmd/dispatch/README.md, "Database migrations",
+-- "Two builds at once"). Rolled back to that release with a fence standing, its boot is refused at
+-- its registration, which is the point; delete every row of legion_fences first to roll back.
 --
--- Locks: the new table's foreign key takes projects SHARE ROW EXCLUSIVE, the ALTER takes
--- server_processes ACCESS EXCLUSIVE for the catalog write alone (a constant default rewrites no
--- row), and the CREATE TRIGGER takes it SHARE ROW EXCLUSIVE, until the commit; server_processes
--- takes a write only at a process's boot and on its heartbeat, so a write waits for an instant.
+-- Locks: the foreign key of legion_fences takes projects SHARE ROW EXCLUSIVE until the commit, and
+-- neither server_process_fence_protocols, which has no foreign key, nor the function locks an
+-- existing table. So the migration takes no lock on server_processes, which Dispatch reads on every
+-- page; the trigger's own migration takes it SHARE ROW EXCLUSIVE under a 500 ms lock_timeout.
 create table public.legion_fences (
   project_key text primary key references public.projects(key),
   epoch bigint not null check (epoch >= 1),
@@ -66,8 +80,10 @@ create table public.legion_fences (
   raised_by text not null check (btrim(raised_by) <> '')
 );
 
-alter table public.server_processes
-  add column fence_protocol smallint not null default 0;
+create table public.server_process_fence_protocols (
+  instance uuid primary key,
+  fence_protocol integer not null
+);
 
 create function public.legion_fence_activation() returns trigger language plpgsql as $$
 declare
@@ -76,11 +92,17 @@ declare
   first_epoch bigint;
   fences bigint;
 begin
+  if exists (
+    select from public.server_process_fence_protocols p
+    where p.instance = new.instance and p.fence_protocol = 1
+  ) then
+    return new;
+  end if;
   if isolation_level <> 'read committed' then
     raise exception using
       errcode = 'LF001',
       message = pg_catalog.format(
-        'server_processes: a process of a build that does not check the Legion fence (fence_protocol 0) '
+        'server_processes: a process of a build that does not check the Legion fence (it registered no fence protocol) '
         'registers only at read committed, and this transaction runs at %s', isolation_level);
   end if;
   perform pg_catalog.pg_advisory_xact_lock(1178947137, 0);
@@ -93,13 +115,10 @@ begin
     raise exception using
       errcode = 'LF002',
       message = pg_catalog.format(
-        'server_processes: a process of a build that does not check the Legion fence (fence_protocol 0) '
+        'server_processes: a process of a build that does not check the Legion fence (it registered no fence protocol) '
         'cannot register while a fence stands: %s project(s) hold one, the first the fence of %s at epoch %s; '
         'stop that build, and start one that checks the fence',
         fences, first_project, first_epoch);
   end if;
   return new;
 end $$;
-
-create trigger server_processes_legion_fence_activation before insert on public.server_processes
-  for each row when (new.fence_protocol = 0) execute function public.legion_fence_activation();

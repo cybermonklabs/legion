@@ -316,14 +316,14 @@ func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *tes
 
 			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 			rolledBack(t, database, func(tx pgx.Tx) {
-				prunedCount, err := prune(ctx, tx)
+				prunedCount, err := Prune(ctx, tx)
 				if err != nil || prunedCount != 1 {
 					t.Fatalf("prune in rollback tx = %d, %v; want 1, nil", prunedCount, err)
 				}
 				requireRows(tx, procB.ID, "prune inside uncommitted tx", false)
 			})
 			requireRows(database.Pool, procB.ID, "prune rollback", true)
-			prunedCount, err := prune(ctx, database.Pool)
+			prunedCount, err := Prune(ctx, database.Pool)
 			if err != nil || prunedCount != 1 {
 				t.Fatalf("prune procB = %d, %v; want 1, nil", prunedCount, err)
 			}

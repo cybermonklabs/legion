@@ -28,10 +28,18 @@ body: |-
   each refusal of either check, and each raise, is logged with the project and, where the request
   reached them, the epoch and the fence.
 
-  Two-builds rule: each server process records `server_processes.fence_protocol` (1 for this build,
-  0 for earlier builds), and a database trigger refuses `fence_protocol = 0` registrations once any
-  fence stands, so no raise succeeds beside an earlier build and no earlier build starts once a
-  fence is raised (rolling back past a standing fence requires clearing `legion_fences` first).
+  Two-builds rule: each server process of this build records its fence protocol, 1, in
+  `server_process_fence_protocols`, keyed by its instance; a process of an earlier build writes no
+  row there. Its admission locks its own `server_processes` row, checks the key set, writes that row
+  (`on conflict do nothing`) and then upserts its `server_processes` row, in one transaction, so a
+  concurrent prune either waits for it or takes both rows before it writes both again. A database
+  trigger on `server_processes` (migration `20261208055908_server_processes_legion_fence_trigger`)
+  refuses the registration of a process with no row at 1 once any fence stands, so no raise succeeds
+  beside an earlier build and no earlier build starts once a fence is raised (rolling back past a
+  standing fence requires clearing `legion_fences` first). Neither migration takes an
+  `ACCESS EXCLUSIVE` lock on `server_processes`:
+  the registration table has no foreign key, and the trigger's own migration takes
+  `SHARE ROW EXCLUSIVE`, which waits for no reader, under a 500 ms `lock_timeout`.
 
   An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
   `20261202231036_issue_role_holder_revisions`), kept by triggers on `issue_role_holders` across

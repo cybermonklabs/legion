@@ -53,18 +53,20 @@ const (
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
 	// build that does not check the fence (processes.EarlierFenceBuilds), and the database's
-	// trigger on server_processes takes it exclusively for the registration of such a process
-	// (public.legion_fence_activation, which spells the keys again), so the two never both pass on
-	// what the other has not committed, and raises of two projects do not wait on each other.
+	// trigger on server_processes takes it exclusively for the registration of such a process, one
+	// with no row in server_process_fence_protocols at 1 (public.legion_fence_activation,
+	// which spells the keys again), so the two never both pass on what the other has not
+	// committed, and raises of two projects do not wait on each other.
 	FenceActivationNamespace int32 = 0x46454E41
 	FenceActivationKey       int32 = 0
 )
 
-// The SQLSTATEs with which the migration's trigger refuses the registration of a process of a build
-// that does not check the fence (server_processes.fence_protocol 0), in the class LF, which none of
-// PostgreSQL's takes: SQLStateActivationIsolation for one at an isolation level other than read
-// committed, whatever the fences, and SQLStateActivationBesideAFence for one while any fence stands,
-// its message naming the first fence by project.
+// The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
+// process of a build that does not check the fence (one that registered no row in
+// server_process_fence_protocols at 1), in the class LF, which none of PostgreSQL's takes:
+// SQLStateActivationIsolation for one at an isolation level other than read committed, whatever
+// the fences, and SQLStateActivationBesideAFence for one while any fence stands, its message naming
+// the first fence by project.
 const (
 	SQLStateActivationIsolation    = "LF001"
 	SQLStateActivationBesideAFence = "LF002"
@@ -112,9 +114,9 @@ func (e *FenceIsolationError) Error() string {
 func (e *FenceIsolationError) Is(target error) bool { return target == ErrFenceIsolation }
 
 // FenceNotCheckedError is a raise refused because a server process of a build that does not check
-// the fence may still serve: Processes is each row of the registry at fence_protocol 0
-// (processes.EarlierFenceBuilds), live or not yet pruned. The fence is left as it stood. The API
-// answers it 503 FENCE_NOT_CHECKED.
+// the fence may still serve: Processes is each row of the registry whose process registered no
+// fence protocol (processes.EarlierFenceBuilds), live or not yet pruned. The fence is left as it
+// stood. The API answers it 503 FENCE_NOT_CHECKED.
 type FenceNotCheckedError struct {
 	Project   string
 	Epoch     int64

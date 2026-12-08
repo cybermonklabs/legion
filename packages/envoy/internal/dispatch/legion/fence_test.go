@@ -257,26 +257,38 @@ func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 }
 
 // insertEarlierBuild writes, through q, the registration of a process of a build before the fence
-// (fence_protocol at its default, 0), in the form an earlier build's admit sends it, which takes
-// the row's conflict as a heartbeat.
+// in the form that build's admit sends it: its server_processes row, whose conflict it takes as a
+// heartbeat, and the keyword and excerpt registration rows that row feeds, and no row in
+// server_process_fence_protocols, so the trigger of migration 20261208055908 judges it.
 func insertEarlierBuild(ctx context.Context, q interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, id string) error {
 	_, err := q.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c0', 'build-c0', '{k0}', 1, 1)
-		on conflict (instance) do update set heartbeat_at = now()`, id)
+		with registered as (
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+			values ($1, 'c0', 'build-c0', '{k0}', 1, 1)
+			on conflict (instance) do update set heartbeat_at = now()
+			returning instance
+		), keywords as (
+			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
+			select instance, 1 from registered
+			on conflict (instance) do nothing
+		)
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing`, id)
 	return err
 }
 
 // A raise beside a server process of a build that does not check the fence, live or lapsed,
 // answers FenceNotCheckedError naming it and changes nothing; once its row is gone the raise
-// passes. From then on the database refuses such a build's registration (migration
-// 20261202165325's trigger): a new row (SQLStateActivationBesideAFence, naming the fence), and an
-// insert whose conflict would take an existing row as a heartbeat, since Postgres fires a BEFORE
-// INSERT trigger for that statement too. A registration at another level than read committed is
-// refused whatever the fences (SQLStateActivationIsolation), and one of this build's protocol is
-// admitted.
+// passes. From then on the database refuses such a build's registration (the trigger of migration
+// 20261208055908): a new row (SQLStateActivationBesideAFence, naming the fence), and an insert whose
+// conflict would take the existing row of such a process, one that stood before the fence, as a
+// heartbeat, since Postgres fires a BEFORE INSERT trigger for that statement too. A registration
+// at another level than read committed is refused whatever the fences
+// (SQLStateActivationIsolation), and one of this build, which writes its fence registration first,
+// is admitted.
 func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) {
 	t.Parallel()
 	database := fenceRig(t)
@@ -318,17 +330,52 @@ func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) 
 		t.Errorf("an earlier build's registration beside a fence: %v, want %s naming the fence of FENCEA at epoch 1", err, SQLStateActivationBesideAFence)
 	}
 	current := uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, fence_protocol)
-		values ($1, 'c1', 'build-c1', '{k0}', 1, 1, $2)`, current, processes.FenceProtocol); err != nil {
+	registration, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin this build's registration: %v", err)
+	}
+	defer func() { _ = registration.Rollback(ctx) }()
+	if _, err := registration.Exec(ctx, `insert into server_process_fence_protocols (instance, fence_protocol) values ($1, $2)`,
+		current, processes.FenceProtocol); err != nil {
+		t.Fatalf("this build's fence registration beside a fence: %v", err)
+	}
+	if _, err := registration.Exec(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+		values ($1, 'c1', 'build-c1', '{k0}', 1, 1)`, current); err != nil {
 		t.Fatalf("a registration of this build beside a fence: %v, want it admitted", err)
 	}
-	if err := insertEarlierBuild(ctx, database.Pool, current); !errors.As(err, &pgErr) || pgErr.Code != SQLStateActivationBesideAFence {
-		t.Errorf("an earlier build's insert whose conflict takes an existing row, beside a fence: %v, want %s", err, SQLStateActivationBesideAFence)
+	if err := registration.Commit(ctx); err != nil {
+		t.Fatalf("commit this build's registration: %v", err)
 	}
-	var rows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from server_processes where fence_protocol = 0`).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("the registry holds %d rows at fence_protocol 0 (%v), want none", rows, err)
+
+	// A lapsed row of an earlier build that stood before the fence: written while FENCEA's fence
+	// is taken away, and the fence written back as it stood.
+	stood := readFence(t, database, "FENCEA")
+	lapsed := uuid.NewString()
+	if _, err := database.Pool.Exec(ctx, `delete from legion_fences where project_key = $1`, "FENCEA"); err != nil {
+		t.Fatalf("take FENCEA's fence away for the lapsed row's insert: %v", err)
+	}
+	if err := insertEarlierBuild(ctx, database.Pool, lapsed); err != nil {
+		t.Fatalf("register an earlier build while no fence stands: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '5 minutes' where instance = $1`, lapsed); err != nil {
+		t.Fatalf("lapse the earlier build's heartbeat: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into legion_fences (project_key, epoch, raised_at, raised_by) values ($1, $2, $3, $4)`,
+		"FENCEA", stood.Epoch, *stood.RaisedAt, *stood.RaisedBy); err != nil {
+		t.Fatalf("write FENCEA's fence back beside the lapsed row: %v", err)
+	}
+	if err := insertEarlierBuild(ctx, database.Pool, lapsed); !errors.As(err, &pgErr) || pgErr.Code != SQLStateActivationBesideAFence {
+		t.Errorf("an earlier build's insert whose conflict takes its existing row, beside a fence: %v, want %s", err, SQLStateActivationBesideAFence)
+	}
+	var earlierRows []string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(s.instance::text), '{}')
+		from server_processes s
+		where not exists (select from server_process_fence_protocols f where f.instance = s.instance and f.fence_protocol = $1)`,
+		processes.FenceProtocol).Scan(&earlierRows); err != nil ||
+		!slices.Equal(earlierRows, []string{lapsed}) {
+		t.Errorf("the registry holds %v as processes that registered no fence protocol (%v), want only the lapsed row %s that stood before the fence", earlierRows, err, lapsed)
 	}
 }
 

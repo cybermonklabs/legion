@@ -1,3 +1,3 @@
--- A new table, one column with a constant default on server_processes, and a function and its
--- trigger that run only on rows inserted after them: no row is refused or rewritten.
+-- Two new tables, which hold no row at this schema, and a function no trigger runs until
+-- 20261208055908 creates its trigger: no row is refused or rewritten.
 select 0;

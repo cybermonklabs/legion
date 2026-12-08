@@ -3,17 +3,18 @@
 package main
 
 // The Legion fence beside an earlier build (cmd/dispatch/README.md, "Two builds at once"). Each
-// process of this tree registers fence_protocol
-// 1 (processes.FenceProtocol) in server_processes, and a row of a build before the fence reads the
-// column's default, 0. A raise of a fence to a higher epoch answers 503 FENCE_NOT_CHECKED while any
-// row reads 0, and the trigger server_processes_legion_fence_activation refuses a new row at 0 once
-// a fence stands, so a build that does not check the fence never serves beside one.
+// process of this tree registers its fence protocol, 1 (processes.FenceProtocol), in its row of
+// server_process_fence_protocols, and a process of a build before the fence writes no row there,
+// which reads as 0. A raise of a fence to a higher epoch answers 503 FENCE_NOT_CHECKED while any
+// server_processes row has no fence row at 1, and the trigger
+// server_processes_legion_fence_activation refuses the insert of such a row once a fence stands,
+// so a build that does not check the fence never serves beside one.
 //
 // The row reads which kind the previous build is from the protocol its process registers, never
 // from a job's name, a variable or the build's commit: dispatch-two-builds pairs this tree with
-// the newest release, a build before the fence until a release carries it (protocol 0), and
-// dispatch-two-builds-same pairs it with its own build (protocol 1), beside which the raise passes
-// and both builds serve.
+// the newest release, a build before the fence until a release carries it (protocol 0, no fence
+// row), and dispatch-two-builds-same pairs it with its own build (protocol 1), beside which the
+// raise passes and both builds serve.
 
 import (
 	"context"
@@ -50,7 +51,9 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 	previous := builds.startPrevious(t, nil)
 	registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second)
 	var protocol int
-	if err := builds.database.Pool.QueryRow(context.Background(), `select fence_protocol from server_processes`).Scan(&protocol); err != nil {
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select coalesce((select f.fence_protocol from server_process_fence_protocols f where f.instance = s.instance), 0)
+		from server_processes s`).Scan(&protocol); err != nil {
 		t.Fatalf("read the fence protocol the %s registered: %v", builds.previousName(), err)
 	}
 	t.Logf("the previous build is commit %s, and its process registered fence_protocol %d", builds.build.commit, protocol)
@@ -87,8 +90,10 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		stop(t, previous)
 		testwait.Until(t, "the stopped "+builds.previousName()+"'s row to leave the registry", func() (int, bool) {
 			var earlier int
-			if err := builds.database.Pool.QueryRow(context.Background(),
-				`select count(*) from server_processes where fence_protocol < $1`, processes.FenceProtocol).Scan(&earlier); err != nil {
+			if err := builds.database.Pool.QueryRow(context.Background(), `
+				select count(*) from server_processes s
+				where not exists (select from server_process_fence_protocols f where f.instance = s.instance and f.fence_protocol = $1)`,
+				processes.FenceProtocol).Scan(&earlier); err != nil {
 				t.Fatalf("count the registry's rows of a build before the fence: %v", err)
 			}
 			return earlier, earlier == 0
@@ -108,7 +113,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		})
 		output := again.Output.String()
 		if ended == "serving" {
-			t.Fatalf("the %s started again beside FENCEA's fence at 1 and serves: the registry took its row at fence_protocol 0:\n%s", builds.previousName(), output)
+			t.Fatalf("the %s started again beside FENCEA's fence at 1 and serves: the registry took its row, which registered no fence protocol:\n%s", builds.previousName(), output)
 		}
 		if code := again.Cmd.ProcessState.ExitCode(); code == 0 ||
 			!strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE LF002") {
