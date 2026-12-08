@@ -39,6 +39,8 @@ Change the source and regenerate; never edit these by hand.
   Every root `bun install` and `bun run gen:api` assembles the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
+  Bazel's install skips that postinstall, so each Bun target that reads an assembled document
+  runs `scripts/gen-api.ts` first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add

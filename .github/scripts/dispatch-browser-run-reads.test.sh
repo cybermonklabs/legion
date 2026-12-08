@@ -370,16 +370,16 @@ page() {
 # to prove the read keeps them apart, including caller names that share a prefix.
 happy_page() {
   page "10|dispatch-browser / binaries|success" \
-    "11|dispatch-browser / shard (1)|success" \
-    "12|dispatch-browser / shard (2)|failure" \
-    "13|dispatch-browser / alone (webkit-alone)|success" \
+    "11|dispatch-browser / shard-share (1)|success" \
+    "12|dispatch-browser / shard-share (2)|failure" \
+    "13|dispatch-browser / alone-share (webkit-alone)|success" \
     "14|dispatch-browser / multiprocess|skipped" \
     "15|dispatch-browser / merge|null" \
     "16|lint|success" \
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
     "21|dispatch-browser / dashboard|failure" \
-    "19|dispatch-browser-pr / shard (1)|failure" \
+    "19|dispatch-browser-pr / shard-share (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
 
@@ -388,30 +388,28 @@ happy_page() {
 # calls ci.yaml, so
 # every job of the run is named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
-# lane's jobs it holds the legs of ci.yaml's two other callers of this workflow, and the
-# pull-request lane's ask-card job, which runs under dispatch-browser-pr alone, under the same
-# outer name, which that run did not have - ci.yaml runs those two only on a pull_request event,
-# and an approval's is pull_request_review - and which hold the filter to the caller's segment
-# whole under an outer name as happy_page does without one; and one leg under two outer names,
-# which is deeper than the filter reads.
+# lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
+# same outer name. Those jobs hold the filter to the caller's whole segment even when another
+# caller's name starts with this lane's.
+# One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {
   page "30|approval / dispatch-browser / binaries|success" \
-    "31|approval / dispatch-browser / shard (1)|success" \
-    "32|approval / dispatch-browser / shard (2)|failure" \
-    "33|approval / dispatch-browser / alone (webkit-alone)|success" \
+    "31|approval / dispatch-browser / shard-share (1)|success" \
+    "32|approval / dispatch-browser / shard-share (2)|failure" \
+    "33|approval / dispatch-browser / alone-share (webkit-alone)|success" \
     "34|approval / dispatch-browser / multiprocess|success" \
     "35|approval / dispatch-browser / embedder|success" \
     "36|approval / dispatch-browser / visual|failure" \
     "37|approval / dispatch-browser / merge|null" \
     "38|approval / changes|success" \
     "39|approval / dispatch-multiprocess / dispatch-multiprocess|success" \
-    "40|approval / dispatch-browser-pr / shard (1)|failure" \
+    "40|approval / dispatch-browser-pr / shard-share (1)|failure" \
     "41|approval / dispatch-browser-pr / merge|null" \
     "46|approval / dispatch-browser-pr / ask-card|failure" \
-    "42|approval / dispatch-references / shard (1)|failure" \
+    "42|approval / dispatch-references / shard-share (1)|failure" \
     "43|approval / dispatch-references / merge|null" \
     "44|approval / ci-ok|null" \
-    "45|approval / nightly / dispatch-browser / shard (3)|failure"
+    "45|approval / nightly / dispatch-browser / shard-share (3)|failure"
 }
 
 # fixture <refused calls> [<stderr of a refused call>]: a fresh call log and no out-file, a
@@ -496,10 +494,10 @@ check "reports exactly this lane's eight job ids, each once" \
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
-  "$(is "$(field 12 '"\(.id) \(.name) \(.conclusion)"')" '12 dispatch-browser / shard (2) failure')"
+  "$(is "$(field 12 '"\(.id) \(.name) \(.conclusion)"')" '12 dispatch-browser / shard-share (2) failure')"
 check "the alone job's too" \
   "$(is "$(field 13 '"\(.id) \(.name) \(.conclusion)"')" \
-    '13 dispatch-browser / alone (webkit-alone) success')"
+    '13 dispatch-browser / alone-share (webkit-alone) success')"
 check "the first shard leg reads shard-1" "$(is "$(field 11 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 12 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 13 .leg)" alone-webkit-alone)"
@@ -541,9 +539,9 @@ echo "case: an attempt of more jobs than a page: thirty to a page, and every pag
 fixture 0
 jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "success", run_attempt: 2}]
   | .[0].name = "dispatch-browser / binaries"
-  | .[44].name = "dispatch-browser / shard (1)"
-  | .[74] += {name: "dispatch-browser / shard (2)", conclusion: "failure"}
-  | .[104].name = "dispatch-browser / alone (webkit-alone)"
+  | .[44].name = "dispatch-browser / shard-share (1)"
+  | .[74] += {name: "dispatch-browser / shard-share (2)", conclusion: "failure"}
+  | .[104].name = "dispatch-browser / alone-share (webkit-alone)"
   | .[121] += {name: "dispatch-browser / merge", conclusion: null}' > "$work/run-jobs.json"
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
@@ -567,7 +565,7 @@ check "exits 0" "$(is "$status" 0)"
 check "writes that caller's two jobs and no other" "$(is "$(entries)" 2)"
 check "its shard leg reads shard-1" "$(is "$(field 19 .leg)" shard-1)"
 check "with its own conclusion" "$(is "$(field 19 .conclusion)" failure)"
-check "and the full lane's shard (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
+check "and the full lane's shard-share (1) is not in it" "$(is "$(jq -r '[.[] | select(.id == 11)] | length' "$work/out.json")" 0)"
 
 echo "case: under an outer job's name, the caller's legs are found, each with its leg"
 # Run 46163941895's merge job, job 141044122226, failed on 2026-11-28 and took ci-ok with it,
@@ -581,7 +579,7 @@ check "exits 0" "$(is "$status" 0)"
 check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
-    '32 approval / dispatch-browser / shard (2) failure')"
+    '32 approval / dispatch-browser / shard-share (2) failure')"
 check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
@@ -611,7 +609,7 @@ check "its shard leg reads shard-1" "$(is "$(field 40 .leg)" shard-1)"
 check "its merge job carries a null leg" "$(is "$(field 41 .leg)" null)"
 check "its ask-card job is kept, with a null leg and its conclusion" \
   "$(is "$(field 46 '"\(.leg) \(.conclusion)"')" 'null failure')"
-check "and the full lane's shard (1) is not in it" \
+check "and the full lane's shard-share (1) is not in it" \
   "$(is "$(jq -r '[.[] | select(.id == 31)] | length' "$work/out.json")" 0)"
 
 echo "case: a project name holding a digit, a capital and a space is one leg"
@@ -619,11 +617,39 @@ echo "case: a project name holding a digit, a capital and a space is one leg"
 # dropped a project named with a digit or a capital, and a leg absent from reading one's list
 # is a leg whose missing blob nothing reports.
 fixture 0
-page "21|dispatch-browser / alone (Edge 2 alone)|success"
+page "21|dispatch-browser / alone-share (Edge 2 alone)|success"
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "reads one leg, not three" "$(is "$(entries)" 1)"
 check "holding the project whole" "$(is "$(field 21 .leg)" 'alone-Edge 2 alone')"
+
+echo "case: a project name holding a caller separator stays one normalized artifact key"
+fixture 0
+page "21|dispatch-browser / alone-share (Edge / 2 alone)|success"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "reads one leg" "$(is "$(entries)" 1)"
+check "holding the project whole" "$(is "$(field 21 .leg)" 'alone-Edge / 2 alone')"
+
+echo "case: retired names, extra suffixes and sibling caller segments are not this lane's jobs"
+fixture 0
+page "1|dispatch-browser / shard (1)|failure" \
+  "2|dispatch-browser / alone (webkit-alone)|failure" \
+  "3|dispatch-browser / shard-share (1) extra|failure" \
+  "4|dispatch-browser / alone-share (webkit-alone) extra|failure" \
+  "5|dispatch-browser / shard-share (one)|failure" \
+  "6|dispatch-browser / merge-references|failure" \
+  "7|dispatch-browser / visual (1)|failure" \
+  "8|dispatch-browser-sibling / shard-share (1)|failure" \
+  "9|approval / dispatch-browser-pr / alone-share (webkit-alone)|failure" \
+  "10|approval / nightly / dispatch-browser / shard-share (1)|failure" \
+  "11|dispatch-browser / shard-share (1) / merge|failure" \
+  "12|dispatch-browser / shard-share (1)|success"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps only the exact renamed suffix under the exact caller" \
+  "$(is "$(jq -c 'map(.id)' "$work/out.json")" '[12]')"
+check "the artifact key stays shard-1" "$(is "$(field 12 .leg)" shard-1)"
 
 echo "case: every attempt refused with HTTP 502"
 fixture 3 "HTTP 502"

@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi/** committedOpenAPIOf assembles the per-path/component entries of /api/v1 for comparison with the emitter
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2/** committedOpenAPIOf assembles /api/v2's entries for the emitter and route contract checks
-
 import (
 	"bytes"
 	"cmp"

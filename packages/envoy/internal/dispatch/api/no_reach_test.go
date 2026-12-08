@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*/** committedDocument assembles each version's committed path/component entries relative to repositoryRoot
-
 import (
 	"bytes"
 	"cmp"

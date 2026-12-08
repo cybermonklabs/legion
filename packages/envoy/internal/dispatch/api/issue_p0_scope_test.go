@@ -13,8 +13,6 @@
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi*/** committedOpenAPIDocuments assembles both versions' committed path/component entries
-
 import (
 	"context"
 	"encoding/json"
