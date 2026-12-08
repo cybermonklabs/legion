@@ -269,6 +269,9 @@ var goingToolRules = map[string]goingToolRule{
 	"dispatch_set_agent_state": func(call goingRuleCall, rule string) string {
 		return goingIfBroken(call.has("pinned") || call.has("cleared_before") || call.has("read_through") || call.names("read_replies"), rule)
 	},
+	"dispatch_pointer": func(call goingRuleCall, rule string) string {
+		return goingIfBroken((call["action"] == "retarget") == call.isText("from"), rule)
+	},
 }
 
 // goingStatusOptions are the options of dispatch_issue_update that say what happens to the issues

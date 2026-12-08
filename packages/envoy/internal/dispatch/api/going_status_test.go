@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -643,55 +641,28 @@ func (rig blockRig) seedHiddenProject(t *testing.T) {
 // more whose claim stands is listed after the listener's, gone, with the issue it holds and since
 // when, and no last_seen; a listed session that holds a claim carries it; and one that holds none
 // is the row GET /api/v1/agents answers, while that route's own answer names neither
-// the claims nor the gone session. A claim on an issue the run's person may not read (R12) adds
-// nothing: neither the claim of a listed session, which then reads as one that holds none, nor a
-// gone session whose one claim it is. The bar agent's read_roster, which reads that route
-// (goingRosterTold), and the answer run's read (readRoster), list the same, and each counts the
-// gone session in its total.
+// the claims nor the gone session. The claim query binds the issue kind's visibility predicate
+// (refs.VisibleKind), which hides only a node reserved for its author, and the store takes no
+// such node of an issue (graphstore.VisibilityNotAdmittedError, #4193), so every claim on an open
+// issue is one the run's person may read and is listed. The bar agent's read_roster, which reads
+// that route (goingRosterTold), and the answer run's read (readRoster), list the same, and each
+// counts the gone session in its total.
 func TestTheRosterReadNamesEverySessionThatHoldsAClaim(t *testing.T) {
 	t.Parallel()
 	listener := newStatusListener(t, func(_ int, w http.ResponseWriter) { _, _ = w.Write([]byte(statusSessions)) })
 	rig := newGoingAgentRigOver(t, newGoingWritesRigOn(t, listener.url, func(database *store.Store) *store.Store { return database }), nil)
 	loop := newGoingLoop(t, rig)
-	issue := func(login, title string) string {
-		return decodeBody[model.Issue](t, rig.fixture(t, login, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := func(title string) string {
+		return decodeBody[model.Issue](t, rig.fixture(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "DEMO", "title": title, "force": true,
 		})).Key
 	}
-	held, abandoned := issue("alice", "Held by the planner"), issue("alice", "Held by a session that is gone")
-	// Two issues of bob's that only he may read: one the worker ses-b holds, one a gone session
-	// holds and nothing else. No route writes an issue's node yet, so the store's own writer
-	// reserves each for bob, as a route that asked for `author` would (node_visibility_test.go).
-	unseen, unseenGone := issue("bob", "Held by the worker, for bob alone"), issue("bob", "Held by a gone session, for bob alone")
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(bob))
-	if err != nil {
-		t.Fatalf("reserve the issues for bob: %v", err)
-	}
-	tx, err := rig.database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var nodes []graphstore.Node
-	for _, key := range []string{unseen, unseenGone} {
-		nodes = append(nodes, graphstore.Node{Kind: "issue", ID: key, Supertag: "issue", Visibility: visibility, State: graphstore.StateLive,
-			MadeAt: time.Now(), MadeBy: bob, SourceEvent: graphstore.NoEvent})
-	}
-	if err := graphstore.Write(context.Background(), tx, nodes, nil); err != nil {
-		_ = tx.Rollback(context.Background())
-		t.Fatalf("write bob's issue nodes: %v", err)
-	}
-	if err := tx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if reserved := rig.count(t, `select count(*) from graph_nodes where kind = 'issue' and id = any($1) and visibility = 'author'`, []string{unseen, unseenGone}); reserved != 2 {
-		t.Fatalf("reserved %d nodes of bob's two issues for him, want both", reserved)
-	}
+	held, abandoned := issue("Held by the planner"), issue("Held by a session that is gone")
 	heldAt, abandonedAt := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC), time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 	for key, claim := range map[string]struct {
 		session string
 		at      time.Time
-	}{held: {"ses-a", heldAt}, abandoned: {"ses-gone", abandonedAt}, unseen: {"ses-b", heldAt}, unseenGone: {"ses-unseen", heldAt}} {
+	}{held: {"ses-a", heldAt}, abandoned: {"ses-gone", abandonedAt}} {
 		if _, err := rig.database.Pool.Exec(context.Background(),
 			`update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = $3 where key = $1`,
 			key, claim.session, claim.at); err != nil {

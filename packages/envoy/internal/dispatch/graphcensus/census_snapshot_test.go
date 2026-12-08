@@ -185,15 +185,23 @@ func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 	if report.Refused() {
 		t.Fatalf("the census of the agreeing store refuses, so taking a kind out of it would prove nothing")
 	}
-	optional := 0
+	optional := map[string]bool{
+		"interaction": true, "frame": true, "interaction_turn": true,
+		"interaction_visibility_state": true, "lens_visibility_state": true,
+		"finding_visibility_state": true, "risk_visibility_state": true,
+		"constraint_visibility_state": true, "lens_kind_visibility_state": true,
+	}
 	for index, held := range report.Kinds {
+		if held.MayBeEmpty != optional[held.Kind] {
+			t.Errorf("%s may be empty = %t, want %t", held.Kind, held.MayBeEmpty, optional[held.Kind])
+		}
+		delete(optional, held.Kind)
 		emptied := *report
 		emptied.Kinds = append([]KindReport{}, report.Kinds...)
 		emptied.Kinds[index].Rows, emptied.Kinds[index].Nodes = 0, 0
 		var printed strings.Builder
 		emptied.Write(&printed)
 		if held.MayBeEmpty {
-			optional++
 			line := "census: store kind=" + held.Kind + " checked no row, so the census proves nothing of it; a deployment may hold none, so it refuses nothing\n"
 			if emptied.Refused() || !strings.Contains(printed.String(), line) || !strings.HasSuffix(printed.String(), "census: store ok\n") {
 				t.Errorf("a census that checked no %s row, a kind a deployment may hold none of, reads refused=%t, want a pass that prints %q:\n%s",
@@ -219,8 +227,8 @@ func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 				held.Kind, emptied.Rows(), emptied.Refused(), verdict, printed.String())
 		}
 	}
-	if optional != 8 {
-		t.Errorf("the census reads %d kinds a deployment may hold none of, want 8: the interaction, its frames, and the visibility and state of a run, a lens, a finding, a risk, a constraint and a lens kind", optional)
+	if len(optional) != 0 {
+		t.Errorf("the census omitted optional kinds: %v", optional)
 	}
 }
 

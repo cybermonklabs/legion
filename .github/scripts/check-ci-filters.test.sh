@@ -47,9 +47,10 @@
 # dispatch_references filter matches, and a job of any workflow that runs the results action must
 # run go test only as a line of the report rule's list.
 # A script's go command is read under every step of each job
-# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
-# under that caller alone and reads its other jobs under every caller whose filter is not
-# EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
+# that may run it, a workflow several jobs of ci.yaml call runs each caller-named job
+# under that caller alone, and an additional job with the same bare input comparison under
+# that caller too. Other jobs belong to every caller whose filter is not EXCLUDED. Every
+# gated step that names a declared script must have a Run that cites it in a gate
 # of each filter that gates the step, a run that changes a file of the tree, but those its mode
 # writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
 # as one does that cannot read the tree through git, and the header's run recipe runs the check,
@@ -4112,6 +4113,40 @@ check "and counts the fast job's step under the fast filter" \
   "$(contains "$out" '^report: tooling-checks: [0-9][0-9]* files (filter fast)$')"
 run_generate "$root"
 check "the fast filter takes the files the fast job's test reads" "$(contains "$(filter_of fast)" '^fixtures/\*\*$')"
+
+# Like dispatch-memory-cistore: a second job of one caller shares a file with another
+# caller's job. The second caller must not claim the first caller's additional Go run.
+echo "case: an additional job of a shared workflow runs under one caller alone"
+root=$(fixture shared-file-additional-job)
+shared_file "$root" test tooling-checks
+split_callers "$root"
+cat >> "$root/.github/workflows/shared.yaml" <<'YAML'
+  helper:
+    if: inputs.job == 'tooling-checks'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the helper library
+        run: go test ./lib
+        working-directory: mod
+YAML
+cat > "$root/.github/ci-gates/fast.py" <<'PY'
+GATE = gate("fast", "tooling-checks", runs=[
+    run("mod", ["./cmd/app", "./lib"],
+        at("tooling-checks", "Run the tooling-checks steps", ".github/workflows/shared.yaml") + ": go test ./cmd/app ./lib",
+        step="Run the tooling-checks steps", text="go test ./cmd/app ./lib"),
+    run("mod", ["./lib"],
+        at("helper", "Check the helper library", ".github/workflows/shared.yaml") + ": go test ./lib",
+        step="Check the helper library", text="go test ./lib"),
+], reads=[Read(".github/workflows/shared.yaml", "the job reads the definition of the steps it runs")],
+    workflow=".github/workflows/shared.yaml")
+PY
+run_check "$root"
+check "passes with the helper run claimed by its caller alone" "$(is "$status" 0)"
+replace "$root/.github/workflows/shared.yaml" $'  helper:\n    if: inputs.job == \'tooling-checks\'' $'  helper:\n    if: true'
+run_check "$root"
+check "a helper that can run under both callers needs both gates to claim it" "$(is "$status" 1)"
+check "names the unclaimed helper run under the other caller" \
+  "$(has "$out" 'which job test calls step "Check the helper library" runs `go test ./lib`, which no Run of a gate')"
 
 # A step of a shared workflow gated on an input is read through the value the caller that runs
 # its job passes. Both callers pass `tests` here, each its own filter's output, so a reading

@@ -47,6 +47,7 @@ const goingRunSeed = `
 // a second landing with the same key is refused; a value outside its column's check is refused;
 // and a grant holds no column that could keep a secret.
 func TestTheRunTablesHoldTheirRules(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, goingRunTablesVersion-1)

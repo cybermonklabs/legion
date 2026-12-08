@@ -254,6 +254,8 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	requireRunSource(t, rig.database, gone.ID, "after the sweep")
 
 	// The run asked fifty-nine minutes ago: live, with its rows, read by its author alone.
+	// No answering worker was started for these record-only requests. The overdue sweep
+	// supplies SERVER_RESTARTED, preserving the text the abandoned answer stored.
 	if node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, live.ID); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("run %s, asked fifty-nine minutes ago, reads its node held %t at state %q (%v) after the sweep, want it live",
 			live.ID, held, node.State, err)
@@ -267,7 +269,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	streamed := routes.stream(t, live.ID, author, "")
 	wantStream := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"text\":\"Half an \"}\n\nid: 2\nevent: %s\ndata: {\"code\":\"%s\"}\n\n",
-		going.Text("").Name, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+		going.Text("").Name, contracts.GoingEventError, contracts.GoingErrorServerRestarted)
 	if streamed.Code != http.StatusOK || streamed.Body.String() != wantStream {
 		t.Errorf("run %s, asked fifty-nine minutes ago, streams its author %d %q after the sweep, want 200 and %q",
 			live.ID, streamed.Code, streamed.Body.String(), wantStream)

@@ -660,6 +660,15 @@ var indexPasses = map[string]string{
 	// run's rows. Its input is the run's age, which its row or its node gives, and the node itself;
 	// it reads no row of either side to decide what the other should say, and mends neither.
 	"api/going.go#goRunGone": "the interaction node of a run more than an hour old, as the store holds it, and the run's going_requests row",
+	// A background turn writes its interaction from the start inputs, or from an older
+	// build's going_runs row when the interaction is missing. The backfill does the latter
+	// under the row's lock and leaves every existing node, including a gone one, unchanged.
+	"api/going_run_interaction.go#writeGoingRunInteraction": "the turn's id, author, project, conversation and creation time, from its start inputs or an older build's going_runs row with no interaction node",
+	"graphcensus/backfill_turns.go#writeOwedTurn":           "one going_runs row whose interaction node is missing, and whether that node already exists once the row is held",
+	// Conversation expiry reads its turns' age and the existing interaction nodes, moves
+	// those nodes and their descendants gone, and then removes the turns' rows. It changes
+	// state rather than reconstructing one projection side from the other.
+	"api/going_run_interaction.go#sweepGoingConversation": "the conversation's run rows and their age, each interaction node as the store holds it, and the nodes beneath those taken gone",
 	// The backfill's passes over what a process of the release before writes of a run during a
 	// roll: the frames it appended with no value, whose input is each going_events row's own
 	// content, found by an anti-join with the run's frame values and stated from the row, never

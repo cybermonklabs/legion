@@ -390,12 +390,20 @@ def called_workflows(document: dict) -> dict:
 CALLER_INPUT = "job"
 
 
-def called_job_owners(callers: list, name: str) -> list:
-    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call runs a job named for one of
-    them under that one alone, since its `if:` admits only that caller's CALLER_INPUT
-    (check_called_jobs holds both halves of that), and any other job under every caller."""
-    return [name] if len(callers) > 1 and name in callers else list(callers)
+def called_job_owners(callers: list, name: str, jobs: dict) -> list:
+    """The ci.yaml callers that run a job of their shared workflow. Once the file holds
+    caller-named jobs, check_called_jobs holds every caller's job input to its own id.
+    An additional job with that same bare comparison belongs to the caller it names too;
+    any condition this check cannot read conservatively belongs to every caller."""
+    if len(callers) > 1:
+        if name in callers:
+            return [name]
+        if any(caller in jobs for caller in callers):
+            condition = squash(str((jobs.get(name) or {}).get("if", "")))
+            for caller in callers:
+                if condition == f"inputs.{CALLER_INPUT} == '{caller}'":
+                    return [caller]
+    return list(callers)
 
 
 def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
@@ -2319,7 +2327,7 @@ def step_holders(documents: dict) -> list:
         called = documents.get(path) or {}
         units += [(owner, path, name, called, called_job or {})
                   for name, called_job in (called.get("jobs") or {}).items()
-                  for owner in called_job_owners(callers, name)]
+                  for owner in called_job_owners(callers, name, called.get("jobs") or {})]
     return units
 
 
@@ -3066,7 +3074,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             # Only the jobs of that file this caller runs (called_job_owners): a file several
             # jobs call holds one job per caller, each reporting under its own caller's id.
             called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
-                           if job_id in called_job_owners(callers, name)}
+                           if job_id in called_job_owners(callers, name, called.get("jobs") or {})}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
             # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
