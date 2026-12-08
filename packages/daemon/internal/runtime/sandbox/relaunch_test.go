@@ -1355,8 +1355,9 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	// The launch arms the wait for its new pod once its Running patch is written, which the store
-	// shows first; every earlier wait of the launch has ended by then.
+	// The launch writes its Running patch only once every earlier wait of the launch has ended, and
+	// arms the wait for its new pod after it, so once the store holds the Running Sandbox the one
+	// deadline at the boot timeout still to come is that wait's.
 	g.eventually("the store to hold the Running Sandbox", func() bool {
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeRunning

@@ -30,8 +30,10 @@ import (
 // (reviewSetupStarter, built from root and dir) in the role's unprivileged user namespace
 // (enterRoleUserNamespace). The clone must stand on the head the daemon gives it, or the start is
 // refused. Once the clone is in place, the head ProvisionReviewClone read and checked in it goes to
-// the pod's roles log, where a production check reads the commit the role starts on; a refused
-// start logs none. Provisioning makes a jj home in TMPDIR before any shim runs, so role-init first
+// the pod's roles log, where a production check reads the commit of the clone. A start refused
+// while its clone is made or brought to the head writes no such line, and the line shows that the
+// clone was checked, not that the role started: the cover below and the start after it can still
+// refuse. Provisioning makes a jj home in TMPDIR before any shim runs, so role-init first
 // makes the scratch directories its environment names (podsafety.EnsureScratch), and a review role
 // can be the first role on a new volume. Setup runs after the launcher answers the start and counts
 // against the role's registration deadline.
