@@ -196,23 +196,31 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      # why: .github/ci-notes/dispatch-browser.md#where-the-stack-count-and-the-file-stores-buckets-are-named
+      - name: Name the stacks and the file store's buckets
+        id: stacks
+        run: |
+          count=4
+          bucket=dispatch-e2e-files
+          buckets=$(bun packages/dispatch/e2e/file-store-buckets.ts "$bucket" "$count")
+          printf 'count=%s\nbucket=%s\nbuckets=%s\n' "$count" "$bucket" "$buckets" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
-        run: .github/scripts/dispatch-browser-postgres.sh 4
+        run: .github/scripts/dispatch-browser-postgres.sh "${{ steps.stacks.outputs.count }}"
       # why: .github/ci-notes/dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs
       - name: Start an S3-compatible server for uploaded files
         run: |
           mkdir -p "$RUNNER_TEMP/weed"
           nohup weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
             -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-            -master.raftHashicorp -master.raftBootstrap \
+            -master.raftHashicorp -master.raftBootstrap -filer.collection=${{ steps.stacks.outputs.bucket }} \
             > "$RUNNER_TEMP/weed.log" 2>&1 &
       - name: Wait for the S3-compatible server
         id: file-store
         # why: .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
         # 3 minutes hold the port wait's 120 s and the 24 s the step takes once the store answers.
         timeout-minutes: 3
-        run: .github/scripts/dispatch-browser-wait-for-store.sh
+        run: .github/scripts/dispatch-browser-wait-for-store.sh ${{ steps.stacks.outputs.buckets }}
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
         # A hang guard, read from a p90 and not a bound on a healthy leg: 1,025 s x 1.75 x 1.115 =
@@ -224,19 +232,19 @@ jobs:
         timeout-minutes: 34
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ matrix.shard }}" "${{ inputs.lane }}" \
-            "${{ needs.binaries.outputs.connections }}" "${{ strategy.job-total }}"
+            "${{ needs.binaries.outputs.connections }}" "${{ strategy.job-total }}" "${{ steps.stacks.outputs.count }}"
         working-directory: packages/dispatch
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
-          DISPATCH_E2E_FILE_STORE_BUCKET: dispatch-e2e-files
+          DISPATCH_E2E_FILE_STORE_BUCKET: ${{ steps.stacks.outputs.bucket }}
       # why: .github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step
       - name: Check that no write grew the file store
         if: always() && steps.file-store.outcome == 'success'
         # 2 minutes, past the check's own bounds (10 s for the master, 60 s for a weed shell), so a
         # store that stops answering fails it by the request that hung, not by this step's end.
         timeout-minutes: 2
-        run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
+        run: packages/envoy/internal/tests3/one-collection.sh check "$RUNNER_TEMP/weed.log" ${{ steps.stacks.outputs.buckets }}
       # why: .github/ci-notes/dispatch-browser.md#why-the-shard-jobs-blob-upload-is-always-and-takes-one-directory
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

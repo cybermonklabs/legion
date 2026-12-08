@@ -345,8 +345,9 @@ it runs carry `#!/bin/sh` and begin with `set -eu`, and packages/envoy's
 TestTheStoreStepsRunTheRuleWholeUnderTheirBounds refuses any other first line or first
 statement for them, and any later `set`.
 
-The stacks' PostgreSQL binaries and this run's worker count are set on the browser step's
-own command line, where they have always been, rather than in an `env:`.
+The stacks' PostgreSQL binaries are set on the browser step's own command line, where they have
+always been, rather than in an `env:`, and this run's worker count reaches that command line as an
+argument, the output `count` of the step "Name the stacks and the file store's buckets".
 That command line is in .github/scripts/dispatch-browser-shard-suite.sh, which the browser step runs.
 DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET are in
 ci_filter_coverage.py's ENV_ALLOWED and stay in the browser step's `env:`; the
@@ -533,6 +534,26 @@ More legs again would be read the same way. Each leg pays about 112 s of setup (
 browser step) and its own wait for a runner. The browser step's guard is read again at the new
 count, since the drift of the placement is a larger share of a smaller leg.
 
+## Where the stack count and the file store's buckets are named
+
+The shard job's step "Name the stacks and the file store's buckets" is the one place the leg's
+stack count and its store's base bucket are written, as its outputs `count` and `bucket`, and it
+reads `buckets` from them through packages/dispatch/e2e/file-store-buckets.ts, the one place the
+stacks' bucket names are made. A run starts one stack per Playwright worker
+(packages/dispatch/e2e/global-setup.ts reads `config.workers`), and each stack of a run of more
+than one makes a bucket of its own named by that file's `stackBucketName`, `<bucket>-worker-<index>`
+over the indexes 0 to the count less one that the stack pool starts
+(`packages/dispatch/e2e/harness-pool.ts#stackBucket`), beside `bucket`, the one the store's readiness
+wait writes into. The step runs that file under the bun the job set up before it, and its
+`fileStoreBuckets` is that whole list, so `buckets` is every bucket the run writes into. Every
+consumer reads the outputs: the browser step passes `count` to its script, which hands it
+Playwright as `--workers` (its `<stacks>` argument, in .github/scripts/dispatch-browser-shard-suite.sh), and its
+`env:` names `bucket`; the PostgreSQL reading takes `count`; the store is started with `bucket` as
+its `-filer.collection`; and the store's wait and its check after the browser step hand `buckets`
+to packages/envoy/internal/tests3/one-collection.sh, whose prepare grows each one's collection
+before any write and whose check holds the store to them. So a change of the count, of the base
+or of the naming moves the workers, the stacks' buckets and the store's collections together.
+
 ## What the shard job downloads in place of a Go build
 
 What the binaries job built, in place of this job's own actions/setup-go
@@ -640,9 +661,11 @@ One script, called from here and from the alone job's step of this name, as this
 head says a body the two jobs share must be: it stood as a copy in each job's step
 list, the two differing in nothing but the number of copies they made, until a review
 read them together (dispatch://INFRA-1443).
-Its head says what each line it prints is for. The argument is this job's stack count,
-the `--workers 4` the browser step passes Playwright (.github/scripts/dispatch-browser-shard-suite.sh), so the copy time it prints
-is this job's own.
+Its head says what each line it prints is for. The argument is this job's stack count, the
+output `count` of the step that names the stacks, which the browser step passes Playwright as
+`--workers`
+(.github/ci-notes/dispatch-browser.md#where-the-stack-count-and-the-file-stores-buckets-are-named),
+so the copy time it prints is this job's own.
 
 ## The file store the shard job starts, and the flags it needs
 
@@ -680,6 +703,13 @@ default raft, 10.5 to 13 s with these two flags, leader at 1.4 s. Neither flag c
 what the store keeps or serves: the data directory is new in every run, so there is no
 earlier raft state to resume.
 
+The flag after those, `-filer.collection`, is this job's own too. The server writes its own
+files, the log of its metadata among them, into that collection (weed/filer/filer_notify_append.go:53-56
+at SeaweedFS's tag 3.97), and the step names the bucket the readiness wait writes into, whose
+collection that wait grows before any write (packages/envoy/internal/tests3/one-collection.sh).
+Without it those files go into the collection with no name, which nothing grows, and the first
+of them would grow it.
+
 So, for whoever moves the seaweedfs row of .github/ci-images.yaml to a new version:
 read that image's /entrypoint.sh again and reconcile the three image flags with its `server`
 case, because they are the script's and this job runs the binary without it. The row
@@ -689,9 +719,9 @@ what makes the rule a read at bump time rather than a check on every run. Read i
 
 ## Why the store's readiness wait writes, reads and deletes an object
 
-The readiness wait of the step that started it. An anonymous PUT makes the bucket, as
-each stack makes its own (dispatch-e2e-files-worker-N) with the same request
-(e2e/harness-pool.ts). Then an object is written, read back and deleted, because a
+The readiness wait of the step that started it. Anonymous PUTs make the run's buckets first:
+this wait's own and each stack's (dispatch-e2e-files-worker-N), which the stack then takes as
+made (`packages/dispatch/e2e/harness-pool.ts#stackBucket`). Then an object is written, read back and deleted, because a
 bucket PUT is answered by the filer alone and says nothing about the volume server the
 objects land in: run 42404500479's job 128499619657 passed this wait with a bucket and
 then failed ten upload rows nineteen minutes later, every one of them a 502 from the
@@ -699,16 +729,20 @@ Dispatch server's own PutObject. A store that cannot take an object now fails he
 this step's name, with the log the "Start an S3-compatible server for uploaded files" step redirected -- which is what a job in a
 container has in place of `docker logs`.
 
-One collection is grown before anything is written, so that no write the run makes grows a
-collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
-is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
-runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
-`prepare` once the S3 port answers and before the first write, and its `check` after the
+Every collection a write of the run goes into is grown before anything is written, so that no
+write the run makes grows a collection: packages/envoy/internal/tests3/one-collection.sh says why
+a write must not and which collections those are, and it is the one implementation of the rule,
+which the Go tests' SeaweedFS container (tests3.Start) runs too. With no rule of the filer's,
+SeaweedFS writes a bucket's objects into the collection of the bucket's own name and the filer's
+own files into its `-filer.collection`, so the collections are the run's buckets, the output
+`buckets` of the step "Name the stacks and the file store's buckets", and no step waits on the
+filer to put a rule in force: there is no rule, no marker, and no wait on an event of the
+filer's metadata subscription, which SeaweedFS can leave unread. The wait script
+(.github/scripts/dispatch-browser-wait-for-store.sh) makes every bucket of the list once the S3
+port answers, since SeaweedFS 3.97 refuses a bucket whose collection exists
+(weed/s3api/s3api_bucket_handlers.go:113-138 at its tag 3.97); then it runs `prepare`, which
+grows one volume in each bucket's collection before the first write, and its `check` after the
 readiness object; the step after the browser step runs `check` again over the whole run.
-If the filer does not log the marker that follows its configuration change, `prepare`
-reissues that directory update at each poll within the same wait.
-This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
-`prepare` still waits for the filer to process the marker before any object is written.
 
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
@@ -757,7 +791,7 @@ Playwright's own Node runner needs, for the reason that step gives.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
 
-`.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
+`.github/scripts/dispatch-browser-shard-suite.sh#--workers "$stacks"` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
 of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
 with pgvector and pg_textsearch, whose postgresql.conf.sample preloads pg_textsearch in each
@@ -919,8 +953,8 @@ job's go commands unseen.
 
 ## Why the file store is checked again after the browser step
 
-The file store's `check` again, over the whole run: no write of the suite grew storage, and
-the one collection is still the store's only one
+The file store's `check` again, over the whole run: no write of the suite grew storage, and the
+collections of the run's buckets are still the store's only ones
 (packages/envoy/internal/tests3/one-collection.sh). After a failed suite as after a green one,
 since a write that grew storage is what a failed upload row then needs said by name, and only
 when the step that waits for the store passed, since without it there is nothing to check.

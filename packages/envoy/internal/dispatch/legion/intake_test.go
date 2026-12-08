@@ -1324,12 +1324,11 @@ func (r *intakeRig) logRecords(msg string) []map[string]any {
 // legion_reads row, the durable's ack floor - can be in place a moment before the line is.
 func (r *intakeRig) awaitLogRecords(msg string, want int) []map[string]any {
 	r.t.Helper()
-	var records []map[string]any
-	r.waitFor(5*time.Second, func() bool {
-		records = r.logRecords(msg)
-		return len(records) >= want
-	}, func() string { return fmt.Sprintf("logged %d %q lines %v, want %d", len(records), msg, records, want) })
-	return records
+	return testwait.Until(r.t, fmt.Sprintf("the rig's intakes to log at least %d %q lines (the last read is the ones logged)", want, msg),
+		func() ([]map[string]any, bool) {
+			records := r.logRecords(msg)
+			return records, len(records) >= want
+		})
 }
 
 // awaitStartingRead waits for the take-over's whole read of project's daemon, and fails unless it

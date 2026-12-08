@@ -167,6 +167,17 @@ func ageHeartbeat(t *testing.T, database *store.Store, id string, age time.Durat
 	}
 }
 
+// heartbeatADayAhead dates the row's heartbeat a day after the database's now(), so the row is
+// live by that clock (selectLive) for the whole test, until a heartbeat stamps it at now() again.
+func heartbeatADayAhead(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(),
+		`update server_processes set heartbeat_at = now() + interval '1 day' where instance = $1`, id)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date process %s's heartbeat a day ahead: %v (%d rows)", id, err, tag.RowsAffected())
+	}
+}
+
 // liveIDs is the instance id of every live process.
 func liveIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
@@ -675,23 +686,60 @@ func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *te
 	}
 }
 
-// Beside a peer that keeps heartbeating, Register's wait ends in the refusal: the peer's row stays
-// live past LiveWindow and one HeartbeatInterval after the first refusal, and nothing is recorded.
-func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T) {
-	// Not parallel: it writes the package variables HeartbeatInterval and LiveWindow
-	// (quickRegistry), which every registration reads.
-	quickRegistry(t)
+// Beside a peer that stays live, Register's wait ends in the refusal: the peer's row stays live
+// past LiveWindow and one HeartbeatInterval after the first refusal, and nothing is recorded. The
+// peer is live by its staged row, whose heartbeat is dated a day after the database's now()
+// (heartbeatADayAhead), and nothing renews that row: the peer's heartbeat ticks on a fake clock
+// nothing moves, so no beat stamps it back to now(). Register's wait runs on a fake clock of its
+// own, which the test moves one HeartbeatInterval at a time, each once the wait has armed its next
+// try there, until LiveWindow and one HeartbeatInterval have passed on it. So neither the
+// database's clock nor the machine's decides the row.
+func TestARefusalBesideAPeerThatStaysLiveStandsAfterTheWait(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	peer := mustRegister(t, database, "c1", "K9")
+	peer, err := Register(context.Background(), database.Pool, Instance{
+		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K9"), Clock: clocktest.New(time.Now()),
+	})
+	if err != nil {
+		t.Fatalf("register the peer holding K9: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Deregister(context.Background()) })
+	heartbeatADayAhead(t, database, peer.ID)
 
-	started := time.Now()
-	_, err := register(t, database, "c2", "K0")
-	waited := time.Since(started)
-	if !errors.Is(err, ErrKeySetMismatch) || !strings.Contains(err.Error(), peer.ID) {
-		t.Fatalf("a process beside a heartbeating peer with another key registered with %v, want ErrKeySetMismatch naming %s", err, peer.ID)
+	waits := clocktest.New(time.Now())
+	started := waits.Now()
+	instance := Instance{Commit: "c2", DashboardBuild: "build-c2", SigningKeys: fingerprints(t, "K0"), Clock: waits}
+	ctx := testwait.Context(t)
+	type answer struct {
+		registration *Registration
+		err          error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		registration, err := Register(ctx, database.Pool, instance)
+		answered <- answer{registration, err}
+	}()
+	for giveUp := started.Add(LiveWindow + HeartbeatInterval); waits.Now().Before(giveUp); {
+		waits.AwaitArmedAt(t, "Register's wait for its next try beside the refusing peer", waits.Now().Add(HeartbeatInterval))
+		waits.Advance(HeartbeatInterval)
+	}
+	got := testwait.Receive(t, "Register's answer once its wait has passed its give-up", answered)
+	waited := waits.Now().Sub(started)
+	if got.err == nil {
+		t.Cleanup(func() { _ = got.registration.Deregister(context.Background()) })
+	}
+	if !errors.Is(got.err, ErrKeySetMismatch) || !strings.Contains(got.err.Error(), peer.ID) {
+		t.Fatalf("a process beside a live peer with another key registered with %v, want ErrKeySetMismatch naming %s", got.err, peer.ID)
 	}
 	if bound := LiveWindow + HeartbeatInterval; waited < bound {
-		t.Errorf("refused %v after Register began, want once it waited %v for the peer to lapse", waited, bound)
+		t.Errorf("refused %v after Register began on its clock, want once it waited %v for the peer to lapse", waited, bound)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
+		t.Fatalf("count the registry's rows: %v", err)
+	}
+	if rows != 1 {
+		t.Errorf("the registry holds %d rows after the refusal, want the peer's alone", rows)
 	}
 	if got := liveIDs(t, database); !slices.Equal(got, []string{peer.ID}) {
 		t.Errorf("live = %v after the refusal, want the peer %s alone", got, peer.ID)

@@ -3190,8 +3190,8 @@ def browser_gate(filter, job):
          "could not complete"),
         (".github/scripts/dispatch-browser-wait-for-store.sh",
          f"{at_browser(BROWSER_WAIT_STORE_STEP)} runs it to wait for the file store the step "
-         "before it started, which it grows one collection of before any write, makes a bucket in, "
-         "writes, reads back and deletes one object in, and checks no write grew"),
+         "before it started, in which it makes the run's buckets, grows each one's collection "
+         "before any write, writes, reads back and deletes one object, and checks no write grew"),
         (".github/scripts/dispatch-browser-shard-suite.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} runs it for this leg's share of the lane's row time"),
         (".github/scripts/dispatch-browser-shard-record.sh",

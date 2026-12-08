@@ -92,13 +92,11 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	}
 	// The intake acknowledges QUICK's message after applyMessage commits QUICK's cursor (deliver), so
 	// the window can still count that message when the cursor reads 11: the test waits for the count.
-	held := 0
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool {
-		held = rig.consumerInfo().NumAckPending
-		return held == window
-	}) {
-		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
-	}
+	testwait.Until(t, fmt.Sprintf("the slow projects to hold %d messages of the window, %d waiting on each runner and one held each (the last read is the count held)",
+		window, stateMaxWaiting), func() (int, bool) {
+		held := rig.consumerInfo().NumAckPending
+		return held, held == window
+	})
 	// The window counts a held message from its delivery, and the intake logs heldLine only once
 	// its hand-back is made (deliver): the count can be in place a moment before the line is.
 	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {

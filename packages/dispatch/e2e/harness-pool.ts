@@ -37,6 +37,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stackBucketName } from "./file-store-buckets";
 import { type StackBus, stackBus } from "./harness-bus";
 import type { HarnessListener } from "./harness-listeners";
 import {
@@ -356,7 +357,17 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
 
 /** The stack's bucket in the file store the caller started, made here with one request. A bucket
  *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
+ *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). Its name is
+ *  `e2e/file-store-buckets.ts`'s, whose list of a run's buckets the shard job's preparation makes.
+ *
+ *  The store's answer that this very bucket already exists is the bucket the store's preparation
+ *  made, and the stack takes it once a HeadBucket finds it there. The shard job's preparation
+ *  (`.github/scripts/dispatch-browser-wait-for-store.sh`) makes every stack's bucket before any
+ *  write so it can grow each bucket's collection first, which keeps every write off growing a
+ *  collection (`packages/envoy/internal/tests3/one-collection.sh`); it cannot leave the bucket to
+ *  this request, because SeaweedFS 3.97 refuses a bucket whose collection exists with
+ *  BucketAlreadyExists (weed/s3api/s3api_bucket_handlers.go:113-138 at its tag 3.97). Only that
+ *  code is taken; every other answer is a refusal. */
 async function stackBucket(
   index: number,
   count: number,
@@ -365,15 +376,24 @@ async function stackBucket(
   const endpoint = (env.DISPATCH_E2E_FILE_STORE_ENDPOINT ?? "").trim().replace(/\/$/, "");
   const bucket = (env.DISPATCH_E2E_FILE_STORE_BUCKET ?? "").trim();
   if (count === 1 || endpoint === "" || bucket === "") return undefined;
-  const own = `${bucket}-worker-${index}`;
+  const own = stackBucketName(bucket, index);
   const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
-  if (!made.ok) {
+  if (made.ok) return own;
+  const answer = await made.text();
+  // The `Code` of the store's S3 error answer, an XML body.
+  const code = /<Code>([^<]*)<\/Code>/.exec(answer)?.[1];
+  if (made.status === 409 && code === "BucketAlreadyExists") {
+    const there = await fetch(`${endpoint}/${own}`, { method: "HEAD" });
+    if (there.ok) return own;
     throw new Error(
-      `the file store at ${endpoint} refused stack ${index}'s bucket ${own}: ` +
-        `${made.status} ${await made.text()}`
+      `the file store at ${endpoint} answered that stack ${index}'s bucket ${own} exists, ` +
+        `and a HeadBucket of it answered ${there.status}`
     );
   }
-  return own;
+  throw new Error(
+    `the file store at ${endpoint} refused stack ${index}'s bucket ${own}: ` +
+      `${made.status} ${answer}`
+  );
 }
 
 /** Removes the run's own directory, which holds every stack's data directory. `keepLogs` keeps
