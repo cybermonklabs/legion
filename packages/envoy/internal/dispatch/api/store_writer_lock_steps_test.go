@@ -31,7 +31,7 @@ const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
-// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-nine of
+// and tuple store's writers, beside the test that drives each site's lock steps. Thirty of
 // them name this test, and it drives them all:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
@@ -42,6 +42,12 @@ const storeStepWait = 20 * time.Second
 //     queueAnsweredDelivery, which records the session the answered attempt reached: that session
 //     is the reply's author, whose node row the reply already holds, and its delivered_to tuple is
 //     appended under the reply's own event, so it takes no lock the reply's earlier steps do not);
+//   - a person's reply to an issue comment thread somebody else already replied to
+//     (ownCommentReply), through the comment path and its thread record, then the writer's own
+//     read mark and dismissal (queueOwnReplyDismissal). Their person node exists from their
+//     earlier comment, so its authored_by and participation take no new node lock. The read mark
+//     and dismissal are held by their tuple repeat keys, since the thread pass already locked
+//     their row; every run must leave both the dismissed row and its standing dismissed tuple;
 //   - the settle of a comment mention's delivery (completeCommentDelivery) and of a targeted
 //     message's (completeMessageDelivery), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);
@@ -137,6 +143,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			ownerLockStep(store.IssueOwner(rig.issue))),
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
+		rig.ownCommentReply(),
 		rig.mentionReply(), rig.commentDeliverySettle(), rig.messageDeliverySettle(),
 		rig.goingRecord(), rig.goingFrame(), rig.goingFrameOfARunWithNoNode(), rig.goingRunGone(),
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),

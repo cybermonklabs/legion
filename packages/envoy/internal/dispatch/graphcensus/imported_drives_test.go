@@ -491,6 +491,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	// The message alice edits, and the comment and the message she deletes while each one's send
 	// is pending, each written for its drive.
 	var editedMessage, pendingComment, pendingMessage string
+	// The comment thread and the one-off Agent thread the person's own replies dismiss, and
+	// the unread session reply that the Agent dismissal must mark read.
+	var ownReply, ownAgentRoot, ownAgentAnswer string
 	retried := make(chan *httptest.ResponseRecorder, 1)
 	var openLookups func()
 	replayedBody := map[string]any{
@@ -1115,6 +1118,91 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindPerson, graphstore.TupleReadThrough}: {"read_mark"}},
+	}, {
+		// A person's own comment reply after another person replied: the record moves their
+		// read mark before queueOwnReplyDismissal updates that same eligible user_threads row.
+		Name: "api/own_dismiss.go#queueOwnReplyDismissal", Database: r.database,
+		Sites: comment("api/own_dismiss.go#queueOwnReplyDismissal", "api/comment_create.go#writeComment",
+			"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated",
+			"inboxwrite/thread.go#queueKeepRow", "refs/item_blocks.go#Queue"),
+		Ready: func(t *testing.T) {
+			ownReply = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
+				map[string]any{"body": "Are the checks green?"}, "alice", http.StatusCreated)).ID
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
+				map[string]any{"body": "The checks passed.", "reply_to": ownReply}, "bob", http.StatusCreated)
+			r.awaitTrue(t, "bob's reply reaching alice's thread row", `
+				select exists (select 1 from user_threads where login = 'alice' and thread_id = $1::uuid
+					and replied_at is not null and dismissed_at is null)
+			`, ownReply)
+		},
+		Drive: func(t *testing.T) {
+			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
+				map[string]any{"body": "Thanks, that settles it.", "reply_to": ownReply}, "alice", http.StatusCreated)
+			r.awaitTrue(t, "alice's own reply dismissing its thread", `
+				select exists (select 1 from user_threads where login = 'alice' and thread_id = $1::uuid
+					and dismissed_at is not null and not unread)
+			`, ownReply)
+		},
+		// The reply's node, body, pointers and author, its delivery to bob, and alice's
+		// participation, moved read mark and dismissal. Both person nodes exist before Drive.
+		Counts: merged(objectNodeCounted(graphstore.KindComment), bodyBlockCounted, ownThreadCounted,
+			map[graphcensus.StoredKind][]string{
+				{graphstore.KindComment, graphstore.TupleAuthoredBy}:  {graphstore.TupleAuthoredBy},
+				{graphstore.KindComment, graphstore.TupleAnswers}:     {"reply"},
+				{graphstore.KindComment, graphstore.TupleRepliesTo}:   {"reply"},
+				{graphstore.KindComment, graphstore.TuplePartOf}:      {"reply"},
+				{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"person_delivery"},
+				{graphstore.KindPerson, graphstore.TupleDismissed}:    {"dismissal"},
+			}),
+	}, {
+		// A person's own reply to their one-off BTW, after the session answered it unread.
+		// A distinct person has no conversation-wide Clear or read mark from an earlier drive.
+		Name: "api/own_dismiss.go#queueOwnAgentDismissal", Database: r.database,
+		Sites: []string{"api/own_dismiss.go#queueOwnAgentDismissal", "api/messages.go#createStoredMessage",
+			"graphstore/people.go#QueueAuthored", "inboxwrite/record.go#Queue", "refs/item_blocks.go#Queue"},
+		Ready: func(t *testing.T) {
+			ownAgentRoot = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/agents/"+messageSession+"/messages",
+				map[string]any{"body": "By the way, are the checks green?", "delivery": "btw"}, "own-agent-writer", http.StatusCreated)).ID
+			r.settledAttempts(t, "message", ownAgentRoot, model.DeliveryStateSent)
+			ownAgentAnswer = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/messages/"+ownAgentRoot+"/reply", map[string]any{
+				"actor": sessionActor(messageSession), "attempt": 1, "body": "The checks passed.",
+			}, "", http.StatusCreated)).ID
+			r.awaitTrue(t, "the session reply still unread before the person's own reply", `
+				select not exists (select 1 from user_agent_reply_read where login = 'own-agent-writer' and reply_id = $1::uuid)
+				   and not exists (select 1 from user_agent_thread_dismissed where login = 'own-agent-writer' and message_id = $2::uuid)
+			`, ownAgentAnswer, ownAgentRoot)
+		},
+		Drive: func(t *testing.T) {
+			written := decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/agents/"+messageSession+"/messages",
+				map[string]any{"body": "Thanks, that settles it.", "delivery": "btw", "in_reply_to": ownAgentAnswer},
+				"own-agent-writer", http.StatusCreated))
+			r.settledAttempts(t, "message", written.ID, model.DeliveryStateSent)
+			r.awaitTrue(t, "the own Agent reply writing its dismissal and reply-read rows", `
+				select exists (select 1 from user_agent_thread_dismissed where login = 'own-agent-writer'
+					and message_id = $1::uuid and dismissed_at is not null)
+				   and exists (select 1 from user_agent_reply_read where login = 'own-agent-writer'
+					and session_id = $3 and reply_id = $2::uuid and tuples_stored_at is not null)
+			`, ownAgentRoot, ownAgentAnswer, messageSession)
+		},
+		// The direct reply and its body name their parties, not a project. Its delivery opens
+		// and settles an attempt, and its own dismissal also reads the session reply by id.
+		Counts: merged(attemptDelivered("message_delivery"), attemptCounted(append(openedAttempt,
+			graphstore.AttemptClaimedAt, graphstore.AttemptEnvelopeID)...), map[graphcensus.StoredKind][]string{
+			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.TupleAuthoredBy}:     {"message_relation"},
+			{graphstore.KindMessage, graphstore.TupleAddressedTo}:    {"message_pointer"},
+			{graphstore.KindMessage, graphstore.TuplePartOf}:         {"reply"},
+			{graphstore.KindMessage, graphstore.TupleRepliesTo}:      {"reply"},
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"body_block"},
+			{refs.BlockNodeKind, graphstore.AttributeState}:          {"body_block"},
+			{refs.BlockNodeKind, graphstore.AttributeParties}:        {"body_block"},
+			{refs.BlockNodeKind, graphstore.TuplePartOf}:             {"body_block"},
+			{graphstore.KindPerson, graphstore.TupleParticipatesIn}:  {"participation"},
+			{graphstore.KindPerson, graphstore.TupleDismissed}:       {"dismissal"},
+			{graphstore.KindPerson, graphstore.TupleReplyRead}:       {"read_mark"},
+		}),
 	}, {
 		// A Retry of the mention the held send delivered: a second attempt, opened by the route
 		// and sent at once now that the listener lets that session's sends through.
