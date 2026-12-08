@@ -1,6 +1,6 @@
 /**
  * Where the reader's selection stands through typing and shared Undo, Redo and Undo, held to what
- * the same row gives at `main` (c-selection-cost step 5).
+ * the same row gives with the unpatched package.
  *
  * On every Yjs transaction y-prosemirror's binding maps the reader's selection to Yjs relative
  * positions (`getRelativeSelection`), and so does the undo plugin's `apply` for each transaction's
@@ -11,7 +11,7 @@
  * nodes, kept until a Yjs transaction begins or the binding rewrites the mapping. That document,
  * not the old state's, is what upstream's walk from the first block counts, so the answers are
  * upstream's (`tests/y-walk-equivalence.test.ts` compares the undo plugin's, the binding's and the
- * cursor plugin's); this row holds the carets a reader sees to `main`'s.
+ * cursor plugin's); this row holds the carets a reader sees to the unpatched package's.
  *
  * The paragraph holding `Alpha` is the third top-level block, after a paragraph and a list, so a
  * walk that starts at the holding block starts elsewhere than upstream's walk from the first. The
@@ -73,11 +73,11 @@ function caret(text: string, offset: number, pos: number): Held {
   return { anchor: { offset, pos, text }, head: { offset, pos, text } };
 }
 
-/** The selections this row gave at `main`'s commit 5f38fc74b966fd82f7a4f125c4661574a24e112e,
- *  recorded from a run of this file there on 2026-12-07. The first Undo puts the caret at the
- *  start of the later paragraph rather than after `Alpha`, where the typing started: that is
- *  where `main` places it, and what this row holds. */
-const MAIN: Record<Step, Held> = {
+/** The selections this row gives with the unpatched package, recorded from a run of this file at
+ *  commit 5f38fc74b966fd82f7a4f125c4661574a24e112e, which applies no patch to y-prosemirror. The
+ *  first Undo puts the caret at the start of the later paragraph rather than after `Alpha`, where
+ *  the typing started: that is where the unpatched package places it, and what this row holds. */
+const UNPATCHED: Record<Step, Held> = {
   before: caret("Alpha", 5, 76),
   typed: caret("Alpha beta gamma", 16, 87),
   undo: caret(LATER, 0, 78),
@@ -85,7 +85,7 @@ const MAIN: Record<Step, Held> = {
   undoAgain: caret("Alpha", 5, 76),
 };
 
-test("type after Alpha, Undo, Redo, Undo: each selection is the one main gives", async () => {
+test("type after Alpha, Undo, Redo, Undo: each selection is the one the unpatched package gives", async () => {
   await withTwoEditors(
     DOCUMENT,
     ({ alice, sync }) => {
@@ -114,7 +114,7 @@ test("type after Alpha, Undo, Redo, Undo: each selection is the one main gives",
         seen[step] = held(alice);
       }
       console.log(`y-undo-selection: ${JSON.stringify(seen)}`);
-      expect(seen).toEqual(MAIN);
+      expect(seen).toEqual(UNPATCHED);
     },
     SHARED_UNDO
   );

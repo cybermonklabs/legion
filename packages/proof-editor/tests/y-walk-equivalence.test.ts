@@ -293,8 +293,8 @@ function textOf(fragment: Y.XmlFragment, text: string): Y.XmlText {
 
 /** The selections each row gave on the patched package with the walk's fast start turned off in
  *  `absolutePositionToRelativePosition`, so that every walk, given a document or not, went from
- *  the first block as upstream's does: recorded from runs of this file on 2026-12-07, and not on
- *  an unpatched package. */
+ *  the first block as upstream's does: recorded from runs of this file, and not on an unpatched
+ *  package. */
 const UPSTREAM = {
   appended: [
     '"Closing paragraph where the caret stays put.":4@134',
@@ -322,7 +322,6 @@ const UPSTREAM = {
     '"Closing paragraph where the caret stays put.":2@182',
     '"Closing paragraph where the caret stays put.":2@186',
   ],
-  // Recorded the same way on 2026-12-08.
   formatted: [
     '"Closing paragraph where the caret stays put.":4@134',
     '"Closing paragraph where the caret stays put.":4@146',
@@ -347,7 +346,6 @@ const UPSTREAM = {
     '"Closing paragraph where the caret stays put.":4@134',
     '"Closing paragraph where the caret stays put.":4@134',
   ],
-  // Recorded the same way on 2026-12-08.
   "nested-quiet": [
     '"Closing paragraph where the caret stays put.":4@134',
     '"Closing paragraph where the caret stays put.":4@134',

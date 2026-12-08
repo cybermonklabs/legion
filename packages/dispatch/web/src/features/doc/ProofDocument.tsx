@@ -58,7 +58,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { useMargin } from "../margin/margin-context";
-import type { MarginOwner, MarkPlacement } from "../margin/useMarginItems";
+import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
@@ -946,13 +946,7 @@ export function ProofDocument({
           return;
         }
         const { doc } = handle.view.state;
-        // `markPlacements` places only a mark the editor measured an offset for, so with no
-        // offset measured it would walk the whole document to place nothing.
-        const markOffsets = handle.markOffsets();
-        const marks =
-          markOffsets.size === 0
-            ? new Map<string, MarkPlacement>()
-            : markPlacements(doc, markOffsets);
+        const marks = markPlacements(doc, handle.markOffsets());
         marginRef.current.setMarkPlacements(marks);
         const blocks = collectBlockPlacements(doc, places.read());
         marginRef.current.setBlockPlacements(blocks);

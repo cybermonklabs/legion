@@ -10,38 +10,37 @@
 //
 // Each row opens a 1804-block document with no fold in two readers' pages at once. This reader
 // puts the caret at the end of the first paragraph and, for `select-all`, presses Mod+A; the
-// other reader types 20 characters at the end of the document. Each run is one of two kinds, and
-// its `OBS` line names which:
+// other reader types 20 characters at the end of the document. Each row asserts what makes its
+// reading mean what it says: the editor focused and the selection held before and after the
+// typing. The rows are of two kinds, and each one's `OBS` line names which:
 //
-// - A timing run, the default, prints the reader's busy time per remote character, from the
-//   main-thread task time Chromium reports (the CDP `TaskDuration` metric). It adds nothing to
-//   the page, so nothing of the reading is the measurement's own.
-// - An audit run, `IN_VIEW_AUDIT=1`, prints every box the in-view test read and reports no time.
-//   An init script wraps `Range.prototype.getClientRects`, `Range.prototype.getBoundingClientRect`
-//   and `Element.prototype.getBoundingClientRect`, and records each call made from inside
+// - The timing rows, `S select-all 1804` and `S caret 1804`, print the reader's busy time per
+//   remote character, from the main-thread task time Chromium reports (the CDP `TaskDuration`
+//   metric). They add nothing to the page, so nothing of the reading is the measurement's own.
+//   They assert no time: a reading is compared with another build's reading, which no single
+//   row holds. Each timing row runs alone in its page with a fresh stack, alternating over 12
+//   pairs.
+// - The audit row, for Mod+A, prints every box the in-view test read and asserts that the test
+//   ran and that no box reached beyond the focus's own node. An init script wraps
+//   `Range.prototype.getClientRects`, `Range.prototype.getBoundingClientRect` and
+//   `Element.prototype.getBoundingClientRect`, and records each call made from inside
 //   `_isDomSelectionInView`, which it finds by name in the call's stack: its kind, the length of
-//   the text it measured, and whether it reached beyond the focus's own node - the text node the
-//   focus is in, or at an element boundary the node next to the focus. Taking a stack and a
-//   range's text for each call costs the page time, which is why a timing run takes neither.
+//   the text it measured, and whether it reached beyond the focus's own node (`auditInViewBoxes`
+//   says which node that is). Taking a stack and a range's text for each call costs the page
+//   time, which is why a timing row takes neither.
 //
-// The rows assert what makes a reading mean what it says - the editor focused, the selection held
-// before and after the typing, and, in an audit, the in-view test run - and neither a time nor a
-// box: the check compares these readings across two builds, this branch's head and the main tip
-// it is merged with, which holds none of the pull request's changes. No third build is needed.
-// Each row runs alone in its page with a fresh stack, alternating over 12 pairs.
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
-// `chromium-alone` alone, which a command names with its one worker:
+// `chromium-alone` alone, which a command names with its one worker. A timing row's title ends at
+// its block count, which the audit row's does not:
 //
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
-//     e2e/selection-in-view-cost.e2e.ts -g 'S select-all 1804'
+//     e2e/selection-in-view-cost.e2e.ts -g 'S select-all 1804$'
 import { createIssue, createProject } from "./api";
 import { BLOCKS, bigDocument, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
-import { type CDPSession, expect, type Page, test } from "./test";
+import { type Browser, type CDPSession, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** Whether this run audits the in-view test's boxes rather than timing the reader's page. */
-const AUDIT = process.env.IN_VIEW_AUDIT === "1";
 /** How long a window `quiet` reads the page's task time across. */
 const QUIET_WINDOW_MS = 500;
 /** The most task time, in seconds, a quiet window may hold: a tenth of the window. */
@@ -69,7 +68,10 @@ const HELD = {
   },
 };
 
-/** One box the in-view test read in an audit run: the call that read it, whether what it
+/** The selection a row's reader holds: the caret, or Mod+A's. */
+type Mode = keyof typeof HELD;
+
+/** One box the in-view test read in the audit row: the call that read it, whether what it
  *  measured reaches beyond the focus's own node, and the length of the text it measured. */
 type BoxRead = { beyond: boolean; kind: string; length: number };
 
@@ -78,20 +80,66 @@ type AuditWindow = { inViewBoxes: BoxRead[] };
 
 /** The audit's init script: it records each box y-prosemirror's in-view test reads, in
  *  `window.inViewBoxes`. Playwright runs it in the page before the page's own scripts, so it
- *  wraps the three methods before the editor is built. */
+ *  wraps the three methods before the editor is built.
+ *
+ *  The focus's own node is the text node the focus is in where that node holds text. Elsewhere -
+ *  at an element boundary, or in an empty text node, which has no box - it is the node the
+ *  patched test measures beside the focus: the first node after the focus that is not an empty
+ *  text node, else the last one before it, as the patch's `skipEmptyText` finds them. A box
+ *  reaches beyond that node where what it measured starts before the node or ends after it. The
+ *  focus point itself, and the empty text nodes between it and that node, count as the node's:
+ *  the test's first read is a collapsed range at the focus point. */
 function auditInViewBoxes(): void {
   const boxes: BoxRead[] = [];
   (window as unknown as AuditWindow).inViewBoxes = boxes;
   const inView = () => (new Error().stack ?? "").includes("_isDomSelectionInView");
-  // The focus's own node: the text node the focus is in or, at an element boundary, the node
-  // next to the focus - the child at the focus offset, else the one before it.
-  const ownNode = (): Node | null => {
+  // `node`, or the first of its siblings after it (`forward`) or before it that is not an empty
+  // text node: the patch's `skipEmptyText`.
+  const skipEmptyText = (node: Node | null, forward: boolean): Node | null => {
+    let at = node;
+    while (at?.nodeType === Node.TEXT_NODE && (at as Text).length === 0) {
+      at = forward ? at.nextSibling : at.previousSibling;
+    }
+    return at;
+  };
+  // What the focus's own node spans, from the focus point where the node is beside it; null
+  // where the page holds no selection.
+  const ownRange = (): Range | null => {
     const selection = document.getSelection();
     const focus = selection?.focusNode ?? null;
     if (selection === null || focus === null) return null;
-    if (focus.nodeType === Node.TEXT_NODE) return focus;
-    const { childNodes } = focus;
-    return childNodes[selection.focusOffset] ?? childNodes[selection.focusOffset - 1] ?? focus;
+    const offset = selection.focusOffset;
+    const own = document.createRange();
+    const text = focus.nodeType === Node.TEXT_NODE;
+    if (text && (focus as Text).length > 0) {
+      own.selectNode(focus);
+      return own;
+    }
+    const after = skipEmptyText(
+      text ? focus.nextSibling : (focus.childNodes[offset] ?? null),
+      true
+    );
+    const near =
+      after ??
+      skipEmptyText(text ? focus.previousSibling : (focus.childNodes[offset - 1] ?? null), false);
+    if (near === null) {
+      // Nothing beside the focus to measure: the focus point alone is its own.
+      own.setStart(focus, offset);
+      own.collapse(true);
+      return own;
+    }
+    own.selectNode(near);
+    if (after !== null) own.setStart(focus, offset);
+    else own.setEnd(focus, offset);
+    return own;
+  };
+  const reachesBeyond = (measured: Range): boolean => {
+    const own = ownRange();
+    return (
+      own === null ||
+      own.compareBoundaryPoints(Range.START_TO_START, measured) > 0 ||
+      own.compareBoundaryPoints(Range.END_TO_END, measured) < 0
+    );
   };
   for (const name of ["getClientRects", "getBoundingClientRect"] as const) {
     const original = Range.prototype[name];
@@ -100,15 +148,7 @@ function auditInViewBoxes(): void {
       value(this: Range) {
         // This reads the stack of this very call, not the page, so one instant is the answer.
         if (inView()) {
-          const own = ownNode();
-          let beyond = true;
-          if (own?.parentNode) {
-            const around = document.createRange();
-            around.selectNode(own);
-            beyond =
-              around.compareBoundaryPoints(Range.START_TO_START, this) > 0 ||
-              around.compareBoundaryPoints(Range.END_TO_END, this) < 0;
-          }
+          const beyond = reachesBeyond(this);
           boxes.push({ beyond, kind: `Range.${name}`, length: this.toString().length });
         }
         return Reflect.apply(original, this, []);
@@ -122,8 +162,14 @@ function auditInViewBoxes(): void {
     value(this: Element) {
       // This reads the stack of this very call, not the page, so one instant is the answer.
       if (inView()) {
+        let beyond = true;
+        if (this.parentNode !== null) {
+          const measured = document.createRange();
+          measured.selectNode(this);
+          beyond = reachesBeyond(measured);
+        }
         const length = (this.textContent ?? "").length;
-        boxes.push({ beyond: this !== ownNode(), kind: "Element.getBoundingClientRect", length });
+        boxes.push({ beyond, kind: "Element.getBoundingClientRect", length });
       }
       return Reflect.apply(elementBox, this, []);
     },
@@ -131,7 +177,7 @@ function auditInViewBoxes(): void {
   });
 }
 
-/** An audit's boxes for its `OBS` line: for each kind of call, how many read the focus's own
+/** The audit's boxes for its `OBS` line: for each kind of call, how many read the focus's own
  *  node, how many reached beyond it and the widest text one measured; and over every call, how
  *  many reached beyond and the widest. */
 function auditReading(boxes: BoxRead[]) {
@@ -191,6 +237,48 @@ function selectionOf(page: Page) {
   });
 }
 
+/** Opens the document in `page`, alice's, and in a page of bob's with his caret at its end, has
+ *  `page` hold `mode`'s selection with its editor focused, and runs `run` with bob's page. Then
+ *  it holds that the editor kept its focus and its selection. */
+async function withHeldSelection(
+  browser: Browser,
+  page: Page,
+  mode: Mode,
+  run: (other: Page) => Promise<void>
+): Promise<void> {
+  await createProject({ key: "CORE", name: "CORE" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: bigDocument(),
+    title: "In-view cost",
+  });
+  const editor = documentEditor(page);
+  const bob = await asUser(browser, "bob");
+  try {
+    const other = await bob.newPage();
+    await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
+    await placeCaret(other, "after", LAST);
+
+    await placeCaret(page, "after", "Intro paragraph");
+    if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].before);
+    await expect(editor).toBeFocused();
+
+    await run(other);
+
+    await expect(editor).toBeFocused();
+    await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].after);
+  } finally {
+    await bob.close();
+  }
+}
+
+/** Types `TYPED` in `other` a tenth of a second apart, and waits until `page` shows all of it. */
+async function typeAtTheEnd(other: Page, page: Page): Promise<void> {
+  await other.keyboard.type(TYPED, { delay: 100 });
+  await expect(documentEditor(page)).toContainText(`${LAST}${TYPED}`, { timeout: 60_000 });
+}
+
 for (const mode of ["select-all", "caret"] as const) {
   // SLOW(>=2s): two readers open a 1804-block document, and one types 20 characters a tenth of a
   // second apart while the other's page applies each one, then waits for its page to go quiet.
@@ -198,53 +286,46 @@ for (const mode of ["select-all", "caret"] as const) {
     // Each page builds 1804 blocks, the typing takes two seconds and each remote character costs
     // the unpatched build's reader a quarter of a second or more; four times the default is room.
     test.setTimeout(240_000);
-    if (AUDIT) await page.addInitScript(auditInViewBoxes);
-    await createProject({ key: "CORE", name: "CORE" });
-    const issue = await createIssue({
-      project: "CORE",
-      spec: bigDocument(),
-      title: "In-view cost",
-    });
-    const editor = documentEditor(page);
-    const bob = await asUser(browser, "bob");
-    try {
-      const other = await bob.newPage();
-      await Promise.all([openSpec(page, issue.key, LAST), openSpec(other, issue.key, LAST)]);
-      await placeCaret(other, "after", LAST);
-
-      await placeCaret(page, "after", "Intro paragraph");
-      if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
-      await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].before);
-      await expect(editor).toBeFocused();
-
+    await withHeldSelection(browser, page, mode, async (other) => {
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Performance.enable");
       await quiet(page, cdp);
-      if (AUDIT) {
-        await page.evaluate(() => {
-          (window as unknown as AuditWindow).inViewBoxes.length = 0;
-        });
-      }
       const before = await taskSeconds(cdp);
 
-      await other.keyboard.type(TYPED, { delay: 100 });
-      await expect(editor).toContainText(`${LAST}${TYPED}`, { timeout: 60_000 });
+      await typeAtTheEnd(other, page);
       await quiet(page, cdp);
       const after = await taskSeconds(cdp);
 
-      if (AUDIT) {
-        const boxes = await page.evaluate(() => (window as unknown as AuditWindow).inViewBoxes);
-        console.log(`OBS S.${mode}.${BLOCKS}.audit ${JSON.stringify(auditReading(boxes))}`);
-        expect(boxes.length, "the boxes the in-view test read while bob typed").toBeGreaterThan(0);
-      } else {
-        const busyPerChar = Math.round(((after - before) * 1000) / TYPED.length);
-        const reading = { busyPerChar, run: "timing" };
-        console.log(`OBS S.${mode}.${BLOCKS}.timing ${JSON.stringify(reading)}`);
-      }
-      await expect(editor).toBeFocused();
-      await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].after);
-    } finally {
-      await bob.close();
-    }
+      const busyPerChar = Math.round(((after - before) * 1000) / TYPED.length);
+      const reading = { busyPerChar, run: "timing" };
+      console.log(`OBS S.${mode}.${BLOCKS}.timing ${JSON.stringify(reading)}`);
+    });
   });
 }
+
+// SLOW(>=2s): two readers open a 1804-block document, and one types 20 characters a tenth of a
+// second apart while the other's page records each box its in-view test reads.
+test(`in-view boxes of S select-all ${BLOCKS} stay within the focus's node`, async ({
+  browser,
+  page,
+}) => {
+  // Each page builds 1804 blocks, the typing takes two seconds and the audit takes a stack for
+  // each box the in-view test reads; four times the default is room.
+  test.setTimeout(240_000);
+  await page.addInitScript(auditInViewBoxes);
+  await withHeldSelection(browser, page, "select-all", async (other) => {
+    // The in-view test runs on each remote change, so the record starts with the typing's.
+    await page.evaluate(() => {
+      (window as unknown as AuditWindow).inViewBoxes.length = 0;
+    });
+    await typeAtTheEnd(other, page);
+    const boxes = await page.evaluate(() => (window as unknown as AuditWindow).inViewBoxes);
+    const reading = auditReading(boxes);
+    console.log(`OBS S.select-all.${BLOCKS}.audit ${JSON.stringify(reading)}`);
+    expect(boxes.length, "the boxes the in-view test read while bob typed").toBeGreaterThan(0);
+    expect(
+      reading.beyond,
+      `the boxes the in-view test read beyond the focus's own node: ${JSON.stringify(reading)}`
+    ).toBe(0);
+  });
+});

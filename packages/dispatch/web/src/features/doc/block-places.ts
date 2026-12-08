@@ -1,9 +1,7 @@
 import type { MarkPlacement } from "../margin/useMarginItems";
-import { BLOCK_ID_ATTRIBUTE } from "./block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { blockOffsets } from "./marks";
 
-/** The elements `blockOffsets` reads: every block the editor draws carries its id. */
-const BLOCK = `[${BLOCK_ID_ATTRIBUTE}]`;
 /** A block's own place moves the blocks after it by its border box, padding and border with its
  *  content, so that is the box each size is watched by. */
 const BORDER_BOX: ResizeObserverOptions = { box: "border-box" };
@@ -100,7 +98,7 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
   };
   const unwatch = (block: Element) => sizes.unobserve(block);
   sizes.observe(root, BORDER_BOX);
-  for (const block of root.querySelectorAll(BLOCK)) watch(block);
+  for (const block of root.querySelectorAll(BLOCK_ID_SELECTOR)) watch(block);
 
   const noteChanges = (records: readonly MutationRecord[]) => {
     let moved = false;
@@ -110,7 +108,7 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
       for (const node of record.addedNodes) moved = eachBlock(node, watch) || moved;
       if (record.attributeName === BLOCK_ID_ATTRIBUTE) {
         const element = record.target as Element;
-        if (element.matches(BLOCK)) watch(element);
+        if (element.matches(BLOCK_ID_SELECTOR)) watch(element);
         else unwatch(element);
         moved = true;
       }
@@ -175,8 +173,8 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
 function eachBlock(node: Node, visit: (block: Element) => void): boolean {
   if (node.nodeType !== Node.ELEMENT_NODE) return false;
   const element = node as Element;
-  const inside = element.querySelectorAll(BLOCK);
-  const isBlock = element.matches(BLOCK);
+  const inside = element.querySelectorAll(BLOCK_ID_SELECTOR);
+  const isBlock = element.matches(BLOCK_ID_SELECTOR);
   if (isBlock) visit(element);
   for (const block of inside) visit(block);
   return isBlock || inside.length > 0;
@@ -201,8 +199,10 @@ function insideLeafBlock(root: HTMLElement, record: MutationRecord): boolean {
   const { target } = record;
   const element =
     target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement;
-  const block = element === null ? null : element.closest(BLOCK);
-  if (block === null || !root.contains(block) || block.querySelector(BLOCK) !== null) return false;
+  const block = element === null ? null : element.closest(BLOCK_ID_SELECTOR);
+  if (block === null || !root.contains(block) || block.querySelector(BLOCK_ID_SELECTOR) !== null) {
+    return false;
+  }
   return record.type === "characterData" || block.matches("p,h1,h2,h3,h4,h5,h6");
 }
 
