@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -220,7 +219,7 @@ type AppContextOptions struct {
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// ConflictWorker is shared by the API and the merge-window evaluator.
-	ConflictWorker *conflicts.Client
+	ConflictWorker *api.ForwardMergeWorker
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -476,7 +475,7 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 }
 
 // ConflictWorker is the client the API and the merge-window evaluator share.
-func (ctx *AppContext) ConflictWorker() *conflicts.Client {
+func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
 	return ctx.apiDeps.ConflictWorker
 }
 

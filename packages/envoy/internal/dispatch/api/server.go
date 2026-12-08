@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -168,7 +167,7 @@ type Deps struct {
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
-	ConflictWorker *conflicts.Client
+	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -434,7 +433,7 @@ type DepsInput struct {
 	// none. See Deps.MergeWindowQueueCaps.
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// ConflictWorker is the production client also used by the merge-window evaluator.
-	ConflictWorker *conflicts.Client
+	ConflictWorker *ForwardMergeWorker
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).

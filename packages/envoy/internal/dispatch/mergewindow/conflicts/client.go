@@ -30,7 +30,7 @@ func NewClient(baseURL string, client *http.Client) *Client {
 // URL names the worker a client calls, so a compatibility warning identifies the older build.
 func (c *Client) URL() string { return c.baseURL }
 
-func (c *Client) post(ctx context.Context, path string, request, response any) error {
+func (c *Client) post(ctx context.Context, path, fetchToken string, request, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode the conflict worker's request: %w", err)
@@ -46,8 +46,21 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		reason, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, res.Status, strings.TrimSpace(string(reason)))
+		// Include a whole fetch token that starts before the visible limit, redact it,
+		// and only then clip the returned reason.
+		reason, readErr := io.ReadAll(io.LimitReader(res.Body, 512+int64(len(fetchToken))))
+		status := res.Status
+		if fetchToken != "" {
+			status = strings.ReplaceAll(status, fetchToken, "[redacted]")
+		}
+		if readErr != nil {
+			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
+		}
+		text := string(reason)
+		if fetchToken != "" {
+			text = strings.ReplaceAll(text, fetchToken, "[redacted]")
+		}
+		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(text, 512)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
 		return fmt.Errorf("read the conflict worker's answer: %w", err)
@@ -59,7 +72,7 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 // holds one answer per question, in order, and a response of any other length is an error.
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
-	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
+	if err := c.post(ctx, "/v1/conflicts", req.FetchToken, req, &res); err != nil {
 		return Response{}, err
 	}
 	if len(res.Answers) != len(req.Questions) {
@@ -82,7 +95,7 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		part := req
 		part.Pairs = pairs
 		var got ForwardMergeResponse
-		if err := c.post(ctx, "/v1/forward-merges", part, &got); err != nil {
+		if err := c.post(ctx, "/v1/forward-merges", part.FetchToken, part, &got); err != nil {
 			return ForwardMergeResponse{}, err
 		}
 		if len(got.Answers) != len(pairs) {

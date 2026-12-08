@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "mergewindowtest",
+    srcs = [
+        "harness.go",
+        "origin.go",
+    ],
+    # NewOrigin runs the script beside this package, for every test that imports it.
+    data = ["//packages/envoy/internal/dispatch/mergewindow:all_files"],  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/githubtest",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
