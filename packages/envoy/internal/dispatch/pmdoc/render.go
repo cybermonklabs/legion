@@ -381,7 +381,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.inline(n.Children, prefix)
+		r.paragraphInline(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -560,7 +560,7 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.inline(n.Children, prefix)
+		r.setextInline(n.Children, prefix)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")

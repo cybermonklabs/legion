@@ -60,6 +60,8 @@ type escapeContext struct {
 	delimiters delimiterEscapes
 	// heading reports whether the text is a heading's.
 	heading bool
+	// paragraph reports whether the text is a paragraph's (inlineContext.paragraph).
+	paragraph bool
 	// marked reports whether the text is written inside a mark's syntax, where the parser keeps
 	// whitespace at its edges.
 	marked bool
@@ -299,16 +301,14 @@ const (
 	lineStartEscaped
 	// lineStartHeld: a character only the whole line decides, held until the line is written.
 	lineStartHeld
-	// lineStartRead: a paragraph line's colon after whitespace that no block form takes as
-	// indentation, a no-break space among it, but that the browser editor's reading of the line
-	// trims (paragraphDirectiveReason), so that the colon opens that reading's text. It is held
-	// until the line is written, and escaped where that reading refuses the line (endLine).
-	lineStartRead
 )
 
 // lineStartOf decides char, at offset in value, while every character of value from lineStart
 // on is undecided. paragraph reports whether the text is a paragraph's, whose lines the browser
-// editor's reading refuses where they read as a directive.
+// editor's reading refuses where they read as a directive (endLine). That reading trims the
+// whitespace a line opens with, a no-break space among it, which no block form takes as
+// indentation: in a paragraph every undecided character is such whitespace, so a colon after
+// them is held as a colon opening the line is.
 func lineStartOf(value string, lineStart, offset int, char rune, escape, paragraph bool) lineStartVerdict {
 	switch {
 	case offset == lineStart && (char == ' ' || char == '\t') && indentedCodeRun(value, offset):
@@ -325,13 +325,11 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape, paragra
 		}
 		return lineStartAsIs
 	case !blockStart(value, lineStart, offset):
-		if paragraph && strings.TrimLeftFunc(value[lineStart:offset], jsWhitespace) == "" {
-			switch {
-			case char == ':' && !escape:
-				return lineStartRead
-			case char != '\n' && jsWhitespace(char):
-				return lineStartUndecided
-			}
+		switch {
+		case paragraph && char == ':' && !escape:
+			return lineStartHeld
+		case paragraph && char != '\n' && jsWhitespace(char):
+			return lineStartUndecided
 		}
 		return lineStartAsIs
 	}

@@ -25,13 +25,14 @@ type directiveLikeTextFixture struct {
 // directiveLikeTextPlace is the word of a context's markdown that a row's text replaces.
 const directiveLikeTextPlace = "PLACE"
 
-// Both readers refuse a paragraph line that, past the whitespace it opens with, starts with a
-// colon, a character a directive's name can start with, and holds a `{` (paragraphDirectiveReason).
-// A text that would be written as such a line is written with that colon escaped, wherever the
-// line starts: a block's first line, a line after a hard break, a line after a no-break space,
-// which only the browser editor's reading trims. A text that reads back as written keeps the bytes
-// it always had: `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`. Each writer's bytes read
-// back as the document that was written, in this reader.
+// Both readers refuse a paragraph line that, past the whitespace it opens with, reads as a
+// directive: a colon, a character a directive's name can start with and a `{` on the line, a leaf
+// directive, or three colons that open no typed block (browserLineReason). A text that would be
+// written as such a line is written with that colon escaped, wherever the line starts: a block's
+// first line, a line after a hard break, a line after a no-break space, which only the browser
+// editor's reading trims. A text that reads back as written keeps the bytes it always had:
+// `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`, a setext heading's line after a no-break
+// space. Each writer's bytes read back as the document that was written, in this reader.
 func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/directive-like-text.json")
@@ -76,16 +77,16 @@ func TestDirectiveLikeTextReadsBackFromEitherWriter(t *testing.T) {
 	}
 }
 
-// placeDirectiveLikeText puts text in place of directiveLikeTextPlace in each text node of node
+// placeDirectiveLikeText puts text in place of directiveLikeTextPlace in each text node of doc
 // that holds it, and answers how many it changed.
-func placeDirectiveLikeText(node *Node, text string) int {
+func placeDirectiveLikeText(doc *Node, text string) int {
 	placed := 0
-	if node.Type == "text" && strings.Contains(node.Text, directiveLikeTextPlace) {
-		node.Text = strings.Replace(node.Text, directiveLikeTextPlace, text, 1)
-		placed++
-	}
-	for _, child := range node.Children {
-		placed += placeDirectiveLikeText(child, text)
-	}
+	Walk(doc, func(node *Node) bool {
+		if node.Type == "text" && strings.Contains(node.Text, directiveLikeTextPlace) {
+			node.Text = strings.Replace(node.Text, directiveLikeTextPlace, text, 1)
+			placed++
+		}
+		return true
+	})
 	return placed
 }
