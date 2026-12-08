@@ -382,7 +382,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/send", peerToken,
 			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"from a peer of the project","source":"agent"}`, session, peer)).
 			WithContext(testnats.Context(t))
-		answers := startServing(rig.handler, request)
+		answers := serveInBackground(rig.handler, request)
 		armed := routes.AwaitArmedAt(t, "the send's probe of "+session+" to arm its bound, connectionProbeTimeout past the send's arrival on the routes' clock",
 			arrived.Add(connectionProbeTimeout))
 		if budget := arrived.Add(sendRequestBudget); !slices.Contains(armed, budget) {

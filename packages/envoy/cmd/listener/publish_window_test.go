@@ -123,18 +123,6 @@ func (r heldStoredReader) NextStoredMessage(ctx context.Context, subject string,
 	return r.reader.NextStoredMessage(ctx, subject, seq)
 }
 
-// startServing serves request through handler on a goroutine of its own, and returns the channel
-// its recorder is sent on once the handler returns.
-func startServing(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
-	served := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		served <- recorder
-	}()
-	return served
-}
-
 // pipedBody is a request body a row writes only once the handler has begun to read it: read is
 // closed at the handler's first Read. publishHandler reads its arrival before its body, so a row
 // that moves the listener's fake clock between the two moves it past the arrival and before
@@ -240,7 +228,7 @@ type startedPublish struct {
 // outlives the row whose seams it reads.
 func (rig *senderLimitRig) startPublish(t *testing.T, fake *clocktest.Fake, request *http.Request, releases ...func()) *startedPublish {
 	t.Helper()
-	publish := &startedPublish{rig: rig, before: len(rig.harness.logs.String()), served: startServing(rig.mux, request)}
+	publish := &startedPublish{rig: rig, before: len(rig.harness.logs.String()), served: serveInBackground(rig.mux, request)}
 	t.Cleanup(func() {
 		if publish.answered == nil {
 			for _, release := range releases {
@@ -311,7 +299,7 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 	held, release := rig.holdForward(message)
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(string(body)))
 	request.Header.Set("Content-Type", "application/json")
-	answered := startServing(rig.mux, request)
+	answered := serveInBackground(rig.mux, request)
 	testwait.Receive(t, "the publish's forward to "+a+" waiting inside the listener's forward", held)
 	rig.claim(rig.mux, b, role)
 	rig.clock.advance(56 * time.Minute)
