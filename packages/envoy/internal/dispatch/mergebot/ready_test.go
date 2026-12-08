@@ -56,7 +56,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed}},
 		{"the results of its issue were not read", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = mergebot.IssueResults{}
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed}},
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "issue_results"}},
 		// A ci-ok still running at the head reports no conclusion, and a head whose settlement
 		// holds no run at all reports no check: neither is a success there.
 		{"a running ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
