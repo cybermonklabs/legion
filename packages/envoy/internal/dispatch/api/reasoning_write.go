@@ -220,7 +220,6 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 		return nil, err
 	}
 
-	nodes := make([]graphstore.Node, 0, len(written))
 	var tuples []graphstore.Tuple
 	// Who wrote the nodes is held apart, for the request's actor: each author's node, each node's
 	// authored_by and each author's aliases. One write writes a node once and states a fact once,
@@ -233,7 +232,6 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	for index := range written {
 		node := &written[index]
 		node.Project = project
-		nodes = append(nodes, *node)
 		tuples = append(tuples, graphstore.Tuple{
 			FromKind: node.Kind, FromID: node.ID, Kind: graphstore.TuplePartOf,
 			ToKind: write.nodes[index].parentKind, ToID: write.nodes[index].parentID,
@@ -274,7 +272,7 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	// refuseGoneNode names a gone parent (goneEndError): a document by its ref_key, a block by its
 	// own address.
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueWrite(b, nodes, tuples)
+		graphstore.QueueWrite(b, written, tuples)
 		if len(authorFacts) > 0 {
 			authored := graphstore.PlanAuthored(authorNodes, authorFacts, write.recorded)
 			graphstore.QueueNodes(b, authored)

@@ -77,6 +77,12 @@ body: |-
   private project and no limited member, masking adds no statement, including for a
   session-authored issue mention or direct message; stored events, attempts and frame bytes stay
   as before.
+  When a session creates a lens, risk, constraint or finding, or converts a pre-mortem, the write
+  records who made it even while another project is private: the session's node, the person node
+  of the owner a credential proved for that session where there is one, each new node's
+  `authored_by` and the session's `alias_of` that owner. These attribution rows use the existing
+  owner-write path. The new nodes, their content and their other relations stay under the
+  caller's request role.
   Reads at a past time find a document's retirement events through owner-run lookups keyed by
   the document and retirement rows the viewer can read. They keep the role before the first
   retirement, null roles after it, and each cut's retirement time and version mark across rollback

@@ -78,10 +78,11 @@ var storeWriteCallSites = map[string]string{
 	// nodes, each node's authored_by and the authors' aliases, held for the request's actor
 	// (PlanAuthored, QueueNodes and QueueCaused) and written as the owner where that actor is a
 	// session. Every node of the first write is new, at an id the request draws, so no other
-	// transaction holds its row while the second waits on an author's. The first write's order is
-	// the order TestEveryStoreWriteTakesOneLockOrder proves of Write, and the second's is the order
-	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds an ask's create to (openAsk), whose
-	// asker's node and facts PlanAuthored holds the same way.
+	// transaction holds its row while the second waits on an author's. No test drives this site's
+	// own lock steps. The test beside it drives Write, which is QueueWrite in a batch of its own, so
+	// it proves the first write's order; the second takes the order of an ask's create (openAsk),
+	// which holds its asker's node and facts through PlanAuthored the same way and which api's
+	// TestEveryApiStoreWriterTakesTheStoreLockOrder drives through that route, not this one.
 	"api/reasoning_write.go#writeReasoningNodes": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the

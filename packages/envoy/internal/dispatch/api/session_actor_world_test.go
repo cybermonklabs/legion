@@ -258,9 +258,9 @@ func (w *actorAnswerWorld) target(t *testing.T, route string, login string) stri
 		target = strings.ReplaceAll(target, "q=drive", "q=lantern")
 	}
 	if searchHitRoutes[route] {
-		// The probe reads every hit on one page. On the default page of 20 (searchDefaultLimit),
-		// the world's 42 lantern hits came in an order that differed between runs, so whether the
-		// asks whose resolution names T were among page one's 20 was not fixed (INFRA-6168).
+		// The probe inspects every hit, whatever its rank or its place in the order, so it reads
+		// them on one page of the largest limit; a world whose hits outgrow that page fails
+		// requireWholeSearchPage.
 		target += "&limit=" + strconv.Itoa(searchMaxLimit)
 	}
 	if strings.Contains(route, "/reference-targets") {

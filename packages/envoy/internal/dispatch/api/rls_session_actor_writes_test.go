@@ -282,10 +282,11 @@ type sessionActorWrite struct {
 	setup func(t *testing.T, sweep *actorSweep, session string) actorRequest
 	// refused is the status the route answers such a session with every project public where that
 	// is no 2xx, and why its answer is that status; zero and empty for a route that writes. A route
-	// that needs a scope refuses the shared token before it reads anything (gateRouteScopes); a
-	// route that needs none refuses it only by a rule of its own, whose code is code, which its
-	// answer must carry: a code main gives on the same route for the same credential, as main's
-	// maySettle refuses the shared token's settle 403 SETTLE_NOT_PERMITTED.
+	// that needs a scope refuses the shared token before it reads anything (gateRouteScopes). A
+	// route that needs none has a refusal here only where its own rule, unchanged, refuses that same
+	// credential on that route; code is the code that rule gives it, which the answer must carry, as
+	// settle's maySettle refuses the shared token 403 SETTLE_NOT_PERMITTED. No route that can write
+	// under the shared token has one.
 	refused int
 	why     string
 	code    string
@@ -872,7 +873,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
 					return
 				}
-				if code := refusalCode(response.Body.Bytes()); row.write.code != "" && code != row.write.code {
+				if row.write.code != "" && refusalCode(response.Body.Bytes()) != row.write.code {
 					t.Errorf("answered %d %s, want the refusal %s (%s)", response.Code, cutBody(response.Body.String()), row.write.code, row.write.why)
 					return
 				}
@@ -1260,8 +1261,8 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// of each node it made (authors), which writeReasoningNodes states as the owner for a session,
 	// so its private phase shows they land while a project is private.
 	//
-	// authors is write with its stored check (actorSweep.authored) of the nodes made reads off the
-	// write's answer.
+	// authors is write with a stored check that reads the nodes the write made off its answer
+	// (made) and holds each to its author's node and authored_by (actorSweep.authored).
 	authors := func(write sessionActorWrite, made func(t *testing.T, response *httptest.ResponseRecorder) []storedEnd) sessionActorWrite {
 		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
 			sweep.authored(t, sent.session, made(t, sent.response)...)
@@ -1335,10 +1336,10 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	}})
 	// A person settles any proposal, and any other caller only one whose author its credential
 	// proves (maySettle). The shared token proves none, so maySettle refuses its settle of alice's
-	// proposal 403 SETTLE_NOT_PERMITTED, as main's maySettle refuses the same credential on this
-	// route: the sweep takes a refusal by its code (sessionActorWrite.code) only where main gives
-	// that code on the same route for the same credential. settleCases settle with credentials
-	// maySettle passes, and read back what each settle writes.
+	// proposal 403 SETTLE_NOT_PERMITTED: the code settle's own rule, unchanged, gives that same
+	// credential on this route, the one ground on which the sweep takes a refusal by its code
+	// (sessionActorWrite.code), and it takes none for a route that can write under the shared token.
+	// settleCases settle with credentials maySettle passes, and read back what each settle writes.
 	settle := onLens(func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]any {
 		if proposed := writeStateAs(t, sweep.handler, issue.Key, lens, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 			t.Fatalf("alice proposes %s: %d %s", lens, proposed.Code, proposed.Body.String())

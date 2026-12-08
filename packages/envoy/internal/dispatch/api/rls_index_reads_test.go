@@ -1999,10 +1999,11 @@ func requireSearchAtACutWindowTestsKeyed(t *testing.T, database *store.Store) {
 // rather than none, which an empty index's read costs nothing to whatever condition it is read by.
 // The parents are many, as production's are: an inbound read compares the far end with its id as a
 // value read once before the read (refs.readEdgeRows), which the planner sizes by the column's
-// distinct values, so with every issue a child of the first it sized the read into an issue by
-// parent_key at every row and scanned issues whole. Here the issues hold groupCRows/2 parents,
-// groupCTextEnd has one child, issue groupCRows, and the tree is 10 links deep, within the 32 no
-// write may pass (refs.IssueDepthCap).
+// distinct values: the fewer parents parent_key holds, the more rows of issues the planner sizes a
+// read into one issue by parent_key at, up to every row, where it scans issues whole. Here the
+// issues hold groupCRows/2 parents, groupCTextEnd has one child, issue groupCRows, and each issue's
+// chain to the first halves its number at each link, so the tree is about log2(groupCRows) links
+// deep, within the depth no write may pass (refs.IssueDepthCap).
 // graphReadsFilled is every table it writes groupCRows rows of or more.
 var (
 	graphReadsFixture = append(slices.Clone(privateGraphFixture[:len(privateGraphFixture)-1]),

@@ -12,11 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Three of the migrations that restate graph_edges after 20261109215947: main's two, the one that
-// adds the tuple arm's class `store` and the arm answering a finding's relations as `lens_block`,
-// and the one that restates the view last on main, with every change of main's restatements before
-// it; and this release's last, which restates the view once more after this release's
-// 20261129152640, with 20261126050007's changes in 20261129152640's form (security_invoker = on).
+// Three of the migrations that restate graph_edges after 20261109215947: 20261126050002, which
+// adds the tuple arm's class `store` and the arm answering a finding's relations as `lens_block`;
+// 20261126050007, which restates the view with every change of the restatements from
+// 20261120122700 to 20261126050002; and 20261207104632, the last, which restates it after
+// 20261129152640 as 20261129152640's leakproof arms (security_invoker = on) with
+// 20261126050007's two changes word for word.
 const (
 	storeClassRestatement  = "20261126050002_graph_edges_asks_and_store_class"
 	lastRestatement        = "20261126050007_graph_edges_store_class_last"
@@ -48,19 +49,20 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-// The last restatement of graph_edges on main (20261126050007) answers every row 20261126050002's
-// view answered, and no other. The fixture gives every arm of the migrated view at least one row. It
+// 20261126050007, the restatement of graph_edges with every change of the restatements from
+// 20261120122700 to 20261126050002, answers every row 20261126050002's view answered, and no
+// other. The fixture gives every arm of the migrated view at least one row. It
 // holds a tuple of each kind of the class `store` (changed_by_run, has_kind, triggered_by,
 // constrained_by and prevented_by, and the part_of and authored_by of a lens, a risk, a
 // constraint and an interaction), a finding's relations, which the arm after the tuple arm
 // answers as `lens_block`, an ask's relations from the asks arms and from the tuple arm, and
 // tuples neither view answers. The test reads the view under the migrated definition, then
 // restates it with 20261126050002's own text in a transaction it rolls back, and reads it again.
-// The migrated definition is this release's 20261207104632, 20261129152640's arms, which answer
-// the rows the arms before them answered, with 20261126050007's two changes word for word, and the
-// test reads it as the tables' owner, whose reads row security does not filter, so it answers the
-// rows 20261126050007's view answers. The two answers are equal row for row, so a database that
-// ran 20261126050002 alone reads the same rows after it runs 20261126050007 and 20261207104632.
+// The migrated definition is 20261207104632's: 20261129152640's arms, which answer the rows the
+// arms before them answered, with 20261126050007's two changes word for word. The test reads it as
+// the tables' owner, whose reads row security does not filter, so it answers the rows
+// 20261126050007's view answers. The two answers are equal row for row, so a database that ran
+// 20261126050002 alone reads the same rows after it runs 20261126050007 and 20261207104632.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -133,18 +135,20 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 }
 
 // graph_edges ends on 20261207104632's definition whatever order the restatements before it ran
-// in. From empty a database runs 20261120122700, 20261125163553 and 20261125163554, main's
-// 20261126050002 and 20261126050007, then this release's 20261129152640 and last 20261207104632,
-// in version order. A database that holds every other version, some of them numbered above main's
-// two (20261126203311_delivery_run_jobs_failed), meets 20261126050002 and 20261126050007 as
-// pending migrations, which the runner applies whatever their number, in version order. No
-// database runs 20261207104632 before them: every set that holds it holds both, numbered below it,
-// so a database that has not run them meets all three as pending and runs 20261207104632 last. So
-// the first database runs the set without the three and then the whole set: every other
-// restatement first, 20261129152640 among them and so before main's two, and the three last, in
-// version order. The second runs the whole set from empty. Both views have one definition, and it
-// is the one 20261207104632's own text states, restated over the second in a transaction the test
-// rolls back.
+// in. From empty a database runs 20261120122700, 20261125163553 and 20261125163554, then
+// 20261126050002 and 20261126050007, which give the tuple arm the class `store` and the
+// `lens_block` arm, then 20261129152640, which states the view in its leakproof form from
+// 20261125163554's arm list, without either change, and last 20261207104632, which states that
+// form with both, in version order. A database that holds every other version, some of them
+// numbered above 20261126050002 and 20261126050007 (20261126203311_delivery_run_jobs_failed),
+// meets those two as pending migrations, which the runner applies whatever their number, in
+// version order. No database runs 20261207104632 before them: every set that holds it holds both,
+// numbered below it, so a database that has not run them meets all three as pending and runs
+// 20261207104632 last. So the first database runs the set without the three and then the whole
+// set: every other restatement first, 20261129152640 among them and so before 20261126050002 and
+// 20261126050007, and the three last, in version order. The second runs the whole set from empty.
+// Both views have one definition, and it is the one 20261207104632's own text states, restated
+// over the second in a transaction the test rolls back.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

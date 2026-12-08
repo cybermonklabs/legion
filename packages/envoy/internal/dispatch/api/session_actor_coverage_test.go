@@ -306,10 +306,10 @@ func TestEverySessionActorAnswerIsCovered(t *testing.T) {
 }
 
 // requireWholeSearchPage fails t unless raw, viewer's answer to a route of searchHitRoutes, holds
-// on its page every hit its total counts: results on /api/v1, items on /api/v2. On a page of 20,
-// the world's 42 hits came in an order that differed between runs (INFRA-6168), so the probe reads
-// every hit (actorAnswerWorld.target); a world that outgrows one page then fails here, not by
-// chance. It checks nothing on any other route.
+// on its page every hit its total counts: results on /api/v1, items on /api/v2. The probe inspects
+// every hit, whatever its rank or its place in the order, so it reads each such route on one page
+// (actorAnswerWorld.target), and a world whose hits outgrow that page fails here rather than
+// leaving a hit unread. It checks nothing on any other route.
 func requireWholeSearchPage(t *testing.T, route, viewer string, raw []byte) {
 	t.Helper()
 	if !searchHitRoutes[route] {

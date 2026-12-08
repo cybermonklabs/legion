@@ -65,7 +65,7 @@ func causeOf(column string) string {
 // statements as one batch of their own (QueueWrite), built for ctx, so a write on a context that
 // carries a run of the command bar (store.WithRun) is made for that run. It is for a writer with
 // no write phase to queue them on: a backfill, a seed, a delivery's settle, a request's write of
-// the reasoning nodes.
+// a reasoning node's pointer or state (api's writeReasoningPointer, WriteState).
 func Write(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueWrite(b, nodes, tuples)
