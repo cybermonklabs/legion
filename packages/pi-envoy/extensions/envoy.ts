@@ -1003,9 +1003,9 @@ type AgentStreamTurn = {
     /** The ids of the Dispatch inputs this stop withdrew from Oh My Pi's queue and from the
      *  plugin's handoff (`withdrawForStop`), which its `stopped` answer names. */
     readonly withdrawn: string[];
-    /** The person's Sends this stop withdrew while the plugin still held them because their
-     *  accept was open (`withdrawHeldSends`), which its `stopped` answer names too. */
-    readonly heldSends: DispatchDelivery[];
+    /** The person's Sends this stop withdrew while their accept was open or after restore
+     *  without a live host hold (`withdrawHeldSends`), which its `stopped` answer names too. */
+    readonly heldSends: DeliveryReplyTarget[];
     phase: "withdrawing" | "ended" | "waiting";
     timer?: NodeJS.Timeout;
     failure?: string;
@@ -2980,7 +2980,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // The Stop's withdrawal and the accept's answer, read as one action on the attempt.
     const accepted = await actOnAttempt(key, () => {
-      if (nativeWrites.withdrawn(address)) return "withdrawn" as const;
+      if (nativeWrites.withdrawn(address)) {
+        // A settled answer finishes the withdrawal even inside the Stop's answer window.
+        // Save it before releasing the owner so startup and later flushes ask nothing more.
+        if (typeof answered === "object" && answered.receipt === "settled")
+          nativeWrites.withdrawalAnswered(address);
+        return "withdrawn" as const;
+      }
       if (typeof answered === "object" && answered.turn.messageId === address.message_id)
         nativeWrites.accepted(address, answered);
       return answered;
@@ -4949,10 +4955,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // A Stop withdraws each of the session's Sends whose accept is still open: Oh My Pi does not
-  // have them yet, so the plugin holds them. Each withdrawal is on disk in the session's own
-  // record before it counts (`NativeWriteReceipts.withdraw`), whatever the accept answers later,
-  // and takes no turn at the attempt's owner, which the open accept holds: the record only ever
+  // A Stop withdraws each of the session's Sends whose accept is still open, and restored
+  // reservations or acceptances with no saved command outcome or live host hold.
+  // Each withdrawal is on disk in the session's own record before it counts
+  // (`NativeWriteReceipts.withdraw`), whatever the accept answers later,
+  // and takes no turn at the attempt's owner, which an open accept may hold: the record only ever
   // adds the withdrawal, and the accept's answer reads it as its action on the attempt
   // (`acceptForHandoff`). Of the Sends the plugin held, the Stop's `stopped` answer names each one
   // so recorded, and only those, so Dispatch marks Not run no Send this session could still write
@@ -4963,11 +4970,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // withdrawn both here and there. With its record, the Stop writes its id to the session's private
   // Stop entry (`STOP_WITHDRAWN_ENTRY`), whatever the abort does next, so every automatic reference
   // list leaves the Send out as it leaves out the inputs `withdrawForStop` withdrew.
-  const withdrawHeldSends = (turn: AgentStreamTurn): DispatchDelivery[] => {
-    const withdrawn: DispatchDelivery[] = [];
+  const withdrawHeldSends = (turn: AgentStreamTurn): DeliveryReplyTarget[] => {
+    const withdrawn: DeliveryReplyTarget[] = [];
+    const candidates = new Map<
+      string,
+      { readonly address: CommandAddress; readonly delivery: DeliveryReplyTarget }
+    >(openUserTurnAccepts);
+    for (const address of nativeWrites.restoredUnwrittenSends(turn.session)) {
+      const key = commandAddressKey(address);
+      if (candidates.has(key) || !canWithdrawSend(address)) continue;
+      candidates.set(key, {
+        address,
+        delivery: messageReplyTarget({ id: address.message_id, attempt: address.attempt }),
+      });
+    }
     // The ids no earlier Stop withdrew: a repeated Stop finds an accept still open again.
     const fresh: string[] = [];
-    for (const { address, delivery } of openUserTurnAccepts.values()) {
+    for (const { address, delivery } of candidates.values()) {
       if (address.session_id !== turn.session) continue;
       try {
         const known = nativeWrites.withdrawn(address);
@@ -5230,7 +5249,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...reply,
       expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
     });
-    // Every Stop, a repeated one too, withdraws the Sends whose accept is open now.
+    // Every Stop, a repeated one too, withdraws open accepts and restored Sends with no live hold.
     for (const delivery of withdrawHeldSends(turn)) {
       if (!stop.heldSends.some((held) => held.id === delivery.id)) stop.heldSends.push(delivery);
     }

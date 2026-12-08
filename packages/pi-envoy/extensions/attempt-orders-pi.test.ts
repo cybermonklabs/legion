@@ -1,5 +1,5 @@
 /** Every selected order drives the real extension and stores; the shared table is the oracle. */
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   advanceOrderState,
@@ -60,4 +60,75 @@ describe("Oh My Pi native confirmation ownership witnesses", () => {
       await runOrder(order, await PiOrderDriver.start("plain", directories()));
     });
   }
+});
+
+describe("Oh My Pi Stop and settled-answer witnesses", () => {
+  const settledAfterStop: AttemptOrder = [
+    { event: "frame", generation: 0, occurrence: 1 },
+    { event: "stop", generation: 0, occurrence: 1 },
+    { event: "stop-answer", generation: 0, occurrence: 1 },
+    {
+      event: "accept",
+      generation: 0,
+      occurrence: 1,
+      request: { generation: 0, route: "accept", ordinal: 1 },
+    },
+    {
+      event: "answer",
+      generation: 0,
+      occurrence: 1,
+      request: { generation: 0, route: "accept", ordinal: 1 },
+    },
+  ];
+  for (const kind of PI_ORDER_KINDS) {
+    test(`${kind}: a Stop before any restarted frame withdraws the restored reservation`, async () => {
+      await runOrder(
+        [
+          { event: "frame", generation: 0, occurrence: 1 },
+          { event: "restart", generation: 0, occurrence: 1 },
+          { event: "stop", generation: 1, occurrence: 1 },
+        ],
+        await PiOrderDriver.start(kind, directories())
+      );
+    });
+
+    test(`${kind}: a settled accept answer prevents startup recovery of the withdrawal`, async () => {
+      await runOrder(
+        [...settledAfterStop, { event: "restart", generation: 0, occurrence: 1 }],
+        await PiOrderDriver.start(kind, directories())
+      );
+    });
+
+    test(`${kind}: a settled accept answer prevents recovery after the Stop window`, async () => {
+      const driver = await PiOrderDriver.start(kind, directories());
+      await runOrder(settledAfterStop, driver);
+      expect(driver.dispatch.posts.map((post) => `${post.generation}/${post.route}`)).toEqual([
+        "0/accept",
+        "0/stop-answer",
+      ]);
+    });
+  }
+
+  test("a Stop before any restarted frame withdraws an accepted plain Send", async () => {
+    await runOrder(
+      [
+        { event: "frame", generation: 0, occurrence: 1 },
+        {
+          event: "accept",
+          generation: 0,
+          occurrence: 1,
+          request: { generation: 0, route: "accept", ordinal: 1 },
+        },
+        {
+          event: "answer",
+          generation: 0,
+          occurrence: 1,
+          request: { generation: 0, route: "accept", ordinal: 1 },
+        },
+        { event: "restart", generation: 0, occurrence: 1 },
+        { event: "stop", generation: 1, occurrence: 1 },
+      ],
+      await PiOrderDriver.start("plain", directories())
+    );
+  });
 });

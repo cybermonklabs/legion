@@ -53,6 +53,8 @@ const receiptRank = {
 interface Receipt {
   readonly address: CommandAddress;
   state: "reserved" | NativeRecord["state"];
+  // Until a frame's answer hands this restored Send back to the live process.
+  restored: boolean;
   dirty: boolean;
   sending: boolean;
   // Old transcripts have no exact native-write record. Recovery must authorize the attempt
@@ -112,7 +114,7 @@ export class NativeWriteReceipts {
     );
   }
 
-  private entry(address: CommandAddress): Receipt {
+  private entry(address: CommandAddress, restored = false): Receipt {
     const key = commandAddressKey(address);
     let receipt = this.receipts.get(key);
     if (receipt === undefined) {
@@ -123,6 +125,7 @@ export class NativeWriteReceipts {
           attempt: address.attempt,
         },
         state: "reserved",
+        restored,
         dirty: false,
         sending: false,
         recoverNative: false,
@@ -184,7 +187,7 @@ export class NativeWriteReceipts {
         message_id: parsed.messageId,
         attempt: parsed.attempt,
       };
-      const receipt = this.entry(address);
+      const receipt = this.entry(address, true);
       if (receipt.dirty || receipt.sending) continue;
       let record = records.get(key);
       try {
@@ -251,6 +254,19 @@ export class NativeWriteReceipts {
       receipt.state !== "confirmed" &&
       (receipt.state !== "withdrawn" || stopAnswerOwed(receipt.stopAnswerDue, Date.now()))
     );
+  }
+
+  /** Restored reservations or acceptances no frame has handed back to this process yet.
+   *  Stop still checks saved command outcomes and live host holds. */
+  *restoredUnwrittenSends(session: string): IterableIterator<CommandAddress> {
+    for (const receipt of this.receipts.values()) {
+      if (
+        receipt.restored &&
+        receipt.address.session_id === session &&
+        (receipt.state === "reserved" || receipt.state === "accepted")
+      )
+        yield receipt.address;
+    }
   }
 
   /** Whether a Stop withdrew the Send of `address` and its answer is owed to Dispatch now
@@ -355,6 +371,8 @@ export class NativeWriteReceipts {
     const receipt = this.entry(address);
     // A Stop's withdrawal outlasts whatever the Send's accept answered after it.
     if (receipt.state === "withdrawn") return;
+    // Stop now uses the live handoff or host queue, not the restored-receipt path.
+    receipt.restored = false;
     if (accepted.receipt !== "unwritten") receipt.recoverNative = false;
     switch (accepted.receipt) {
       case "legacy":

@@ -370,3 +370,43 @@ test("a withdrawal a restart finished is asked of Dispatch by no later restart",
   expect(answered).toEqual([]);
   expect(warnings).toEqual([]);
 });
+
+test("Stop candidates include only this session's restored reservations and acceptances, not live or finished receipts", () => {
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => undefined,
+    append: () => undefined,
+    outcomeSaved: () => true,
+    commandRunning: () => false,
+    answerWithdrawal: async () => undefined,
+    warn: (error) => {
+      throw error;
+    },
+  });
+  const address = (attempt: number) => ({
+    session_id: SESSION,
+    message_id: MESSAGE,
+    attempt,
+  });
+  const reservation = (attempt: number) =>
+    customEntry(WRITE_RESERVATION_ENTRY, { message_id: MESSAGE, attempt, requested: true });
+  const states = ["accepted", "card", "written", "confirmed", "cancelled", "withdrawn"] as const;
+  const entries = [
+    reservation(1),
+    ...states.map((state, index) =>
+      customEntry(NATIVE_WRITE_RECEIPT_ENTRY, { ...address(index + 2), state })
+    ),
+    reservation(8),
+  ];
+  // A repeated restore must not turn this process's own reservation into a restored Send.
+  receipts.reserve(address(8));
+  receipts.restore(SESSION, entries, []);
+  receipts.restore(SESSION, entries, []);
+  receipts.restore("ses_other", [reservation(1)], []);
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(1), address(2)]);
+  expect([...receipts.restoredUnwrittenSends("ses_other")]).toEqual([
+    { ...address(1), session_id: "ses_other" },
+  ]);
+  receipts.withdraw(address(1));
+  expect([...receipts.restoredUnwrittenSends(SESSION)]).toEqual([address(2)]);
+});

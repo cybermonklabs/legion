@@ -24,7 +24,8 @@ body: |-
   A slash input a Stop withdrew from the host's queue never gets a recovered command reply after a heartbeat or a restart.
   When Dispatch answers that a reply or a host error already settled a Send, Pi posts the native write it saw, so a turn the agent has shows as written.
   Startup command recovery and returned frames share one in-flight reply under the attempt owner. They read the latest saved command outcome and leave a saved withdrawal to its Stop recovery, even when a crash left the command unfinished.
-  Restored unwritten Sends remain eligible for Stop before a new handoff, unless a saved write, command record or live host hold already accounts for them.
+  A Stop also withdraws each restored reserved or accepted Send of its session before a new frame touches it, unless a saved write, command record or live host hold already accounts for it. Pi saves each withdrawal before naming it in the stopped answer; one no stopped answer names keeps its after-window error recovery.
+  A settled accept answer finishes a saved withdrawal under the attempt owner, even inside the Stop window. Startup and later flushes then ask no recovery question for that attempt.
   Native receipt confirmation waits for the attempt owner without delaying the native observation callback. A malformed targeted frame also reads saved state and live holds under that owner before it may post an error.
   Every recovery caller supplies a running-command predicate, read only after its step acquires the owner.
 time: 2026-12-05T07:43:03Z
