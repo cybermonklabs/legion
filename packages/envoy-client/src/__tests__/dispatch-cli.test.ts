@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
 import {
@@ -31,9 +32,11 @@ import {
   runDispatchCli,
 } from "../dispatch-cli";
 import { DRY_RUN_HELP } from "../dispatch-command";
+import { lostDispatchUrlNotice } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { envoyConfigPath, missingConfigNotice, readEnvoyConfig } from "../envoy-config";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -43,6 +46,11 @@ interface Recorded {
 }
 
 const makeDirectory = temporaryDirectories("dispatch-cli");
+
+// The plain comma control stays space-free even when TMPDIR contains spaces.
+let noticeRoot = tmpdir();
+while (/\s/.test(noticeRoot)) noticeRoot = dirname(noticeRoot);
+const makeNoticeDirectory = temporaryDirectories("dispatch-cli-notice", { root: noticeRoot });
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
@@ -4377,8 +4385,9 @@ describe("the dispatch CLI's subscription note", () => {
 });
 
 // A reader of a transcript, the skill-scenario scorer among them, finds a refusal the CLI printed
-// even when a pipe hid its exit: each path below is the real CLI's, and its first line is the one
-// refusal cliRefusals reads. The CLI's other `dispatch:` lines refuse nothing.
+// even when a pipe hid its exit. The CLI rows include the combined warning, state-write and
+// move-notice row. The producer rows below cover the captured notice forms through
+// readEnvoyConfig's deviceOf seam and the real refusal composers, without running the CLI.
 describe("cliRefusals", () => {
   const fromFile = { ...omp, DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined };
   /** The one refusal `stdout` holds: its first line, and the command it names. */
@@ -4482,6 +4491,79 @@ describe("cliRefusals", () => {
     expect(moved.code).toBe(0);
     expect(moved.stdout).toStartWith("dispatch: ");
     expect(cliRefusals(moved.stdout)).toEqual([]);
+  });
+
+  test("a checkout move notice on another filesystem is not a refusal", async () => {
+    for (const shape of ["plain", "space path"]) {
+      const cwd = makeNoticeDirectory(shape);
+      expect(isAbsolute(cwd), shape).toBe(true);
+      expect(/\s/.test(cwd), shape).toBe(shape === "space path");
+      const oldDirectory = join(cwd, ".opencode");
+      mkdirSync(oldDirectory);
+      writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+      for (const across of [false, true]) {
+        const name = `${shape}, ${across ? "cross-filesystem" : "normal"}`;
+        const config = await readEnvoyConfig(
+          join(cwd, "chosen.json"),
+          { HOME: cwd },
+          {
+            cwd,
+            deviceOf: async (directory) => {
+              if (!existsSync(directory)) return undefined;
+              return across && directory === oldDirectory ? 2 : 1;
+            },
+          }
+        );
+        if (config.kind !== "read") throw new Error(config.error);
+        expect(config.warnings, name).toHaveLength(1);
+        const stdout = config.warnings.map((notice) => `dispatch: ${notice}\n`).join("");
+        expect(cliRefusals(stdout), name).toEqual([]);
+      }
+    }
+  });
+
+  test("each produced move notice preserves genuine refusals", async () => {
+    for (const shape of ["plain", "space path"]) {
+      const home = makeNoticeDirectory(shape);
+      expect(isAbsolute(home), shape).toBe(true);
+      expect(/\s/.test(home), shape).toBe(shape === "space path");
+      const cwd = join(home, "checkout");
+      mkdirSync(cwd);
+      const oldDirectory = join(home, ".config", "opencode");
+      mkdirSync(oldDirectory, { recursive: true });
+      writeFileSync(join(oldDirectory, "envoy.json"), "{}");
+      const tokenFile = join(home, "empty-token-file");
+      writeFileSync(tokenFile, "");
+      const cases = [
+        ["normal", { HOME: home }, false],
+        ["cross-filesystem", { HOME: home }, true],
+        ["profile", { HOME: home, CLAUDE_CONFIG_DIR: join(home, "profile") }, false],
+        ["XDG", { HOME: home, XDG_CONFIG_HOME: join(home, "relocated-config") }, false],
+      ] as const;
+      for (const [form, env, across] of cases) {
+        const name = `${shape}, ${form}`;
+        const chosen = envoyConfigPath(form === "profile" ? "claude" : "command", env);
+        const config = await readEnvoyConfig(chosen, env, {
+          cwd,
+          deviceOf: async (directory) => {
+            if (!existsSync(directory)) return undefined;
+            return across && directory === oldDirectory ? 2 : 1;
+          },
+        });
+        if (config.kind !== "read") throw new Error(config.error);
+        if (config.missing === null) throw new Error(`${name}: the chosen file is not missing`);
+        expect(config.missing.oldUserFileNotice, name).toBeString();
+        const lost = lostDispatchUrlNotice({ ...env, DISPATCH_TOKEN_FILE: tokenFile }, config);
+        expect(lost, name).toBeString();
+        for (const [kind, notice] of [
+          ["missing config", missingConfigNotice(config.path, config.missing, "Dispatch is off")],
+          ["DISPATCH_TOKEN_FILE", lost],
+        ]) {
+          const stdout = `dispatch: ${notice}\n`;
+          expect(cliRefusals(stdout), `${name}, ${kind}`).toEqual(refusal(stdout, null));
+        }
+      }
+    }
   });
 
   // A refusal the CLI prints before it reaches Dispatch, but `dispatch proxy`'s or
