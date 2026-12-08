@@ -289,6 +289,11 @@ const (
 // searchSplitSides are the two sides in that order.
 var searchSplitSides = []string{searchSplitMain, searchSplitHead}
 
+// searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
+// normalisation (searchKeywordRank): the legs of the weighted statements this split and the
+// package's other tests build, which no search of the present runs.
+var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
+
 // searchSplitSQL is one statement as the split runs it: its text, and the same statement built
 // with keyword legs that rank nothing, whose keyword arms read the same matches and no vector for
 // a rank (D8, "The ranking").

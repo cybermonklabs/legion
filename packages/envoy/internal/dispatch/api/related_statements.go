@@ -100,7 +100,7 @@ func relatedTermWeights(lexemes int) string {
 // lexemes' BM25 idf - about 2.3 for one matched lexeme of a small project and higher for more -
 // while a meaning leg's r is a cosine similarity, at most 1 and so at most searchMeaningWeight
 // (0.4) once weighted. searchMeaningWeight was fitted against search's own keyword rank,
-// ts_rank_cd with the length normalisation that maps it onto [0, 1) (searchKeywordLegsSQL),
+// ts_rank_cd with the length normalisation that maps it onto [0, 1) (searchKeywordRank),
 // never against a sum of idf. Summed that way, every keyword match outscores every meaning-only
 // match by a factor of five or more, and the check's page is only suggestionSearchDepth rows
 // deep: ten items each holding one chosen word fill it, and an item that means the same but

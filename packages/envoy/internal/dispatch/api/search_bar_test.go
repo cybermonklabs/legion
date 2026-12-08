@@ -343,9 +343,7 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 //
 // A question that writes an operator is read as Postgres's websearch_to_tsquery reads it, which
 // requires every positive word beside the operator (readSearchEngine), so the exclusion is tested
-// with words the issue holds all of. INFRA-4896's matching contract reads `alpha beta -gamma` as
-// (alpha OR beta) AND NOT gamma (dispatch://INFRA-4896/comment/119d6654-3aae-4784-910e-9677c770d97d),
-// which needs a parser whose default is OR and is dispatch://INFRA-5537's.
+// with words the issue holds all of.
 func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

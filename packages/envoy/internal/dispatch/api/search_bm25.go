@@ -27,8 +27,7 @@ import (
 // BM25 ranks the matches: an item scores higher for each word of the query it holds, most for a
 // rare one, with nothing refused for missing a word. A query that writes an operator, a quoted
 // phrase, an exclusion or an OR, matches what its own websearch_to_tsquery matches, which
-// `search @@` tests on the candidates the index answers (searchEngine says how Postgres reads it,
-// and how that differs from the matching contract dispatch://INFRA-5537 brings).
+// `search @@` tests on the candidates the index answers (searchEngine says how Postgres reads it).
 //
 // What a hit carries. keyword_top (searchBM25Top) is the bm25 read: each candidate's kind, id,
 // written time and place, after every narrowing the search names (project, kinds, status, author,
@@ -70,11 +69,12 @@ const (
 // The answer says the count stopped there (model.SearchResponse.TotalCapped).
 const searchTotalCap = contracts.SearchTotalCap
 
-// searchBM25Params is where a statement binds what the bm25 read narrows by: the plain words it
-// ranks by (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions), q's three filters and
-// the date window's end (status, author, since, until; until is 0 where the statement names no
-// end), and the acting credential (seen). A statement of the present also binds the read's answer
-// after them (top): three arrays, each candidate's kind, id and written time, in BM25 order.
+// searchBM25Params is where a statement binds what the bm25 read narrows by: the words it ranks by
+// (words, searchEngine.ranked), the conditions an item must meet (must, searchEngine.conditions),
+// q's three filters and the date window's end (status, author, since, until; until is 0 where the
+// statement names no end), and the acting credential (seen). A statement of the present also binds
+// the read's answer after them (top): four arrays, each candidate's list, kind, id and written
+// time, in the read's order.
 type searchBM25Params struct {
 	words, must, status, author, since, until, seen, top int
 }
@@ -436,10 +436,10 @@ const searchBM25LegsUnique = `legs_unique as (
 // its window), the capped count and the page.
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
-// it must hold each quoted phrase and none of the excluded words, tested on the item's vector in
-// search_items before the hit takes a place in its list, so a hit the conditions leave out takes no
-// place a hit that meets them would have had. The test reads one search_items row by its key for
-// each meaning candidate, and only for a query that writes a condition.
+// its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
+// item's vector in search_items before the hit takes a place in its list, so a hit the conditions
+// leave out takes no place a hit that meets them would have had. The test reads one search_items
+// row by its key for each meaning candidate, and only for a query that writes an operator.
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
@@ -506,17 +506,15 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
 // operator matches an item that holds any of its analysed words, ranked by BM25 over its own text
 // (ranked is the query). A query that writes one matches the items its websearch_to_tsquery
-// matches (conditions), ranked by BM25 over the lexemes of its positive part (ranked), so an
-// excluded word ranks nothing; one with no positive part (`the -ferry`) ranks by nothing, and its
-// body list is the newest items that meet the conditions. phrase, or and exclude are the operator
-// forms the tsquery holds, which the answer names (query.operators).
+// matches (conditions), ranked by BM25 over its own tokens whose lexemes are its positive part's
+// (ranked), so an excluded word ranks nothing; one with no positive part (`the -ferry`) ranks by
+// nothing, and its body list is the newest items that meet the conditions. phrase, or and exclude
+// are the operator forms the tsquery holds, which the answer names (query.operators).
 //
 // websearch_to_tsquery ANDs the words beside an operator, so a query that writes one requires its
 // other words too: `alpha "beta gamma"` asks for alpha and the phrase, and `alpha beta -gamma` for
-// both words without gamma. The matching contract INFRA-4896 sets for search ORs a query's positive
-// clauses (dispatch://INFRA-4896/comment/119d6654-3aae-4784-910e-9677c770d97d), which needs a parser
-// whose default is OR; Postgres has none, and dispatch://INFRA-5537 brings one. Until then this is
-// Postgres's documented reading, not a rule of this package's.
+// both words without gamma. A parser whose default is OR would leave them optional; Postgres has
+// none, and this is Postgres's documented reading, not a rule of this package's.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool

@@ -60,7 +60,7 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 `
 
 // searchTermItemsSQL selects the search vector of every searchable item of the project
-// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegsSQL scopes
+// {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
 // it: an issue, each doc artifact's row in document_search (the vector of the version search
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.

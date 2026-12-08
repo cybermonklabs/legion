@@ -53,7 +53,7 @@ const (
 	searchFusionK = 60
 	// searchKeywordWeight is what a keyword hit's own rank is worth in the fused score, and the
 	// unit searchMeaningWeight is written in: 1, so a keyword-only search ranks by the row's
-	// length-normalised ts_rank_cd (searchKeywordLegsSQL) and nothing else.
+	// length-normalised ts_rank_cd (searchKeywordRank) and nothing else.
 	searchKeywordWeight = 1.0
 	// searchMeaningWeight is what a meaning hit's cosine similarity is worth beside it. The two
 	// legs score on different scales, and 0.4 is what lines them up on the corpus
@@ -110,7 +110,7 @@ const (
 // verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
 // unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
 // are the whole of the duplication between the two queries. rank is search's ts_rank_cd
-// (searchKeywordLegsSQL) or the related-item check's coordination rank
+// (searchKeywordRank) or the related-item check's coordination rank
 // (relatedCoordinationRank). Every arm carries 'keyword' as its own list column, which the shared
 // fused CTE reads to weigh this leg's score against the meaning leg's; in the keyword-only query
 // it is the only value the column ever takes. Every arm carries q's three filters
@@ -353,10 +353,6 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
-// searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
-// normalisation (searchKeywordRank).
-var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
-
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
 // 32 is ts_rank_cd's "divide the rank by itself plus one" normalisation flag: the raw rank grows
 // with every further matching lexeme a text holds, and dividing it by itself plus one maps it
@@ -381,7 +377,7 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // searchAsOfQuery and searchAsOfMeaningQuery each pass their body as its "fused" CTE: one scored list
 // across every kind, rather than five lists of their own merged by the position a row holds in
 // its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
-// (searchKeywordLegsSQL), the meaning leg's cosine similarity - weighted onto the one scale the
+// (searchKeywordRank), the meaning leg's cosine similarity - weighted onto the one scale the
 // two can be added on (searchKeywordWeight, searchMeaningWeight), the sum divided by
 // searchFusionK + 1. Grouping by
 // (kind, id) is what makes a row both legs found one row scoring the sum of both, which is
@@ -583,7 +579,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
-// whatever kind they are: kinds unions the five kinds' matches (searchKeywordLegsSQL) with no
+// whatever kind they are: kinds unions the five kinds' matches (searchKeywordLegs) with no
 // per-kind limit or order of its own; one window over it, partitioned by kind, orders each
 // kind's matches by own, then ts_rank_cd, then recency, then id, and numbers them (pos), and the
 // same partition's count(*), taken before any cut, is that kind's every match (matches).
