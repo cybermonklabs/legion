@@ -696,6 +696,7 @@ harness_test(
     data = [
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
     ],
 )
 
@@ -704,10 +705,14 @@ harness_test(
     name = "cancel_started_act_test",
     src = "cancel-started-act.test.sh",
     data = [
+        "cancel-started-act-workflow-test-lib.sh",
         "cancel-started-act.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
         "test-lib.sh",
+        "//:.github/merge-group-cancels.cases.json",
+        "//:.github/workflows/ci.yaml",
+        "//:.github/workflows/merge-group-removed.yaml",
     ],
 )
 
