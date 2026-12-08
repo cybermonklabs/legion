@@ -862,7 +862,7 @@ A URL the bash tool gives as written (`https://`) stays as written in an ordinar
 
 A relative file operand is read where the CLI reads it: in the physical directory the command runs in after its own leading `cd`, which that `cd` followed by `pwd -P` names.
 So after `cd / &&` the gate reads it from the filesystem root, whether or not the bash call names a `cwd` of its own.
-An explicit bash-tool `cwd` containing only slashes selects the session's directory, with or without a leading `cd`.
+An explicit bash-tool `cwd` containing only slashes selects the session's directory as the command's starting directory.
 Without a leading `cd`, a relative file operand resolves in the bash call's directory: its own `cwd` as the bash tool resolves it, else the session's directory.
 
 For a `--path` upload, a mapped `--name` extension decides the type.

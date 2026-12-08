@@ -8647,7 +8647,9 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
             ]);
             expect(g.calls).toEqual([]);
             expect(g.dryRuns).toEqual([]);
-            expect(g.lookups.map((lookup) => lookup.url)).toEqual(row.lookups ?? []);
+            // A row's own backingPath replaces the fake router that records `g.lookups`.
+            if (row.backingPath === undefined)
+              expect(g.lookups.map((lookup) => lookup.url)).toEqual(row.lookups ?? []);
             const note = mode === "block" ? result?.reason : result?.additionalContext;
             expect(note).toContain(row.url);
             for (const correction of row.corrections) expect(note).toContain(correction);

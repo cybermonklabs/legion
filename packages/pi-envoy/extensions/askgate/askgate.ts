@@ -130,12 +130,12 @@ export interface AskGateRegistration {
   readonly loaded: Promise<void>;
   /**
    * Publishes one Dispatch decision record for a gated write the CLI logged as unmarked
-   * (`decision-record.ts`). Such a write was sent outside the form the gate reads, or is a literal
-   * one whose marker the CLI could not consume: its file changed after the review, or its marker
-   * expired. The record's write runs until Dispatch has answered it or the session's shutdown cuts
-   * it, and the caller awaits it outside its own handler. Answers the text for the `recordError`
-   * of the `advisor-gate-record` follow-up the caller then appends when that write failed or was
-   * given up, and undefined when it recorded or when the entry is nothing to record.
+   * (`decision-record.ts`). The main entry calls this only when `asksCarried` is positive.
+   * This covers writes outside the literal grammar and literal writes whose marker the CLI
+   * could not consume, including changed files and expired markers. The record's write runs
+   * until Dispatch answers or shutdown cuts it. The caller awaits it outside its own handler.
+   * Returns the `recordError` text for the `advisor-gate-record` follow-up when the write failed
+   * or was given up, and undefined when it recorded or when the entry is nothing to record.
    */
   readonly recordUnmarked: (request: RecordRequest) => Promise<string | undefined>;
 }
