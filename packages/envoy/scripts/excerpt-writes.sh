@@ -22,12 +22,22 @@
 # MarkStaleExcerpts as the previous build runs it on that schema at a rollback.
 #
 #   scripts/excerpt-writes.sh --base <commit> --head <commit> [--scale <f>] [--large]
+#   scripts/excerpt-writes.sh --registration-check <database url>
 #
 # Both commits are commits of the clone it runs in. --scale (default 1) is the seed's
 # (cmd/dispatch-seed): at 1 the seed takes about an hour and twenty minutes and leaves about 14 GB.
 # --large measures a version too large to cut its excerpts in its request in place of the
 # document above, and writes no day of versions and runs no `analyze` and no test ("The large
 # mode" below).
+# --registration-check runs the large mode's registration check alone (below) on the database
+# <database url> names, and nothing else of the run: it needs psql alone, starts no Postgres,
+# builds nothing and writes nothing, so it runs wherever psql reaches the database, an issue pod's
+# own test server included. It exits 0 where the check passes, or where the base schema predates
+# server_process_excerpts_owed_by_document, and 1 where it refuses, printing what it checked.
+# <database url> must carry no password, as the repository's docs/kubernetes.md says ("Reaching
+# the daemon's database by hand"): bash and psql hold it on their command lines, which every
+# process on the machine can read. libpq takes the password from the file PGPASSFILE names, or
+# from PGPASSWORD.
 #
 # It is what a Job in the cluster's builds namespace runs, from packages/envoy of a clone, on the
 # worker image, which carries Go, the PostgreSQL 18 server with pgvector and legion-testpg. Never
@@ -142,21 +152,21 @@
 # excerpt-writes-large-<side>.md, is the one above followed by a list of 2,000 items, 2,053 blocks
 # (a list is one block and each item's paragraph another), and versions 2 and 3 edit what they
 # edit above. Once the create answers, the script prints the create's line of the kind below where
-# the log holds one, and waits for its drains. Before each of versions 2 and 3, where
-# server_processes has excerpts_owed_by_document, it fails if a server process whose heartbeat is
-# within 15 s (processes.LiveWindow) registers other than true: the head would then also set every
-# mention row null, as a roll beside the base does. Once the version's write answers, it fails
-# unless the server's log carries the line of that write naming the document and the version
-# (`... it holds more blocks than a write indexes in its own request" ... artifact=<id>
-# version=<n> blocks=<b>`), which it prints, and waits for its drains. Each wait for the drains
-# lasts at most EXCERPT_WRITES_DRAIN_BOUND seconds, printing what is still owed once a minute,
-# until the drains have recorded the version: document_block_versions holds the document at that
-# version with no store mark (store_owed_at null), no mention row of the document holds a null
-# excerpt_version, no refs_forms_owed row names it, and, where the table exists, no
-# reference_excerpt_owed row of it is above its freshness (reference_excerpt_freshness, missing
-# read as 0); then it waits for the counters to hold still, so each reading spans the write and its
-# drains. Its lines name the side base-large and head-large. It writes no day of versions, and runs
-# no `analyze` and no TestExcerptStatementPlans.
+# the log holds one, and waits for its drains. Before each of versions 2 and 3 it runs the
+# registration check: where the database holds server_process_excerpts_owed_by_document, it fails
+# if a server process whose heartbeat is within 15 s (processes.LiveWindow) has no row there,
+# since the head would then also set every mention row null, as a roll beside the base does. Once
+# the version's write answers, it fails unless the server's log carries the line of that write
+# naming the document and the version (`... it holds more blocks than a write indexes in its own
+# request" ... artifact=<id> version=<n> blocks=<b>`), which it prints, and waits for its drains.
+# Each wait for the drains lasts at most EXCERPT_WRITES_DRAIN_BOUND seconds, printing what is still
+# owed once a minute, until the drains have recorded the version: document_block_versions holds
+# the document at that version with no store mark (store_owed_at null), no mention row of the
+# document holds a null excerpt_version, no refs_forms_owed row names it, and, where the table
+# exists, no reference_excerpt_owed row of it is above its freshness (reference_excerpt_freshness,
+# missing read as 0); then it waits for the counters to hold still, so each reading spans the write
+# and its drains. Its lines name the side base-large and head-large. It writes no day of versions,
+# and runs no `analyze` and no TestExcerptStatementPlans.
 #
 # Every step prints what it does as an `excerpt-writes:` line. At the end the script prints the
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
@@ -164,14 +174,9 @@
 # as it got and naming the step that failed; the logs stay under the scratch disk.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-root="$(cd ../.. && pwd)"
-readonly root
-# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
-. "$root/scripts/e2e/lib/port-file.sh"
-
 usage() {
   printf 'usage: %s --base <commit> --head <commit> [--scale <f>] [--large]\n' "$0" >&2
+  printf '       %s --registration-check <database url>\n' "$0" >&2
   exit 2
 }
 
@@ -179,18 +184,85 @@ base=''
 head=''
 scale=1
 large=0
+registration_url=''
 while (($# > 0)); do
   case "$1" in
     --base) base="${2:?--base takes a commit}"; shift 2 ;;
     --head) head="${2:?--head takes a commit}"; shift 2 ;;
     --scale) scale="${2:?--scale takes a number}"; shift 2 ;;
     --large) large=1; shift ;;
+    --registration-check) registration_url="${2:?--registration-check takes a database URL}"; shift 2 ;;
     *) usage ;;
   esac
 done
-[[ -n "$base" && -n "$head" ]] || usage
+if [[ -n "$registration_url" ]]; then
+  [[ -z "$base" && -z "$head" ]] && ((large == 0)) || usage
+else
+  [[ -n "$base" && -n "$head" ]] || usage
+fi
 [[ "$scale" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
 readonly large
+
+fail() {
+  printf 'excerpt-writes: %s\n' "$*" >&2
+  exit 1
+}
+
+# sql runs one statement on the measured database, in a psql session of its own, and prints its
+# rows unaligned, one value per line.
+sql() {
+  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$1"
+}
+
+# table_present prints 1 where the measured database holds the table public.<name>, 0 where it
+# does not.
+table_present() {
+  local present
+  present="$(sql "select to_regclass('public.$1') is not null")"
+  case $present in
+    t) printf '1\n' ;;
+    f) printf '0\n' ;;
+    *) fail "to_regclass('public.$1') answered '$present'" ;;
+  esac
+}
+
+# fleet_check is the registration check. Where the measured database holds
+# server_process_excerpts_owed_by_document (registration_table, table_present's answer), it fails
+# if a live server process (heartbeat within 15 s, processes.LiveWindow) has no row there: a build
+# that reads the excerpts a document owes from each refs row alone, beside which a version too
+# large to cut also sets every mention row null (processes.ExcerptsOwedByRow), as a roll does.
+# A base schema without this registration table skips the check. This includes the original
+# reference_excerpt_owed migration, which registered the capability in a column instead.
+fleet_check() {
+  local counts live unregistered
+  if ((registration_table == 0)); then
+    printf 'excerpt-writes: registration check skipped: the schema predates server_process_excerpts_owed_by_document\n'
+    return 0
+  fi
+  counts="$(sql "select count(*) || ' ' || count(*) filter (where not exists (
+      select from server_process_excerpts_owed_by_document e where e.instance = p.instance))
+    from server_processes p where p.heartbeat_at > now() - make_interval(secs => 15)")"
+  [[ "$counts" =~ ^[0-9]+\ [0-9]+$ ]] || fail "server_processes answered '$counts' for its live processes and those with no registration row"
+  read -r live unregistered <<<"$counts"
+  ((unregistered == 0)) || fail "registration check refused: $unregistered of the $live live server processes have no row in server_process_excerpts_owed_by_document, so a version too large to cut would also set every mention row null"
+  printf 'excerpt-writes: registration check passed: each of the %s live server processes has a row in server_process_excerpts_owed_by_document\n' "$live"
+}
+
+# The registration check alone (--registration-check), on the database the URL names.
+if [[ -n "$registration_url" ]]; then
+  command -v psql >/dev/null || fail "psql is required"
+  database_url=$registration_url
+  registration_table="$(table_present server_process_excerpts_owed_by_document)"
+  fleet_check
+  exit 0
+fi
+
+cd "$(dirname "$0")/.."
+root="$(cd ../.. && pwd)"
+readonly root
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
+. "$root/scripts/e2e/lib/port-file.sh"
+
 # list_items is how many items the list that ends the document holds: none by default, and under
 # --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
 # blocks, more than the 2,000 a write indexes in its own request (docs' deferBlockIndexBlocks).
@@ -254,11 +326,6 @@ step() {
   printf 'excerpt-writes: %s %s\n' "$(date -u +%H:%M:%SZ)" "$*"
 }
 
-fail() {
-  printf 'excerpt-writes: %s\n' "$*" >&2
-  exit 1
-}
-
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local status=$?
@@ -285,12 +352,6 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-
-# sql runs one statement on the measured database, in a psql session of its own, and prints its
-# rows unaligned, one value per line.
-sql() {
-  psql "$database_url" -X -A -t -q -v ON_ERROR_STOP=1 -c "$1"
-}
 
 # refs_counters prints n_tup_upd, n_tup_hot_upd and n_dead_tup of refs on one line, read in a
 # session of its own, which is what makes each reading fresh.
@@ -563,46 +624,6 @@ mention_xmins() {
     where r.from_kind = 'artifact' and r.from_id = '$document_id'" | LC_ALL=C sort >"$1"
 }
 
-# table_present prints 1 where the measured database holds the table public.<name>, 0 where it
-# does not.
-table_present() {
-  local present
-  present="$(sql "select to_regclass('public.$1') is not null")"
-  case $present in
-    t) printf '1\n' ;;
-    f) printf '0\n' ;;
-    *) fail "to_regclass('public.$1') answered '$present'" ;;
-  esac
-}
-
-# column_present prints 1 where the measured database's table public.<table> has the column
-# <column>, 0 where it does not.
-column_present() {
-  local present
-  present="$(sql "select count(*) from information_schema.columns
-    where table_schema = 'public' and table_name = '$1' and column_name = '$2'")"
-  case $present in
-    1) printf '1\n' ;;
-    0) printf '0\n' ;;
-    *) fail "information_schema.columns answered '$present' for $1.$2" ;;
-  esac
-}
-
-# fleet_check fails, where server_processes has excerpts_owed_by_document, if a live server
-# process (heartbeat within 15 s, processes.LiveWindow) registers other than true there: a build
-# that reads the excerpts a document owes from each refs row alone, beside which a version too
-# large to cut also sets every mention row null (processes.ExcerptsOwedByRow), as a roll does.
-fleet_check() {
-  local live
-  if ((by_row_column == 0)); then
-    return 0
-  fi
-  live="$(sql "select count(*) from server_processes
-    where excerpts_owed_by_document is not true and heartbeat_at > now() - make_interval(secs => 15)")"
-  [[ "$live" =~ ^[0-9]+$ ]] || fail "server_processes answered '$live' live processes that owe excerpts by row"
-  ((live == 0)) || fail "$live live server processes register excerpts_owed_by_document other than true, so the $server_side server would also set every mention row null"
-}
-
 # deferral_line prints the line of the server's log in which the write of version (its argument)
 # of the document left its blocks to the block-index reconciliation, and answers 1 where the log
 # holds none.
@@ -738,9 +759,9 @@ measure() {
     forms_table="$(table_present refs_forms_owed)"
     owed_table="$(table_present reference_excerpt_owed)"
     freshness_table="$(table_present reference_excerpt_freshness)"
-    by_row_column="$(column_present server_processes excerpts_owed_by_document)"
-    printf 'excerpt-writes: the %s schema holds (1) or lacks (0): refs_forms_owed %s, reference_excerpt_owed %s, reference_excerpt_freshness %s, server_processes.excerpts_owed_by_document %s\n' \
-      "$side" "$forms_table" "$owed_table" "$freshness_table" "$by_row_column"
+    registration_table="$(table_present server_process_excerpts_owed_by_document)"
+    printf 'excerpt-writes: the %s schema holds (1) or lacks (0): refs_forms_owed %s, reference_excerpt_owed %s, reference_excerpt_freshness %s, server_process_excerpts_owed_by_document %s\n' \
+      "$side" "$forms_table" "$owed_table" "$freshness_table" "$registration_table"
   fi
   step "measure $side: create $document_name on $issue through the API as $person"
   document_text 1 >"$dir/v1.md"
