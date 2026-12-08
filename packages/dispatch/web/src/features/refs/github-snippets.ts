@@ -28,8 +28,11 @@
  * at most `ANSWERS_LIMIT` of them, every answer kept for another reader is forgotten when the reader
  * changes, and a read still out for one is never drawn for the next. Every draw of one link while
  * its read is out waits on that one read, so a page that draws one link many times, or draws it
- * again, reads it once. The answer of a link at a branch or a tag names the commit the branch named
- * when it was read, so it is read again once it is `BRANCH_ANSWER_MS` old.
+ * again, reads it once. Lines read at a commit are drawn again for the life of the page, since the
+ * commit fixes them; every other answer is read again once it is `BRANCH_ANSWER_MS` old. The
+ * answer of a link at a branch or a tag names the commit the branch named when it was read, and a
+ * null answer, at a commit too, may come of a passing GitHub failure or of the reader's access,
+ * either of which can change.
  */
 import type { GitHubSnippetLines } from "@legion/contracts";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
@@ -325,7 +328,12 @@ type GitHubSnippet = DrawnGitHubSnippet | null;
 
 /** How many links' answers the page keeps; the oldest goes first. */
 const ANSWERS_LIMIT = 64;
-/** How long the answer of a link at a branch or a tag is drawn again before it is read again. */
+/** How long a kept answer is drawn again before the link is read again: the answer of a link at a
+ *  branch or a tag, which names the commit the branch named when it was read, and a null answer,
+ *  at a commit too. A commit fixes a file's lines, so lines read at a commit are drawn again for
+ *  the life of the page, but a null need not be a fact of the commit: the route also answers it
+ *  for a passing GitHub failure, which the server keeps nowhere, and for a reader who sees no
+ *  project naming the repository, who may be granted one later. */
 const BRANCH_ANSWER_MS = 60_000;
 
 /** The signed-in reader every kept answer and read in flight is theirs; "" before one is known. */
@@ -348,8 +356,10 @@ export function setGitHubSnippetReader(login: string): void {
 
 /** Draws `link`'s snippet through `draw` once its answer is known: at once from a kept answer, else
  *  when the one read of the link answers, with null for no snippet and for a read that failed,
- *  which is kept nowhere, so a later draw asks again. Answers the cancel, after which `draw` is not
- *  called. */
+ *  which is kept nowhere, so a later draw asks again. Lines at a commit are kept for the life of
+ *  the page; every other answer, a null one at a commit included, is drawn again only while it is
+ *  younger than `BRANCH_ANSWER_MS`, since a passing GitHub failure or the reader's access gave that
+ *  null and the next read may give lines. Answers the cancel, after which `draw` is not called. */
 export function requestGitHubSnippet(
   link: GitHubLineLink,
   draw: (snippet: GitHubSnippet) => void
@@ -357,7 +367,10 @@ export function requestGitHubSnippet(
   const key = JSON.stringify([reader, link.owner, link.repo, link.blob, link.from, link.to]);
   const kept = answers.get(key);
   const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
-  if (kept !== undefined && (atACommit || Date.now() - kept.at < BRANCH_ANSWER_MS)) {
+  if (
+    kept !== undefined &&
+    ((atACommit && kept.snippet !== null) || Date.now() - kept.at < BRANCH_ANSWER_MS)
+  ) {
     draw(kept.snippet);
     return () => {};
   }

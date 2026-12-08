@@ -1,5 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import type { GitHubSnippetAnswer } from "@legion/contracts";
+import { settled } from "@legion/test-fixtures/wait";
 
+import { api } from "../../api/client";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,
@@ -10,6 +13,8 @@ import {
   gitHubSnippetFigure,
   gitHubSnippetHeader,
   parseGitHubLineLink,
+  requestGitHubSnippet,
+  setGitHubSnippetReader,
   standaloneGitHubLineLink,
 } from "./github-snippets";
 import { finishBlock } from "./MarkdownBody";
@@ -248,6 +253,79 @@ test("an answer with no snippet, or a snippet with no lines, draws the link alon
     lines: ["one"],
     path: "notes.txt",
   });
+});
+
+/** The two lines `NOTES` names, at `COMMIT`, as the route answers them. */
+const NOTES_LINES = { commit: COMMIT, lines: ["one", "two"], path: "notes.txt" };
+/** An hour, far past the time the answer of a link at a branch is drawn again. */
+const AN_HOUR_MS = 3_600_000;
+
+/** The route's stand-in of the row that runs, put back after the row. */
+let snippetRoute: Mock<typeof api.getGitHubSnippet> | undefined;
+
+// A row whose wait or assertion fails never reaches a `finally` of its own, so the route, the
+// clock and the reader whose answers the page keeps are put back here, before the next row.
+afterEach(() => {
+  snippetRoute?.mockRestore();
+  snippetRoute = undefined;
+  setSystemTime();
+  setGitHubSnippetReader("");
+});
+
+/** Stands in for the route, which answers `answers` in turn, and refuses a read past them. */
+function routeAnswering(...answers: GitHubSnippetAnswer[]): Mock<typeof api.getGitHubSnippet> {
+  const route = spyOn(api, "getGitHubSnippet").mockRejectedValue(
+    new Error("the route was read more often than the row answers")
+  );
+  for (const answer of answers) route.mockResolvedValueOnce(answer);
+  snippetRoute = route;
+  return route;
+}
+
+/** The link to `NOTES`' two lines at `COMMIT`. */
+function notesAtACommit(): GitHubLineLink {
+  const link = parseGitHubLineLink(
+    `https://github.com/acme/widgets/blob/${COMMIT}/notes.txt#L1-L2`
+  );
+  if (link === undefined) throw new Error("the link at a commit reads as no line link");
+  return link;
+}
+
+/** What `requestGitHubSnippet` draws for `link`, once it draws it. */
+function drawnFor(link: GitHubLineLink): Promise<DrawnGitHubSnippet | null> {
+  const { promise, resolve } = Promise.withResolvers<DrawnGitHubSnippet | null>();
+  requestGitHubSnippet(link, resolve);
+  return settled(`the draw of ${link.blob}`, promise);
+}
+
+test("a null answer at a commit is drawn again only while it is fresh, so the lines the route gives later are drawn", async () => {
+  setGitHubSnippetReader("null-then-lines-reader");
+  const start = Date.now();
+  setSystemTime(start);
+  const route = routeAnswering({ snippet: null }, { snippet: NOTES_LINES });
+  const link = notesAtACommit();
+  expect(await drawnFor(link)).toBeNull();
+  expect(route).toHaveBeenCalledTimes(1);
+  // At once, the kept null is drawn again with no read.
+  expect(await drawnFor(link)).toBeNull();
+  expect(route).toHaveBeenCalledTimes(1);
+  // A null is no fact of the commit: once it is no longer fresh the route is read again.
+  setSystemTime(start + AN_HOUR_MS);
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  expect(route).toHaveBeenCalledTimes(2);
+});
+
+test("lines at a commit are drawn again an hour later with no second read", async () => {
+  setGitHubSnippetReader("commit-lines-reader");
+  const start = Date.now();
+  setSystemTime(start);
+  const route = routeAnswering({ snippet: NOTES_LINES });
+  const link = notesAtACommit();
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  expect(route).toHaveBeenCalledTimes(1);
+  setSystemTime(start + AN_HOUR_MS);
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  expect(route).toHaveBeenCalledTimes(1);
 });
 
 test("a snippet's header names the repository, the path, the lines and the commit", () => {
