@@ -7,41 +7,73 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// openWatchedRegistry opens a session registry whose KV watcher has finished its initial scan.
-func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
+// openWatchedRegistry opens a session registry on conn whose KV watcher has finished its initial
+// scan.
+func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
 	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	cacheReady(t, registry)
 	return registry
 }
 
 // StopWatch runs in the listener's shutdown before the NATS drain and outside its deadline, so it
-// makes no request of the server: with the server unresponsive it still returns at once.
+// makes no request of the server: with the server unresponsive it still returns at once. The row
+// holds nats.go's connection lock as a write that cannot finish while the server does not answer
+// holds it (testnats.HandshakeHold.HoldWriteLock, which freezes the hold and takes the lock
+// itself), so a request, any other write StopWatch made, and any read of the connection's state
+// (Status, IsConnected) would wait for that lock and never return while it is held: StopWatch
+// returning while the lock is still held is the claim, however long a loaded machine takes to run
+// it. The connection sets no flusher timeout (natsgo.FlusherTimeout(0)), so nats.go never gives
+// up a write that the frozen hold blocks.
+//
+// That the lock was held throughout is shown by a read of the connection's status begun before
+// StopWatch and still unanswered once StopWatch has returned: a read that answered says the lock
+// was free at some point, and the row is then no evidence either way. HoldWriteLock returns once it
+// holds the lock, which no reading of how long nats.go takes decides, so a correct StopWatch never
+// fails that guard. A read that has not answered is waiting for the lock, with one exception the
+// row cannot see: a read whose goroutine has signalled but not yet asked for the status when
+// StopWatch returns.
 func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
-	srv, uri := testnats.Start(t)
-	registry := openWatchedRegistry(t, uri)
-
-	thaw := srv.Freeze(t)
-	t.Cleanup(thaw)
-
-	started := time.Now()
-	registry.StopWatch()
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("StopWatch took %s against an unresponsive server, want it to return at once", elapsed)
+	_, uri := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, uri)
+	// The first connection waits for JetStream to answer through the hold (testnats.Connect).
+	testnats.Connect(t, hold.URL()).Close()
+	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0))
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
 	}
+	t.Cleanup(conn.Close)
+	registry := openWatchedRegistry(t, conn)
+
+	release := hold.HoldWriteLock(t, conn)
+	reading := make(chan struct{})
+	read := make(chan natsgo.Status, 1)
+	go func() {
+		close(reading)
+		read <- conn.Status()
+	}()
+	waitClosed(t, reading, "the read of the connection's status to begin")
+	stopped := make(chan struct{})
+	go func() {
+		registry.StopWatch()
+		close(stopped)
+	}()
+	waitClosed(t, stopped, "StopWatch to return while the connection's lock is held")
+	select {
+	case status := <-read:
+		t.Fatalf("inconclusive: the read of the connection's status begun before StopWatch answered %v before StopWatch had returned, so the connection's lock was free while StopWatch ran", status)
+	default:
+	}
+	release()
 }
 
 // StopWatch is final: a Rewatch after it, from a recovery's reconnect hook or a self-health rebuild
@@ -54,11 +86,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	cacheReady(t, registry)
 
 	var logs lockedWriter
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
@@ -70,10 +98,11 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err := conn.Drain(); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !conn.IsClosed() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, "the drain to close the connection", conn.IsClosed)
+	// No event marks the moment after which an ERROR could no longer come: under the claim no
+	// watcher exists to log one, and the watcher StopWatch retired, which the same drain ends,
+	// reports its end to nothing this package can read. So this settle stays a fixed span; a
+	// machine slower than it can only pass the checks below falsely, never fail them.
 	time.Sleep(500 * time.Millisecond)
 
 	if err := registry.WatchErr(); err != nil {

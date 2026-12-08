@@ -31,7 +31,7 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(r.StopWatch)
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	waitFor(t, "the registry's copy to follow the bucket", r.watcher.Following)
 	return r
 }
 
@@ -39,7 +39,7 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 // whether it kept it or evicted it: the copy's fence holds the revision of every record it applied.
 func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64) {
 	t.Helper()
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the registry's copy to apply "+key+"'s record at revision "+strconv.FormatUint(revision, 10), func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		_, epoch := r.watcher.Handle()

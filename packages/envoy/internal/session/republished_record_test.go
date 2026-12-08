@@ -514,7 +514,7 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	if err := other.SetRepositoryGap(ctx, sessionID, mark); err != nil {
 		t.Fatalf("the relay's mark: %v", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the cache to apply the writer's registration and the relay's mark", func() bool {
 		cached, err := r.Get(sessionID)
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})

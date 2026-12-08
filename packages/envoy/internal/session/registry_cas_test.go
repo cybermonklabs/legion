@@ -125,7 +125,7 @@ func TestAHeartbeatKeepsARegistrationFieldThisBuildDoesNotKnow(t *testing.T) {
 	if _, err := a.watcher.KV().Put(sessionID, fmt.Appendf(nil, `{"session_id":%q,"port":4242,"machine_id":"box-a","dir":"/work","updated_at":%d,"projects":null,"future_field":{"kept":true}}`, sessionID, time.Now().UnixMilli())); err != nil {
 		t.Fatalf("store a newer build's registration: %v", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the cache to take the newer build's registration of "+sessionID, func() bool {
 		_, err := a.Get(sessionID)
 		return err == nil
 	})
