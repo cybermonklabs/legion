@@ -571,7 +571,8 @@ export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: s
       if (start?.offset !== undefined && end?.offset !== undefined) {
         // A task item's first paragraph opens with its checkbox. The task list extension moves the
         // paragraph's start past the `]` and the space, tab or line ending after it, unless that
-        // character is the whole of the text it opens (as before `**b**`): then the start stays at
+        // character is the whole of the text it opens (as before `**b**`) or no text follows the
+        // checkbox on its line (as before trailing spaces, a hard break): then the start stays at
         // the `[`, whose line opens no directive. Where a space or a tab follows the `]`, the
         // paragraph's first line is the checkbox's, which the document service reads from the
         // checkbox (pmdoc `paragraphDirectiveReason`), where it opens no directive.

@@ -1,9 +1,11 @@
 /**
  * Go's block-parser reading of the first line under a task checkbox that ends its line.
- * The task-list extension moves the paragraph's offset past one character after `]`, leaving
- * this line's container prefixes in the source slice. Unlike the ordinary paragraph reading,
- * the block parser consumes those prefixes, then accepts only spaces and tabs as indentation.
- * This helper reads that line and the enclosing containers' opening lines, not a document prefix.
+ * The task-list extension moves the paragraph's offset past one character after `]`, or leaves it
+ * at the checkbox's `[` where no text follows the checkbox on its line (trailing spaces there read
+ * as a hard break), so the paragraph's source keeps the next line's container prefixes. Unlike the
+ * ordinary paragraph reading, the block parser consumes those prefixes, then accepts only spaces
+ * and tabs as indentation. This helper reads that line, the rest of the checkbox's line and the
+ * enclosing containers' opening lines, not a document prefix.
  */
 
 interface MarkdownContainer {
@@ -101,6 +103,22 @@ function lineEnd(source: string, offset: number): number {
   return end === -1 ? source.length : end;
 }
 
+/** Where the line under the checkbox starts, or undefined where the rest of the checkbox's line
+ *  holds the paragraph's text. A paragraph starting past an LF starts that line. One starting on
+ *  the checkbox's line, at its `[` or past the CR of CRLF, moves to the next line only where the
+ *  rest of its line is blank: past the checkbox, if the paragraph starts at it, only spaces and
+ *  tabs, and a CR before the LF. */
+function lineUnderCheckbox(source: string, paragraphStart: number): number | undefined {
+  if (source[paragraphStart - 1] === "\n") return paragraphStart;
+  let offset = paragraphStart;
+  if (source[offset] === "[" && source[offset + 2] === "]") offset += 3;
+  while (source[offset] === " " || source[offset] === "\t") offset++;
+  // The extension skips just one source character of CRLF. Goldmark splits lines at LF, so a
+  // lone CR opens no new block-parser line; an LF left after a CR still ends the checkbox's line.
+  if (source[offset] === "\r") offset++;
+  return source[offset] === "\n" ? offset + 1 : undefined;
+}
+
 /** A list item's content starts after its marker and one to four columns of spacing. A marker
  *  ending its line, or followed by five or more columns, contributes only one spacing column.
  *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too. */
@@ -127,11 +145,8 @@ export function taskContinuationDirectiveLine(
   paragraphStart: number,
   ancestors: readonly MarkdownContainer[]
 ): string | undefined {
-  let start = paragraphStart;
-  // The extension skips just one source character of CRLF. Goldmark splits lines at LF, so a
-  // lone CR opens no new block-parser line; an LF left after the skipped CR still ends this one.
-  if (source[start - 1] === "\r" && source[start] === "\n") start++;
-  if (source[start - 1] !== "\n") return undefined;
+  const start = lineUnderCheckbox(source, paragraphStart);
+  if (start === undefined) return undefined;
   const end = lineEnd(source, start);
   const containers: Container[] = [];
   for (const node of ancestors) {

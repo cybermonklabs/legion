@@ -228,11 +228,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 71. A task item's first line read from its checkbox.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` refuses nothing on the first line of a task item's first paragraph where that line is the checkbox's, since the document service reads it from the checkbox (pmdoc's `paragraphDirectiveReason`).
-    mdast-util-gfm-task-list-item starts that paragraph past the checkbox's `]` and one following source character, so the line is the checkbox's where the two characters before the paragraph's start are a `]` and a space or a tab.
-    Where the checkbox ends its line, the function also judges only the first line under it as Go's block parser does, through `taskContinuationDirectiveLine` from `./task-continuation-line`, Legion's own module.
+    mdast-util-gfm-task-list-item starts that paragraph past the checkbox's `]` and one following source character, so the line is the checkbox's where the two characters before the paragraph's start are a `]` and a space or a tab; where no text follows the checkbox on its line (trailing spaces there read as a hard break), it leaves the start at the checkbox's `[`.
+    Where the checkbox ends its line, the function also judges only the first line under it as Go's block parser does, through `taskContinuationDirectiveLine` from `./task-continuation-line`, Legion's own module, which finds that line past a blank rest of the checkbox's line: past the checkbox where the paragraph starts at it, only spaces and tabs, and a CR before the LF.
     That helper consumes matching container prefixes in order: a quote's marker and optional spacing, a list item's content indentation, a footnote definition's four columns, and up to a typed block's opening indentation.
     A missing prefix stops that stripping for a lazy continuation, and only spaces and tabs making fewer than four columns before a colon let the block-parser reading refuse the line.
-    The helper measures each list item's content indentation from its marker's source position, its indentation before the marker and its spacing after it, reads only the line under the checkbox and its containers' opening lines, and accounts for the task extension skipping only the CR of CRLF.
+    The helper measures each list item's content indentation from its marker's source position, its indentation before the marker and its spacing after it, reads only the line under the checkbox, the rest of the checkbox's line and its containers' opening lines, and accounts for the task extension skipping only the CR of CRLF.
     Later lines and paragraphs keep their existing reading.
     Its `MarkdownNode` carries the list item's `checked`, and its comments say why.
 
