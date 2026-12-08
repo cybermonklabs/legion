@@ -101,6 +101,9 @@ body: |-
   answers, including creation of a question of a missing key, stay as before.
   Block-index marking rule 2 versions the comment row-name update's fenced UUID-key input.
   Rule 1's digest remains recorded, and each rule keeps its own cursors, horizons and marks.
+  Private-project bucket reads now log their start before reading the stream or subscribing, and
+  their completion after applying the copy, with matching generation and stream-read identities.
+  The completion count survives watcher replacement.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

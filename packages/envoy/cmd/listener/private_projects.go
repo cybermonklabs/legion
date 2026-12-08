@@ -164,6 +164,14 @@ type privateProjects struct {
 	// (heldValue).
 	values  kvwatch.Copy[heldValue]
 	applied uint64
+	// read counts non-retired completed reads across watcher replacements, starting at 1.
+	read uint64
+	// completed is the greatest completed (copy generation, stream read) pair, not necessarily
+	// the last to finish: overlapping attempts can install and complete out of start order.
+	completed privateProjectsRead
+	// completedChanged is made only by a blocked waitReadAfter, then closed and cleared when
+	// completed advances. Reads allocate no channel when nobody waits.
+	completedChanged chan struct{}
 	// span numbers the stretches in which the view applied every record of its bucket as the
 	// bucket stored it: it moves at each gap (gapLocked), and the view's one gap test
 	// (unbrokenLocked) reads it. It starts at 1, so the zero span, of a value the view did not
@@ -216,6 +224,40 @@ type privateProjects struct {
 	// waiting is what the listener's writers deferred until the view answers a project public or
 	// private (whenAnswered), by the key each waits under.
 	waiting map[string]answerWait
+}
+
+// privateProjectsRead identifies an attempt within the view, across watcher replacements.
+type privateProjectsRead struct {
+	generation uint64
+	streamRead uint64
+}
+
+// after reports whether r began after the sampled boundary, including a later copy generation.
+func (r privateProjectsRead) after(generation, streamRead uint64) bool {
+	return r.generation > generation || r.generation == generation && r.streamRead > streamRead
+}
+
+// waitReadAfter waits for a completed read that began after the sampled boundary. The identity
+// and change channel are read together under mu, so neither an early completion nor a later
+// completion of an older overlapping attempt can hide a qualifying read.
+func (v *privateProjects) waitReadAfter(ctx context.Context, generation, streamRead uint64) error {
+	for {
+		v.mu.Lock()
+		if v.completed.after(generation, streamRead) {
+			v.mu.Unlock()
+			return nil
+		}
+		if v.completedChanged == nil {
+			v.completedChanged = make(chan struct{})
+		}
+		changed := v.completedChanged
+		v.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // newPrivateProjects is a view that has had no answer yet; start begins it.
@@ -1113,7 +1155,9 @@ func (v *privateProjects) watch(kv bus.KeyValue) {
 		v.mu.Unlock()
 		return
 	}
-	watcher := kvwatch.New("private projects", kv, privateProjectsCopy{v: v, generation: v.generation}, kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now))
+	cache := privateProjectsCopy{v: v, generation: v.generation}
+	watcher := kvwatch.New("private projects", kv, cache,
+		kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now), kvwatch.WithReadStart(cache.readStarting))
 	v.watcher = watcher
 	if v.state == privateProjectsLost {
 		v.carryUntil = v.now().Add(privatebucket.ReconcileEvery)
@@ -1479,6 +1523,22 @@ func (c privateProjectsCopy) retiredLocked() bool {
 	return c.generation != c.v.generation
 }
 
+// readStarting logs the attempt before its stream read or subscription. Logging under the
+// view's lock orders it against retirement, so a retired copy writes no start line.
+// The watcher calls it without its own locks held.
+func (c privateProjectsCopy) readStarting(streamRead uint64) {
+	v := c.v
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if c.retiredLocked() {
+		return
+	}
+	v.logger.Info("private projects: bucket read starting",
+		slog.String("bucket", privatebucket.Bucket),
+		slog.Uint64("generation", c.generation),
+		slog.Uint64("stream_read", streamRead))
+}
+
 // BeginRead begins a read of the copy's bucket, a gap in what the view applied (gapLocked): a read
 // of the whole bucket delivers each key's last record, not the puts before it. The first read of a
 // watch begun after the view lost its bucket (privateProjectsLost) reads a bucket created again,
@@ -1560,6 +1620,9 @@ func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 // lost bucket or from the copy as a recreated read began (endCarry). A read that lost keys, or that
 // leaves the copy of a stream that has stored a message with no key list, logs it at WARN: every
 // such project answers unknown until Dispatch's reconcile writes the bucket again.
+// It publishes the completed identity only after that work, and captures the completion event
+// under mu before logging it after unlocking. Older overlapping completions never lower the
+// identity a waiter can observe, though each non-retired completion advances the read count.
 func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
@@ -1579,7 +1642,35 @@ func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	lost, missing := len(v.lost)-lostBefore, v.listMissingLocked()
 	restored := v.confirmLocked()
 	v.answerLocked(nil)
+	v.read++
+	readNumber := v.read
+	keys, held := v.values.Len(), len(v.held)
+	keyList := "missing"
+	if value, exists := v.values.Get(privatebucket.KeyListKey); exists {
+		keyList = "invalid"
+		if _, valid := value.value.(privatebucket.KeyList); valid {
+			keyList = "present"
+		}
+	}
+	identity := privateProjectsRead{generation: c.generation, streamRead: read.StreamRead}
+	if identity.after(v.completed.generation, v.completed.streamRead) {
+		v.completed = identity
+		if v.completedChanged != nil {
+			close(v.completedChanged)
+			v.completedChanged = nil
+		}
+	}
 	v.mu.Unlock()
+	v.logger.Info("private projects: bucket read completed",
+		slog.String("bucket", privatebucket.Bucket),
+		slog.Uint64("read", readNumber),
+		slog.Uint64("generation", c.generation),
+		slog.Uint64("stream_read", read.StreamRead),
+		slog.Uint64("last_seq", read.LastSeq),
+		slog.Int("keys", keys),
+		slog.Int("held", held),
+		slog.Int("lost", lost),
+		slog.String("key_list", keyList))
 	if lost > 0 || missing {
 		v.logger.Warn("private projects: a complete read of the bucket did not find keys the view held, with no delete or purge marker, or found no key list in a stream that has stored messages, as after a purge of the bucket's stream; each such project answers unknown, and no person is taken as no limited member while the list is missing, until Dispatch writes the keys and the list again",
 			slog.String("bucket", privatebucket.Bucket), slog.Int("lost_keys", lost), slog.Bool("key_list_missing", missing))

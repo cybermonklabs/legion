@@ -106,6 +106,30 @@ A project answers private while the view is current, holds a key list or reads a
 Both starting gates, `/v1`'s and the webhooks', wait for the view's first answer (a refusal, a missing bucket or the copy's first complete read), so a request before it gets the gate's `service starting` and never a fail-closed answer.
 A project that answers unknown is refused `503` with code `private_projects_unconfirmed` and `Retry-After: 2` by the publish route, for a topic whose project `contracts.SubjectProject` reads, and by the send route, for a send of that project (`refuseUnknown`); the Slack route answers every event so while any project answers unknown; a publish that names no project, a team topic, passes.
 
+Each private-bucket read attempt logs INFO `private projects: bucket read starting` through the optional `kvwatch.WithReadStart` callback.
+The callback runs synchronously, outside the watcher's locks, after assigning `StreamRead` and before both `ReadStreamState` and `WatchKeys`.
+Its fields are exactly `bucket`, `generation` (the copy's view generation) and `stream_read` (the attempt's number within its watcher).
+The start has no `last_seq`, because the stream read has not run.
+The view orders the start line against retirement under its own lock, so a retired copy logs no start.
+
+Each non-retired `CompleteRead` logs INFO `private projects: bucket read completed` after applying the sweep, last sequence, confirmation and first answer.
+It captures the fields under the view's lock and writes the line after unlocking, so a request after the line reads already-applied state.
+Its fields are `bucket`, `read`, `generation`, `stream_read`, `last_seq`, `keys`, `held`, `lost` and `key_list`.
+`read` counts completions from 1 across reconnects and watcher replacements, and the pair `(generation, stream_read)` identifies the exact completed attempt.
+`last_seq` is that attempt's stream-read sequence, `keys` counts entries still in the copy, `held` counts held keys, and `lost` counts keys this read lost.
+`key_list` is `missing` for no entry, `present` for a valid list (including a retained last-valid list), or `invalid` for an entry with no valid list.
+Neither event names a project key, session, person, token or raw bucket value.
+A retired completion changes no counter or signal and logs nothing, and ordinary puts and a steady watch log neither event.
+
+The view's internal completion signal keeps the greatest completed `(generation, stream_read)` pair and wakes waiters only after applying the read.
+Its change channel is allocated only when a waiter blocks, then closed and cleared when the identity advances.
+An older overlapping attempt that finishes later cannot erase evidence of a qualifying completion.
+A post-purge barrier samples the view generation and watcher's `StreamReads` after the purge, before requesting a read.
+Only a completion from that generation with a greater `stream_read`, or any later generation, satisfies the barrier.
+The Go barrier waits on this signal, not logs or `WaitFollowing`, and fails as unestablished if its deadline expires.
+An operator's log barrier matches a completion to a start written after the post-purge log offset by the exact identity pair.
+Neither `BeginRead`, a completion count alone, nor another attempt's following flag proves that the qualifying attempt began after the purge.
+
 Every writer of the listener decides a message's subject from the view's one answer for its project (`answerOf`, `inForm`, `cmd/listener/delivery.go`): a message of a project the view answers private is stored on `private.<P>.<S>`, and so is every copy of it, its forward, its kept copy, the kept lane's cursor and expiry notice, its takeover and handover records, its Legion hand-off, its wake and its exception report (`bus.ExceptionSubject` keeps the form).
 While the view answers a project unknown, a copy is stored, in the private form, only where its reader reads both forms: the kept copy, a takeover's copy and a withdrawal mark on the role's kept lane (`bus.NextInEitherForm`), the kept lane's cursor, a kept copy's expiry notice, and the takeover and handover records.
 A copy whose reader reads one form is stored in neither form until the view can tell: a session's consumer filters on a project's private form only as the view answered when its filter was last written, and the Legion daemon reads the wake and the role lanes' exceptions in the public form alone.
