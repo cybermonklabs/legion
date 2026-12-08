@@ -9,8 +9,9 @@ body: |-
   Equal-rank moves can return 409 RANK_CONTENDED without applying anything while an earlier
   release still serves or placement keeps changing. The issue list accepts order=rank on v1
   and sort=rank on v2; v1 pages report their order so clients can refuse an older server's
-  status-first listing. Migration 20261206124739_server_processes_rank_lock_order adds
-  server_processes.rank_lock_order, and 20261206144958_issues_rank_order and
+  status-first listing. Migration 20261208092733_server_process_rank_lock_order creates
+  the companion registration table server_process_rank_lock_order without locking
+  server_processes; 20261206144958_issues_rank_order and
   20261206144959_issues_project_rank_order build the listing's indexes concurrently.
 time: 2026-12-06T15:30:00Z
 custom:

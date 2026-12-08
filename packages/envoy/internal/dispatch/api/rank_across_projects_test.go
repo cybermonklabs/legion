@@ -1143,7 +1143,7 @@ func testCrossRankOneNeighbour(t *testing.T) {
 func crossRankRunPause(name string) *storetest.StatementPause {
 	return storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
 		// EarlierRankLockOrder is read after the unlocked run and before any lock.
-		return s.Request == name && strings.Contains(s.SQL, "where rank_lock_order = 0")
+		return s.Request == name && strings.Contains(s.SQL, "from server_process_rank_lock_order")
 	})
 }
 
@@ -1270,7 +1270,7 @@ type crossRankChurn struct {
 type crossRankChurnRead struct{}
 
 func (c *crossRankChurn) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "where rank_lock_order = 0") {
+	if strings.Contains(data.SQL, "from server_process_rank_lock_order") {
 		return context.WithValue(ctx, crossRankChurnRead{}, true)
 	}
 	return ctx
@@ -1684,9 +1684,14 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	r := newCrossRankRig(t, trace)
 	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
 	low, high, other := r.issue("TT", "A", 4), r.issue("TT", "G", 5), r.issue("QQ", "y", 6)
-	seedExec(t, r.db, "current live build", `insert into server_processes
-		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, rank_lock_order, heartbeat_at)
-		values (gen_random_uuid(), 'this-build', '', '{}', $1, $2, now() + interval '1 hour')`, store.OwnerLockProtocol, processes.RankLockOrder)
+	seedExec(t, r.db, "current live build", `with registered as (
+		insert into server_processes
+			(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'this-build', '', '{}', $1, now() + interval '1 hour')
+		returning instance
+	)
+	insert into server_process_rank_lock_order (instance, rank_lock_order)
+	select instance, $2::integer from registered`, store.OwnerLockProtocol, processes.RankLockOrder)
 	var earlier string
 	if err := r.db.Pool.QueryRow(t.Context(), `insert into server_processes
 		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
@@ -1737,7 +1742,7 @@ func testCrossRankContention(t *testing.T) {
 			reads := 0
 			target := index + 2
 			pauses[index] = storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
-				if s.Request != name || !strings.Contains(s.SQL, "where rank_lock_order = 0") {
+				if s.Request != name || !strings.Contains(s.SQL, "from server_process_rank_lock_order") {
 					return false
 				}
 				reads++

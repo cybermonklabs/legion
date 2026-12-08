@@ -2572,7 +2572,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build takes them through the `issue-rank` and `priority-rank` rows in `advisorystore`.
   While the last release serves, two board PATCHes, one on each build, can deadlock if they both take the owner lock of one issue: the moved issue, a neighbour, the parent that a status change or a reparent appends to, or an issue under it that takes its priority from it.
   The last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
-  While a process whose live `server_processes` row reads `rank_lock_order = 0` serves, as every release before migration `20261206124739_server_processes_rank_lock_order` registers, a board move of this build next to equal ranks answers retryable `409 RANK_CONTENDED` before any lock, with nothing applied.
+  This build registers `rank_lock_order = 1` in `server_process_rank_lock_order`, keyed by its instance (migration `20261208092733_server_process_rank_lock_order`).
+  Admission writes the companion and `server_processes` row atomically; deregistration and prune delete both in one statement.
+  The companion has no foreign key or default, so its migration takes no lock on `server_processes`.
+  While a parent whose heartbeat is within `processes.LiveWindow` has no companion row or one at 0, as every earlier release registers, a board move of this build next to equal ranks answers retryable `409 RANK_CONTENDED` before any lock, with nothing applied.
   On an equal-rank rewrite, this build tries the rank locks without waiting once it holds the owner locks, in ascending key order up to the first one it does not get: a failed try rolls the whole attempt back, and the move waits for that rank lock alone in a transaction of its own before it tries again.
   A board PATCH that reparents into a root of The Spec takes the spec terms lock: the last release takes it after the rank lock, and this build takes it before the rank lock.
   Two such PATCHes still cannot deadlock on that pair: a reparent is a dependency write on both builds, so each takes its projects' dependency locks and the deployment's first, before the rank lock and the spec terms lock, and the second waits there holding nothing.

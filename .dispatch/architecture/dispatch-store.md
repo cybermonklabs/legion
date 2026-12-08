@@ -68,7 +68,9 @@ Rank-lock contention does not spend the three changed-placement attempts and nev
 After three changed attempts the PATCH answers retryable `409 RANK_CONTENDED` with nothing applied; pre-transaction close settlement runs only once.
 Each rewritten issue gets its own quiet `issue.updated`, with a full new issue payload, `changed: ["rank"]`, the writer as actor, and `cause: {kind: "rank", issue: <moved key>}`.
 The moved issue's answer and event name no rewritten issue.
-This build registers `server_processes.rank_lock_order = 1`; while `processes.EarlierRankLockOrder` finds a live row at the default 0, equal-path moves answer `409 RANK_CONTENDED` before any lock, and unequal moves continue.
+This build registers `rank_lock_order = 1` in `server_process_rank_lock_order` atomically with its `server_processes` row; deregistration and prune delete both in one statement.
+The companion table has no foreign key or default, so its migration takes no lock on `server_processes`.
+While `processes.EarlierRankLockOrder` finds a live parent with no companion row or one at 0, equal-path moves answer `409 RANK_CONTENDED` before any lock, and unequal moves continue.
 That check uses `processes.LiveWindow`, so a lapsed heartbeat does not prolong the rollout refusal until pruning.
 `EarlierRankLockOrder` is the early rollout refusal, not the lock-safety guarantee: an older process can register after the probe or keep serving with a lapsed heartbeat.
 Equal-rank rewrites never wait for rank keys while holding issue-owner locks.

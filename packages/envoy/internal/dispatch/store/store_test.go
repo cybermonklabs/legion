@@ -303,6 +303,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"reference_excerpt_owed",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
 		"user_issue_state",

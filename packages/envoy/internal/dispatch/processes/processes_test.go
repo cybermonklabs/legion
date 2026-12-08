@@ -420,6 +420,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
 	}
+	if _, _, _, rank := registryRows(t, database.Pool, registration.ID); rank {
+		t.Error("the deregistered process's registration row is still in server_process_rank_lock_order")
+	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
 	}
@@ -460,17 +463,26 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
 	}
+	if _, _, _, rank := registryRows(t, database.Pool, old.ID); rank {
+		t.Error("the prune loop left the pruned process's row in server_process_rank_lock_order")
+	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
 	}
+	if _, _, _, rank := registryRows(t, database.Pool, recent.ID); !rank {
+		t.Error("the prune loop deleted the rank registration of a process whose heartbeat is nine minutes old")
+	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's registration row")
+	}
+	if _, _, _, rank := registryRows(t, database.Pool, live.ID); !rank {
+		t.Error("the prune loop deleted a live process's rank registration")
 	}
 }
 
@@ -1115,7 +1127,7 @@ func TestRegisterRecordsThisBuildsRankLockOrder(t *testing.T) {
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "rank-owner-first", "K0")
 	var order int
-	if err := database.Pool.QueryRow(t.Context(), `select rank_lock_order from server_processes where instance = $1`, registration.ID).Scan(&order); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select rank_lock_order from server_process_rank_lock_order where instance = $1`, registration.ID).Scan(&order); err != nil {
 		t.Fatal(err)
 	}
 	if order != RankLockOrder || RankLockOrder != 1 {
@@ -1149,6 +1161,27 @@ func TestEarlierRankLockOrderCountsOnlyLiveEarlierRows(t *testing.T) {
 	if !rowExists(t, database, id) {
 		t.Fatal("the lapsed earlier process row disappeared")
 	}
+	// An explicit 0 has the same live-window semantics as a missing registration.
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_process_rank_lock_order (instance, rank_lock_order) values ($1, 0)`, id); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes set heartbeat_at = now() + interval '1 hour' where instance = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if _, err := database.Pool.Exec(t.Context(), `update server_process_rank_lock_order set rank_lock_order = $2 where instance = $1`, id, RankLockOrder); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if _, err := database.Pool.Exec(t.Context(), `delete from server_process_rank_lock_order where instance = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := deregister(t.Context(), database.Pool, id); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
 
 // A process registers at this build's reading of the keyword table's issue versions

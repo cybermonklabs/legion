@@ -7,7 +7,8 @@
 // so it only tries their rank locks: a failed try rolls the whole attempt back, owner locks
 // included, waits for the contended key alone in a transaction of its own, and starts again
 // (rankorder.LockPlacement, rankorder.WaitRankLock). Before any lock, it is refused 409
-// RANK_CONTENDED while a process at rank_lock_order 0 is live (processes.EarlierRankLockOrder).
+// RANK_CONTENDED while a live process has no rank companion or one at 0
+// (processes.EarlierRankLockOrder).
 //
 // Each row stages the wait cycle the two lock orders could close with lock-wait barriers read
 // from pg_locks, never with sleeps, and requires the exact answer that schedule leads to, and no
@@ -256,26 +257,27 @@ func requireRankAcrossAnswer(t *testing.T, answer httpAnswer, status int, code, 
 
 // ───── the registry ─────────────────────────────────────────────────────────
 
-// rankFirstLive reports whether the registry holds a live row of the rank-first release, at
-// rank_lock_order 0, the column's default, which a release before the column writes: the row
-// processes.EarlierRankLockOrder refuses an equal move for.
+// rankFirstLive reports whether the registry holds a live row of the rank-first release with no
+// rank companion or one at 0: the row processes.EarlierRankLockOrder refuses an equal move for.
+// The rank-first release writes only the parent row.
 func rankFirstLive(t *testing.T, ctx context.Context, database *store.Store) bool {
 	t.Helper()
 	var live bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from server_processes
-		where commit = $1 and rank_lock_order = 0 and heartbeat_at > now() - make_interval(secs => $2))`,
+		where commit = $1 and heartbeat_at > now() - make_interval(secs => $2)
+			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`,
 		rankFirstRelease, processes.LiveWindow.Seconds()).Scan(&live); err != nil {
 		t.Fatalf("read the rank-first release's registration: %v", err)
 	}
 	return live
 }
 
-// requireNoEarlierRankLockOrder fails the test while a live process at rank_lock_order 0 would
-// refuse an equal move before its locks.
+// requireNoEarlierRankLockOrder fails the test while a live process with no rank companion or
+// one at 0 would refuse an equal move before its locks.
 func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *store.Store, why string) {
 	t.Helper()
 	if earlier, err := processes.EarlierRankLockOrder(ctx, database.Pool); err != nil || earlier {
-		t.Fatalf("a live process at rank_lock_order 0 %s: %t (%v); want none", why, earlier, err)
+		t.Fatalf("a live process with no recorded rank lock order %s: %t (%v); want none", why, earlier, err)
 	}
 }
 
@@ -397,7 +399,7 @@ func TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqual
 	older := builds.startNamed(t, true, previousApplication)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
-	testwait.Eventually(t, "the rank-first release's process to register live at rank_lock_order 0", func() bool {
+	testwait.Eventually(t, "the rank-first release's process to register live with no recorded rank lock order", func() bool {
 		return rankFirstLive(t, ctx, database)
 	})
 	b := seedRankAcrossBoard(t, ctx, database, current)
@@ -511,7 +513,7 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	var older *dispatchProcess
 	moved, refused := rankFirstInversion(t, ctx, builds, b, func() *dispatchProcess {
 		older = builds.startNamed(t, true, previousApplication)
-		testwait.Eventually(t, "the rank-first release's process to register live at rank_lock_order 0", func() bool {
+		testwait.Eventually(t, "the rank-first release's process to register live with no recorded rank lock order", func() bool {
 			return rankFirstLive(t, ctx, database)
 		})
 		return older
@@ -542,7 +544,7 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	older := builds.startNamed(t, true, previousApplication)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
-	testwait.Eventually(t, "the rank-first release's process to register live at rank_lock_order 0", func() bool {
+	testwait.Eventually(t, "the rank-first release's process to register live with no recorded rank lock order", func() bool {
 		return rankFirstLive(t, ctx, database)
 	})
 	b := seedRankAcrossBoard(t, ctx, database, current)
@@ -552,7 +554,9 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 		t.Fatalf("hold the registry key: %v", err)
 	}
 	aged, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - make_interval(secs => $2)
-		where commit = $1 and rank_lock_order = 0`, rankFirstRelease, 2*processes.LiveWindow.Seconds())
+		where commit = $1
+			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0`,
+		rankFirstRelease, 2*processes.LiveWindow.Seconds())
 	if err != nil || aged.RowsAffected() != 1 {
 		t.Fatalf("lapse the rank-first release's row: %v (%d rows)", err, aged.RowsAffected())
 	}
