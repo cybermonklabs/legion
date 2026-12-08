@@ -954,6 +954,8 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
 // (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
