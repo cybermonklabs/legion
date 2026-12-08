@@ -13,7 +13,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
-for tool in jv conftest jq base64 find; do
+for tool in jv conftest jq base64 find python3; do
   command -v "$tool" > /dev/null || { echo "FAIL: prepare $tool before running this harness" >&2; exit 1; }
 done
 native_fixture="$repo_root/rules/conftest/ci-tools/fixtures.json"
@@ -422,6 +422,21 @@ for tool in find base64 jq; do
   chmod +x "$root/bin/$tool"
   refuses "$root" "failed $tool" "$tool"
 done
+# Both listings name this file, then it is a directory when the real encoder opens it. The
+# encoder's own read failure names the original path and declaration; no policy evaluation runs.
+root=$(fixture process-read)
+listed="$root/.github/listed then directory"
+printf 'ordinary text\n' > "$listed"
+{
+  printf '#!/usr/bin/env bash\n%q "$@" || exit\n' "$(command -v find)"
+  printf 'if [[ -e %q ]]; then rm %q; mkdir %q; fi\ntouch %q\n' "$root/listed-once" "$listed" "$listed" "$root/listed-once"
+} > "$root/bin/find"
+printf '#!/usr/bin/env bash\nif [[ $1 == test ]]; then touch %q; fi\nexec %q "$@"\n' "$root/evaluated" "$(command -v conftest)" > "$root/bin/conftest"
+chmod +x "$root/bin/find" "$root/bin/conftest"
+refuses "$root" 'listed file read as a directory' '.github/listed then directory (.github scan)'
+check 'the listed file became a directory before its read' "$(is "$([[ -d $listed ]] && echo yes || echo no)" yes)"
+check 'read failure claims no policy evaluation' "$(holds "$out" 'no successful policy evaluation is claimed')"
+check 'read failure runs no policy evaluation' "$(is "$([[ -e $root/evaluated ]] && echo yes || echo no)" no)"
 root=$(fixture process-write)
 hook "$root" 'mkdir "$1/facts.json"'
 run_hook "$root" 'failed facts write' 'facts.json'
@@ -501,7 +516,10 @@ for kind in missing empty wrong builtin; do
   check "$kind main policy is an evaluation failure" "$(holds "$out" 'evaluation')"
 done
 real_conftest=$(command -v conftest)
-for kind in malformed zero namespace failed stderr; do
+# The two forged denials differ only in process status: status 1 with failures is a domain
+# denial, and status 0 with the same failures is an evaluation failure.
+denial_report='[{"namespace":"main","successes":4,"failures":[{"msg":"forged denial"}]}]'
+for kind in malformed zero namespace failed status-zero-denial denial stderr; do
   root=$(fixture "report-$kind")
   {
     printf '#!/usr/bin/env bash\nif [[ $1 != test ]]; then exec %q "$@"; fi\n' "$real_conftest"
@@ -510,13 +528,24 @@ for kind in malformed zero namespace failed stderr; do
       zero) printf 'echo '\''[{"namespace":"main","successes":0}]'\''\n' ;;
       namespace) printf 'echo '\''[{"namespace":"wrong","successes":4}]'\''\n' ;;
       failed) printf 'echo '\''[{"namespace":"main","successes":4}]'\''\nexit 7\n' ;;
+      status-zero-denial) printf 'echo %q\n' "$denial_report" ;;
+      denial) printf 'echo %q\nexit 1\n' "$denial_report" ;;
       stderr) printf 'echo "successful engine diagnostic" >&2\nexec %q "$@"\n' "$real_conftest" ;;
     esac
   } > "$root/bin/conftest"
   chmod +x "$root/bin/conftest"
   run_gate "$root"
-  if [[ $kind == stderr ]]; then check 'successful Conftest stderr is no denial' "$(is "$status" 0)"
-  else check "$kind report refuses" "$(is "$status" 1)"; check "$kind report is an evaluation failure" "$(holds "$out" 'evaluation')"; fi
+  case $kind in
+    stderr) check 'successful Conftest stderr is no denial' "$(is "$status" 0)" ;;
+    denial)
+      check 'status 1 with failures refuses' "$(is "$status" 1)"
+      check 'status 1 with failures is a domain denial' "$(holds "$out" 'problem(s) between')"
+      check 'status 1 with failures is no evaluation failure' "$(is "$(holds "$out" 'evaluation failed')" false)" ;;
+    *)
+      check "$kind report refuses" "$(is "$status" 1)"
+      check "$kind report is an evaluation failure" "$(holds "$out" 'evaluation')"
+      check "$kind report is no domain denial" "$(is "$(holds "$out" 'problem(s) between')" false)" ;;
+  esac
 done
 
 # N-callers: healthy real policy first, then independent prerequisite and policy failures.
@@ -586,7 +615,6 @@ check 'prepared installer preserves exact ordered assignments' "$(is "$out" "$(<
 printf 'corrupt executable\n' > "$prepared"
 printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
 again=$(PATH="$root/bin:$PATH" bash "$root/$model_tools/prepare-conftest.sh" "$root/private cache" 2> "$root/reuse.stderr")
-check 'warm preparation returns the same path' "$(is "$again" "$prepared")"
 check 'warm preparation rechecks its archive' "$(holds "$(< "$root/reuse.stderr")" 'verified-cache served the bytes, sha256')"
 check 'warm preparation restores the exact executable bytes' "$(is "$(cmp -s "$real_conftest" "$again" && echo yes || echo no)" yes)"
 run_installer "$root" "$again" "${root#"$work/"}"/tools

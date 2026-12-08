@@ -26,8 +26,10 @@
 # invalid UTF-8 alone is a named skip. Diagnostics use original source paths and actual raw-text
 # lines, or manifest row/index/field JSON pointers. No YAML physical line is invented.
 #
-# The actual Conftest status and standard JSON report must agree. The main namespace must
-# evaluate at least one rule. Engine/read/malformed/zero-rule failures are not domain denials.
+# The actual Conftest status and standard JSON report must agree: status 0 with no failures
+# passes, and status 1 with failures is a domain denial. Any other pairing, and an engine, read,
+# malformed-report or zero-rule failure, is an evaluation failure, not a domain denial.
+# The main namespace must evaluate at least one rule.
 # Run from anywhere: bash .github/scripts/check-ci-tools.sh
 # mise run check:ci-tools verifies both policy directories, then invokes this entry once.
 set -euo pipefail
@@ -74,8 +76,9 @@ if ! jq -e '
   exit 1
 fi
 problems=$(jq '[.[].failures[]?] | length' "$work/verdict.json")
-if [[ $policy_status != 0 && ! ( $policy_status == 1 && $problems -gt 0 ) ]]; then
-  printf '::error file=%s::conftest evaluation failed with process status %s, not a domain denial\n' "$POLICY" "$policy_status" >&2
+if [[ ( $policy_status != 0 && ! ( $policy_status == 1 && $problems -gt 0 ) ) ||
+      ( $policy_status == 0 && $problems -gt 0 ) ]]; then
+  printf '::error file=%s::conftest evaluation failed: process status %s with %s reported failure(s) is not a domain denial\n' "$POLICY" "$policy_status" "$problems" >&2
   cat "$work/conftest.stderr" >&2
   exit 1
 fi

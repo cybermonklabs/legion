@@ -86,6 +86,22 @@ test_invalid_required_utf8 if has_refusal(fixture_input, context_patch([{"op":"r
 test_missing_required_file if has_refusal(fixture_input, context_patch([{"op":"remove","path":"/ci_file_bytes/.bun-version"}]), ".bun-version")
 test_missing_declared_pin if has_refusal(fixture_input, context_patch([{"op":"remove","path":"/ci_file_bytes/.github~1workflows~1solo.yaml"}]), "/no_second_source/0/pinned_in")
 test_malformed_file_base64 if has_refusal(fixture_input, context_patch([{"op":"replace","path":"/ci_file_bytes/.bun-version","value":"!not-base64!"}]), "base64")
+# Full-policy base64 controls on a required input and an arbitrary scan file. A malformed value
+# is an input failure, never text or a named skip, and so is an unpadded, line-broken or
+# noncanonical spelling of "9.9.9", whose canonical encoding the last control accepts.
+bytes_refused_as_base64(path, encoded) if has_refusal(fixture_input, context_patch([{"op":"replace","path":concat("", ["/ci_file_bytes/", replace(path, "/", "~1")]),"value":encoded}]), concat("", [path, ": malformed base64 file bytes"]))
+base64_controls(encoded) if {
+	bytes_refused_as_base64(".bun-version", encoded)
+	bytes_refused_as_base64(".github/actions/install-tool/action.yml", encoded)
+}
+test_base64_malformed if base64_controls("!")
+test_base64_unpadded if base64_controls("OS45Ljk")
+test_base64_line_break if base64_controls("OS45Ljk=\n")
+test_base64_noncanonical_bits if base64_controls("OS45Ljl=")
+test_base64_canonical_control if {
+	not bytes_refused_as_base64(".bun-version", "OS45Ljk=")
+	not bytes_refused_as_base64(".github/actions/install-tool/action.yml", "OS45Ljk=")
+}
 test_malformed_own_base64 if has_refusal(fixture_input, object.union(fixture_context, {"ci_own_url":"!"}), "ci_own_url")
 test_own_not_an_address if has_refusal(fixture_input, object.union(fixture_context, {"ci_own_url":base64.encode("not-an-address")}), "release-asset address")
 test_own_repository_casefolded if count(refusals(fixture_input, with_file(".github/workflows/publish.yaml", "curl https://github.com/CyberMonkLabs/Legion/releases/download/v1/a"))) == 0

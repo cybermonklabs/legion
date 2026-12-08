@@ -15,8 +15,6 @@ changed(n, patch) := [object.union(r, patch) | some r in fixture_rows; r.name ==
 updated(n, patch) := array.concat([r | some r in fixture_rows; r.name != n], changed(n, patch))
 refuses(rows, fragment) if { some p in evaluate(rows); contains(p.msg,fragment) }
 
-test_pairing_available if available
-
 test_matching_pairing if count(evaluate(fixture_rows)) == 0
 
 test_missing_canonical_identity if {

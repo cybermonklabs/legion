@@ -2,8 +2,9 @@
 # Prepare only filesystem bytes, inventories, directory presence and a successful own-URL
 # answer. jv and Conftest read the manifest natively; this script creates no manifest view.
 # Run as an independent process: a caller's conditional must not disable this errexit boundary.
-# Paths and bodies are base64-encoded before jq reads them. Original NUL listings survive until
-# their framing and UTF-8 identity have been checked; duplicate records fail before map reduction.
+# Paths and bodies are base64-encoded before jq reads them: one standard-library python3 process
+# reads every file Bash lists here as bytes. Original NUL listings survive until their framing
+# and UTF-8 identity have been checked; duplicate records fail before map reduction.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $# == 1 && -d $1 ]] || { echo 'usage: ci-tools-inputs.sh <existing-work-directory>' >&2; exit 1; }
@@ -34,27 +35,73 @@ jq --arg worker "$worker" '
 ' "$work/manifest.json" > "$work/required.json" || fail "$manifest: jq could not extract required pinned_in paths"
 jq -j '.[] | .path, "\u0000", .declaration, "\u0000"' "$work/required.json" > "$work/required.records" || fail "$manifest: jq could not write required filename records"
 
-: > "$work/encoded.records" || fail "$work/encoded.records: cannot create records"
+# Bash assembles the encoder's listing: NUL-terminated path/declaration pairs in source order.
+# Every scan record comes first as find wrote it. No sort -u: a repeated scan filename remains a
+# duplicate record and is refused below. Then each required path the scan did not list follows.
+# A declaration only names the input that a failed read implicates.
 declare -A loaded=()
-encode_file() {
-  local path=$1 declaration=$2
-  printf '%s' "$path" | base64 -w0 >> "$work/encoded.records" || fail "$path ($declaration): base64 filename encoding failed"
-  printf '\0' >> "$work/encoded.records" || fail "$path: cannot write filename record"
-  base64 -w0 < "$path" >> "$work/encoded.records" || fail "$path ($declaration): reading or base64 encoding failed"
-  printf '\0' >> "$work/encoded.records" || fail "$path: cannot finish encoded record"
-}
-# No sort -u: a repeated scan filename remains a duplicate record and is refused below.
+: > "$work/encode.list" || fail "$work/encode.list: cannot create the encoder listing"
+path=
 while IFS= read -r -d '' path; do
-  encode_file "$path" '.github scan'
+  printf '%s\0.github scan\0' "$path" || fail "$path: cannot write the encoder listing"
   loaded["$path"]=1
-done < "$work/scan.read"
+done < "$work/scan.read" >> "$work/encode.list"
+[[ -z $path ]] || fail "$path: .github read listing is not NUL-terminated"
 while IFS= read -r -d '' path; do
   IFS= read -r -d '' declaration || fail "$path: incomplete required filename pair"
   if [[ ! ${loaded["$path"]+present} ]]; then
-    encode_file "$path" "$declaration"
+    printf '%s\0%s\0' "$path" "$declaration" || fail "$path ($declaration): cannot write the encoder listing"
     loaded["$path"]=1
   fi
-done < "$work/required.records"
+done < "$work/required.records" >> "$work/encode.list"
+[[ -z $path ]] || fail "$path: required filename records are not NUL-terminated"
+
+# The byte encoder writes base64(path) NUL base64(bytes) NUL for each listed pair, in listing
+# order. It decodes no text, parses no document, skips, filters, sorts or reorders no path and
+# decides no policy. A failed open, read, write or close stops it nonzero, naming the original
+# path and its declaration; UTF-8 classification stays in Rego.
+python3 -I - "$work/encode.list" "$work/encoded.records" <<'PY' || fail 'python3 byte encoder failed; no facts were prepared'
+import base64
+import os
+import sys
+
+listing, records = (os.fsencode(name) for name in sys.argv[1:3])
+
+
+def stop(subject, problem):
+    sys.stderr.buffer.write(b"preparation error: " + subject + b": " + problem.encode("utf-8", "surrogateescape") + b"\n")
+    sys.exit(1)
+
+
+try:
+    with open(listing, "rb") as source:
+        fields = source.read().split(b"\0")
+except OSError as error:
+    stop(listing, f"cannot read the encoder listing: {error.strerror or error}")
+# ci-tools-inputs.sh writes only complete NUL-terminated pairs: refuse any other framing unread.
+if fields.pop() != b"" or len(fields) % 2:
+    stop(listing, "not complete NUL-terminated path/declaration pairs")
+try:
+    output = open(records, "wb")
+except OSError as error:
+    stop(records, f"cannot create the encoded records: {error.strerror or error}")
+for path, declaration in zip(fields[0::2], fields[1::2]):
+    subject = path + b" (" + declaration + b")"
+    try:
+        with open(path, "rb") as source:
+            body = source.read()
+    except OSError as error:
+        stop(subject, f"open or read failed: {error.strerror or error}")
+    try:
+        output.write(base64.b64encode(path) + b"\0" + base64.b64encode(body) + b"\0")
+        output.flush()
+    except OSError as error:
+        stop(subject, f"writing {os.fsdecode(records)} failed: {error.strerror or error}")
+try:
+    output.close()
+except OSError as error:
+    stop(records, f"closing the encoded records failed: {error.strerror or error}")
+PY
 
 # Harness-only fault injection at the actual raw-stream boundary, before validation/reduction.
 # Normal check execution sets no hook; fixture wrappers use this to damage framing and writes.

@@ -41,8 +41,10 @@ The pin policy compares twelve manifest rows with native combined TOML input fro
 `jv` validates the native manifest against `.github/ci-tools.schema.json`.
 Conftest combines that manifest with the native worker Dockerfile and evaluates `rules/conftest/ci-tools` with `rules/conftest/quint-pairing`.
 The separate checked `ci-tools-inputs.sh` process supplies original base64 file bytes, independent NUL-framed scan inventories, successful repository-identity output and model-installer directory presence.
+Bash lists the files it reads in source order, and one standard-library `python3` process encodes their bytes; a failed open, read, write or close stops the check and names the original path.
 Rego checks relationships, external pins, source declarations, scan reach and required input identities.
 Required read/process failures, malformed reports, wrong namespaces and zero evaluated rules refuse the check.
+Conftest's status must agree with its report: failures under status 0, or status 1 without failures, is an evaluation failure, not a policy denial.
 The model installer queries that same `ci_tools.pairing` namespace before creating its target or downloading model payloads.
 The composite action and public models commands first run `prepare-conftest.sh`, which uses the architecture's existing Conftest row through the shared fetcher.
 It caches only a checksum-verified archive, rechecks it before reuse and atomically publishes an executable derived from those verified bytes.

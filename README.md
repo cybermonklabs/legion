@@ -184,7 +184,7 @@ It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:
 `check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
 Bun at the version `.bun-version` pins.
 `check:census` and `check:shellcheck` run Git.
-`check:ci-tools` reads native YAML/Dockerfile input with jv and Conftest; its filesystem preparation needs Bash, find, base64 and jq.
+`check:ci-tools` reads native YAML/Dockerfile input with jv and Conftest; its filesystem preparation needs Bash, find, base64, jq and Python 3, whose standard library encodes the bytes of the files it reads.
 The self-contained `models tools` and `models run` commands also need Python 3 with PyYAML for the shared tool-row reader.
 They prepare checksum-verified Conftest before the native pairing preflight and model downloads, without requiring mise.
 `check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too.

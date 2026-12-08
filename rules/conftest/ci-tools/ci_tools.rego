@@ -309,11 +309,15 @@ problems contains preparation(key,sprintf("%s: missing fact or invalid %s value"
 	not of_kind(object.get(context,key,null),kind)
 }
 file_bytes := context.ci_file_bytes if is_object(context.ci_file_bytes) else := {}
+file_paths := object.keys(file_bytes)
 scan_paths := context.ci_scan_paths if is_array(context.ci_scan_paths) else := []
 model_tools_is_dir if object.get(context,"ci_model_tools_present",null) == true
+# Only canonical padded standard base64 passes: the value must equal its own re-encoding, so
+# line breaks, missing padding and nonzero trailing bits refuse.
 valid_base64(encoded) if {
 	is_string(encoded)
-	regex.match(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$`,encoded)
+	base64.is_valid(encoded)
+	base64.encode(base64.decode(encoded)) == encoded
 }
 valid_utf8(encoded) if {
 	valid_base64(encoded)
@@ -339,7 +343,7 @@ problems contains preparation(path,sprintf("%s: malformed base64 file bytes",[pa
 }
 read_file(path) := {"path":path,"name":after_last(path,"/"),"state":"text","text":decoded_text[path]} if {
 	is_string(object.get(decoded_text,path,null))
-} else := {"path":path,"name":after_last(path,"/"),"state":"missing"} if not path in object.keys(file_bytes)
+} else := {"path":path,"name":after_last(path,"/"),"state":"missing"} if not path in file_paths
 else := {"path":path,"name":after_last(path,"/"),"state":"undecodable"}
 input_read(path) := read_file(path)
 pin_of(path) := read_file(path)
@@ -372,9 +376,9 @@ problems contains preparation(path,sprintf("%s: wrong-directory filename in scan
 	not scan_path(path)
 }
 scan_path(path) if { startswith(path,".github/"); not regex.match(`(?:^|/)\.\.?/`,path); path != ".github/" }
-problems contains preparation(path,sprintf("%s: listed scan file has no loaded bytes",[path])) if { some path in listed | supplied; not path in object.keys(file_bytes) }
+problems contains preparation(path,sprintf("%s: listed scan file has no loaded bytes",[path])) if { some path in listed | supplied; not path in file_paths }
 problems contains preparation(path,sprintf("%s: loaded filename is absent from scan listing and independently required inputs",[path])) if {
-	some path in object.keys(file_bytes)
+	some path in file_paths
 	not path in listed
 	not path in required_paths
 }
