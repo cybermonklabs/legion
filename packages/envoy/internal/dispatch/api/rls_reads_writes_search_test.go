@@ -2975,8 +2975,8 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	// cut is taken first and the keyword index of past text filled after it, so the fill has
 	// reached the cut (textversions.FillToHorizon); then OPEN's and HUSH's issues each take a
 	// remark, so each issue's updated_at passes the cut and each meaning arm at the cut reads the
-	// issue from the viewer's issues shadow (asof.IssueUnchangedAfter), where it reads each item
-	// that did not change from its present row under the viewer's row security (searchAsOfRowThen).
+	// issue from the viewer's issues shadow (searchAsOfIssueThen). Post rows and the keyword
+	// versions they are compared with remain under the viewer's row security too.
 	// A search naming one project runs the meaning statement that walks every project's windows
 	// while the fill of embeddings.project_key runs, and the one that walks that project's windows
 	// alone once it is done (meaningStatementAtACut), so each is run. bob, who does not see HUSH,

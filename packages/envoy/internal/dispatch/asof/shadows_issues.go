@@ -205,9 +205,24 @@ func issuesShadow(cut string) string {
 // payload's own, is the row's, which is the greatest of the same writes. The shadow reads one
 // input more, the primary document's version at the cut, for search and title_lexemes alone; a
 // reader that takes columns of the present row in place of the shadow's takes neither of those
-// (api's searchAsOfRowThen).
+// (api's searchAsOfIssueThen).
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
+// IssueAtCut tests whether searchAsOfIssueThen gives the issue a row at cut:
+// a whole-issue event exists at or before cut, or the present row is unchanged.
+// Events is unqualified so Bind reads its shadow at cut, under the viewer's row security.
+// The event types imply events_issue_state's predicate; its included created_at answers the cut.
+// The key is computed behind offset 0 before either lookup, keeping both comparisons leakproof
+// even when the caller passes a JSON member of a post window's map entry (plan D6, form F1).
+func IssueAtCut(key, cut string) string {
+	return `(select
+                    exists (select 1 from events state_event
+                            where state_event.issue_key = issue_address.key and state_event.type in ` + IssueStateList() + `)
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = issue_address.key and ` + IssueUnchangedAfter("present_issue", cut) + `)
+                  from (select ` + key + ` as key offset 0) issue_address)`
 }
 
 // IssuesNamingParent is the select of the key of each issue that a whole-issue event at or before

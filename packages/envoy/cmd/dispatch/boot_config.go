@@ -14,7 +14,8 @@ import (
 type bootConfig struct {
 	DatabaseURL string
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
-	// token, the first the current one.
+	// token, the first the current one. Nil when the setting is unset or empty: the API then
+	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
@@ -59,7 +60,12 @@ type bootConfig struct {
 	// most entries its merge queue holds before the window's evaluator frees no more pull requests
 	// (mergeWindowQueueCaps); a repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	IdentityHeader       string
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -258,6 +264,12 @@ type bootConfig struct {
 	// (brokerTokenVerifier, proofOrigins).
 	ServedOrigins []string
 	FormerOrigins []string
+	// ConversationFrameOrigins is DISPATCH_CONVERSATION_FRAME_ORIGINS, the https origins that may
+	// frame an issue's conversation page, each as weborigin.Parse returns it; nil for none, which
+	// leaves that page with no frame protection (parseConversationFrameOrigins,
+	// checkConversationFrameOrigins). The router renders it (routes.AppContextOptions); every other
+	// page refuses every frame whatever it holds.
+	ConversationFrameOrigins []string
 	// TrustedProxyRanges is DISPATCH_TRUSTED_PROXY_RANGES, the proxies whose X-Forwarded-For
 	// Dispatch trusts (parseTrustedProxyRanges): the caller address the router resolves for every
 	// request is read under them (routes.AppContextOptions, auth.ResolveForwardedAddress), which

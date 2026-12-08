@@ -971,7 +971,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	})
 	t.Run("identity repair", func(t *testing.T) {
 		service, artifactID, sh := newWarmRenderReuseRoom(t)
-		first, _ := liveTree(t, service, artifactID).Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+		first := liveTree(t, service, artifactID).Children[0].ID()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
 		}

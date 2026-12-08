@@ -129,16 +129,18 @@ func projectsShadow(cut string) string {
 // null or been missing then: the event carries what SettingColumn read, and such a project reads
 // priority_first through SettingColumn either way. The rows come from projects, so a row whose key
 // names no project (the table has no foreign key) has no row here; no read joins it, since
-// deliveryrank.SettingJoin reads the table from a project. The project and setting rows read
-// under the caller's row security. The lateral owner lookup dispatch_project_settings_at reads
-// each visible project's newest event and whether a later one exists; events_project_setting
+// deliveryrank.SettingJoin reads the table from a project. Only the project row reads under the
+// caller's row security. The lateral owner lookup dispatch_project_rank_order reads its present
+// setting by that visible project's bare text key (F2), retaining a missing row and a null value
+// as different cases. No computed key needs F1's offset 0 barrier. dispatch_project_settings_at
+// reads each visible project's newest event and whether a later one exists; events_project_setting
 // serves those probes, as it serves the projects shadow.
 func projectRankOrdersShadow(cut string) string {
 	return `select p.key as project_key,
 		coalesce(newest.newest->>'rank_order',
 			case when not newest.later then r.rank_order end) as rank_order
 	from public.projects p
-	left join public.project_rank_orders r on r.project_key = p.key
+	left join lateral public.dispatch_project_rank_order(p.key) r on true
 	cross join lateral public.dispatch_project_settings_at(p.key, ` + projectDefaultRepoBegan + `, ` + cut + `) newest
 	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.newest->>'rank_order' is not null)`
 }

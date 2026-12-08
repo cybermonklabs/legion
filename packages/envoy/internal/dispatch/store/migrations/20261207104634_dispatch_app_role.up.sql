@@ -64,6 +64,11 @@
 -- unless its review there says it writes no table and answers nothing the read login cannot read
 -- itself.
 --
+-- dispatch_project_rank_order (20261207104630) is a read-only owner lookup. PUBLIC loses its
+-- EXECUTE here, after every catalog-only migration. The past-time rank shadow calls it directly
+-- as dispatch_app, so the role gets that one grant after its creation; no other function
+-- privilege changes.
+--
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
 -- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
 -- and no request statement writes them, since only the owner-run bumps do, so the role migration
@@ -124,3 +129,6 @@ grant execute on function
   public.search_coverage_issue_refresh(text),
   public.question_owner_bump(text, uuid)
   to dispatch_app;
+
+revoke execute on function public.dispatch_project_rank_order(text) from public;
+grant execute on function public.dispatch_project_rank_order(text) to dispatch_app;

@@ -55,8 +55,8 @@ func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 				}
 				var parsed []string
 				Walk(tree, func(node *Node) bool {
-					if id, _ := node.Attrs[BlockIDAttr].(string); node.Type == "ask" {
-						parsed = append(parsed, id)
+					if node.Type == "ask" {
+						parsed = append(parsed, node.ID())
 					}
 					return true
 				})
