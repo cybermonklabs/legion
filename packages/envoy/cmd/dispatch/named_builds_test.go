@@ -30,7 +30,9 @@
 // HEAD_SHA is the commit the checkout's files are: in a jj checkout whose working-copy commit is
 // empty, git rev-parse HEAD names that commit's parent, the commit the files are.
 //
-// The head is this checkout's own build, cmdtest.BuildStamped with HEAD_SHA, so the run holds the
+// The head is this checkout's own build, dispatchd-test (stampedDispatchdTest: cmdtest.BuildStamped
+// with HEAD_SHA and -tags testhooks), since the test harness starts every process with the
+// end-to-end tests' settings, which the production build refuses. So the run holds the
 // checkout's files to HEAD_SHA's tree before that build and after it (sourceCheckout.requireTree).
 // It compares the files with the tree rather than git's HEAD with the commit: in a jj checkout git's
 // HEAD names the working-copy commit's parent, and the working-copy commit is never HEAD_SHA itself,
@@ -68,7 +70,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
@@ -204,7 +205,7 @@ func prepareNamedBuilds(t *testing.T, also ...buildRole) *namedBuildRun {
 	t.Cleanup(func() { run.keep(t) })
 
 	checkout.requireTree(t, commits[headBuild.name], "before the head's build")
-	binaries[headBuild.name] = cmdtest.BuildStamped(t, "envoy-dispatch", commits[headBuild.name])
+	binaries[headBuild.name] = stampedDispatchdTest(t, "dispatchd-test", commits[headBuild.name])
 	checkout.requireTree(t, commits[headBuild.name], "after the head's build")
 	for _, role := range roles {
 		build := &namedBuild{Role: role.name, Commit: commits[role.name], Binary: binaries[role.name], role: role}
