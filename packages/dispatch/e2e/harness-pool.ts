@@ -29,8 +29,9 @@
  *  answers; and the stack lines below name every port of every stack, so the log of such a run
  *  still shows the collision.
  */
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -38,7 +39,8 @@ import { isAbsolute, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type StackBus, stackBus } from "./harness-bus";
-import type { HarnessListener } from "./harness-listeners";
+import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
+import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -46,6 +48,7 @@ import {
   stackPostgres,
 } from "./harness-postgres";
 import { isDispatchProcess } from "./harness-processes";
+import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
@@ -482,6 +485,28 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (stackOwnBus !== undefined) own.DISPATCH_E2E_NATS_URLS = stackOwnBus.url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
+        // The stack's throwaway GitHub-link client secret, which the fake GitHub checks each token
+        // request against and e2e/run-server.sh hands every Dispatch process of the stack as its
+        // DISPATCH_GITHUB_LINK_CLIENT_SECRET (e2e/fake-github-oauth.ts). A row that starts a
+        // Dispatch pair of its own reads it from the stack's record (e2e/iap-pair.ts). It is no
+        // deployment's secret, and no line below prints it.
+        own.DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET = randomBytes(32).toString("base64url");
+        // An events run's throwaway webhook secret, which the real listener verifies each
+        // delivery with and a row signs each delivery it posts with (e2e/github-events.ts).
+        if (githubEventsRun) own[webhookSecretVariable] = randomBytes(32).toString("base64url");
+        // Under DISPATCH_E2E_SIGNIN=oidc, a directory each Dispatch process of the stack copies its
+        // log into (e2e/run-server.sh), so a row can read that no token reached either log, as
+        // it reads a page and a stored row. It is under the stack's own directory of the run's,
+        // which the pool removes, or keeps with the other logs.
+        if (harnessSignIn === "oidc") {
+          const serverLogs = join(runDir, `worker-${index}`, "server-log");
+          mkdirSync(serverLogs, { recursive: true });
+          own.DISPATCH_E2E_SERVER_LOG_DIR = serverLogs;
+          // The run's one cookie and sealing key (e2e/harness-listeners.ts), which Dispatch A and
+          // B get as their DISPATCH_SIGNING_KEY: a row that starts processes of its own over this
+          // stack's database (e2e/iap-pair.ts's shared mode) takes it from here.
+          own.DISPATCH_E2E_SIGNING_KEY = harnessSigningKey;
+        }
         harness = await startHarness({
           env: own,
           listeners: options.listeners,

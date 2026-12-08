@@ -1,0 +1,34 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "10000",
+    "X-Ratelimit-Remaining": "9128",
+    "X-Ratelimit-Used": "872",
+    "X-Ratelimit-Reset": "1796755323",
+    "X-Ratelimit-Resource": "graphql"
+  },
+  "body": {
+    "errors": [
+      {
+        "path": [
+          "query GitHubSnippet",
+          "repository",
+          "visibilityy"
+        ],
+        "extensions": {
+          "code": "undefinedField",
+          "typeName": "Repository",
+          "fieldName": "visibilityy"
+        },
+        "locations": [
+          {
+            "line": 1,
+            "column": 100
+          }
+        ],
+        "message": "Field 'visibilityy' doesn't exist on type 'Repository'"
+      }
+    ]
+  }
+}

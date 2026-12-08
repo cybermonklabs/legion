@@ -23,7 +23,14 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
+import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import {
+  cookieHeader,
+  forgetVerifiedSessions,
+  verifiedPersonOf,
+  verifiedSessionCookies,
+} from "./verified-identity";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -234,15 +241,22 @@ export function forgetSessions(): void {
     }
   }
   reusedSignIns.clear();
+  forgetVerifiedSessions();
 }
 
 /** Headers that make a plain fetch act as `login`: the session cookie (signed by `target` when it
  *  is given), and the dashboard origin the server requires on every cookie-authenticated write
- *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). */
+ *  (enforceCookieOrigin admits a write whose `Origin` is the dashboard's). Under
+ *  `DISPATCH_E2E_SIGNIN=oidc`, where the servers mount no dev sign-in, the cookies are those of a
+ *  verified sign-in of the person `login` names (e2e/verified-identity.ts), every cookie of it. */
 export async function userHeaders(
   login = "alice",
   target?: DispatchProcess
 ): Promise<Record<string, string>> {
+  if (harnessSignIn === "oidc") {
+    const cookies = await verifiedSessionCookies(verifiedPersonOf(login), target);
+    return { Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
+  }
   const cookie = await sessionCookie(login, target);
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }

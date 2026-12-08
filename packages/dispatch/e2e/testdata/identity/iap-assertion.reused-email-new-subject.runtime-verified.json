@@ -1,0 +1,60 @@
+{
+  "case": "reused-email-new-subject",
+  "fixture_kind": "runtime-generated: throwaway ES256 key served by oidctest on loopback; assertion verified by existing oidc.NewIAPVerifierOn",
+  "key_set": {
+    "keys": [
+      {
+        "alg": "ES256",
+        "crv": "P-256",
+        "kid": "iap-key",
+        "kty": "EC",
+        "use": "sig"
+      }
+    ],
+    "note": "public key parameters omitted; the key is a throwaway made at run time",
+    "status": 200,
+    "url": "http://127.0.0.1:43641/keys"
+  },
+  "minted_claims": {
+    "aud": "/projects/123456789012/global/backendServices/9876543210",
+    "email": "A.Person@example.com",
+    "exp": 1796754983,
+    "hd": "example.com",
+    "iat": 1796754383,
+    "iss": "https://cloud.google.com/iap",
+    "sub": "accounts.google.com:118000000000000000002"
+  },
+  "minted_claims_note": "the claim set oidctest signed with the throwaway key (input); verified_claims is what the existing verifier returned",
+  "not_live": "Generated at run time by a throwaway local issuer or key; not a Google, IAP, Cognito or GitHub response, and no real person or project.",
+  "source": {
+    "collector_source_sha256": "09b5246ff697e6767fe1ebc749648446a985c952a79bbf79621ef7b3e0c21975",
+    "commit": "09ca0778c26b48b4c36654b8e504625e829d35dd",
+    "dev_oidc_issuer_binary_sha256": "4083806049cb21e964a4ee5c0596034a3e6d8f281ff8ca46fbacaf4ec60abb6d",
+    "dev_oidc_issuer_package": "packages/envoy/cmd/dev-oidc-issuer",
+    "tree": "da3d9a6394e83422ded1e5d328a7a3a9b9f1bd4f"
+  },
+  "verified_claims": {
+    "Subject": "accounts.google.com:118000000000000000002",
+    "Issuer": "https://cloud.google.com/iap",
+    "Audience": [
+      "/projects/123456789012/global/backendServices/9876543210"
+    ],
+    "Expiry": "2026-12-08T18:36:23Z",
+    "Username": "",
+    "Groups": null,
+    "Providers": null,
+    "Nonce": "",
+    "Email": "A.Person@example.com",
+    "EmailVerified": true,
+    "HostedDomain": "example.com"
+  },
+  "verifier": {
+    "algorithm": "ES256",
+    "audience": "/projects/123456789012/global/backendServices/9876543210",
+    "call": "oidc.NewIAPVerifierOn(\"/projects/123456789012/global/backendServices/9876543210\", oidc.NewKeysAt(\"http://127.0.0.1:43641/keys\"), nil).Verify(ctx, \u003cassertion\u003e)",
+    "clock": "real (nil)",
+    "issuer": "https://cloud.google.com/iap",
+    "production_key_set_url_replaced_by": "a loopback set, as cmd/dispatch's iapBoot sets bootConfig.IAPKeySetURL",
+    "skew": "30s"
+  }
+}

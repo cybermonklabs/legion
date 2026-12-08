@@ -57,6 +57,29 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # DISPATCH_E2E_SIGNIN_CLIENT_SECRET and DISPATCH_E2E_SIGNIN_GROUP as its client
 # and the group it admits, and DISPATCH_E2E_SIGNING_KEY as DISPATCH_SIGNING_KEY,
 # one key for every process of the run, all required, and no dev sign-in.
+#
+# Identity (DISPATCH_E2E_IDENTITY): unset or `cookie` is the cookie identity above. `iap` is the
+# signed Identity-Aware Proxy identity of the isolated pair e2e/iap-pair.ts starts for the account
+# rows: two processes (DISPATCH_E2E_PROCESSES=2) behind e2e/iap-fixture-proxy.ts on
+# DISPATCH_E2E_PORT, which signs each request's assertion with a throwaway ES256 key and serves its
+# key set at /_iap/keys. The server is the test-only process entry DISPATCH_E2E_IAP_SERVER_BIN
+# names, the cmd/dispatch test binary run in its IAP fixture role
+# (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go), which starts the real application with
+# that key set as bootConfig.IAPKeySetURL and changes no other check: IAP's issuer, the
+# DISPATCH_E2E_IAP_AUDIENCE audience, ES256 and the expiry stay production's. It takes
+# DISPATCH_SIGNIN_DOMAIN=example.com, one DISPATCH_E2E_SIGNING_KEY for both processes, and no
+# DISPATCH_E2E_SIGNIN, which is the cookie identity's.
+#
+# GitHub linking: the server takes the fake GitHub's web flow at DISPATCH_GITHUB_WEB_ORIGIN, which
+# is http://localhost:<FAKE_GITHUB_PORT> so it is another site than the dashboard origin, the App's
+# existing client id (DISPATCH_APP_CLIENT_ID, below), the run's throwaway client secret from
+# DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET as DISPATCH_GITHUB_LINK_CLIENT_SECRET, and ONE callback,
+# DISPATCH_GITHUB_LINK_CALLBACK_URL, the dashboard origin's /auth/github/callback, whichever origin
+# a browser starts from. Two processes under DISPATCH_E2E_SIGNIN=oidc or DISPATCH_E2E_IDENTITY=iap
+# also serve their origin under a second host name, http://localhost:<DISPATCH_E2E_PORT>
+# (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
+# DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
+# dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -64,7 +87,7 @@ case "${DISPATCH_E2E_PROCESSES:-1}" in
     dashboard_origin="${DISPATCH_E2E_SERVER_URL:-}"
     ;;
   2)
-    if [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
+    if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
       : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
     fi
     : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
@@ -85,6 +108,24 @@ esac
 : "${FAKE_ENVOY_PORT:?FAKE_ENVOY_PORT must name the fake Envoy (e2e/fake-envoy.ts) this server reads}"
 : "${FAKE_GITHUB_PORT:?FAKE_GITHUB_PORT must name the fake GitHub (e2e/fake-github.ts) this server reads}"
 database_url="$DATABASE_URL"
+# A DISPATCH_E2E_GITHUB_EVENTS=1 run starts the Postgres notification relay before this server
+# (e2e/pg-notify-relay.ts) and exports its port: the server reaches Postgres through it, the same
+# database by the same credentials, so a row can withhold notifications from it while it serves.
+if [ -n "${DISPATCH_E2E_PG_RELAY_PORT:-}" ]; then
+  case "$DISPATCH_E2E_PG_RELAY_PORT" in
+    *[!0-9]*)
+      echo "run-server.sh: DISPATCH_E2E_PG_RELAY_PORT must be a port number, not '$DISPATCH_E2E_PG_RELAY_PORT'" >&2
+      exit 2
+      ;;
+  esac
+  database_url="$(DATABASE_URL="$DATABASE_URL" RELAY_PORT="$DISPATCH_E2E_PG_RELAY_PORT" python3 -c '
+import os, urllib.parse
+url = urllib.parse.urlsplit(os.environ["DATABASE_URL"])
+credentials = url.netloc.rpartition("@")[0]
+netloc = (credentials + "@" if credentials else "") + "127.0.0.1:" + os.environ["RELAY_PORT"]
+print(urllib.parse.urlunsplit((url.scheme, netloc, url.path, url.query, url.fragment)))
+')"
+fi
 fake_envoy_port="$FAKE_ENVOY_PORT"
 fake_github_port="$FAKE_GITHUB_PORT"
 held_port="$(cd "$(dirname "$0")/../../.." && pwd)/scripts/e2e/lib/held-port.py"
@@ -94,7 +135,8 @@ if [ -n "$own_port" ] && [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
 fi
 if [ -n "$own_port" ]; then
   listen=()
-  port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}")
+  port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
+    DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
   listen=(python3 "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
@@ -103,7 +145,8 @@ else
   # held-port.py writes the port it holds in for {port}.
   own_origin='http://127.0.0.1:{port}'
   listen+=(--fd-env DISPATCH_LISTEN_FD
-    --env 'DISPATCH_PORT={port}' --env "DISPATCH_SERVER_URL=${dashboard_origin:-$own_origin}" --)
+    --env 'DISPATCH_PORT={port}' --env "DISPATCH_SERVER_URL=${dashboard_origin:-$own_origin}"
+    --env "DISPATCH_GITHUB_LINK_CALLBACK_URL=${dashboard_origin:-$own_origin}/auth/github/callback" --)
   port_env=()
 fi
 
@@ -128,8 +171,34 @@ dev_embedder=0
 # signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the
 # client's secret, the signing key); the exec below exports them rather than naming them to env.
 signin_secret_env=()
-case "${DISPATCH_E2E_SIGNIN:-}" in
-  "")
+identity="${DISPATCH_E2E_IDENTITY:-cookie}"
+iap_env=()
+case "$identity" in
+  cookie) ;;
+  iap)
+    if [ "${DISPATCH_E2E_PROCESSES:-1}" != 2 ] || [ -n "${DISPATCH_E2E_SIGNIN:-}" ]; then
+      echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
+      exit 2
+    fi
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
+    : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
+    iap_env=(
+      DISPATCH_E2E_IAP_FIXTURE_SERVE=1
+      DISPATCH_E2E_IAP_KEY_SET_URL="http://127.0.0.1:$DISPATCH_E2E_PORT/_iap/keys"
+    )
+    ;;
+  *)
+    echo "DISPATCH_E2E_IDENTITY must be cookie, iap or unset, not '$identity'" >&2
+    exit 1
+    ;;
+esac
+case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
+  iap:)
+    signin_env=(DISPATCH_IAP_AUDIENCE="$DISPATCH_E2E_IAP_AUDIENCE" DISPATCH_SIGNIN_DOMAIN=example.com)
+    signin_secret_env=(DISPATCH_SIGNING_KEY="$DISPATCH_E2E_SIGNING_KEY")
+    ;;
+  cookie:)
     signin_env=(DISPATCH_DEV_SIGNIN=1)
     if [ "${DISPATCH_E2E_EMBEDDER:-}" = "1" ]; then
       signin_env+=(DISPATCH_DEV_EMBEDDER=1)
@@ -139,7 +208,7 @@ case "${DISPATCH_E2E_SIGNIN:-}" in
       signin_secret_env+=(DISPATCH_DEV_SIGNIN_SHARED_KEY="$DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY")
     fi
     ;;
-  oidc)
+  cookie:oidc)
     : "${DISPATCH_E2E_SIGNIN_ISSUER_PORT:?DISPATCH_E2E_SIGNIN_ISSUER_PORT must name the dev OIDC issuer (e2e/run-signin-issuer.sh) DISPATCH_E2E_SIGNIN=oidc signs in at}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at the dev OIDC issuer}"
     : "${DISPATCH_E2E_SIGNIN_CLIENT_SECRET:?DISPATCH_E2E_SIGNIN_CLIENT_SECRET must give the secret of that client}"
@@ -298,10 +367,13 @@ fi
 # below is this checkout's, as it always was. The path is made absolute here, against the
 # caller's directory, since this script changes to packages/envoy before it runs it.
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
+if [ "$identity" = iap ]; then
+  server_bin="$DISPATCH_E2E_IAP_SERVER_BIN"
+fi
 if [ -n "$server_bin" ]; then
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
   if [ ! -x "$server_bin" ]; then
-    echo "run-server.sh: DISPATCH_E2E_SERVER_BIN=$DISPATCH_E2E_SERVER_BIN is not an executable file" >&2
+    echo "run-server.sh: the server binary $server_bin (DISPATCH_E2E_SERVER_BIN, or DISPATCH_E2E_IAP_SERVER_BIN under DISPATCH_E2E_IDENTITY=iap) is not an executable file" >&2
     exit 2
   fi
 fi
@@ -382,6 +454,21 @@ for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
     served_origins_env+=("$name=${!name}")
   fi
 done
+
+# GitHub linking's settings, read before the sweep below (the header above says what each is).
+github_link_env=(DISPATCH_GITHUB_WEB_ORIGIN="http://localhost:$fake_github_port")
+github_link_secret_env=()
+if [ -n "${DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET:-}" ]; then
+  github_link_secret_env=(DISPATCH_GITHUB_LINK_CLIENT_SECRET="$DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET")
+fi
+if [ "${#served_origins_env[@]}" -eq 0 ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = 2 ] &&
+  { [ "${DISPATCH_E2E_SIGNIN:-}" = oidc ] || [ "$identity" = iap ]; }; then
+  served_origins_env=(DISPATCH_SERVED_ORIGINS="http://localhost:$DISPATCH_E2E_PORT")
+fi
+server_log=""
+if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
+  server_log="$DISPATCH_E2E_SERVER_LOG_DIR/dispatch-${DISPATCH_E2E_PROCESS_NAME:-server}.log"
+fi
 
 # Meaning search's embedder, read before the sweep below. The file-store block above gives this
 # process the AWS SDK's own variables so it can reach the stack's S3 server, and Bedrock - the
@@ -504,9 +591,16 @@ fi
 # The other settings stay as arguments to `env`.
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
+[ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
 if [ -n "$rum_application_id" ]; then
   export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
   export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+fi
+# The copy of the log goes through tee, which writes every line on to this script's own stderr as
+# well, so the harness reads the server's listening line as before, and the exec below keeps the
+# server's pid the one the caller started.
+if [ -n "$server_log" ]; then
+  exec 2> >(tee -a "$server_log" >&2)
 fi
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
@@ -518,7 +612,9 @@ exec "${listen[@]}" env \
   DISPATCH_AGENT_TOKEN=e2e-token \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
-  DISPATCH_IDENTITY=cookie \
+  "${github_link_env[@]}" \
+  "${iap_env[@]}" \
+  DISPATCH_IDENTITY="$identity" \
   DISPATCH_INSECURE_COOKIE=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \

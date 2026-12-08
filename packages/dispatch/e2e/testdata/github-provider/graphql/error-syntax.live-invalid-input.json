@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "10000",
+    "X-Ratelimit-Remaining": "9124",
+    "X-Ratelimit-Used": "876",
+    "X-Ratelimit-Reset": "1796755323",
+    "X-Ratelimit-Resource": "graphql"
+  },
+  "body": {
+    "errors": [
+      {
+        "message": "Expected NAME, actual: (none) (\"\") at [1, 62]",
+        "locations": [
+          {
+            "line": 1,
+            "column": 62
+          }
+        ]
+      }
+    ]
+  }
+}

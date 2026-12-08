@@ -1886,16 +1886,22 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
-// makes Open's template under storetest.MainEager, before running the tests, so no test pays for
-// the template. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
+// process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
+// -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
+// still wins. It starts selected builds, and makes Open's template under storetest.MainEager,
+// before running the tests, so no test pays for the template. Only TestMain makes a server of a
+// copy a test starts: without it, such a copy runs the tests, each of which starts copies that run
+// them again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
+// such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
+		os.Exit(0)
+	}
+	if os.Getenv(iapFixtureServeEnv) == "1" {
+		serveIAPFixture()
 		os.Exit(0)
 	}
 	if dispatchTestParallelism > 0 {
@@ -1932,12 +1938,14 @@ func dispatchCopy(t *testing.T) string {
 }
 
 // dispatchCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has memoryTestServeEnv=1 was started as a Dispatch server, and TestMain runs such
-// a process as the server, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
+// A process that has memoryTestServeEnv=1 or iapFixtureServeEnv=1 was started as a Dispatch
+// server, and TestMain runs such a process as the server, so one that runs the tests runs in a
+// build without TestMain, and a copy started there would run the tests again.
 func dispatchCopyRefusal() error {
-	if os.Getenv(memoryTestServeEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		if os.Getenv(marker) == "1" {
+			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)
+		}
 	}
 	return nil
 }
@@ -1948,12 +1956,17 @@ func dispatchCopyRefusal() error {
 func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	fixtureenv.Unset(t, memoryTestServeEnv)
+	fixtureenv.Unset(t, iapFixtureServeEnv)
 	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
+		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
 	}
-	t.Setenv(memoryTestServeEnv, "1")
-	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
+				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
+			}
+		})
 	}
 }
 

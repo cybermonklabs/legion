@@ -13,6 +13,7 @@ import {
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
+  verifiedGithubSpecs,
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
@@ -354,3 +355,36 @@ test("`bun run e2e:bus` names every bus project", () => {
       "packages/dispatch/package.json as `--project=<name>`, in the list's order."
   ).toEqual([...busProjectNames]);
 });
+
+// The verified GitHub specs (UI, ACCOUNT and CACHE) run in the OIDC two-process run's one project
+// and nowhere else: an ordinary listing holds none of their rows, rather than holding them
+// skipped, and the OIDC listing holds rows of each, none of them skipped.
+test(
+  "the verified GitHub specs list only in the OIDC two-process run, with no row skipped",
+  async () => {
+    const ordinary = rowsOfListing(await realListing);
+    expect(
+      ordinary.filter((row) => verifiedGithubSpecs.test(`/${row.file}`)).map((row) => `${row.project} ${row.file}`),
+      "rows of a verified GitHub spec in an ordinary listing"
+    ).toEqual([]);
+    const verified = rowsOfListing(
+      await listing(import.meta.url, "e2e/playwright.config.ts", {
+        DISPATCH_E2E_PROCESSES: "2",
+        DISPATCH_E2E_SIGNIN: "oidc",
+      })
+    );
+    expect(new Set(verified.map((row) => row.file.replace(/^.*\//, "")))).toEqual(
+      new Set([
+        "signin.multiprocess.e2e.ts",
+        "github-line-snippets.e2e.ts",
+        "github-account-link.multiprocess.e2e.ts",
+        "github-snippet-cache.multiprocess.e2e.ts",
+      ])
+    );
+    expect(
+      verified.filter((row) => row.expectedStatus !== "passed").map((row) => `${row.file} ${row.title}`),
+      "rows the OIDC listing holds skipped or expected to fail"
+    ).toEqual([]);
+  },
+  rowLimit({ atOnce: ["listing", "listing"] })
+);

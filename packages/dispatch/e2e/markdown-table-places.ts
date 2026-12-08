@@ -1,3 +1,9 @@
+/** The places a block of a Markdown body draws: every reading surface of
+ *  `DISPATCH_READING_SURFACES` that paints block bodies, with their alternate mounts, and the five
+ *  Proof editor mounts. `visitBlockPlaces` writes one body into each place of a group and hands
+ *  the caller each place's containing scope, so a table row reads the table inside it
+ *  (`tableIn`) and a GitHub snippet row the snippet figure inside it, from one route map. For an
+ *  editor mount it also hands a read of the source the server stores for that mount's body. */
 import { DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
 
 import { agentRow, setLiveSessions } from "./agents";
@@ -16,6 +22,9 @@ import {
   createProjectDocument,
   editArtifact,
   editAsk,
+  getArtifactText,
+  getArtifactVersion,
+  listPriorities,
   publishAgentStreamFrame,
   putArchitectureSource,
   replyToMessageDelivery,
@@ -61,13 +70,28 @@ const AGENT = asSession(referenceSession);
 // table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
-export const SPEC_TABLE_PLACE = "spec on its own page";
+export const SPEC_PLACE = "spec on its own page";
 
 type OpenPlace = () => Promise<Locator>;
 type AlternatePostHost = { name: string; open: OpenPlace };
 
+/** A read of the source the server stores for an editor mount's body: the Markdown of the
+ *  document, the version or the priority description the mount edits or shows. */
+export type StoredSource = () => Promise<string>;
+
+/** An editor mount opened: its containing scope and the read of its stored source. */
+type OpenEditor = () => Promise<{ readonly scope: Locator; readonly stored: StoredSource }>;
+
 type PostPlaceGroup = "agents" | "conversation" | "documents" | "inbox";
-export type TablePlaceGroup = "editors" | PostPlaceGroup;
+export type BlockPlaceGroup = "editors" | PostPlaceGroup;
+
+/** What holds a place's body: a painted post, or a Proof editor mount. */
+export type PlaceMount = "post" | "editor";
+
+/** The table a place's scope draws, as the table rows read it. */
+export function tableIn(scope: Locator, mount: PlaceMount): Locator {
+  return scope.locator(mount === "post" ? POST_TABLE : "table");
+}
 
 interface PostPlace {
   alternate?: AlternatePostHost;
@@ -88,7 +112,7 @@ const turns = postPlaces("conversation");
 const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
 
-const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
+const noBlockBody: Partial<Record<DispatchReadingSurface, string>> = {
   "answers-chosen-options": "Inline MarkdownBody in option pills",
   "answers-reply": "PostPreview draws a clamped excerpt of the reply, not its blocks",
   "answers-subject": "MarkdownPreview draws a clamped excerpt of the question",
@@ -121,17 +145,22 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
 /** Seed one small issue and use the same locators and actions as the reading drivers. The
  * outline gets its own signed-in context so its page preference cannot change the legacy
  * Conversation, Decisions, and margin routes used by the other surfaces.
- * Open the live spec first as the reference for the look of each table.
- * With a citation, `tableMarkdown` makes a narrower table to fit the server's item excerpt. */
-export async function visitTablePlaces(
+ * Open the live spec first as the reference for the look of each place.
+ * With a citation, `blockMarkdown` makes a body short enough to fit the server's item excerpt.
+ * `visit` gets each place's containing scope and its mount, and for an editor mount a read of the
+ * source the server stores for it. `preparePage` runs on every page this opens of its own before
+ * that page navigates (the outline's), so a caller can route that page's requests as it routes
+ * `page`'s. */
+export async function visitBlockPlaces(
   browser: Browser,
   page: Page,
   project: string,
-  group: TablePlaceGroup,
-  tableMarkdown: (citation?: string) => string,
-  visit: (place: string, table: Locator) => Promise<void>
+  group: BlockPlaceGroup,
+  blockMarkdown: (citation?: string) => string,
+  visit: (place: string, scope: Locator, mount: PlaceMount, stored?: StoredSource) => Promise<void>,
+  options: { readonly preparePage?: (page: Page) => Promise<void> } = {}
 ): Promise<void> {
-  const markdown = tableMarkdown();
+  const markdown = blockMarkdown();
   await createProject({ key: PROJECT, name: "Core" });
   await setLiveSessions([referenceSession]);
   const host = await createIssue({
@@ -170,6 +199,7 @@ export async function visitTablePlaces(
       outline = await asUser(browser, READER, { viewport: page.viewportSize() });
       await withIssuePage(outline, READER);
       outlinePage = await outline.newPage();
+      await options.preparePage?.(outlinePage);
     }
     return outlinePage;
   };
@@ -233,11 +263,12 @@ export async function visitTablePlaces(
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
     };
-    await test.step(SPEC_TABLE_PLACE, async () => {
+    const specText: StoredSource = async () => (await getArtifactText(spec.id)).markdown;
+    await test.step(SPEC_PLACE, async () => {
       await openSpec(page, key, ANCHOR);
-      await visit(SPEC_TABLE_PLACE, documentEditor(page).locator("table"));
+      await visit(SPEC_PLACE, documentEditor(page), "editor", specText);
     });
-    const editors: Record<string, OpenPlace> = {
+    const editors: Record<string, OpenEditor> = {
       "older spec version": async () => {
         await editArtifact(
           spec.id,
@@ -250,7 +281,10 @@ export async function visitTablePlaces(
           "contenteditable",
           "false"
         );
-        return version.locator(".milkdown table");
+        return {
+          scope: version.locator(".milkdown"),
+          stored: async () => (await getArtifactVersion(spec.id, 1)).markdown,
+        };
       },
       "Inbox reading-pane document": async () => {
         const root = await createComment(key, {
@@ -264,7 +298,10 @@ export async function visitTablePlaces(
         );
         await page.goto("/");
         await selectRow(page, replyRowId(root.id));
-        return inboxPane(page).locator('[data-inbox-pane-body="document"] .milkdown table');
+        return {
+          scope: inboxPane(page).locator('[data-inbox-pane-body="document"] .milkdown'),
+          stored: specText,
+        };
       },
       "priority description": async () => {
         const priority = await createPriority({
@@ -273,7 +310,11 @@ export async function visitTablePlaces(
           title: "Release check priority",
         });
         await page.goto(`/priorities/${priority.id}`);
-        return page.getByRole("textbox", { exact: true, name: "Description" }).locator("table");
+        return {
+          scope: page.getByRole("textbox", { exact: true, name: "Description" }),
+          stored: async () =>
+            (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "",
+        };
       },
       "new issue page's editor box": async () => {
         const outlinePage = await getOutlinePage();
@@ -282,12 +323,15 @@ export async function visitTablePlaces(
         await outlinePage.keyboard.press("Enter");
         const editor = row.locator('[data-editor-box] [contenteditable="true"]');
         await expect(editor).toBeFocused();
-        return editor.locator("table");
+        return { scope: editor, stored: specText };
       },
     };
     if (group === "editors") {
       for (const [place, open] of Object.entries(editors)) {
-        await test.step(place, async () => visit(place, await open()));
+        await test.step(place, async () => {
+          const { scope, stored } = await open();
+          await visit(place, scope, "editor", stored);
+        });
       }
       return;
     }
@@ -609,12 +653,12 @@ export async function visitTablePlaces(
       }),
       "referenced-by-excerpt": documents(async () => {
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
-        // Put the citation in a cell, so either an item excerpt or the link's containing block
-        // is the table itself.
-        const excerpt = tableMarkdown(target.key);
+        // Put the citation in the body's last block, so either an item excerpt or the link's
+        // containing block holds the whole body.
+        const excerpt = blockMarkdown(target.key);
         expect(
           excerpt.length,
-          "the server's 240-character excerpt must include the whole table"
+          "the server's 240-character excerpt must include the whole body"
         ).toBeLessThan(240);
         await createComment(key, { body: excerpt }, AGENT);
         const size = page.viewportSize();
@@ -645,7 +689,7 @@ export async function visitTablePlaces(
       test.step(place, async () => {
         const viewport = page.viewportSize();
         try {
-          await visit(place, (await open()).locator(POST_TABLE));
+          await visit(place, await open(), "post");
         } finally {
           const current = page.viewportSize();
           if (
@@ -673,9 +717,9 @@ export async function visitTablePlaces(
       if (!rendered) continue;
       const route = routes[surface];
       if (route === undefined) {
-        expect(noBlockTable[surface], `${surface}: no block table route or reason`).toBeDefined();
+        expect(noBlockBody[surface], `${surface}: no block-body route or reason`).toBeDefined();
       } else if (route.group === group) {
-        expect(visited.has(surface), `${surface}: block table route was not visited`).toBe(true);
+        expect(visited.has(surface), `${surface}: block-body route was not visited`).toBe(true);
       }
     }
   } finally {

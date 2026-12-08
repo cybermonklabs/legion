@@ -23,7 +23,9 @@
  *  the pool gives each of its stacks a JetStream server of its own (`e2e/harness-bus.ts`), whose
  *  address the stack carries as `DISPATCH_E2E_NATS_URLS`. A run that selects a bus project beside
  *  a project of another kind is refused before anything starts, since the bus changes the server
- *  for every row of the stack it runs in.
+ *  for every row of the stack it runs in. A `DISPATCH_E2E_GITHUB_EVENTS=1` run of the verified
+ *  OIDC two-process profile gets the same bus from the same provider, which its real GitHub
+ *  webhook listener and both Dispatch processes share (`e2e/harness-github-events.ts`).
  *
  *  What a stack is, and why there is one per worker, is in `e2e/harness-pool.ts`. The pool
  *  reports its stacks on stderr, and this file's own line comes after those, so the log reads in
@@ -54,6 +56,7 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
+import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
@@ -257,7 +260,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // `config.workers` is this run's resolved worker count, a `--workers` on the command line
   // included, and under `--shard` it is this process's own.
   const count = config.workers;
-  const stacks = await startStacks(count, { bus });
+  const stacks = await startStacks(count, { bus: bus || githubEventsRun });
   // Every worker inherits what this writes (Playwright carries the environment `globalSetup`
   // leaves behind into each worker process), and resolves its own stack out of the manifest
   // through `TEST_PARALLEL_INDEX`; a process with no index of its own, this one included, reads

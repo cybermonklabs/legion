@@ -1,0 +1,52 @@
+{
+  "fixture_kind": "runtime-generated: throwaway loopback dev OIDC issuer (cmd/dev-oidc-issuer); ID token verified by existing internal/oidc code",
+  "not_live": "Generated at run time by a throwaway local issuer or key; not a Google, IAP, Cognito or GitHub response, and no real person or project.",
+  "refusals": [
+    {
+      "as_expected": true,
+      "case": "issuer-1-verifier-refuses-issuer-2-id-token",
+      "error": "oidc: token from another issuer: \"http://127.0.0.1:33323\", want \"http://127.0.0.1:40049\"",
+      "expected_reason": "issuer",
+      "expected_sentinel": "oidc: token from another issuer",
+      "reason": "issuer",
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "verifier-for-another-client-refuses-the-id-token",
+      "error": "oidc: token for another audience: [\"linux-3130-capture-client\"], want \"another-client\"",
+      "expected_reason": "audience",
+      "expected_sentinel": "oidc: token for another audience",
+      "reason": "audience",
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "code-exchanged-with-another-client-secret",
+      "expected": "401 invalid_client",
+      "token_response": {
+        "body": {
+          "error": "invalid_client"
+        },
+        "content_type": "application/json",
+        "status": 401
+      }
+    },
+    {
+      "as_expected": true,
+      "case": "code-flow-exchange-with-another-nonce",
+      "error": "oidc: the ID token's nonce is not the sign-in's",
+      "expected_reason": "nonce",
+      "expected_sentinel": "oidc: the ID token's nonce is not the sign-in's",
+      "reason": "nonce",
+      "sentinel_matches": true
+    }
+  ],
+  "source": {
+    "collector_source_sha256": "09b5246ff697e6767fe1ebc749648446a985c952a79bbf79621ef7b3e0c21975",
+    "commit": "09ca0778c26b48b4c36654b8e504625e829d35dd",
+    "dev_oidc_issuer_binary_sha256": "4083806049cb21e964a4ee5c0596034a3e6d8f281ff8ca46fbacaf4ec60abb6d",
+    "dev_oidc_issuer_package": "packages/envoy/cmd/dev-oidc-issuer",
+    "tree": "da3d9a6394e83422ded1e5d328a7a3a9b9f1bd4f"
+  }
+}

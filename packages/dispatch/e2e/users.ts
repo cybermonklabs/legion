@@ -1,7 +1,9 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from "@playwright/test";
 
 import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
+import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
+import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
 /** Signs `context` in as `login`, with the cookie an issuer sign-in issues.
  *
@@ -16,9 +18,18 @@ import { measured } from "./measure";
  *  Every other sign-in mints at the harness server's dev sign-in route, as every sign-in did: the
  *  context's request client shares the context's cookie jar, and a relative URL resolves against
  *  the config's baseURL. The route answers a sign-in with a 302, which is not followed: the
- *  redirect is the dashboard, which this does not need. */
+ *  redirect is the dashboard, which this does not need.
+ *
+ *  Under `DISPATCH_E2E_SIGNIN=oidc` the servers mount no dev sign-in: the context carries the
+ *  cookies of a verified sign-in of the person `login` names through the dev OIDC issuer
+ *  (e2e/verified-identity.ts), the same sign-in the API helpers act through until the next reset,
+ *  so the row's seeds and its browser act as one session, as above. */
 export async function signIn(context: BrowserContext, login: string): Promise<void> {
   await measured("sign-in", async () => {
+    if (harnessSignIn === "oidc") {
+      await context.addCookies(await verifiedSessionCookies(verifiedPersonOf(login)));
+      return;
+    }
     const reusable = reusableSessionCookie(login);
     if (reusable !== undefined) {
       await context.addCookies([await reusable]);

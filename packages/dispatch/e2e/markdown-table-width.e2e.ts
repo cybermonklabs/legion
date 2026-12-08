@@ -4,10 +4,11 @@
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import {
+  type BlockPlaceGroup,
   POST_TABLE,
-  SPEC_TABLE_PLACE,
-  type TablePlaceGroup,
-  visitTablePlaces,
+  SPEC_PLACE,
+  tableIn,
+  visitBlockPlaces,
 } from "./markdown-table-places";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
@@ -637,7 +638,7 @@ async function readPlaceTable(place: string, table: Locator): Promise<Record<str
   return look;
 }
 
-const placeGroups: Record<TablePlaceGroup, string> = {
+const placeGroups: Record<BlockPlaceGroup, string> = {
   agents: "Agents rows, live turns, and broadcasts",
   conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
   documents: "decision, review, margin, backlink, and component prose",
@@ -653,15 +654,15 @@ test.describe("the capped Markdown table scrolls inside its frame in each place 
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
       let specLook: Record<string, string> | undefined;
-      await visitTablePlaces(
+      await visitBlockPlaces(
         browser,
         page,
         testInfo.project.name,
-        group as TablePlaceGroup,
+        group as BlockPlaceGroup,
         placeTable,
-        async (place, table) => {
-          const look = await readPlaceTable(place, table);
-          if (place === SPEC_TABLE_PLACE) {
+        async (place, scope, mount) => {
+          const look = await readPlaceTable(place, tableIn(scope, mount));
+          if (place === SPEC_PLACE) {
             specLook = look;
             return;
           }

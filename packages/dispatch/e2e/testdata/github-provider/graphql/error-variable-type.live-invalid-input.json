@@ -1,0 +1,33 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "10000",
+    "X-Ratelimit-Remaining": "9127",
+    "X-Ratelimit-Used": "873",
+    "X-Ratelimit-Reset": "1796755323",
+    "X-Ratelimit-Resource": "graphql"
+  },
+  "body": {
+    "errors": [
+      {
+        "extensions": {
+          "value": 1,
+          "problems": [
+            {
+              "path": [],
+              "explanation": "Could not coerce value 1 to String"
+            }
+          ]
+        },
+        "locations": [
+          {
+            "line": 1,
+            "column": 38
+          }
+        ],
+        "message": "Variable $name of type String! was provided invalid value"
+      }
+    ]
+  }
+}

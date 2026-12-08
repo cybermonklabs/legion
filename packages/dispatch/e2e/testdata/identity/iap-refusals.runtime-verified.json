@@ -1,0 +1,183 @@
+{
+  "fixture_kind": "runtime-generated: throwaway ES256 key served by oidctest on loopback; assertion verified by existing oidc.NewIAPVerifierOn",
+  "key_set": {
+    "keys": [
+      {
+        "alg": "ES256",
+        "crv": "P-256",
+        "kid": "iap-key",
+        "kty": "EC",
+        "use": "sig"
+      }
+    ],
+    "note": "public key parameters omitted; the key is a throwaway made at run time",
+    "status": 200,
+    "url": "http://127.0.0.1:43641/keys"
+  },
+  "not_live": "Generated at run time by a throwaway local issuer or key; not a Google, IAP, Cognito or GitHub response, and no real person or project.",
+  "refusals": [
+    {
+      "as_expected": true,
+      "case": "forged-signature-another-key-under-iaps-kid",
+      "error": "oidc: token signature not verified",
+      "expected_reason": "signature",
+      "expected_sentinel": "oidc: token signature not verified",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iat": 1796754383,
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "signature",
+      "required_by_brief": true,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "wrong-issuer",
+      "error": "oidc: token from another issuer: \"https://accounts.google.com\", want \"https://cloud.google.com/iap\"",
+      "expected_reason": "issuer",
+      "expected_sentinel": "oidc: token from another issuer",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iat": 1796754383,
+        "iss": "https://accounts.google.com",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "issuer",
+      "required_by_brief": true,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "wrong-audience",
+      "error": "oidc: token for another audience: [\"/projects/123456789012/global/backendServices/1\"], want \"/projects/123456789012/global/backendServices/9876543210\"",
+      "expected_reason": "audience",
+      "expected_sentinel": "oidc: token for another audience",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/1",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iat": 1796754383,
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "audience",
+      "required_by_brief": true,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "expired-past-the-skew",
+      "error": "oidc: token expired at 2026-12-08T18:26:43Z",
+      "expected_reason": "expired",
+      "expected_sentinel": "oidc: token expired",
+      "iap_expired_error_claims": {
+        "Subject": "accounts.google.com:118000000000000000001",
+        "Issuer": "https://cloud.google.com/iap",
+        "Audience": [
+          "/projects/123456789012/global/backendServices/9876543210"
+        ],
+        "Expiry": "2026-12-08T18:26:43Z",
+        "Username": "",
+        "Groups": null,
+        "Providers": null,
+        "Nonce": "",
+        "Email": "A.Person@example.com",
+        "EmailVerified": true,
+        "HostedDomain": "example.com"
+      },
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754403,
+        "hd": "example.com",
+        "iat": 1796754383,
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "expired",
+      "required_by_brief": true,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "rs256-key-the-set-publishes",
+      "error": "oidc: token signature not verified",
+      "expected_reason": "signature",
+      "expected_sentinel": "oidc: token signature not verified",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iat": 1796754383,
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "signature",
+      "required_by_brief": false,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "issued-ahead-past-the-skew",
+      "error": "oidc: token issued in the future: issued at 2026-12-08T18:28:03Z",
+      "expected_reason": "not-yet-valid",
+      "expected_sentinel": "oidc: token issued in the future",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iat": 1796754483,
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "not-yet-valid",
+      "required_by_brief": false,
+      "sentinel_matches": true
+    },
+    {
+      "as_expected": true,
+      "case": "no-iat",
+      "error": "oidc: malformed token: the assertion carries no iat",
+      "expected_reason": "malformed",
+      "expected_sentinel": "oidc: malformed token",
+      "minted_claims": {
+        "aud": "/projects/123456789012/global/backendServices/9876543210",
+        "email": "A.Person@example.com",
+        "exp": 1796754983,
+        "hd": "example.com",
+        "iss": "https://cloud.google.com/iap",
+        "sub": "accounts.google.com:118000000000000000001"
+      },
+      "reason": "malformed",
+      "required_by_brief": false,
+      "sentinel_matches": true
+    }
+  ],
+  "source": {
+    "collector_source_sha256": "09b5246ff697e6767fe1ebc749648446a985c952a79bbf79621ef7b3e0c21975",
+    "commit": "09ca0778c26b48b4c36654b8e504625e829d35dd",
+    "dev_oidc_issuer_binary_sha256": "4083806049cb21e964a4ee5c0596034a3e6d8f281ff8ca46fbacaf4ec60abb6d",
+    "dev_oidc_issuer_package": "packages/envoy/cmd/dev-oidc-issuer",
+    "tree": "da3d9a6394e83422ded1e5d328a7a3a9b9f1bd4f"
+  },
+  "verifier": {
+    "algorithm": "ES256",
+    "audience": "/projects/123456789012/global/backendServices/9876543210",
+    "call": "oidc.NewIAPVerifierOn(\"/projects/123456789012/global/backendServices/9876543210\", oidc.NewKeysAt(\"http://127.0.0.1:43641/keys\"), nil).Verify(ctx, \u003cassertion\u003e)",
+    "clock": "real (nil)",
+    "issuer": "https://cloud.google.com/iap",
+    "production_key_set_url_replaced_by": "a loopback set, as cmd/dispatch's iapBoot sets bootConfig.IAPKeySetURL",
+    "skew": "30s"
+  }
+}
