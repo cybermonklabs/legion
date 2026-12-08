@@ -28,3 +28,5 @@ module fixture {
 
   run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
 }
+
+// A scratch change of INFRA-6551 c-ci-filter: a change to the model's directory.
