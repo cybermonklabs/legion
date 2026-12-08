@@ -382,15 +382,18 @@ func targetFields(kind string, resources TargetResources, resolved, route string
 	return ""
 }
 
-// evidenceForm is one fixed form: the most bytes its decoded text holds, which bounds what a
-// reader keeps of a value of it, and read, which sets dst, a field of the form's Go type, from a
-// scalar in the form and answers false for any other.
+// evidenceForm is one form: the most bytes its decoded text holds, which bounds what a reader
+// keeps of a value of it, and read, which sets dst, a field of the form's Go type, from a scalar
+// in the form and answers false for any other.
 type evidenceForm struct {
 	max  int
 	read func(dst setter, tok scalarToken) bool
 	// wordsOnly is a form that keeps only words of its own list: any other string, a longer one
 	// included, it reads as "", which is no failure, and it keeps no text a redactor could change.
 	wordsOnly bool
+	// unbounded is a form whose producer sets no length: a reader keeps the whole value of a
+	// member of it, that member's bytes alone, and max is unused.
+	unbounded bool
 }
 
 // scalarToken is one JSON scalar: its kind (a string '"', a number '0', 't', 'f' or null 'n')
@@ -435,8 +438,10 @@ var evidenceForms = map[string]evidenceForm{
 	// model is the model id a verdict names, as the broker takes one (requests.validVerdict): 1 to
 	// 200 characters with no space and no control character.
 	"model": textForm(maxModelRunes*utf8.UTFMax, validModel),
-	// policy-name is a name the policy serves: an uppercase name or a dotted one (policy.ParseDotted).
-	"policy-name":  textForm(maxPolicyName, validPolicyName),
+	// policy-name is a name the policy serves: an uppercase name (policy's namePattern, which
+	// bounds no length; a store bounds it, AWS's and the memory store's at 512 bytes with their
+	// prefix) or a dotted one, of at most policy.MaxDottedName characters (policy.ParseDotted).
+	"policy-name":  unboundedForm(validPolicyName),
 	"decided-by":   closedForm(DecidedByJudge, DecidedByPerson, DecidedByAutomatic),
 	"delivery":     closedForm(DeliveryAirlock, DeliveryReleased),
 	"target-kind":  closedForm(record.TargetKinds...),
@@ -459,18 +464,22 @@ var evidenceForms = map[string]evidenceForm{
 	}),
 	// host is the bound host a call was for: a lowercase DNS name.
 	"host": textForm(253, func(s string) bool { return validHostName(s, false) }),
-	// allow-method is an allow row's method as the profile states it: an HTTP method of uppercase
-	// letters and hyphens, as the IANA registry's are.
-	"allow-method": textForm(32, func(s string) bool {
-		return s != "" && s[0] >= 'A' && s[0] <= 'Z' && !strings.ContainsFunc(s, func(r rune) bool { return (r < 'A' || r > 'Z') && r != '-' })
+	// allow-method, allow-host and path-prefix are an allow row's members as the profile states
+	// them (proxyrules.Allow), which neither the profiles file's reader nor proxyrules bounds or
+	// holds to a grammar; a row admits a call only where they equal the request's (allowOK), so
+	// each takes every value a request can match. allow-method is the request's method: an HTTP/1
+	// token (net/http's validMethod) or an HTTP/2 :method, which net/http holds to a field value
+	// alone (no control character but HTAB; httpguts.ValidHeaderFieldValue).
+	"allow-method": unboundedForm(func(s string) bool { return s != "" && !strings.ContainsFunc(s, isControl("\t")) }),
+	// allow-host is in any case a host the kind binds (policy's ReasonProfileAllowHost,
+	// proxyrules.HostBound, which reads no label under a "*." suffix) and, folded, the CONNECT
+	// host it admits, which holds no space or control character.
+	"allow-host": unboundedForm(func(s string) bool {
+		return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r == ' ' || isControl("")(r) })
 	}),
-	// allow-host is an allow row's host as the profile states it: a DNS name in either case.
-	"allow-host": textForm(253, func(s string) bool { return validHostName(s, true) }),
-	// path-prefix is an allow row's pathPrefix as the profile states it: "/" and visible ASCII,
-	// at most a log line's field (answer.FieldBytes, 256 bytes).
-	"path-prefix": textForm(256, func(s string) bool {
-		return strings.HasPrefix(s, "/") && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
-	}),
+	// path-prefix is any text, "" (every path) among them: prefixOK reads a prefix of the
+	// request's decoded path, which holds any byte.
+	"path-prefix": unboundedForm(func(string) bool { return true }),
 	// code is a refusal's code: an uppercase letter, then uppercase letters, digits and underscores.
 	"code": textForm(64, func(s string) bool {
 		return s != "" && s[0] >= 'A' && s[0] <= 'Z' && !strings.ContainsFunc(s, func(r rune) bool {
@@ -489,6 +498,15 @@ var evidenceForms = map[string]evidenceForm{
 			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
 		})
 	}),
+	// class is a classification's class of an allow row or a permission: none, or a reserved kind
+	// of the root's R7; reserved-kind is a reserved operation's kind, a to d.
+	"class":         closedForm(append([]string{ClassNone}, reservedKinds...)...),
+	"reserved-kind": closedForm(reservedKinds...),
+	// link is a classification's link to what a class rests on: 1 to 1,024 bytes of visible
+	// ASCII, as long as an identity's text (the capture's buffer); permission is a permission's
+	// name, 1 to 200 such bytes.
+	"link":       textForm(1024, visibleASCII),
+	"permission": textForm(200, visibleASCII),
 	// bool is a JSON boolean.
 	"bool": {max: 5, read: func(dst setter, tok scalarToken) bool {
 		if tok.kind != 't' && tok.kind != 'f' {
@@ -553,9 +571,9 @@ var evidenceForms = map[string]evidenceForm{
 const (
 	// maxModelRunes is requests.validVerdict's bound on a verdict's model.
 	maxModelRunes = 200
-	// maxPolicyName is the longest name: a dotted one is at most policy.MaxDottedName (200)
-	// characters, and an uppercase one's slug at most the 255 of a secret id Secret Manager holds.
-	maxPolicyName = 255
+	// maxDottedName is policy.MaxDottedName, the most characters of a dotted name, whose labels
+	// are ASCII; package audit does not import policy, which links the store.
+	maxDottedName = 200
 	// maxIdentityBytes is room for a policy.HeadIdentity's nine members at their longest.
 	maxIdentityBytes = 1024
 )
@@ -589,6 +607,20 @@ func textForm(max int, valid func(string) bool) evidenceForm {
 	return evidenceForm{max: max, read: func(dst setter, tok scalarToken) bool {
 		return tok.kind == '"' && len(tok.text) <= max && valid(tok.text) && dst.setString(tok.text)
 	}}
+}
+
+// unboundedForm is a JSON string form of any length whose text valid holds (evidenceForm's
+// unbounded).
+func unboundedForm(valid func(string) bool) evidenceForm {
+	return evidenceForm{unbounded: true, read: func(dst setter, tok scalarToken) bool {
+		return tok.kind == '"' && valid(tok.text) && dst.setString(tok.text)
+	}}
+}
+
+// isControl reports, for a rune, whether it is an ASCII control character (below a space, or
+// DEL) that allowed does not hold.
+func isControl(allowed string) func(rune) bool {
+	return func(r rune) bool { return (r < ' ' || r == 0x7f) && !strings.ContainsRune(allowed, r) }
 }
 
 // closedForm is a JSON string form whose text is one of values.
@@ -652,11 +684,11 @@ func validModel(s string) bool {
 }
 
 // validPolicyName is policy's two forms of a name: an uppercase name (uppercase letters, digits
-// and single underscores, starting with a letter), or a dotted one (two or more labels of
-// lowercase letters, digits and single hyphens, each starting with a letter and ending in no
-// hyphen, joined by dots, at most 200 characters).
+// and single underscores, starting with a letter; namePattern bounds no length), or a dotted one
+// (two or more labels of lowercase letters, digits and single hyphens, each starting with a
+// letter and ending in no hyphen, joined by dots, at most policy.MaxDottedName characters).
 func validPolicyName(s string) bool {
-	if s == "" || len(s) > maxPolicyName {
+	if s == "" {
 		return false
 	}
 	if !strings.Contains(s, ".") {
@@ -672,7 +704,7 @@ func validPolicyName(s string) bool {
 		}
 		return true
 	}
-	if len(s) > 200 {
+	if len(s) > maxDottedName {
 		return false
 	}
 	labels := strings.Split(s, ".")
@@ -719,4 +751,9 @@ func validHostName(s string, anyCase bool) bool {
 		}
 	}
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// visibleASCII is a non-empty text of visible ASCII alone: no space and no control character.
+func visibleASCII(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
 }

@@ -234,9 +234,8 @@ func readEvidenceEntry(index int, raw []byte) (EvidenceEntry, error) {
 		if err = decodeEvidenceObject(raw, revisionSchema, &line, record, ""); err == nil {
 			var identity headIdentity
 			err = decodeEvidenceObject([]byte(line.Payload.Identity), headIdentitySchema, &identity, record, "jsonPayload.identity")
-			entry.Revision = &PolicyIdentity{Revision: identity.Revision, SnapshotDigest: identity.SnapshotDigest,
-				ProfileGeneration: identity.ProfileGeneration, ProfileFileDigest: identity.ProfileFileDigest,
-				ConfigurationDigest: identity.ConfigurationDigest, DescriptorVersion: identity.DescriptorVersion}
+			revision := identity.identity()
+			entry.Revision = &revision
 		}
 		entry.Line = LinePolicyRevision
 	case HorizonMessage:

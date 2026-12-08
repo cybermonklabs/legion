@@ -2,6 +2,7 @@
 
 Each file here is another system's output, captured from the real system on 2026-12-07 and scrubbed before it was committed.
 The tests that read them are in `judge_evidence_log_test.go`.
+`TestTheProjectorReadsTheCapturedLogEntries` and `TestTheProjectorReadsTheCapturedListing` in `judge_evidence_test.go` also exercise these captured shapes through the projector.
 
 ## `calls.json`
 
@@ -42,3 +43,30 @@ Every member name, value type and nesting is kept, and so are the order and the 
 - Kept as captured: protocol constants (the methods, the paths of public APIs, the statuses, the protocol, the user agent of Google's health check, the severity and the resource type), the broker's own messages and container name, and the times.
 
 The shapes were then compared with the raw captures, member for member and type for type, and the raw captures were deleted.
+
+## Projector fixtures
+
+`judge_evidence_world_test.go` builds verified-index inputs from the evidence types, without a database or a network client.
+Each test changes a copy of the inputs to check one finding, missing-evidence rule, window boundary or refusal.
+The window tests use cursor order independently of row timestamps and include older grants selected only as anchors.
+The call tests include a GitHub target with two repositories and use `TargetResources.Holds` to check membership.
+
+The classification fixture in `judge_evidence_test.go` is authored test data, not a production capture.
+It has four top-level members: `version`, `revisions`, `scopes` and `sources`.
+`revisions` is an array of the nine-member objects that `policy-head` prints.
+`scopes` and `sources` are arrays whose entries identify a policy `name`.
+Each scope lists `fingerprints`, `allow` rows and `permissions`; a scope with an empty fingerprint also lists `value_versions`.
+Each source lists `reserved` operations.
+A scope holds each allow row's `method`, `host` and `pathPrefix` once; a repeated tuple refuses the file, since it would give one call two classes.
+An allow row's `method`, `host` and `pathPrefix` have no length bound, in the classification and in a call record: the profile states them, and no reader of the profiles file bounds them.
+The tests hold a 300-byte prefix and a 512-byte uppercase name to that.
+The projector reports the SHA-256 of the classification's exact bytes.
+
+`ProjectEvidence` accepts verified index boundaries and rows through `EvidenceArchive`, the calls reader, classification bytes and explicit window durations.
+The command supplies the 24-hour lookback and five-minute padding defaults.
+Only `ArchiveIndex.Start` is needed for a failed index; `Failed` records the failed object's key and kind.
+An archive reader's form error belongs in `Refused`, and a listing form error in `EvidenceArchive.Listing`.
+A request.granted row whose `judge_evidence` names another `grant_id` or `request_id` than the row's own is refused, exit 3, so no call joins it.
+Usage errors exit 4 before reading inputs.
+An input outside its form exits 3; otherwise findings exit 1 before missing evidence exits 2, and a complete report with no finding exits 0.
+The report includes `exit_rule` to state this precedence.

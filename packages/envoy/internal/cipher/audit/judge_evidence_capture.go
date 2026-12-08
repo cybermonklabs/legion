@@ -113,20 +113,24 @@ func InspectProjectionEvidence(version uint32, input io.Reader) (ProjectionRoot,
 	return root.root, capture.row.result(&capture.decoder), nil
 }
 
-// maxEvidenceToken is the most bytes of one key or scalar the capture keeps: the largest form's
-// raw bound (evidenceNode.rawBound) and room for the kind and ids of a row's header.
+// maxEvidenceToken is the most bytes of one key or of one scalar of a bounded form the capture
+// keeps: the largest such form's raw bound (evidenceNode.rawBound) and room for the kind and ids
+// of a row's header.
 const maxEvidenceToken = 2 + 6*maxIdentityBytes
 
 // evidenceCapture is the scanner's optional capture (scanProjectionJSON): the decoder of one
-// schema, fed the scanner's events, and one fixed buffer for the key or the scalar it keeps. For a
-// projection row (row) it starts at the detail of a row of an evidence kind; for a JSON object
-// alone (decodeEvidenceObject) the decoder has begun at the root.
+// schema, fed the scanner's events, one fixed buffer for the key or the scalar of a bounded form
+// it keeps, and one that grows for the scalar of an unbounded form, which holds that member's
+// bytes alone. For a projection row (row) it starts at the detail of a row of an evidence kind;
+// for a JSON object alone (decodeEvidenceObject) the decoder has begun at the root.
 type evidenceCapture struct {
 	decoder evidenceDecoder
 	buf     [maxEvidenceToken]byte
-	// keeping is whether the scanner's capture holds the key or the scalar under way.
-	keeping bool
-	row     *rowCapture
+	long    []byte
+	// keeping is whether the scanner's capture holds the key or the scalar under way, and
+	// growing whether that is a scalar of an unbounded form, held in long.
+	keeping, growing bool
+	row              *rowCapture
 }
 
 // startKey and endKey wrap the scan of one object key.
@@ -151,7 +155,14 @@ func (c *evidenceCapture) endKey(s *jsonStreamScanner) {
 // startValue and endValue wrap the scan of one value whose first byte is b: an object or an
 // array is open after it, and a scalar is whole.
 func (c *evidenceCapture) startValue(s *jsonStreamScanner, b byte) {
-	if n := c.decoder.value(b); n > 0 {
+	switch n := c.decoder.value(b); {
+	case n == unboundedScalar:
+		if c.long == nil {
+			c.long = make([]byte, 0, 64)
+		}
+		s.startGrowingCapture(c.long[:0])
+		c.keeping, c.growing = true, true
+	case n > 0:
 		s.startCapture(c.buf[:0:n])
 		c.keeping = true
 	}
@@ -164,6 +175,10 @@ func (c *evidenceCapture) endValue(s *jsonStreamScanner) {
 	c.keeping = false
 	token, overflow := s.endCapture()
 	c.decoder.scalar(token, !overflow)
+	if c.growing {
+		// Keep what the value grew long to, for the next one; scalar has copied its text.
+		c.long, c.growing = token[:0], false
+	}
 }
 
 // end is the end of an object or an array below the root inspector's root.

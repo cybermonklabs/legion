@@ -134,9 +134,18 @@ func compileField(t reflect.Type, field reflect.StructField) *evidenceNode {
 }
 
 // keyBound and rawBound are the most bytes a reader keeps of a key of node and of a scalar of it,
-// as JSON writes them: quotes, and at most six bytes for each byte of decoded text (\u0000).
+// as JSON writes them: quotes, and at most six bytes for each byte of decoded text (\u0000). A
+// scalar of an unbounded form is unboundedScalar: the reader keeps all of it.
 func (n *evidenceNode) keyBound() int { return 2 + 6*n.longestKey }
-func (n *evidenceNode) rawBound() int { return 2 + 6*n.form.max }
+func (n *evidenceNode) rawBound() int {
+	if n.form.unbounded {
+		return unboundedScalar
+	}
+	return 2 + 6*n.form.max
+}
+
+// unboundedScalar is rawBound of a scalar of an unbounded form.
+const unboundedScalar = -1
 
 // setter sets one field of a record from a scalar's form, false where the field is of no type
 // the form sets.
@@ -282,7 +291,8 @@ func (d *evidenceDecoder) key(name string, whole bool) {
 }
 
 // value is the next value's first byte: it opens an object or an array, or starts a scalar, which
-// the reader keeps up to the bound value answers, 0 for one the schema keeps nothing of.
+// the reader keeps up to the bound value answers, unboundedScalar for one it keeps whole, and 0
+// for one the schema keeps nothing of.
 func (d *evidenceDecoder) value(b byte) int {
 	if d.open == 0 {
 		return 0

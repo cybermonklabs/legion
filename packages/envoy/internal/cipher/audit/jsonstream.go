@@ -366,16 +366,24 @@ type jsonStreamScanner struct {
 	input  *bufio.Reader
 	offset int64
 	stack  []uint8
-	// capture, while non-nil, receives each byte take reads, up to its fixed capacity;
-	// overflow records that a byte did not fit. Only the root inspector sets it.
+	// capture, while non-nil, receives each byte take reads, up to its fixed capacity unless
+	// grow is set; overflow records that a byte did not fit. The root inspector sets it, and the
+	// evidence capture, which grows it for the one scalar of an unbounded form it keeps.
 	capture  []byte
+	grow     bool
 	overflow bool
 	// strict refuses insignificant whitespace, which no projection writes.
 	strict bool
 }
 
 func (s *jsonStreamScanner) startCapture(into []byte) {
-	s.capture, s.overflow = into, false
+	s.capture, s.grow, s.overflow = into, false, false
+}
+
+// startGrowingCapture is startCapture of a capture that grows past into's capacity: a scalar of
+// an unbounded form, whose bytes alone it holds.
+func (s *jsonStreamScanner) startGrowingCapture(into []byte) {
+	s.capture, s.grow, s.overflow = into, true, false
 }
 
 func (s *jsonStreamScanner) endCapture() ([]byte, bool) {
@@ -405,7 +413,7 @@ func (s *jsonStreamScanner) take() (byte, error) {
 	}
 	s.offset++
 	if s.capture != nil {
-		if len(s.capture) < cap(s.capture) {
+		if len(s.capture) < cap(s.capture) || s.grow {
 			s.capture = append(s.capture, b)
 		} else {
 			s.overflow = true
