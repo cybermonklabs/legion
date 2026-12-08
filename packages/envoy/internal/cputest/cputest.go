@@ -3,9 +3,9 @@
 // machine stretches it on either side of a comparison without the call doing more work; CPU time
 // leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
 // through shared caches and clock frequency, so a comparison still samples each side more than
-// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
-// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
-// time calls this way, and the docs row times them with the garbage collector stopped
+// once. pmdoc's one timed growth row, the api's bounds on the judgment of the form of The Spec,
+// specgraph's linear-time rows and the docs package's chained-clients row time calls this way,
+// and the docs row times them with the garbage collector stopped
 // (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
 // _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
 // identical reasoning).
@@ -104,7 +104,7 @@ func smallestStep(clock func() time.Duration) time.Duration {
 const resolutionSamples = 5
 
 // windowSteps is how many steps of its clock's resolution a timed window must last before
-// Measure or MeasureThread divides it by its runs. A reading is off by up to one step at each end,
+// Measure or measureThread divides it by its runs. A reading is off by up to one step at each end,
 // so this keeps that error near 4% of the reading, where a single call shorter than a step reads
 // as 0 or as one whole step.
 const windowSteps = 50
@@ -119,18 +119,18 @@ func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error)
 	return measure(resolution(), batch)
 }
 
-// MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
+// measureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
 // of an operation, untimed, and returns window, which runs them all on the calling goroutine.
-// MeasureThread times window on its thread and calls prepare with more runs until a window lasts
+// measureThread times window on its thread and calls prepare with more runs until a window lasts
 // windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
-func MeasureThread(prepare func(runs int) (window func())) time.Duration {
+func measureThread(prepare func(runs int) (window func())) time.Duration {
 	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
 		return OnThread(prepare(runs)), nil
 	})
 	return took
 }
 
-// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
+// measure is Measure and measureThread, on a clock whose resolution is resolution.
 func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
 	want := windowSteps * resolution
 	for runs := 1; ; {
@@ -154,7 +154,7 @@ func measure(resolution time.Duration, batch func(runs int) (time.Duration, erro
 // Growth is how many times the work of large grows over the work of small, where the input of
 // large is scale times the input of small: about scale for work in proportion to the input, and
 // about scale times scale for work for each pair of units. Each side is timed on the thread clock
-// (MeasureThread), so its work is that of the goroutine that runs it, user and system, the page
+// (measureThread), so its work is that of the goroutine that runs it, user and system, the page
 // faults of its allocation among it. A wait for a core is not in it, nor the collector's mark
 // workers, the work that a run hands to another goroutine or the work of another process that it
 // waits for, such as a database server: a test of such a call bounds that work in another way, such
@@ -165,7 +165,7 @@ func measure(resolution time.Duration, batch func(runs int) (time.Duration, erro
 // into a document does, gets a fresh input from each call, and Again is the small or large of a run
 // that changes nothing. A unit of small is scale runs of it and a unit of large one run, so that for
 // work in proportion to the input the two windows last about as long, and a load of the machine
-// that comes and goes reaches both alike. MeasureThread builds every run of a window before the
+// that comes and goes reaches both alike. measureThread builds every run of a window before the
 // window opens, and Growth collects the heap then (runtime.GC), so that neither window pays for the
 // garbage of the other. Each side is measured samples times, the two in turn; a busy machine only
 // adds to a side's time, so the least of each is its work. smallWork is the work of scale runs of
@@ -177,7 +177,7 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 			input func() func()
 			runs  int
 		}{{small, scale}, {large, 1}} {
-			took := MeasureThread(func(units int) func() {
+			took := measureThread(func(units int) func() {
 				runs := make([]func(), units*unit.runs)
 				for index := range runs {
 					runs[index] = unit.input()

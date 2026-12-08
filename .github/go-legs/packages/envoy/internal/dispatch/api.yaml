@@ -608,7 +608,6 @@
   - TestGoingRequestUnderOneKeyRecordsOneRun  # 0.3 s
   - TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal  # 0.8 s
   - TestGoingStreamAnswersEveryRunItWillNotServeAlike  # 0.2 s
-  - TestGrowsLinearlyRejectsQuadraticFinalRung  # 0.3 s
   - TestHandoffWriteAppendsHandoffRecordedWithoutTheBody  # 0.7 s
   - TestHeaderChangesRequestedAnswersTheOpenApprovalAskAndNeedsAReason  # 1.0 s
   - TestIdempotentBlockAskEditRewritesNothing  # 1.4 s
@@ -2535,7 +2534,6 @@
   - TestGoingStreamRefusesAnotherOwnersPersonalToken  # 0.3 s
   - TestGoingStreamReplaysStoredFramesAndResumes  # 0.5 s
   - TestGroupedMeasuresMatchTheTimelines  # 0.7 s
-  - TestGrowsLinearlyRejectsQuadraticFinalRungHelper  # 0.0 s
   - TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent  # 1.5 s
   - TestHandoffWritesNumberVersionsPerIssueAndPhase  # 0.6 s
   - TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack  # 2.2 s

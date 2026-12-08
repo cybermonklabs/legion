@@ -6,10 +6,9 @@ import (
 )
 
 // OnThread counts the work its op does on its own goroutine and leaves out the work op waits on in
-// another goroutine, which is what the api's replacement ladder rests on: there the other work is
-// the garbage collector's mark workers. Both cases burn the same amount of CPU and the readings are
-// compared with the process clock over the same window, so they compare work, and a loaded machine
-// stretches neither side.
+// another goroutine, including the garbage collector's mark workers. Both cases burn the same
+// amount of CPU and the readings are compared with the process clock over the same window, so they
+// compare work, and a loaded machine stretches neither side.
 //
 // Each burn lasts burnSteps steps of the coarser clock, and at least minBurn, so the second check's
 // bound, a tenth of the burn, is several clock steps wide on any clock: on gVisor, whose clocks
