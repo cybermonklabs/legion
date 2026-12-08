@@ -209,9 +209,6 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 	if ok {
 		return value
 	}
-	if !bounded {
-		panic("testwait.Receive: an unbounded receive returned no value")
-	}
 	spent := !start.Before(end)
 	receiveMargin := marginOf(timeout)
 	text := oneLine.Replace(fmt.Sprintf(
