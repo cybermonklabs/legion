@@ -12,4 +12,12 @@
   Each test writes its tables to `TMPDIR` and logs their path.
   Each test the mode selects must print its own `--- PASS` line, which [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) reads, and a run whose go test exits 0 fails naming each test that printed none, since a skipped test and a `-run` that matches no test exit 0 too.
   go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
-  The Envoy listener and GitHub are stand-ins that know no session and no installation; no cluster
+  The Envoy listener and GitHub are stand-ins that know no session and no installation.
+  No cluster is required.
+
+[`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
+The test child receives the DSN only through `BROKER_TEST_DATABASE_URL` in its environment.
+No process argument contains the DSN.
+The export function disables xtrace only for the export.
+The rest of the script keeps the caller's tracing setting.
+`bash -x` prints no DSN credentials.
