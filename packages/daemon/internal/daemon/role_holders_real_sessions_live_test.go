@@ -188,7 +188,7 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.note("Oh My Pi %s at %s; every role session of this run is that process under the real legion worker-shim", strings.TrimSpace(string(version)), omp)
 
 	r.root = proofCheckoutRoot(t)
-	r.dispatch = startHandoffDispatch(t, r.root)
+	r.dispatch = startHandoffDispatch(t, r.root, os.Getenv(liveDaemonLogEnv))
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}

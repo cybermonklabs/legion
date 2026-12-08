@@ -313,7 +313,6 @@ go_test(
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testkernel",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
