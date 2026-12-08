@@ -22,7 +22,11 @@ var _ = declareRoute(routeDecl{
 		"in the request body. A field of the wrong type or a missing required field fails validation. (5) A " +
 		"newest_reply or unread_replies ID is not a UUID. (6) A restore includes seen_replies. A restore " +
 		"clears the marks without checking the displayed replies. (7) A filtered request includes " +
-		"seen_replies. The server reads the rows itself for that form.",
+		"seen_replies. The server reads the rows itself for that form. A dismissal also marks the thread " +
+		"read, so a dismissed thread counts as unread nowhere. A person's own answer or reply to an Inbox " +
+		"thread also dismisses it, at the write's timestamp and in the same transaction. An Agent reply " +
+		"writes the unread replies' individual read marks, not a session-wide read mark. A later reply from " +
+		"somebody else brings the thread back unread; the person's own reply leaves it dismissed.",
 	Handler:     (*server).dismissInbox,
 	Successor:   successorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  scopeSession,

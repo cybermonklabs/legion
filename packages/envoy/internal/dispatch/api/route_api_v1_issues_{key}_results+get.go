@@ -79,6 +79,10 @@ var _ = declareRoute(routeDecl{
 		"canceled requests, leave the answer unknown if no branch places the commit. GitHub's 422 not_available to a " +
 		"compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the " +
 		"commit, as ahead is, so where no other branch carries the commit the result reads other_commit, not unknown.\n\n" +
+		"The same 422 not_available answer applies when Branches.CommitHolds, called by comparisonReader.holds, " +
+		"reads whether a commit holds a merge. landingOf and the basis loop treat that commit as not holding " +
+		"the merge (mergeAbsent, BranchDoesNotCarry), not as unknown. A writer's read stores that answer in " +
+		"commit_holds permanently.\n\n" +
 		"If the issue resolves to no repository, an unmatched result reads other_commit unless it is a " +
 		"before_merge result with a stored linked repository. A before_merge result assigned to a linked " +
 		"repository is unknown if the App cannot read that repository. If it is readable and no head matches, " +

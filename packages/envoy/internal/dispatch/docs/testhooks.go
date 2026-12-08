@@ -58,14 +58,16 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 // the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
 // route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
-	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
+	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 		Type:  "list_item",
-		Attrs: pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+		Attrs: item,
 		Children: []*pmdoc.Node{
 			{Type: "paragraph"},
-			{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+			{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 				Type:     "list_item",
-				Attrs:    pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+				Attrs:    item,
 				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
 			}}},
 		},
@@ -235,7 +237,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type:     "callout",
-		Attrs:    pmdoc.Attrs{"kind": "note"},
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {

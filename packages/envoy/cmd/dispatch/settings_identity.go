@@ -9,8 +9,11 @@ import (
 var _ = declareSettingGroup(settingGroup{
 	Order: 20,
 	Settings: []setting{
-		{Name: "DISPATCH_AGENT_TOKEN", Required: "yes",
-			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. Personal tokens minted in Settings are the usual agent credential." +
+		{Name: "DISPATCH_AGENT_TOKEN", Required: "no",
+			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. " +
+				"Unset, empty or whitespace-only, no shared token is configured. A request presenting a former value " +
+				"gets 401 as any unknown bearer does, and every caller supplies its own credential. " +
+				"Personal tokens minted in Settings are the usual agent credential." +
 				" To rotate the token, put the new value first and keep the old value second. Move each consumer to " +
 				"the new value. Then remove the old value. The API compares the bearer with every configured value " +
 				"using constant-time comparison. The document WebSocket does not accept bearer tokens. Dispatch " +

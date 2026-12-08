@@ -99,10 +99,11 @@
 // their rows, and an issue's references and GET /api/v2/reference-targets hash their own answer
 // once they have read it. GET /api/v2/artifacts/{id}/versions/{number} tags a file's or an image's
 // bytes, inline or with download=true, and a document's Markdown download with the quoted hex
-// SHA-256 of the stored SHA-256, or of the Markdown, a newline and the file name that
-// Content-Disposition names, so a rename moves the tag; its own 304 carries the ETag and
-// Cache-Control of its 200 and no Content-Type, Content-Length or Content-Disposition. A document
-// version's JSON is tagged as every other answer is.
+// SHA-256 of the stored SHA-256, or of the Markdown, a newline, the file name that
+// Content-Disposition names, another newline and the Content-Type the 200 sends. A rename or a
+// type change, such as a JavaScript type answered as text/plain; charset=utf-8, moves the tag.
+// Its own 304 carries the ETag and Cache-Control of its 200 and no Content-Type, Content-Length or
+// Content-Disposition. A document version's JSON is tagged as every other answer is.
 //
 // A row whose answer carries no ETag names why in its shape (routeShape.NoETag).
 //
@@ -200,9 +201,26 @@
 //
 // An agent view ends as behind when its queued frames exceed agentStreamBufferBytes.
 //
+// Every agent view that is open when Dispatch's agent-stream NATS connection drops or closes also
+// ends as behind, because a frame that a session publishes before the reconnect reaches no view.
+// The connection's own log line, envoy nats disconnected with a name that begins with
+// dispatch-agent-stream, marks each outage.
+//
+// A session can listen on its control subject but answer no replay request within
+// agentStreamReplayTimeout. Its view then sends none of the session's frames until the session
+// answers the request of a later re-arm, every agentStreamWatchInterval. The page marks a gap
+// before a frame that comes ahead of any replay, but it can load that gap only from the cursor
+// that a replay gives, so the replay goes first. A session that nobody listens for gets its
+// frames at once.
+//
+// Such a held view ends as behind when its queue passes agentStreamBufferBytes first, and the view
+// that the page opens again asks the session for its replay once more. It also ends as behind
+// when a re-arm finds nobody listening, and the view that the page opens again is told that the
+// session is not answering.
+//
 // If a page stops reading, the socket writer reaches its own deadline. The agent view’s budget
 // (agentStreamBufferBytes) applies while the socket writes more slowly than the agent produces
-// frames.
+// frames, and to what a held view buffers until the session answers.
 //
 // The writer uses liveSocketWriteWait and separate queue bounds liveSocketQueue for hub frames and
 // liveSocketStream for stream frames.
