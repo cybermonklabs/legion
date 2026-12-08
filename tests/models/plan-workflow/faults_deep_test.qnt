@@ -1,4 +1,5 @@
-// Each planted fault that breaks a property, but `v-late-defect` (its test is in faults_test.qnt), by fixed
+// Each planted fault that breaks a property except v-late-defect, fail-records-verdicts and return-shares-rework.
+// Those three are tested in faults_test.qnt. The tests here use fixed
 // actions under the deeper run's reading of the reduction (deep.qnt: REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED,
 // the scope `chains+uncoded`), starting from the fault's fixture of examples.qnt FIXTURES with its own bounds
 // and its own `reduce`. gen/faults.test.ts holds each test to the fault catalog of gen/faults.ts.
@@ -52,8 +53,6 @@ module deep_fault {
     else if (name == "restart") wf::doRestart(a.id)
     else if (name == "proposeVersion") wf::doProposeVersion
     else if (name == "reportDefect") wf::doReportDefect(a.id)
-    else if (name == "rerunCi") wf::doRerunCi(a.id, a.res)
-    else if (name == "returnByOwner") wf::doReturnByOwner(a.id)
     else if (name == "nextChange") wf::nextChange
     else wf::close
   }
@@ -81,8 +80,6 @@ module deep_fault {
   action restart(t) = act("restart", wf::arg(t))
   action proposeVersion = act("proposeVersion", wf::arg(-1))
   action reportDefect(t) = act("reportDefect", wf::arg(t))
-  action rerunCi(t, res) = act("rerunCi", wf::arg(t).with("res", res))
-  action returnByOwner(t) = act("returnByOwner", wf::arg(t))
   action close = act("close", wf::arg(-1))
   // Under reduction R1 (`ciPassOnly`), settling a task to `Last` may set its CI pass at once or leave it `"none"`.
   action ciPassed(t) = if (wf::state.ci.get(t) == "pass") all { wf::state' = wf::state, wf::viol' = wf::viol }
@@ -90,7 +87,6 @@ module deep_fault {
 
   // Forward the properties that the faults break and the witness that action-subReport checks.
   val attestedDone = wf::attestedDone
-  val noOwnPass = wf::noOwnPass
   val oneStepPerAgent = wf::oneStepPerAgent
   val startOrder = wf::startOrder
   val mergeOrder = wf::mergeOrder

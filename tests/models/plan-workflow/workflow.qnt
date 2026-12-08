@@ -8,8 +8,9 @@ module workflow {
   const TEXTS: Set[str]
   const SETUPS: List[Setup]
   // The planted fault of every run: one rule of RULES, one refusal of `refusalFaults`, the sub-owner's
-  // report ("action-subReport"), the owner's restart ("action-restart") or the reduction R1
-  // ("reduction-r1"); "" for none. `facts` records it in the run's Info, where `rule` and `actionOn` read it.
+  // report ("action-subReport"), the owner's restart ("action-restart"), the told owner's CI actions
+  // ("action-owner-ci") or the reduction R1 ("reduction-r1"); "" for none.
+  // `facts` records it in the run's Info, where `rule` and `actionOn` read it.
   const DROP: str
   // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's test in
   // faults_deep_test.qnt names the fixture it starts from.
@@ -891,8 +892,7 @@ module workflow {
   action takeHead(u) = all { othersMayAct(state), doTakeHead(u) }
 
   pure def targetsDone(w, t) = w.info.attestedBy.get(t).exclude(Set(t)).forall(j => w.phase.get(j) == Done)
-  pure def finishChecks(w, t) = rule(w, "last-at-head", lastAtHead(w, t)) and
-    rule(w, "all-attesters", attestedAt(w, t, w.head.get(t))) and
+  pure def finishChecks(w, t) = mergerStarts(w, t) and
     (if (v40(w)) rule(w, "v-adopt-head", earlySatisfied(w, t)) else earlySatisfied(w, t)) and
     (not(v40(w)) or rule(w, "v-confirm-stale", staleSteps(w, t) == Set())) and
     (not(v40(w)) or rule(w, "v-targets-done", targetsDone(w, t))) and
@@ -1553,7 +1553,8 @@ module workflow {
         not(newMain.forall(c => after.info.subtree.get(t).union(after.info.upstream.get(t)).contains(task(after, commitStep(c)))))
       ) or finished.exists(t => after.info.mergesBy.contains(t) and not(merged.contains(t)))),
       ("doneStays", ts.exists(t => before.phase.get(t) == Done and after.phase.get(t) != Done)),
-      ("noLostWork", not(before.closed) and after.closed and ss.exists(s =>
+      // Removed steps retain their writes and role metadata. Closure must account for their work too.
+      ("noLostWork", not(before.closed) and after.closed and after.writes.keys().exists(s =>
         roleOf(after, s) == Impl and after.writes.get(s) > 0 and
           not(after.mainSet.contains(commitOf(s, after.writes.get(s)))))),
       ("oneFixPerHead", label == "startFix" and before.fixedAt.contains(args.id)),
@@ -1704,8 +1705,8 @@ module workflow {
   // where `completion` holds too, a run that cannot go on ends closed or stopped with its owner told.
   invariant measureDecreases = not(viol.contains("measure"))
 
-  // The witnesses, as plain definitions: `quint run --observation=<name>` reaches one, and a run
-  // that checks an invariant does not wait for any of them to be reached.
+  // The witnesses are plain definitions. Check `not(<witness>)` as an invariant and require a violation.
+  // An invariant-only run does not require a witness to be reached.
   val didMerge = state.info.tasks.exists(t => state.merges.get(t) > 0)
   val didReturnAfterAttestation = state.announce != Set()
   val didFix = state.info.tasks.exists(t => state.fix.get(t).st == "ended" and state.fix.get(t).pushed)

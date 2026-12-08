@@ -998,18 +998,22 @@ module workflow_test {
   action finishSlotBase = wx::pass(0, false).then(wx::settle(0)).then(wx::lastDone(0))
     .then(wx::ciReport(0, "pass")).then(wx::merge(0)).then(wx::startTask(1)).then(wx::acquire(1))
     .then(wx::pass(1, false)).then(wx::settle(1)).then(wx::lastDone(1)).then(wx::ciReport(1, "pass"))
-    .then(wx::merge(1)).then(wx::close).expect(wx::state.closed and wx::viol == Set())
+    .then(wx::merge(1)).expect(wx::noLostWork and wx::viol == Set())
+    .then(wx::close).expect(wx::state.closed)
   run versionWaitingRemovalTest = addReservedTask.then(removeReservedTask)
     .expect(wx::state.info.tasks == Set(0, 1) and wx::state.phase.get(2) == wx::Wait and
       not(wx::enabledWork(wx::state).contains(("startTask", wx::arg(2)))) and wx::viol == Set())
-    .then(finishSlotBase)
+    .then(finishSlotBase).expect(wx::noLostWork and wx::viol == Set())
+  // Version 40 permits removal, but the removed implementer's commit never reaches main.
+  // The monitor must report that lost work at closure without changing the retained session.
   run versionStoppedRemovalTest = addReservedTask.then(wx::startTask(2)).then(wx::acquire(2))
     .then(wx::pass(2, true)).then(wx::settle(2)).then(wx::stop(2))
     .expect(wx::state.head.get(2) == Set(21) and wx::state.writes.get(2) == 1 and
       wx::state.notices.contains((2, "stopped")) and wx::state.subst.get(2) == -1)
     .then(removeReservedTask).then(finishSlotBase)
     .expect(wx::state.head.get(2) == Set(21) and wx::state.writes.get(2) == 1 and
-      wx::state.notices.contains((2, "stopped")) and wx::state.subst.get(2) == -1)
+      wx::state.notices.contains((2, "stopped")) and wx::state.subst.get(2) == -1 and
+      wx::state.mainSet == Set() and not(wx::noLostWork) and wx::viol == Set("noLostWork"))
 
   // Adding a task can itself introduce a cycle, without editing any running task. The old implementation has
   // already pushed; refusal preserves every runtime field, then the earlier graph continues to its normal close.

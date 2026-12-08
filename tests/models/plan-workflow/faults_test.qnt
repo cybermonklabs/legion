@@ -1,7 +1,6 @@
-// Each planted fault's counterexample, by fixed actions, on the unreduced model and on
-// the reduced one (REDUCE: Legion's own actions run to quiescence before any other).
-// Each sequence fires every enabled Legion action before an agent's, the environment's
-// or the owner's act, so the same actions reach the violation in both instances.
+// Fixed-action counterexamples on unreduced and reduced instances for the faults covered here.
+// add-wait-cycle is covered only in faults_deep_test.qnt.
+// Each sequence follows its instance's reduction so the actions reach the violation.
 module faults_test {
   import examples.* from "./examples"
   import fault_basis(POLICY = "approved", FAULT = "start-needs", REDUCED = false, CI_FAILURES = 1) as sn from "./faults"
@@ -72,8 +71,8 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "v-adopt-head", REDUCED = true, CI_FAILURES = 1) as vahr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "v-targets-done", REDUCED = false, CI_FAILURES = 1) as vt from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "v-targets-done", REDUCED = true, CI_FAILURES = 1) as vtr from "./faults"
-  // v2-retro-once needs GitHub's refusal of a merge, which fault_basis does not forward: workflow.qnt bound as
-  // fault_basis binds it, unreduced and reduced.
+  // v2-retro-once needs GitHub's refusal of a merge, but fault_basis sets MERGE_REFUSALS = 0.
+  // These workflow.qnt instances use that adapter's other bounds, unreduced and reduced.
   import plan_form.REDUCE_ALL from "./plan_form"
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
