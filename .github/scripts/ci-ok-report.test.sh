@@ -87,13 +87,11 @@ case "\$*" in
       held=\$(cat "$work/created-held")
       if [ "\$attempt" -lt "\$held" ]; then echo "HTTP 502" >&2; exit 1; fi
       if [ "\$attempt" -eq "\$held" ]; then
-        exec bash -euc '
-          echo \$\$ > "\$1"
-          read -r line < "/proc/\$\$/stat"
-          read -ra fields <<< "\${line##*) }"
-          echo "\${fields[19]}" > "\$2"
-          exec sleep 90
-        ' held-creation "$work/created-held.pid" "$work/created-held.start"
+        echo \$\$ > "$work/created-held.pid"
+        read -r line < "/proc/\$\$/stat"
+        read -ra fields <<< "\${line##*) }"
+        echo "\${fields[19]}" > "$work/created-held.start"
+        exec sleep 90
       fi
     fi
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
@@ -812,7 +810,6 @@ for row in 1:2:creation 2:3:creation 3:3:start; do
   start_time=$(cat "$work/created-held.start" 2> /dev/null) || start_time=''
   echo "  held attempt $attempt: recorded request PID ${pid:-missing}, start time ${start_time:-missing}"
   # Allow up to 5 s for the original identity to disappear, including time for its parent to reap it.
-  # An unreadable identity proves nothing. The original start time in any state is still present.
   waits=0
   while :; do
     if held_runs "$pid" "$start_time"; then
@@ -841,7 +838,7 @@ for row in 1:2:creation 2:3:creation 3:3:start; do
   check "held attempt $attempt: says the group is the front" "$(contains "$out" "$front_line")"
   check "held attempt $attempt: reads the refs once" "$(is "$(reads)" 1)"
   check "held attempt $attempt: the recorded request PID/start-time identity is gone" "$(is "$identity" gone)"
-  # Recheck ownership after the assertion. A reused PID or an unreadable identity permits no signal.
+  # Recheck ownership after the assertion.
   if held_runs "$pid" "$start_time"; then
     echo "  held attempt $attempt: cleanup signals owned PID $pid with start time $start_time"
     kill -s KILL "$pid" 2> /dev/null || true

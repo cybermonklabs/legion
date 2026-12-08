@@ -107,8 +107,8 @@ for input in CI_OK_HOLD_AGE_SECONDS CI_OK_HOLD_RUN_SECONDS poll; do
   fi
 done
 
-# The deadline, from the run's creation. Each attempt is bounded by `timeout 30`, but no job or
-# step deadline is set for gh-read.sh to wait within, so a spent budget refuses it at once.
+# The deadline, from the run's creation. No job or step deadline is set for gh-read.sh to wait
+# within, so a spent budget refuses it at once.
 start=$(date +%s)
 if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
   gh_read timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
