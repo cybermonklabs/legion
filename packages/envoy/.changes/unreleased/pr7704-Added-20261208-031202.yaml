@@ -16,6 +16,8 @@ body: |-
   exporter logs `audit export: horizon`, how far a generation's archive is complete, each time it
   confirms a generation's drain in a round, and `envoy-broker profiles check` prints each name's
   fingerprint.
+  An airlock process schedules its evidence marks on a clock of its own, the wall clock, apart
+  from the clock its connections' idle limits and its decisions read.
   `envoy-broker audit-evidence project --archive DIR --calls FILE --classes FILE --from T --to T
   [--lookback D] [--padding P]` reads a local copy of the audit archive beside its `listing.txt`,
   the broker's log entries as `gcloud logging read --format=json` writes them and a classification

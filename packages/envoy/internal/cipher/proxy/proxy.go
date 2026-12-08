@@ -187,7 +187,14 @@ type Options struct {
 	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
 	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
 	// than waiting out a token's life, an idle window or the watch interval.
+	// The process evidence marks are scheduled on a clock of their own (evidenceClock).
 	Clock clock.Clock
+	// evidenceClock is the clock the process evidence marks are scheduled on (startEvidence),
+	// one every evidenceMarkInterval from the start. Nil is clock.Real whatever Clock is: the
+	// marks are the process's own, not a connection's or a decision's, so a test that waits
+	// for the timers armed on Clock sees none of theirs. It is no setting of the broker's:
+	// only this package's tests set it (newEvidenceRig).
+	evidenceClock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a
 	// host that resolves here reaches whatever this answers for it, and nothing below looks
@@ -274,6 +281,9 @@ type Server struct {
 	log             *slog.Logger
 	dial            func(ctx context.Context, network, addr string) (net.Conn, error)
 	clock           clock.Clock
+	// evidenceClock is Options.evidenceClock, and clock.Real for a proxy given none: what the
+	// process evidence marks are scheduled on (startEvidence), never clock.
+	evidenceClock clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
@@ -426,6 +436,7 @@ func New(o Options) *Server {
 		answers:        o.Answers,
 		dial:           o.Dial,
 		clock:          o.Clock,
+		evidenceClock:  o.evidenceClock,
 		dpopKey:        o.DPoPKey,
 		resolve:        o.Resolve,
 		clusterRanges:  o.ClusterRanges,
@@ -457,6 +468,9 @@ func New(o Options) *Server {
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
+	}
+	if s.evidenceClock == nil {
+		s.evidenceClock = clock.Real()
 	}
 	if s.watch <= 0 {
 		s.watch = watchInterval

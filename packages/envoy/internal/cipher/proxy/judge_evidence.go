@@ -18,8 +18,8 @@ const evidenceMarkInterval = time.Minute
 func (s *Server) startEvidence() {
 	s.evidenceStarted.Store(true)
 	s.logProcessEvidence(audit.EvidenceStartMessage)
-	next := s.clock.Now().Add(evidenceMarkInterval)
-	timer := s.clock.NewTimer(evidenceMarkInterval)
+	next := s.evidenceClock.Now().Add(evidenceMarkInterval)
+	timer := s.evidenceClock.NewTimer(evidenceMarkInterval)
 	go func() {
 		defer close(s.evidenceDone)
 		defer timer.Stop()

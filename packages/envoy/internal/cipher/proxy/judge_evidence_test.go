@@ -80,6 +80,9 @@ func newEvidenceRig(t *testing.T, kind, host string, allow []proxyrules.Allow, t
 		Names: []proxyrules.Binding{{Name: workerName, Kind: kind, Way: proxyrules.WaySwap, Allow: allow}}}
 	set := evidencePolicy(t, rules)
 	options.Incarnation, options.Policy = evidenceIncarnation, func() *policy.Set { return set }
+	// The process marks run on the clock the row hands the rig, so a row that moves it moves
+	// them (TestTheSequenceHasNoGap); a row that hands none has them on the real clock.
+	options.evidenceClock = options.Clock
 	r := newServedRig(t, []string{host}, set.ProxyRules(), options)
 	evidenceGrant(r, workerPlaceholder, target, true)
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{workerName: {

@@ -319,9 +319,9 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			status: http.StatusOK, options: Options{Clock: panicClock},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
-				// The outer server answers the CONNECT only once Serve has read the clock for the
-				// evidence start's first mark (startEvidence), outside any handler, so the clock's
-				// next reading, the one armed to panic, is the bound call's.
+				// The row arms the clock the proxy decides by once the outer server has answered
+				// the CONNECT, so the clock's next reading, the one armed to panic, is the bound
+				// call's, in a handler of the inner server.
 				panicClock.arm()
 				// net/http names the client as the handshake row's line does, and the value the
 				// handler panicked with beside it.
@@ -449,9 +449,9 @@ func clientHelloOffering(suites []uint16) []byte {
 }
 
 // panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time
-// once the row arms it, which panics with value. Serve reads the clock before the proxy serves
-// anything, for the evidence start's first mark (startEvidence), so the row arms it once the
-// proxy has answered its CONNECT. On a bound call the proxy's first reading after that is the one
+// once the row arms it, which panics with value. It is the clock the proxy decides by
+// (Options.Clock), and the row arms it once the proxy has answered its CONNECT, so no reading on
+// the way to that answer panics. On a bound call the proxy's first reading after that is the one
 // valuesFor takes before it locks the proxy's held values, so it is a handler of the inner server
 // that panics, and every later reading, a second call's among them, is the clock's own.
 type panicsOnce struct {
