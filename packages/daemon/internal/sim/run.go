@@ -163,7 +163,13 @@ func prepare(w window.Window, opts Options) (*run, error) {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
 	// ForRun drops the window's validation section, which no run reads.
-	return newRun(w.ForRun(), admission, merge, priority, opts), nil
+	w = w.ForRun()
+	if observer, observes := merge.(EntryObserver); observes {
+		if err := observer.ObserveWindow(&w); err != nil {
+			return nil, fmt.Errorf("sim: %w", err)
+		}
+	}
+	return newRun(w, admission, merge, priority, opts), nil
 }
 
 // event is one timed fact of a run: when it falls, the kind of pass it makes, and what it is of.
@@ -2929,6 +2935,15 @@ func (r *run) result(opts Options) Result {
 		// The signals the window records nowhere, which gave no reading at any pass.
 		UnrecordedSignals: r.signals.unrecorded,
 		Distributions:     r.distributions(),
+	}
+	if observer, observes := r.merge.(EntryObserver); observes {
+		out.EntryVerdicts = slices.Clone(observer.EntryVerdicts())
+		out.EntryVerdictCounts = make(map[string]int)
+		for i := range out.EntryVerdicts {
+			v := &out.EntryVerdicts[i]
+			v.Unread, v.Missing = slices.Clone(v.Unread), slices.Clone(v.Missing)
+			out.EntryVerdictCounts[v.Kind]++
+		}
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

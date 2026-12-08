@@ -24,6 +24,9 @@ import (
 	_ "github.com/sjawhar/legion/daemon/internal/sim/queue"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	// The recorded-history observer registers outside sim: its public evaluator bridge
+	// links store packages, which the simulator core must never import.
+	_ "github.com/sjawhar/legion/daemon/internal/windowjudge"
 	"github.com/spf13/cobra"
 )
 

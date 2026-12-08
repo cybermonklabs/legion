@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `legion-sim run --merge recorded-window` observes the merge window's own verdicts at recorded queue entries without changing GitHub's queue or the run's timeline.
+  Text and JSON output list each verdict, its unread facts and missing recorded fields, with counts by kind.
+  The evaluator runs in review mode with no queue cap; missing approval proofs, checks, stack facts and directional conflict answers stay unread.
+time: 2026-12-08T22:35:42Z
+custom:
+    Issue: pr7359

@@ -718,10 +718,38 @@ The child's earlier creation does not move a blocker's completion or a link's re
   Version 37's cap on the queue's entries (R26) and its one order of rank across projects (R1) are parts the window's code does not run yet, so the rule models neither.
   Work is ready while it stands in the queue, or while an approving review stands on its head with no check failed there; an approval stands from its submission until its dismissal, where the window records one.
 
-`github-queue` and `merge-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
+- `recorded-window` observes the merge window's own verdicts through `github.com/sjawhar/envoy/mergewindowreplay`.
+  Immediately before each recorded queue entry enters the run's queue, it judges every subject in that repository, including work already queued.
+  It passes the queue unchanged to `github-queue`: no verdict filters entry or schedules another pass.
+  This is an observation of the evaluator, not a gate or a claim that the record proves a merge safe.
+  The evaluator uses `queueCap` 0 (no cap) and review mode (`ApprovalCheck`'s zero value).
+  These settings are fixed, not rule parameters.
+  Queue entries and heads come from the run; other pull-request facts come from `windowfeed` at that pull request's own reached moment, and repository facts at the entry moment.
+  The evaluator derives rank from the recorded issue facts, never from the simulator's priority-rule rank.
+  Reviews stay `UnreadReviews`, since the record holds no proof of a standing approval.
+  Required-check and draft/ref/stack facts stay unread, and recorded pair verdicts answer no directional Base/Below conflict question.
+  A queue head is known only where this rule saw that head enter during the run; a stay already standing before the run has no known entry head.
+  An unknown missing-field name makes the whole snapshot unread (`ReadAt` nil), so every subject outside the queue is Not judged, `GitHub not read yet`.
+  With the current feed every waiting pull request outside the queue is Not judged; the output shows that limit rather than hiding it.
+
+`github-queue`, `merge-window` and `recorded-window` take `order=<fifo|arrival>`, `build=<n>` and `merge=<n>`: the order of the queue, how many group runs it builds at once and how many entries it merges at once, the last two over the window's own settings.
 A repository's queue is the queue of its default branch, as the window's pull requests record it, and runs under that branch's settings.
 Where no pull request records the default branch, the window lists the base branch among the inputs it lacks, and the queue runs under no branch's settings: `build=` and `merge=` where the rule's name gives them, and GitHub's defaults otherwise.
 A read of a pull request's merge state stands on the base in force on the pull request's own base branch, and never on a commit of another branch.
+
+To read the evaluator's recorded-history observations:
+
+```sh
+"$TMPDIR/legion-sim" run --window w1.json.gz --merge recorded-window --seed 1 --json
+```
+
+The result includes `entryVerdicts` and `entryVerdictCounts`, for the first seed when several seeds run.
+Each verdict gives `repo`, the run moment `at`, the entering pull request `entry`, the judged `pullRequest` and `head`, and the evaluator's `kind`, `unread` facts and rendered `line`.
+`missing` lists the feed's missing fields for that reading, including gaps that already queued work need not read.
+`queueCap` and `approvalMode` state the evaluator parameters on every verdict.
+`entryVerdictCounts` counts the observations by the bridge's kind names, such as `queued` and `not-judged`.
+The text output prints the same verdict list and counts.
+Rules without the optional observation hook add neither field.
 
 ### The priority rules
 

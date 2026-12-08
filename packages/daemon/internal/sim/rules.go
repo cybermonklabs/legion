@@ -382,6 +382,14 @@ type GroupsBuilt interface {
 	RebuiltGroups(repo string) []time.Time
 }
 
+// EntryObserver optionally gives a merge rule the recorded window once, before any step, and
+// reads the verdicts it observed afterwards. The window is read-only and excludes validation
+// and fixture expectations, just like the window the run itself reads.
+type EntryObserver interface {
+	ObserveWindow(*window.Window) error
+	EntryVerdicts() []EntryVerdict
+}
+
 // DrawKind is one kind of draw a run makes. Each kind draws from a source of its own, seeded by
 // the run's seed on a stream of its own, so a draw of one kind never moves the draws of another,
 // as the record's own replay seeds its streams.

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	bridge "github.com/sjawhar/envoy/mergewindowreplay"
+	"github.com/sjawhar/legion/daemon/internal/sim"
 )
 
 // `legion-sim run --models <fit>` takes every length and every outcome of the work from models
@@ -76,5 +80,50 @@ func TestLegionSimRunsTheLargestSeed(t *testing.T) {
 		"--seeds", "18446744073709551614-18446744073709551615")
 	if !strings.Contains(out, "seeds: 18446744073709551614-18446744073709551615") {
 		t.Errorf("`legion-sim run` over the two largest seeds printed\n%s\nwant both named", out)
+	}
+}
+
+// The production command, not just a direct Run, prints the observer's verdicts and counts.
+// Review evidence remains unread and the entry already in the queue stays Queued.
+func TestLegionSimRunPrintsRecordedWindowVerdicts(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	args := []string{"run", "--window", filepath.Join("..", "..", "internal", "sim", "testdata", "windows", "merge-window.json"),
+		"--merge", "recorded-window", "--seed", "1"}
+	var result sim.Result
+	out := runLegionSim(t, binary, append(args, "--json")...)
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("legion-sim run --json: %v\n%s", err, out)
+	}
+	if len(result.EntryVerdicts) == 0 {
+		t.Fatalf("legion-sim run --json printed no entryVerdicts:\n%s", out)
+	}
+	counts := map[string]int{}
+	for _, v := range result.EntryVerdicts {
+		counts[v.Kind]++
+		if v.Kind == bridge.Name(bridge.Free) || v.Kind == "" {
+			t.Fatalf("unexpected verdict: %+v", v)
+		}
+		if v.Kind == bridge.Name(bridge.NotJudged) && (len(v.Unread) == 0 || len(v.Missing) == 0) {
+			t.Fatalf("Not judged without its unread facts and missing fields: %+v", v)
+		}
+		if v.QueueCap != 0 || v.ApprovalMode != "review" {
+			t.Fatalf("unstated evaluator parameters: %+v", v)
+		}
+	}
+	if counts[bridge.Name(bridge.Queued)] == 0 || counts[bridge.Name(bridge.NotJudged)] == 0 {
+		t.Fatalf("verdicts omit queued or waiting work: %v", counts)
+	}
+	for kind, count := range counts {
+		if result.EntryVerdictCounts[kind] != count {
+			t.Errorf("JSON summary %s=%d; want %d", kind, result.EntryVerdictCounts[kind], count)
+		}
+	}
+	text := runLegionSim(t, binary, args...)
+	for _, want := range []string{"merge window verdicts (first seed):", bridge.Name(bridge.Queued) + ":",
+		bridge.Name(bridge.NotJudged) + ":", "queue cap 0, review mode", "unread:", "missing:", "draft_head_ref_base_ref_stack_course"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("legion-sim run printed no %q:\n%s", want, text)
+		}
 	}
 }

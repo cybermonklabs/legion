@@ -28,6 +28,28 @@ type Result struct {
 	Scorecard Scorecard `json:"scorecard"`
 	// Distributions is each distribution the run drew a length from (R2).
 	Distributions []Distribution `json:"distributions,omitempty"`
+	// EntryVerdicts is the optional merge rule's observations at queue-entry moments, and
+	// EntryVerdictCounts counts them by the evaluator's kind name. Report keeps the first seed's.
+	EntryVerdicts      []EntryVerdict `json:"entryVerdicts,omitempty"`
+	EntryVerdictCounts map[string]int `json:"entryVerdictCounts,omitempty"`
+}
+
+// EntryVerdict is one pull request's verdict at the entry of Entry to Repo's queue. At is the
+// run's moment in RFC3339Nano; Kind, Unread and Line are the evaluator's own words. Missing
+// names the feed fields unavailable for this reading, including gaps queued work need not read.
+// QueueCap 0 is no cap; ApprovalMode "review" reads reviews, not an approval check.
+type EntryVerdict struct {
+	Repo         string   `json:"repo"`
+	At           string   `json:"at"`
+	Entry        int      `json:"entry"`
+	PullRequest  int      `json:"pullRequest"`
+	Head         string   `json:"head"`
+	Kind         string   `json:"kind"`
+	Unread       []string `json:"unread,omitempty"`
+	Missing      []string `json:"missing,omitempty"`
+	Line         string   `json:"line"`
+	QueueCap     uint     `json:"queueCap"`
+	ApprovalMode string   `json:"approvalMode"`
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

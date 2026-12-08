@@ -214,6 +214,18 @@ func printRun(stdout io.Writer, report sim.Report) {
 	if len(report.UnrecordedSignals) > 0 {
 		fmt.Fprintf(stdout, "signals with no reading: %s\n", strings.Join(report.UnrecordedSignals, ", "))
 	}
+	if report.EntryVerdictCounts != nil {
+		fmt.Fprintln(stdout, "merge window verdicts (first seed):")
+		for _, kind := range slices.Sorted(maps.Keys(report.EntryVerdictCounts)) {
+			fmt.Fprintf(stdout, "  %s: %d\n", kind, report.EntryVerdictCounts[kind])
+		}
+		for _, v := range report.EntryVerdicts {
+			fmt.Fprintf(stdout, "  %s %s entry #%d, #%d at %s: %s (queue cap %d, %s mode)\n",
+				v.At, v.Repo, v.Entry, v.PullRequest, v.Head, v.Kind, v.QueueCap, v.ApprovalMode)
+			fmt.Fprintf(stdout, "    %s\n    unread: %s\n    missing: %s\n",
+				v.Line, strings.Join(v.Unread, ", "), strings.Join(v.Missing, ", "))
+		}
+	}
 	fmt.Fprintf(stdout, "issues: %d\n", len(report.Issues))
 	for _, key := range slices.Sorted(maps.Keys(report.Issues)) {
 		issue := report.Issues[key]
