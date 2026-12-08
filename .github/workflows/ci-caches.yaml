@@ -3,10 +3,9 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: bazel`, the Bazel caches and the Bazel input fills alone. No `paths:`. A push counts as
-# `all`: the Bazel jobs run on either choice, and every other job on `all` alone.
-# why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
+# Scratch diagnostic only: a manual run off main measures four independent cold notices parts.
+# Every fill and deletion job remains declared but is gated off. This file is not a production
+# cache change and must not be integrated into the production ref.
 on:
   push:
     branches: [main]
@@ -42,100 +41,139 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # go-notices: the build of .github/scripts/go-release-notices.sh, one leg per runner, which
-  # setup-bazel restores, under that restore's key and paths, into each shard entry whose groups'
-  # restores name go-notices on every run, and into another job in place of a go-modules entry.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
+  # Four fresh standard x86-64 runners, never four commands sharing a build cache.
+  # The profiler and surrounding steps reuse the successful whole-target diagnostic.
   notices:
-    if: (inputs.only || 'all') == 'all'
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && (inputs.only || 'all') == 'all'
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    # The notices build is the long one: it writes the notices of, and cross-compiles, every
-    # release target of three modules on a cold module cache.
+        part: [legion_linux, legion_darwin, envoy_infra_linux, envoy_infra_darwin]
+    runs-on: ubuntu-24.04
+    # Keep the diagnostic's 90-minute failure bound and the real configuration's test timeouts.
+    # The acceptance bounds (480 s per complete part; 1095.4 s summed) are not timeout kills.
     timeout-minutes: 90
-    outputs:
-      # The key each leg saved, named by its architecture as the other fills' outputs are.
-      go-notices-x64: ${{ steps.saved.outputs.go-notices-x64 }}
-      go-notices-arm64: ${{ steps.saved.outputs.go-notices-arm64 }}
+    permissions:
+      contents: read
+    env:
+      NOTICES_PROFILE_PART: ${{ matrix.part }}
+      UPLOADS: profile ${{ runner.temp }}/notices-profile-${{ matrix.part }}-${{ github.run_attempt }}/
     steps:
+      - name: Record the job's first step
+        run: |
+          start=$EPOCHREALTIME
+          read -r name dir <<<"$UPLOADS"
+          mkdir "$dir"
+          echo "NOTICES_PROFILE_DIR=$dir" >> "$GITHUB_ENV"
+          printf 'mark\tepoch\n%s\t%s\n' job-first-step "$start" > "$dir/phases.tsv"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Bazel and its repository cache, as the go-modules job sets them up: no go-* entry restored,
-      # no remote cache and no Go SDK step of setup-bazel's.
+      - name: Mark the checkout's end
+        run: .github/scripts/notices-profile-job.sh mark checkout-done
+
       - uses: ./.github/actions/setup-bazel
         with:
+          restore-cache: 'false'
           restore-disk-cache: 'false'
           restore-fills: 'false'
 
-      # The Go SDK Bazel fetched, as the go-modules job takes it, and its version as setup-bazel's
-      # Go SDK step gives it, so the key below is setup-bazel's restore's. The steps after it read
-      # the entry's ~/go/pkg/mod and ~/.cache/go-build as GOMODCACHE and GOCACHE, in place of
-      # setup-bazel's /tmp/legion-bazel ones, which this step's go reads.
-      - id: go-sdk
-        name: Put the Go SDK Bazel fetched on PATH, and the entry's caches in GOMODCACHE and GOCACHE
+      # No Go or Bazel command precedes this check. No nonempty cache is removed to make it pass.
+      - name: Prove cold caches and absent identity before the first Go or Bazel command
+        run: .github/scripts/notices-profile-job.sh preflight
+
+      - name: Allow unprivileged user namespaces
         run: |
           set -euo pipefail
-          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
-          goversion=$("$goroot/bin/go" env GOVERSION)
-          version=${goversion#go}
-          echo "go-version=${version%% *}" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "GOROOT=$goroot" "GOMODCACHE=$HOME/go/pkg/mod" "GOCACHE=$HOME/.cache/go-build" >> "$GITHUB_ENV"
+          if sudo -n true 2>/dev/null; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            unshare --user --map-root-user --mount --pid --fork --mount-proc true
+          else
+            echo "notices: no passwordless sudo here, so no sysctl is changed"
+          fi
+          .github/scripts/notices-profile-job.sh mark userns-done
+
+      # The same pinned SDK path as BASE; its cold Bazel start and download count in complete time.
+      - id: go-sdk
+        name: Put the Go SDK Bazel fetched on PATH
+        run: |
+          set -euo pipefail
+          dir=$NOTICES_PROFILE_DIR
+          flags=(
+            --config=ci --config=audit
+            --noremote_accept_cached --noremote_upload_local_results --remote_cache= --remote_executor=
+            --disk_cache= --announce_rc
+            "--build_event_json_file=$dir/bep-sdk.json"
+            "--execution_log_compact_file=$dir/execution-log-sdk.binpb.zst"
+            "--profile=$dir/bazel-sdk-profile.json.gz"
+          )
+          printf '%s\n' "${flags[@]}" > "$dir/bazel-sdk-flags.txt"
+          goroot=$(bazel run "${flags[@]}" --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+          "$goroot/bin/go" env GOVERSION > "$dir/go-version.txt"
+          echo "GOROOT=$goroot" >> "$GITHUB_ENV"
           echo "$goroot/bin" >> "$GITHUB_PATH"
+          .github/scripts/notices-profile-job.sh mark go-sdk-done
 
-      # The newest entry of the family, which the script below builds on, in the paths of
-      # setup-bazel's go-notices restore, in its order.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: go-notices
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Exactly one production label, not a copy of the release loops or the retired whole target.
+      - name: Run one production notices part through Bazel with every cache off
+        run: |
+          set -u
+          dir=$NOTICES_PROFILE_DIR
+          target=//.github/scripts:go_release_notices_$NOTICES_PROFILE_PART
+          flags=(
+            --config=ci --config=audit --test_timeout=60,300,900,1800
+            --noremote_accept_cached --noremote_upload_local_results --remote_cache= --remote_executor=
+            --disk_cache= --nocache_test_results --announce_rc
+            "--build_event_json_file=$dir/bep-test.json"
+            "--execution_log_compact_file=$dir/execution-log-test.binpb.zst"
+            "--profile=$dir/bazel-test-profile.json.gz"
+            "--test_env=NOTICES_PROFILE_LOG=$dir/components.tsv"
+          )
+          printf '%s\n' "${flags[@]}" "$target" > "$dir/bazel-test-flags.txt"
+          .github/scripts/notices-profile-job.sh mark bazel-test-start
+          set +e
+          bazel test "${flags[@]}" "$target" 2>&1 | tee "$dir/bazel-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          .github/scripts/notices-profile-job.sh mark bazel-test-end
+          echo "$status" > "$dir/bazel-test-exit"
+          bazel info release output_user_root output_base output_path > "$dir/bazel-info.txt" ||
+            echo "::warning::bazel info failed, so bazel-info.txt and the test logs are incomplete"
+          output_path=$(sed -n 's/^output_path: //p' "$dir/bazel-info.txt")
+          for logs in "$output_path"/*/testlogs/.github/scripts/go_release_notices_"$NOTICES_PROFILE_PART"; do
+            [ -d "$logs" ] || continue
+            configuration=${logs#"$output_path"/}
+            mkdir -p "$dir/testlogs"
+            cp -R "$logs" "$dir/testlogs/${configuration%%/*}"
+          done
+          .github/scripts/notices-profile-job.sh mark test-logs-done
+          exit "$status"
+
+      - name: Write the profile's manifest and report
+        if: ${{ always() }}
+        run: .github/scripts/notices-profile-job.sh report
+
+      # One path list, and the guard immediately before the sole diagnostic-only upload.
+      - name: Check that no file this job uploads holds a value of the cache's identity
+        id: identity-out
+        if: ${{ always() }}
+        run: .github/scripts/identity-out.sh
+
+      - name: Keep the profile, its report and the invocation's native logs
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}
-          restore-keys: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}-
-
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
-      - name: Mark the restored build cache's entries unused until the builds use them
-        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
-
-      # The script the four //.github/scripts:go_release_notices_* targets run, one part each, not a
-      # copy of its loops, and with `all`, every part's builds, so a release target it gains is
-      # warmed here too. With XDG_CACHE_HOME an empty directory, go-third-party-notices.sh builds
-      # go-licenses on every run, as each of those targets does under its test's own HOME, so that
-      # build's compiles are used here and the working set's end keeps them; the go-licenses the
-      # restore put in ~/.cache/legion would have the script skip the build.
-      - name: Write every Go release archive's third-party notices and cross-build the commands
-        env:
-          XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
-        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices" all
-
-      - name: Delete the build cache's entries the builds did not use, and the module zips
-        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"
-
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-            ~/.cache/legion
-          key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.go-sdk.outputs.go-version }}-${{ github.sha }}
-
-      - name: Name the key this job saved by its architecture
-        id: saved
-        env:
-          KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
-        run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+          name: notices-head-proof-${{ matrix.part }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: ${{ steps.identity-out.outputs.profile }}
+          if-no-files-found: error
+          retention-days: 3
 
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
-    if: (inputs.only || 'all') == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +239,7 @@ jobs:
   # every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
-    if: (inputs.only || 'all') == 'all'
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -301,7 +339,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [notices, envoy, envoy-test]
-    if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -344,6 +382,7 @@ jobs:
   # make.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-units:
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
@@ -363,6 +402,7 @@ jobs:
   # what this fill used and saved under this commit (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
+    if: false
     needs: bazel-units
     strategy:
       fail-fast: false
@@ -416,7 +456,7 @@ jobs:
   # (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-units, bazel-repository]
-    if: ${{ !cancelled() && needs.bazel-units.result == 'success' }}
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
@@ -447,6 +487,7 @@ jobs:
   # holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   go-modules:
+    if: false
     runs-on: ubuntu-24.04-arm
     # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
     timeout-minutes: 30
@@ -518,6 +559,7 @@ jobs:
   # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
   # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
   bun-cache:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -583,7 +625,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   input-fills-superseded:
     needs: [go-modules, bun-cache]
-    if: ${{ !cancelled() }}
+    if: false
     strategy:
       fail-fast: false
       matrix:

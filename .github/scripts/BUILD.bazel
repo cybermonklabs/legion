@@ -1542,6 +1542,7 @@ go_srcs(
         data = [
             "check-private-names.sh",
             "go-release-notices.sh",
+            "notices-profile.sh",
             "release-build-legion.sh",
             "release-push.sh",
             ":go_release_notices_go_srcs",

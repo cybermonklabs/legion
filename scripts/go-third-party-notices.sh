@@ -34,18 +34,30 @@ if [ "${1-}" != --install ] && [ "$#" -lt 2 ]; then
   exit 2
 fi
 
+# The scratch diagnostic's caller exports the profiler together with its log. Without the log,
+# each command runs unchanged. License checking and license reporting remain separate commands.
+profiled() {
+  if [ -n "${NOTICES_PROFILE_LOG-}" ]; then
+    "${NOTICES_PROFILER:?is unset, and NOTICES_PROFILE_LOG is set: .github/scripts/go-release-notices.sh exports the two together}" \
+      --step '' "$@"
+  else
+    shift 2
+    "$@"
+  fi
+}
+
 # The toolchain's own go, never a wrapper on PATH: a version manager's shim can rewrite GOBIN. It
 # runs with its own GOROOT: a GOROOT the environment exports (a version manager's, for an older Go
 # that switched to this toolchain because go.mod asks for a newer one) would have it compile with
 # that older release's tools, which refuse ("compile: version ... does not match go tool version").
-goroot="$(go env GOROOT)"
+goroot="$(profiled go-env GOROOT go env GOROOT)"
 export GOROOT="$goroot"
 go_cmd="$goroot/bin/go"
 # The toolchain's version and its host, from one `go env`: the script runs once per release archive
 # (18 times in lint's notices step), and each go process it starts is time on every one of them.
 # The assignment, not the read, runs go, so `set -e` stops the script when it fails; a `go env` that
 # printed fewer than three lines is refused with a message naming the three values it reads.
-go_env="$("$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
+go_env="$(profiled go-env 'GOVERSION GOHOSTOS GOHOSTARCH' "$go_cmd" env GOVERSION GOHOSTOS GOHOSTARCH)"
 { read -r go_version; read -r go_hostos; read -r go_hostarch; } <<EOF || {
 $go_env
 EOF
@@ -70,8 +82,10 @@ tool_dir="${XDG_CACHE_HOME:-$HOME/.cache}/legion/go-licenses-$go_licenses_versio
 tool="$tool_dir/go-licenses"
 if [ ! -x "$tool" ]; then
   mkdir -p "$tool_dir"
-  (cd "$module_dir" && GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 \
-    GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
+  (cd "$module_dir" && export GOWORK=off GOOS="$go_hostos" GOARCH="$go_hostarch" CGO_ENABLED=0 \
+    GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=readonly" &&
+    profiled build-go-licenses "github.com/google/go-licenses/v2@$go_licenses_version" \
+      "$go_cmd" build -o "$tool" github.com/google/go-licenses/v2)
 fi
 if [ "$1" = --install ]; then
   exit 0
@@ -85,11 +99,11 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 # One --ignore per module path; module paths hold no whitespace, so the split is the list.
 # shellcheck disable=SC2046
-set -- "$@" $("$go_cmd" list -m -f '--ignore={{.Path}}')
+set -- "$@" $(profiled module-list "$packages" "$go_cmd" list -m -f '--ignore={{.Path}}')
 
 # Exits 1, naming the library, for one with no identifiable license file or a forbidden or unknown
 # license type, and also when the packages cannot be loaded at all (a module download failing).
-if ! "$tool" check "$@" 2>"$scratch/check.log"; then
+if ! profiled check "$packages" "$tool" check "$@" 2>"$scratch/check.log"; then
   cat "$scratch/check.log" >&2
   echo "go-third-party-notices: go-licenses check failed (above): a module's license is missing, unknown or not allowed, or its packages could not be loaded" >&2
   exit 1
@@ -98,7 +112,7 @@ fi
 tab="$(printf '\t')"
 printf '{{range .}}{{.Name}}\t{{.Version}}\t{{.LicenseName}}\t{{.LicensePath}}\n{{end}}' \
   >"$scratch/report.tmpl"
-if ! "$tool" report "$@" --template "$scratch/report.tmpl" >"$scratch/report.tsv" \
+if ! profiled report "$packages" "$tool" report "$@" --template "$scratch/report.tmpl" >"$scratch/report.tsv" \
   2>"$scratch/report.log"; then
   cat "$scratch/report.log" >&2
   exit 1
@@ -107,7 +121,7 @@ fi
 # deps.tsv columns: import path, directory, then (for replaced modules) module path and
 # replacement path[@version]. A replace changes the source the build uses, so the notice names it.
 # shellcheck disable=SC2086
-"$go_cmd" list -deps -f '{{.ImportPath}}{{"\t"}}{{.Dir}}{{with .Module}}{{with .Replace}}{{"\t"}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages >"$scratch/deps.tsv"
+profiled deps "$packages" "$go_cmd" list -deps -f '{{.ImportPath}}{{"\t"}}{{.Dir}}{{with .Module}}{{with .Replace}}{{"\t"}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages >"$scratch/deps.tsv"
 awk -F "$tab" '$3 != "" { print $3 FS $4 }' "$scratch/deps.tsv" |
   LC_ALL=C sort -u >"$scratch/replacements.tsv"
 

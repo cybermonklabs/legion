@@ -15,9 +15,9 @@
 # (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries); the remote cache
 # serves a part's result where the target's inputs (the release commands' Go closures, the target
 # lists, the scripts and the module files) are a run's that passed. ci-caches.yaml's notices job
-# runs `all`. A release target whose platform no part takes is refused, and so is a part the
-# target lists give no release target, so a platform a list gains fails every run until a part
-# takes it, and no part passes having checked nothing.
+# runs one part per independent cold diagnostic job on this scratch ref. A release target whose
+# platform no part takes is refused, and so is a part the target lists give no release target, so
+# a platform a list gains fails every run until a part takes it, and no part checks nothing.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
@@ -71,6 +71,21 @@ cd "$(dirname "$0")/../.."
 # package's module and version instead of its directory. The release builds keep their own flags.
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 
+# Only the scratch diagnostic passes NOTICES_PROFILE_LOG. The successful whole-target diagnostic's
+# timer also acts as Go's -toolexec; without the variable, commands run without a wrapper or extra
+# GOFLAGS. The production part selection below remains the only selection of commands.
+profiled() {
+  if [ -n "${NOTICES_PROFILE_LOG:-}" ]; then
+    "$NOTICES_PROFILER" --step "$@"
+  else
+    "${@:4}"
+  fi
+}
+if [ -n "${NOTICES_PROFILE_LOG:-}" ]; then
+  export NOTICES_PROFILER="$PWD/.github/scripts/notices-profile.sh"
+  export GOFLAGS="$GOFLAGS -toolexec=$NOTICES_PROFILER"
+fi
+
 # runs <family> <target>: whether this run runs the commands of that release target, an
 # <os>/<arch>, or an architecture of the envoy list. A target's part is legion-<os> for legion's,
 # envoy-infra-<os> for envoy-infra's, and legion-linux for the listener's, the agent-secrets
@@ -106,9 +121,10 @@ for target in "${legion[@]}"; do
   runs legion "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    .github/scripts/release-build-legion.sh link "$target"
+    profiled legion build ./cmd/legion .github/scripts/release-build-legion.sh link "$target"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    profiled legion notices "legion-${target%/*}-${target#*/}" \
+      ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
 done
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
@@ -127,9 +143,10 @@ for arch in $arches; do
     # CGO_ENABLED 0 and 1 for each of amd64 and arm64, while amd64's and arm64's differ. The
     # listener itself is compiled in the release's own mode by ci.yaml's envoy-go-build, which
     # runs on ubuntu-24.04 for that reason.
-    ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
+    profiled envoy notices "legion-envoy-$arch" ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
     export CGO_ENABLED=0
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
+    profiled envoy notices "agent-secrets-$arch" \
+      ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
   )
 done
 client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json) ||
@@ -138,9 +155,10 @@ for target in $client_targets; do
   runs agent-secrets-client "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
+    profiled agent-secrets-client build ./cmd/cipher go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
     cd packages/envoy
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
+    profiled agent-secrets-client notices "agent-secrets-${target%/*}-${target#*/}" \
+      ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
   )
 done
 infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
@@ -149,10 +167,12 @@ for target in $infra_targets; do
   runs envoy-infra "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
-    go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
+    profiled envoy-infra build ./cmd/... go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
     cd packages/envoy/infra
-    ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
-    ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
+    profiled envoy-infra notices "pulumi-resource-envoy-infra-${target%/*}-${target#*/}" \
+      ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
+    profiled envoy-infra notices "envoy-infra-${target%/*}-${target#*/}" \
+      ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
   )
 done
 [ "$ran" -gt 0 ] ||
