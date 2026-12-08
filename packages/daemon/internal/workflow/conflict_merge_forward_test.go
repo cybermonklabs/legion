@@ -45,8 +45,8 @@ func readsAfter(d time.Duration) *Engine { return mergingEngineAt(firstConflictR
 // issue stands when GitHub first answers its head CONFLICTING, each role on entry 1 of its run
 // (seedStandingEntry), raised an hour before that first read, so before every fact these tests
 // apply and every review they submit (earlierRound). Each run names its role's own claim
-// (seededClaim), so later completions name the same worker. An issue at done has no standing
-// worker and needs no entry seed.
+// (seededClaim), so later completions name the same worker. An issue at admitted or done has no
+// standing worker and needs no entry seed.
 func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.PullRequest) *pgxpool.Pool {
 	t.Helper()
 	return seedConflictIssueOn(t, at, status, pr, nil)
@@ -69,7 +69,7 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 		pr.Failing = []string{}
 	}
 	seedPR(t, pool, pr)
-	if at == phase.Done {
+	if at == phase.Admitted || at == phase.Done {
 		return pool
 	}
 	raised := firstConflictRead.Add(-time.Hour)
