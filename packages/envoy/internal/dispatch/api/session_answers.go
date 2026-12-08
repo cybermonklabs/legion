@@ -6,11 +6,11 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
 )
 
 const (

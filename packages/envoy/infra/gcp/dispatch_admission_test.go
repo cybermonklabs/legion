@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
 )
 
 // dispatchSeedUIDGrants are the NATS seed's two grants by uid, which natsSeedGrantsByUid false

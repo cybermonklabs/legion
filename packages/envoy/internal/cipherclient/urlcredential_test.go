@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 // credentialMarkers stand for each part of a configured address that can carry a credential: its

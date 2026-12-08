@@ -3,7 +3,7 @@ package displaymodel
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // Priority is one thing the whole deployment is working towards: a node that belongs to no

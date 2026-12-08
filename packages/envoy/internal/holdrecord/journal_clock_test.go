@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord/holdrecordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // signedMove sends PUT /v1/nats-hold as an operator process whose clock reads signedAt would: the

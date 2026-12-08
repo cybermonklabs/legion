@@ -3,7 +3,7 @@ package displaymodel
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // Decision is one decision node of an issue as decisionread.Decisions answers it, the one reader

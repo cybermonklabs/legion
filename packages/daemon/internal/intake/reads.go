@@ -3,7 +3,7 @@ package intake
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // Reader is a handler that reads what a fact needs before the fact's transaction. Such a read may

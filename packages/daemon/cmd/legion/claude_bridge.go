@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudebridge"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
