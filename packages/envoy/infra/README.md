@@ -5831,7 +5831,9 @@ Each base case must match its frozen outcome and failure pattern.
 The script needs `go`, `git`, `jq` and `sha256sum`.
 It fetches a missing base commit from `origin`.
 Its record includes native events, statuses, the frozen inputs and measured wall seconds.
-Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most, so the six parallel base samples give up 30 s before that timeout, about 60 s in.
+Each sample runs with `-timeout=90s`, set from CI run `47579106172`, where the 12 named tests took 8.62 s combined and 2.29 s at most.
+`testwait` gives up 30 s before `-timeout`, about 60 s after the test binary starts.
+In the six parallel base samples under the space and the quote, only `TestTailnetServiceAdvertiserExitsOnSIGTERM` reaches that give-up; the other failures happen before it.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which

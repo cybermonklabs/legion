@@ -38,16 +38,13 @@ def compiles: . as $pattern | try ("" | test($pattern) | true) catch false;
 
 # Failure-report locations in the pinned base files, including testify's first Error Trace
 # location. Caller frames after that first trace are not assertions. These are source-derived
-# expectations, not measured results; CI must reject a failure at any other assertion.
+# expectations. The unpinned shell helper's deadline error is matched by message below.
 def failure_sites($name):
   {"TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd":
      ["data_disk_test.go:69", "data_disk_test.go:259", "data_disk_test.go:260"],
    "TestARefusedDataDiskIsNeverFormattedOnALaterBoot":
      ["data_disk_test.go:69", "data_disk_test.go:286", "data_disk_test.go:287"],
-   # shell_test.go:92 is the cmd.Cancel of shellCommandUntilTheTestDeadline, outside the pinned
-   # files. It shares untilTheTestDeadline with testwait.Until at :316, so an advertiser that
-   # never writes sleep-pid fails at both.
-   "TestTailnetServiceAdvertiserExitsOnSIGTERM": ["shell_test.go:92", "tailnet_service_test.go:316"],
+   "TestTailnetServiceAdvertiserExitsOnSIGTERM": ["tailnet_service_test.go:316"],
    "TestTailnetServiceIsReadyOnlyOnceApproved":
      ["tailnet_service_test.go:340", "tailnet_service_test.go:346", "tailnet_service_test.go:349"],
    "TestTailnetServiceRecoversAStuckAdvertisement": ["tailnet_service_test.go:362", "tailnet_service_test.go:373"],
@@ -105,10 +102,16 @@ def output_of($n): [.[] | select(.Action == "output" and under($n)) | .Output //
 # The reading of the named test $name that failed where its row $want expects a failure: it
 # matches when every test or subtest of it that failed shows the row's pattern in its own output
 # and no assertion outside its failure sites failed.
+# The SIGTERM test also allows the unpinned shell helper's deadline error, matched by message
+# on the same output line as the helper's assertion site.
 def failure_reading($events; $name; $want; $lines):
   [$events[] | select(.Action == "fail" and under($name)) | .Test as $failed
    | select(any(($events | output_of($failed))[]; test($want.pattern)) | not) | $failed] as $unrelated
-  | ([$lines[] | assertion_site] - failure_sites($name)) as $other_sites
+  | ([$lines[] | . as $line | assertion_site
+      | select(($name == "TestTailnetServiceAdvertiserExitsOnSIGTERM"
+                and test("^shell_test\\.go:[0-9]+$")
+                and ($line | contains("ran past its deadline"))) | not)]
+      - failure_sites($name)) as $other_sites
   | ([$lines[] | select(test($want.pattern))] | first) as $hit
   | if $unrelated != [] then
       {actual: "fail", ok: false,
