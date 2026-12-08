@@ -70,6 +70,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "agent_artifacts_migration_test.go",
+        "agent_dismissed_root_migrations_test.go",
         "agent_token_scopes_p0_migration_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
@@ -143,6 +144,7 @@ go_test(
         "next_number_test.go",
         "node_facts_migration_test.go",
         "nontransactional_test.go",
+        "one_inbox_migration_locks_test.go",
         "ownerlock_fleet_gate_test.go",
         "ownerlock_fleet_mark_test.go",
         "ownerlock_fleet_pause_role_test.go",
@@ -171,6 +173,7 @@ go_test(
         "question_map_revision_triggers_test.go",
         "question_map_revisions_migration_test.go",
         "question_map_revisions_test.go",
+        "reference_excerpt_owed_migration_test.go",
         "refresh_token_seal_test.go",
         "refs_decisions_forms_migrations_test.go",
         "refs_forms_migrations_test.go",

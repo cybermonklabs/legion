@@ -7,10 +7,12 @@ go_library(
         "invalid.go",
         "node_answer.go",
         "settle.go",
+        "waiting_on.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/failpoint",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",

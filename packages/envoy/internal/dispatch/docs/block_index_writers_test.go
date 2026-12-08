@@ -1048,6 +1048,14 @@ var indexPasses = map[string]string{
 	"api/inbox_read.go#commitInboxMarks":  "the marks its route's own statements stored and the events it appends for them",
 	"api/state.go#putUserAgentState":      "the Clear, the read mark and the replies the request carries, as its own statements stored them",
 	"api/ask_snooze.go#announceAskSnooze": "the snooze or the unsnooze its route's own statement stored and the event it appends",
+	// A person's own answer or reply also writes its thread's dismissal, after its record has
+	// advanced the writer's read mark. The Reply update returns only eligible rows it actually
+	// dismissed. The Agent statement reads its root under the root lock, writes the dismissal
+	// and the unread replies' read marks, and returns exactly those marks to its tuple arms.
+	// Both state the answer or reply's own marks under its event, not a projection read later
+	// to repair the store.
+	"api/own_dismiss.go#queueOwnReplyDismissal": "the person's own answer or reply, its moment and event, and the eligible thread row its own update dismissed",
+	"api/own_dismiss.go#queueOwnAgentDismissal": "the person's own reply, its moment and event, its locked one-off Agent root and unread session replies, and the dismissal and reply-read rows its own statement wrote",
 }
 
 // projectedWrite matches one statement of a Go source file that writes a projected table or the

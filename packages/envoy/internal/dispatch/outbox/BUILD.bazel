@@ -70,6 +70,7 @@ go_test(
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
+        "comment_walk_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_point_facts_test.go",
