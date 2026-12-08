@@ -85,7 +85,6 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	return m.adoptionHeldByTurn(ctx, delivery)
 }
 
-// adoptionHeldByTurn diagnoses the other claim whose turn or send prevents adoption, if any.
 func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery) (bool, error) {
 	other, inTurn := m.issueInTurn()
 	if !inTurn {

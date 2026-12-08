@@ -1407,11 +1407,7 @@ type Deps struct {
 	// nothing.
 	Identity func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error)
 	// IssueInTurn names a claim of issue other than except whose turn or send holds adoption,
-	// and reports whether there is one. The injected callback identifies the holding turns
-	// and sends. The roles of an issue work one jj workspace, so a phase task's adoption
-	// waits for those turns and sends (sendPending). The daemon reads the machines' published
-	// StateWorking and ClaimView.SendInFlight without waiting on a decision in flight
-	// (Machine.View). nil holds no delivery back.
+	// and reports whether there is one. nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
 	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
@@ -1435,7 +1431,7 @@ type Deps struct {
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, issue string) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
-	// to allow adoption. A turn wait starts at this delivery's first hold in memory.
+	// to allow adoption.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
@@ -2502,9 +2498,7 @@ type Machine struct {
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
-	// adoptionTurnHold keeps the delivery's first turn-hold time and notice decision in memory.
-	// A rebuild keeps both, but a daemon restart starts the wait clock again.
-	adoptionTurnHold adoptionTurnHold
+	adoptionTurnHold       adoptionTurnHold
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
 	// once rather than every probe interval; a hold admitted clears it (warnRefusal). Memory only.

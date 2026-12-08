@@ -111,7 +111,7 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 // Every other role's StateWorking does hold it. Every role's send in flight still holds it
 // (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it goes behind may
 // be rewriting the shared working copy now. Without that guard two phase tasks to two roles of one
-// issue each read the other as idle and adopt together (dispatch://INFRA-314), and a turn's end
+// issue each read the other as idle and adopt together, and a turn's end
 // wakes a held claim whose own next send has already started.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and

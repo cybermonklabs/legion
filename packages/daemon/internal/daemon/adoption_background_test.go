@@ -407,9 +407,6 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 	}
 }
 
-// Exempting an architect's live turn does not exempt background work the architect reports: a
-// running report from the architect still holds adoption until the architect reports nothing runs,
-// even while the architect's live turn stays open.
 func TestAPhaseTaskStillWaitsForAnArchitectsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	rig := newBackgroundRig(t)

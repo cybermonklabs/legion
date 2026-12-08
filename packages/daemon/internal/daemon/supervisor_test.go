@@ -654,8 +654,7 @@ func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) er
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }
 
-// The roles of an issue work one jj workspace, so a phase task's adoption of it is nobody's
-// private act: the daemon answers supervise's Deps.IssueInTurn from the claims its machines
+// The daemon answers supervise's Deps.IssueInTurn from the claims its machines
 // publish (claimInTurn), and the tester's task waits while the implementer is in a turn. The end
 // of that turn is posted to the issue's other claims once the implementer's own machine has
 // recorded it (wakeIssue), and the waiting task is adopted and sent then.
@@ -730,13 +729,7 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 		Phase: phase.Implementing, Generation: 1}); err != nil {
 		t.Fatalf("deliver the implementer's task: %v", err)
 	}
-	// The implementer's send is held inside its prompt: its adoption has run and its turn has not
-	// started, which is exactly the claim the old answer read as idle.
-	select {
-	case <-gated.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the implementer's send never reached its prompt")
-	}
+	testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
 	adoptions := rig.adoptions()
 	if view := writing.View(); view.State != supervise.StateReady || !view.SendInFlight {
 		t.Fatalf("the implementer is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
@@ -780,8 +773,6 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
-// An architect's live turn does not hold another role's phase-task adoption: the architect can
-// supervise the issue while the planner adopts the shared working copy and receives its task.
 func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -821,9 +812,6 @@ func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 	}
 }
 
-// Only an architect's live turn is exempt from holding adoption. While a prompt is still in flight
-// to the architect, another role's phase task still waits, and once that send finishes the task can
-// adopt even while the architect's turn stays open.
 func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -835,11 +823,7 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 	if err := overseeing.Handle(rig.ctx, supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"}); err != nil {
 		t.Fatalf("deliver the architect's task: %v", err)
 	}
-	select {
-	case <-gated.entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the architect's send never reached its prompt")
-	}
+	testwait.Receive(t, "the architect's send to reach its prompt", gated.entered)
 	adoptions := rig.adoptions()
 	if view := overseeing.View(); view.State != supervise.StateReady || !view.SendInFlight {
 		t.Fatalf("the architect is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
@@ -858,8 +842,6 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 		t.Fatalf("adoptions = %d while the architect's send was in flight, want the %d made before it", got, adoptions)
 	}
 
-	// Once the architect's send finishes and enters its live turn, the planner's next adoption
-	// decision is no longer held by that turn.
 	close(gated.release)
 	overseeing.Wait()
 	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {

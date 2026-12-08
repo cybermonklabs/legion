@@ -648,10 +648,6 @@ func TestADeliveryThatIsNoPhaseTaskAdoptsNothingAndWaitsForNoTurn(t *testing.T) 
 	}
 }
 
-// A phase task held by another claim's turn or send notifies once when its delivery's turn wait
-// reaches AdoptionBackgroundLimit, naming the holder at that moment and continuing to wait. Age
-// counts from the delivery's first turn hold across holder changes and intervening holds, and a new
-// delivery starts a new wait clock.
 func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
@@ -727,7 +723,6 @@ func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.
 	h.wantCalls("AdoptWorkingCopy", 0)
 	h.wantPrompts(0)
 
-	// Further holder switches and triggers do not send a second notice or release the hold.
 	holder = testToken
 	h.advance(time.Hour)
 	h.observe(runtime.Alive)
@@ -738,7 +733,6 @@ func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.
 	h.wantCalls("AdoptWorkingCopy", 0)
 	h.wantPrompts(0)
 
-	// Release the hold so delivery 1 runs and retires, then queue a new delivery under a turn hold.
 	inTurn = false
 	h.must(IssueTurnEnded{Claim: testerToken})
 	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:1" {
@@ -778,10 +772,6 @@ func TestAPhaseTaskHeldByTurnsNotifiesOnceAtLimitAcrossHolderChanges(t *testing.
 	h.wantPrompts(1)
 }
 
-// A failed write of a turn-hold notice leaves the notice retryable on the next adoption decision,
-// keeping the original first-hold timestamp while naming the holder at the time the retry lands.
-// A clean unwritten result (for example, no outbox or an already recorded notice) still marks the
-// delivery warned once.
 func TestATurnAdoptionNoticeRetriesAfterAWriteError(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	reviewerToken := claim.Token("legion-LEGION-209-reviewer")
@@ -871,9 +861,6 @@ func TestATurnAdoptionNoticeRetriesAfterAWriteError(t *testing.T) {
 	})
 }
 
-// An in-process Machine rebuild after a refused claim write preserves the delivery's turn-hold
-// clock and warned decision. A fresh daemon restart has no stored first-turn-hold time, so it
-// starts the turn-wait clock again at its first turn hold.
 func TestATurnAdoptionHoldSurvivesRebuildAndResetsOnDaemonRestart(t *testing.T) {
 	bot := runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}
 	const limit = 4 * time.Hour
@@ -904,14 +891,12 @@ func TestATurnAdoptionHoldSurvivesRebuildAndResetsOnDaemonRestart(t *testing.T) 
 	}
 	h.wantState(StateReady)
 
-	// The remaining half of the limit reaches the bound from firstHold, proving rebuild kept since.
 	h.advance(limit / 2)
 	h.observe(runtime.Alive)
 	if len(notices) != 1 || !notices[0].Turn || !notices[0].Since.Equal(firstHold) || notices[0].Age != limit {
 		t.Fatalf("notices after rebuild reached limit = %+v, want one Turn=true from %s with age %s", notices, firstHold, limit)
 	}
 
-	// A second rebuild after warning keeps warned=true and does not emit a second notice.
 	s.refuseCalls("PutClaim")
 	if err := h.handle(StreamTurnStart{Claim: testerToken}); !errors.Is(err, s.err) {
 		t.Fatalf("turn start during second rebuild returned %v, want %v", err, s.err)
@@ -923,7 +908,6 @@ func TestATurnAdoptionHoldSurvivesRebuildAndResetsOnDaemonRestart(t *testing.T) 
 		t.Fatalf("notices after post-warning rebuild = %+v, want still one", notices)
 	}
 
-	// A fresh daemon restart loses the in-memory clock and starts counting again on its first hold.
 	h.restart()
 	h.observe(runtime.Alive)
 	restartedHold := h.clock.Now()

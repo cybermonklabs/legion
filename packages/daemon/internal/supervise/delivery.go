@@ -1383,11 +1383,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Every role of an issue works one jj workspace. A phase task that adopts its working copy
-	// waits while Deps.IssueInTurn identifies another claim's turn or send holding adoption.
-	// It also waits while any claim of the issue reports background work running, or while this
-	// claim's own agent says it is in a turn (adoptionHeld).
-	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that one working copy too, and
 	// the branch moved whether or not this daemon mints the role's identity.
