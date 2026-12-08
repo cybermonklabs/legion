@@ -368,3 +368,27 @@ for (const fixture of [
     ).toEqual([`(${fixture.condition}) ? …`, `!(${fixture.condition}) ? …`]);
   });
 }
+
+test("a reassigned render callback retains both wrappers and their boundary or reports its drawing unread", () => {
+  const walked = fixtureWalk(`
+    function Field() { return <input />; }
+    function Frame(props) { return <aside>{props.body(props.lines)}</aside>; }
+    function Host(props) {
+      let body = (lines) => <main>{lines}</main>;
+      if (props.open) body = (lines) => <section>{lines}</section>;
+      return <Frame lines={<Field />} body={body} />;
+    }
+  `);
+  if (walked.unread.length > 0) {
+    expect(walked.unread).toEqual([expect.stringContaining("props.body(…)")]);
+  } else {
+    expect(
+      walked.items.filter((item) => item.kind === "element").map((item) => item.expression)
+    ).toEqual(expect.arrayContaining(["<main>", "<section>", "<aside>"]));
+    expect(
+      walked.items
+        .filter((item) => item.kind === "conditional" || item.kind === "early return")
+        .map((item) => item.expression)
+    ).toEqual(expect.arrayContaining([expect.stringContaining("props.open")]));
+  }
+});
