@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testdb",
+    srcs = [
+        "skip.go",
+        "teardown.go",
+        "testdb.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testpg/testdb",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "testdb_test",
+    srcs = [
+        "drop_test.go",
+        "testdb_test.go",
+    ],
+    embed = [":testdb"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
