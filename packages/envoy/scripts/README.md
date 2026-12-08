@@ -88,6 +88,8 @@ Two more mutants and a seed hold the comparison itself.
 `writer-unlisted-shape.patch` writes a `grant.moved` detail that no variant names and must fail `writer-catalog`.
 The `writer-missing-held-case` seed compares the head with a private copy of the base capture, beside its run's evidence, that lacks the first case whose head rows the base holds while other base cases still claim its variants.
 It must fail `writer-compatibility`, and its `seed-fault-observed` passes only when the copy lacks that case, the published slot still holds it unchanged, and the comparison found the base lacking it.
+Each judged flow that means its request to reach the judge's model holds that request to its own model call, `judged-model-call`: the model stand answered a call naming the request's own key, so a run that handed the request over before its model, at a failed Dispatch read among others, fails it; the bound and cancelled flows end before the model by design.
+The `writer-spec-read-refused` seed has the judged flows' Dispatch refuse every spec read, the v2 artifact list of slug `spec` and the v1 spec text, 503, and must fail `judged-model-call`; its `seed-fault-observed` passes only when that Dispatch refused a spec read of the judge's.
 
 Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
 Each capture is held to its release's producer inventory.
@@ -138,6 +140,11 @@ bash packages/envoy/scripts/audit-check.sh writer \
 Capture-only mode runs producers without the head's source, atomicity or reader assertions, held to the inventory its binary manifest records.
 It cannot pass with a missing claim of that inventory, a flow that failed or stopped other than at its release's own 4xx refusal, a fatal error or a skip.
 It does not run causal controls or claim the old binary has the expansion.
+Every writer run gives its release each setting and request in the form that release's own binaries take, read from them and never from a version or commit, and a capture records the forms it read as `release-forms`.
+A profiles file names a generation only where the release's own `profiles check` serves one, and is otherwise the same file without it, which that check must serve.
+A judged request names a target only where the release's `agent-secrets request` lists `--target`.
+The judge runs as the release's boot line names it: `cipher-judge` beside the broker as the caller `judge`, or the broker's own judge on the same model and Dispatch settings in the broker's process, whose rows no posted verdict wrote and so claim no `CommitVerdict` variant.
+A capture holds each judge run to ending and leaves how it ended to the rows it wrote; only the head's run is held to the head judge's own end and to its posting nothing for a cancelled request.
 
 `judged` uses the real CLI and broker judge with a deterministic model endpoint.
 It observes absent, false, true and `"unknown"` applied values through SQL and the unchanged `lib/judged.sh` readers.

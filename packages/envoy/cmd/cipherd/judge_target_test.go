@@ -385,15 +385,8 @@ func startJudge(t *testing.T, s judgeStart) (*cmdtest.Process, string) {
 	cmd.Env = append(os.Environ(),
 		judgeconfig.BrokerURLSetting+"="+s.broker,
 		judgeconfig.BrokerTokenFileSetting+"="+writeTempFile(t, "judge-token", []byte(s.brokerToken)),
-		judgeconfig.ModelURLSetting+"="+s.modelURL,
-		judgeconfig.ModelSetting+"="+s.model,
-		judgeconfig.ModelProtocolSetting+"=anthropic-messages",
-		judgeconfig.ModelAudienceSetting+"="+s.modelAudience,
-		judgeconfig.DispatchURLSetting+"="+s.dispatchURL,
-		judgeconfig.DispatchTokenFileSetting+"="+writeTempFile(t, "dispatch-token", []byte("the-stand-in-dispatch-token\n")),
-		// The judge's own Google identity, which it presents to the model, from the metadata stand.
-		"GCE_METADATA_HOST="+s.metadataAddr,
 		judgeconfig.AdmittedFileSetting+"="+writeTempFile(t, "admitted.json", admitted))
+	cmd.Env = append(cmd.Env, s.modelEnv(t)...)
 	judge := cmdtest.Start(t, "cipher-judge serve", cmd)
 	judge.WaitForOutput(t, "judge serving")
 	t.Cleanup(func() {
@@ -402,6 +395,24 @@ func startJudge(t *testing.T, s judgeStart) (*cmdtest.Process, string) {
 		}
 	})
 	return judge, prompt
+}
+
+// modelEnv is the judge's own settings s gives it, whichever program judges: its model's URL, id,
+// protocol and audience, its Dispatch and that Dispatch's token, and the metadata stand its Google
+// identity comes from. cipher-judge serve reads them (startJudge), and so does the broker of a
+// release that judges in its own process (writerRun.writerJudgedRig).
+func (s judgeStart) modelEnv(t *testing.T) []string {
+	t.Helper()
+	return []string{
+		judgeconfig.ModelURLSetting + "=" + s.modelURL,
+		judgeconfig.ModelSetting + "=" + s.model,
+		judgeconfig.ModelProtocolSetting + "=anthropic-messages",
+		judgeconfig.ModelAudienceSetting + "=" + s.modelAudience,
+		judgeconfig.DispatchURLSetting + "=" + s.dispatchURL,
+		judgeconfig.DispatchTokenFileSetting + "=" + writeTempFile(t, "dispatch-token", []byte("the-stand-in-dispatch-token\n")),
+		// The judge's own Google identity, which it presents to the model, from the metadata stand.
+		"GCE_METADATA_HOST=" + s.metadataAddr,
+	}
 }
 
 // sha256Digest is s's digest in the admitted-keys file's form: "sha256:" and lowercase hex.

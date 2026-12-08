@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,9 +64,15 @@ const (
 	writerLoginAccount                  = "system:serviceaccount:example:audit-writer-login"
 	writerPersonAccount                 = "system:serviceaccount:example:audit-person"
 	writerVMAccount                     = "audit-writer@example-project.iam.gserviceaccount.com"
-	// writerMissingHeldCaseSeed is the writer scenario's one seeded control
-	// (scripts/testdata/audit-seeds/writer-missing-held-case.seed).
+	// writerMissingHeldCaseSeed and writerSpecReadRefusedSeed are the writer scenario's seeded
+	// controls (scripts/testdata/audit-seeds/writer-missing-held-case.seed and
+	// writer-spec-read-refused.seed).
 	writerMissingHeldCaseSeed = "writer-missing-held-case"
+	writerSpecReadRefusedSeed = "writer-spec-read-refused"
+
+	// writerModelCall is each judged request, of a flow that means it to reach the judge's model,
+	// reaching it: the model stand answered a call of that request's own key (writerRig.modelCalled).
+	writerModelCall auditProperty = "judged-model-call"
 )
 
 type writerRun struct {
@@ -85,8 +92,14 @@ type writerRun struct {
 	failed bool
 	// flow is the flow (run) whose steps are running, which each step records as its case's Run.
 	flow string
-	// seed is AUDIT_SEED: "" for the head and a capture, or writerMissingHeldCaseSeed.
+	// seed is AUDIT_SEED: "" for the head and a capture, or one of the writer's seeds.
 	seed string
+	// specReadsRefused counts the judge's spec reads writerSpecReadRefusedSeed's Dispatch refused.
+	specReadsRefused atomic.Int64
+	// forms is what each tested release's binaries take, read once for each (releaseForms).
+	forms map[auditInputs]writerForms
+	// judge is how the tested release's model judge runs, as its boot line names it (judgeOf).
+	judge writerJudge
 }
 
 func TestAuditRuntimeWriter(t *testing.T) {
@@ -97,16 +110,19 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	}
 	in := childInputs(t)
 	w := &writerRun{in: in, evidence: openAuditEvidence(t, in), covered: map[writerCatalogRow][]string{}, rules: map[string]string{}, capture: os.Getenv("AUDIT_CAPTURE_BASELINE") != "", seed: os.Getenv("AUDIT_SEED")}
-	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow), auditSeedFaultObserved)
-	// The seed is a control on the head binary: its run alone selects seed-fault-observed, and it
-	// judges the head's comparison with the base capture, which it selects.
+	w.selected = runtimeProperties(t, string(writerCompatibility), string(writerCatalogComplete), string(writerSourceOne), string(writerDecisionAtomic), string(writerReleaseSession), string(writerReleaseAirlock), string(writerAirlockLine), string(writerAirlockNoRow), string(writerModelCall), auditSeedFaultObserved)
+	// The missing-held-case seed judges the head's comparison with the base capture. The
+	// spec-read seed judges model reach on the head or in a release capture. Each selects its
+	// own property and seed-fault-observed.
 	switch {
-	case w.seed != "" && w.seed != writerMissingHeldCaseSeed:
-		t.Fatalf("AUDIT_SEED=%q is no seed of the writer scenario (%s)", w.seed, writerMissingHeldCaseSeed)
+	case w.seed != "" && w.seed != writerMissingHeldCaseSeed && w.seed != writerSpecReadRefusedSeed:
+		t.Fatalf("AUDIT_SEED=%q is no seed of the writer scenario (%s, %s)", w.seed, writerMissingHeldCaseSeed, writerSpecReadRefusedSeed)
 	case (w.seed != "") != w.selected[auditSeedFaultObserved]:
 		t.Fatalf("%s is selected exactly in a seeded run: AUDIT_SEED=%q", auditSeedFaultObserved, w.seed)
-	case w.seed != "" && (w.capture || !w.selected[string(writerCompatibility)]):
+	case w.seed == writerMissingHeldCaseSeed && (w.capture || !w.selected[string(writerCompatibility)]):
 		t.Fatalf("the %s seed judges %s on the head and captures no release", w.seed, writerCompatibility)
+	case w.seed == writerSpecReadRefusedSeed && !w.selected[string(writerModelCall)]:
+		t.Fatalf("the %s seed must select %s", w.seed, writerModelCall)
 	}
 	finished := false
 	t.Cleanup(func() {
@@ -147,7 +163,7 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	if !w.capture && w.wants(writerSourceOne) {
 		w.sourceInvariant(t)
 	}
-	producers := w.capture || w.wants(writerCatalogComplete) || w.wants(writerCompatibility) || w.wants(writerAirlockLine) || w.wants(writerAirlockNoRow)
+	producers := w.capture || w.wants(writerCatalogComplete) || w.wants(writerCompatibility) || w.wants(writerAirlockLine) || w.wants(writerAirlockNoRow) || w.wants(writerModelCall)
 	if producers {
 		w.producerFlows(t)
 	}
@@ -511,6 +527,113 @@ func (r *writerRig) boot(extra ...string) {
 	r.w.substitute(r.issuer.URL(), "@issuer")
 }
 
+// writerForms is what the tested release's own binaries take, in which a flow writes what it gives
+// that release: whether its profiles reader takes a generation member, which orders a changed
+// configuration in the head's generation fence (store.CommitPolicyRevision), and whether its
+// agent-secrets request takes --target. Each is read from the release's binaries
+// (readWriterForms), never from its version or its commit.
+type writerForms struct {
+	Generation bool `json:"profile_generation"`
+	Target     bool `json:"request_target"`
+}
+
+// writerNoProfiles is a profiles file that serves no profile and names no generation.
+const writerNoProfiles = `{"profiles": []}`
+
+// releaseForms reads the tested release's writerForms once for its binaries, and in a capture
+// records them beside its inventory. A release none of whose forms can be read fails the flow, and
+// so does a head run whose binaries take either form not: the head's generation fence and its
+// requests' targets are what its run exercises, so no reading drops them.
+func (w *writerRun) releaseForms(t *testing.T) writerForms {
+	t.Helper()
+	if forms, ok := w.forms[w.in]; ok {
+		return forms
+	}
+	forms, err := readWriterForms(t, w.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.capture && (!forms.Generation || !forms.Target) {
+		t.Fatalf("the head's own binaries must take a profiles generation and a request target, and read %+v", forms)
+	}
+	if w.forms == nil {
+		w.forms = map[auditInputs]writerForms{}
+	}
+	w.forms[w.in] = forms
+	if w.capture {
+		w.evidence.record(writerCompatibility, "release-forms", auditPass, "the forms the release's own profiles check and agent-secrets request take", forms)
+	}
+	return forms
+}
+
+// readWriterForms asks the release's binaries what they take. Generation: its broker's own
+// `profiles check`, the boot's own reader, serves a file that names a generation; a release whose
+// check refuses that file with its usual failure exit, naming the member, and serves the same file
+// without it takes none. Any other answer of the check is no reading, and fails. Target: its
+// agent-secrets request lists --target among its flags, beside the --reason every flow gives it.
+// Neither keeps any output but those facts.
+func readWriterForms(t *testing.T, in auditInputs) (writerForms, error) {
+	t.Helper()
+	env := []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "HOME=" + t.TempDir()}
+	check := func(profiles string) (int, string, error) {
+		cmd := exec.Command(in.broker, profilesCommand, profilesCheckCommand, profilesFile(t, profiles))
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil {
+			return 0, "", fmt.Errorf("run the tested broker's %s: %v", profilesCheckName, err)
+		}
+		return cmd.ProcessState.ExitCode(), string(out), nil
+	}
+	var forms writerForms
+	code, out, err := check(atGeneration(t, writerNoProfiles, 1))
+	if err != nil {
+		return forms, err
+	}
+	switch {
+	case code == 0:
+		forms.Generation = true
+	case code == 1 && strings.Contains(out, `"generation"`):
+		plain, _, err := check(writerNoProfiles)
+		if err != nil {
+			return forms, err
+		}
+		if plain != 0 {
+			return forms, fmt.Errorf("the tested broker's own %s refuses a profiles generation and exits %d on the same file without one", profilesCheckName, plain)
+		}
+	default:
+		return forms, fmt.Errorf("the tested broker's own %s of a profiles file with a generation exited %d without refusing the member", profilesCheckName, code)
+	}
+	cmd := exec.Command(in.agentSecrets, "request", "-h")
+	cmd.Env = env
+	usage, err := cmd.CombinedOutput()
+	if err != nil {
+		return forms, fmt.Errorf("the tested agent-secrets request -h: %v", err)
+	}
+	flags := map[string]bool{}
+	for line := range strings.Lines(string(usage)) {
+		// The flag package lists each flag on a line of its own: two spaces, -name and its type.
+		if name, ok := strings.CutPrefix(line, "  -"); ok && len(strings.Fields(name)) > 0 {
+			flags[strings.Fields(name)[0]] = true
+		}
+	}
+	if !flags["reason"] {
+		return forms, errors.New("the tested agent-secrets request -h lists no --reason flag, so its flags were not read")
+	}
+	forms.Target = flags["target"]
+	return forms, nil
+}
+
+// profilesAt is the BROKER_PROFILES_FILE setting of profiles, a profiles file that names no
+// generation, at generation where the tested release's own reader takes one (writerForms), and
+// as written where its reader refuses the member.
+func (r *writerRig) profilesAt(generation int64, profiles string) string {
+	r.t.Helper()
+	if r.w.releaseForms(r.t).Generation {
+		profiles = atGeneration(r.t, profiles, generation)
+	}
+	return "BROKER_PROFILES_FILE=" + profilesFile(r.t, profiles)
+}
+
 // All exchanges keep bodies and credentials private. Evidence stores statuses and lengths only.
 func writerHTTP(t *testing.T, client *http.Client, method, target, contentType string, headers map[string]string, body []byte) (int, []byte) {
 	t.Helper()
@@ -816,14 +939,16 @@ func (r *writerRig) step(name, flow string, siteOf writerSiteOf, action func()) 
 
 // claim records on c's row i its primary producer site and each catalog variant the row's detail
 // and actor match along that writer path: as the row's claims, as its case's and as covered by the
-// case. A posted judged row covers both CommitVerdict and its shared logJudged path.
+// case. A posted judged row covers both CommitVerdict and its shared logJudged path; a row of a
+// release whose broker judges itself (writerJudgeInBroker) was posted by no one.
 func (w *writerRun) claim(c *writerCaptureCase, i int, site string, d map[string]any) {
 	row := &c.Rows[i]
 	row.Site = site
+	posted := row.Kind == "request.judged" && site == writerLogJudgedSite && w.judge != writerJudgeInBroker
 	for _, want := range w.catalog {
 		// CommitVerdict is the broker's only caller of logJudged, so its posted row also
 		// covers LogJudged's shared writer path without changing the row's primary site.
-		sameSite := want.Site == site || row.Kind == "request.judged" && site == writerLogJudgedSite && want.Site == writerCommitSite
+		sameSite := want.Site == site || posted && want.Site == writerCommitSite
 		if want.Kind == row.Kind && sameSite && writerVariant(want.Variant, d, row.Actor) {
 			row.Claims = append(row.Claims, want)
 			c.Claims = append(c.Claims, want)

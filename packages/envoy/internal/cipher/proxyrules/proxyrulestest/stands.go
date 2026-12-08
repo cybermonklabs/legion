@@ -658,7 +658,10 @@ type DispatchOptions struct {
 // slug=spec or slug=plan-md and include=text, which answers that issue's spec or plan document
 // with its approval; GET /api/v2/issues/{key}/asks, which answers the asks on the issue in the
 // state its state names (all when it names none); and GET /api/v1/asks/{id}, which answers one
-// ask. Each v2 list answers the page its limit and offset name, as {items, total, limit, offset},
+// ask. It also answers GET /api/v1/issues/{key}/artifacts/spec/text, the spec read the judge of a
+// release whose broker judges in its own process makes, which Dispatch still serves: the
+// document's markdown, token, unsettled and version, and 404 ARTIFACT_NOT_FOUND for an issue with
+// no spec. Each v2 list answers the page its limit and offset name, as {items, total, limit, offset},
 // and refuses a limit past 20 with include=text 400 INVALID_LIMIT, as Dispatch does
 // (api.includedPageMax). It answers all of them from a fixture, since a Dispatch of its own would
 // want Postgres and a sign-in, and it keeps the one thing of the real API a fixture could quietly
@@ -723,6 +726,12 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		return true
 	}
 	switch kind {
+	case dispatchSpecTextRoute:
+		if issue.Spec == "" {
+			dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "the stand-in Dispatch holds no spec document of issue "+name)
+			return true
+		}
+		dispatchJSON(w, map[string]any{"markdown": issue.Spec, "token": "sha256:the-stand-in-document-token", "unsettled": false, "version": 1})
 	case dispatchDocumentsRoute:
 		markdown := map[string]string{"spec": issue.Spec, "plan-md": issue.Plan}[query.Get("slug")]
 		items := []any{}
@@ -811,6 +820,7 @@ func askBody(ask DispatchAsk) map[string]any {
 // The routes this stand serves, which dispatchRoute tells apart.
 const (
 	dispatchIssueRoute = iota
+	dispatchSpecTextRoute
 	dispatchDocumentsRoute
 	dispatchAsksRoute
 	dispatchAskRoute
@@ -834,6 +844,9 @@ func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 		return key, dispatchDocumentsRoute, found && key != "" && !strings.Contains(key, "/")
 	}
 	rest, found := strings.CutPrefix(seen.Path, "/api/v1/issues/")
+	if key, text := strings.CutSuffix(rest, "/artifacts/spec/text"); found && text {
+		return key, dispatchSpecTextRoute, key != "" && !strings.Contains(key, "/")
+	}
 	return rest, dispatchIssueRoute, found && rest != "" && !strings.Contains(rest, "/")
 }
 

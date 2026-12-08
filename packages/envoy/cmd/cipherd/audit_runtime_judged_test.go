@@ -121,6 +121,17 @@ var judgedRunEnds = map[string]string{
 	"broker judge: a queued request left the judge's hold before its run started; nothing is posted":                                                                     "left-hold",
 }
 
+// inBrokerRunEnds are the ways a run ends of the judge a release's broker runs in its own process,
+// in that broker's log, each line carrying the record it ran for in its record field
+// (internal/cipher/judge's Runner.write in such a release). An approval whose COMMIT answer alone
+// was lost ends with the line that says its own row is there.
+var inBrokerRunEnds = map[string]string{
+	"broker judge: wrote a verdict": "wrote",
+	"broker judge: the judge's approval committed, and only its answer was lost; its own row records what it did, so no second row was written": "already-applied",
+	"broker judge: the verdict could not be written":       "not-written",
+	"broker judge: the run ended before it wrote anything": "ended-unwritten",
+}
+
 // judgedCase is one request the scenario drives, and what its row must read as.
 type judgedCase struct {
 	name   string
@@ -188,7 +199,8 @@ func TestAuditRuntimeJudged(t *testing.T) {
 
 // judgedRig is one broker binary under test, behind the relay, beside cipher-judge serve, and the
 // pod that asks it. prompt is the prompt digest of that cipher-judge, which every row of a verdict
-// it posts names.
+// it posts names. judge is nil for a release whose broker judges in its own process, which has no
+// cipher-judge and no prompt digest of one (writerRun.writerJudgedRig).
 type judgedRig struct {
 	in      auditInputs
 	broker  *brokerProcess
@@ -203,6 +215,9 @@ type judgedRig struct {
 	// observer reads the database outside the broker's pool and the relay; holders take the
 	// barriers' row locks.
 	observer *pgx.Conn
+	// noTarget is set for a release whose agent-secrets request takes no --target
+	// (writerForms.Target), whose requests then name none.
+	noTarget bool
 }
 
 func startJudgedRig(t *testing.T, in auditInputs) *judgedRig {
@@ -278,15 +293,23 @@ func judgeKeysOf(secrets []memory.Secret) []judgeKey {
 
 // startAuditJudge starts cipher-judge serve beside the broker at base, admitting keys, presenting
 // token as the caller judge, asking testJudgeModel at modelURL and reading the Dispatch at
-// dispatchURL, with a metadata stand of its own for its Google identity. It answers the process
-// and its prompt digest.
+// dispatchURL (auditJudge). It answers the process and its prompt digest.
 func startAuditJudge(t *testing.T, base, token, modelURL, dispatchURL string, keys []judgeKey) (*cmdtest.Process, string) {
 	t.Helper()
+	judge := auditJudge(t, modelURL, dispatchURL, keys)
+	judge.broker, judge.brokerToken = base, token
+	return startJudge(t, judge)
+}
+
+// auditJudge is the judge of the audit scenarios: testJudgeModel at modelURL, the Dispatch at
+// dispatchURL and a metadata stand of its own for its Google identity, admitting keys.
+func auditJudge(t *testing.T, modelURL, dispatchURL string, keys []judgeKey) judgeStart {
+	t.Helper()
 	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
-	return startJudge(t, judgeStart{
-		broker: base, brokerToken: token, modelURL: modelURL, model: testJudgeModel, modelAudience: testJudgeAudience,
+	return judgeStart{
+		modelURL: modelURL, model: testJudgeModel, modelAudience: testJudgeAudience,
 		dispatchURL: dispatchURL, metadataAddr: metadata.Addr(), keys: keys,
-	})
+	}
 }
 
 // startPlainService serves answer over plain http on loopback until t ends.
@@ -448,8 +471,11 @@ func (r *judgedRig) drive(t *testing.T, evidence *auditEvidence, c judgedCase) {
 // and fails t. Capture mode drives the same producers without imposing head-only reader assertions.
 func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judgedCase, fail func(format string, args ...any), readers bool) {
 	t.Helper()
-	code, stdout, stderr := r.pod.run(t, r.in.agentSecrets, r.base, "request", c.secret,
-		"--reason", judgedReason(c.secret), "--target", judgedTarget, "--json")
+	args := []string{"request", c.secret, "--reason", judgedReason(c.secret)}
+	if !r.noTarget {
+		args = append(args, "--target", judgedTarget)
+	}
+	code, stdout, stderr := r.pod.run(t, r.in.agentSecrets, r.base, append(args, "--json")...)
 	var asked struct {
 		RequestID     string  `json:"request_id"`
 		RecordID      *string `json:"record_id"`
@@ -481,11 +507,22 @@ func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judge
 	r.judgeTypes(t, evidence, c, asked.RequestID)
 }
 
-// awaitRunEnd waits for the line cipher-judge's run for recordID ends with, and answers how it
-// ended (judgedRunEnds), "" when no such line came within the run's bound.
+// awaitRunEnd waits for the line the judge's run for recordID ends with, and answers how it ended,
+// "" when no such line came within the run's bound: cipher-judge's (judgedRunEnds), or, for a
+// release whose broker judges in its own process, that broker's (inBrokerRunEnds).
 func (r *judgedRig) awaitRunEnd(recordID string) string {
 	var end string
 	auditWait(90*time.Second, func() bool {
+		if r.judge == nil {
+			log := r.broker.Log()
+			for message, name := range inBrokerRunEnds {
+				if len(recordsWith(log, message, map[string]any{"record": recordID})) > 0 {
+					end = name
+					return true
+				}
+			}
+			return false
+		}
 		log := r.judge.Output.String()
 		for message, name := range judgedRunEnds {
 			if judgeLogged(log, message, recordID) {

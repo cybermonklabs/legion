@@ -85,13 +85,13 @@ func (w *writerRun) airlockRig(t *testing.T, extra ...string) *writerAirlockRig 
 	writeWhole(t, r.secrets, string(encoded))
 	// Generation 1: the rig's first boot committed the policy head with no profiles file, at
 	// generation 0, and a file of another configuration takes a greater one
-	// (store.CommitPolicyRevision).
-	profiles := profilesFile(t, `{"generation":1,"kinds":[{"name":"github","hosts":["`+writerBoundHost+`"],"headers":["authorization"],"ways":["mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]}],"profiles":[
+	// (store.CommitPolicyRevision), where the release reads one (profilesAt).
+	profiles := r.profilesAt(1, `{"kinds":[{"name":"github","hosts":["`+writerBoundHost+`"],"headers":["authorization"],"ways":["mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]}],"profiles":[
 		{"name":"WRITER_MINT","source":"WRITER_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}},
 		{"name":"WRITER_PROXY","source":"WRITER_APP_PROXY","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}
 	]}`)
 	cert, key := airlockCAFiles(t)
-	r.boot(append([]string{"BROKER_PROFILES_FILE=" + profiles, "BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381", "BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0", "BROKER_AIRLOCK_CA_CERT_FILE=" + cert, "BROKER_AIRLOCK_CA_KEY_FILE=" + key,
+	r.boot(append([]string{profiles, "BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381", "BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0", "BROKER_AIRLOCK_CA_CERT_FILE=" + cert, "BROKER_AIRLOCK_CA_KEY_FILE=" + key,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + mint.URL(), "BROKER_AIRLOCK_TEST_GITHUB_API_HOST=" + writerBoundHost,
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + writerBoundHost + "=" + upstream.Addr(), "BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + writerBoundHost + ":443",
 		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=" + writeTempFile(t, "writer-upstream.crt", authority.CertificatePEM())}, extra...)...)
