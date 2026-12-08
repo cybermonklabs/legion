@@ -518,11 +518,10 @@ func ReadItemIndex(ctx context.Context, q Queryer, kind ItemKind, itemID string)
 	if err != nil {
 		return ItemIndex{}, err
 	}
-	index := ItemIndex{kind: kind, itemID: itemID, state: state, stored: []itemblocks.Stored{}}
 	if !exists {
-		return index, nil
+		return NewItemIndex(kind, itemID), nil
 	}
-	index.scope = scope
+	index := ItemIndex{kind: kind, itemID: itemID, state: state, scope: scope, stored: []itemblocks.Stored{}}
 	if !state.indexed {
 		if index.scope.held {
 			if index.firstRefs, err = itemRefRows(ctx, q, kind, itemID); err != nil {

@@ -166,6 +166,12 @@ const ConcurrentIndexAuditQuery = "select relation, mode from pgmigrate_audit_lo
 // so a wedged connection cannot hold the caller's deferred cleanup until the test binary times out.
 const concurrentIndexAuditCleanupTimeout = 5 * time.Second
 
+// ownSessionRelationLocks is the filter of pg_locks, aliased l, to the granted relation locks of
+// the calling session in its own database: the locks both InstallConcurrentIndexAudit's sql_drop
+// trigger and auditMigrationLocks' transactional read record.
+const ownSessionRelationLocks = `l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+	and l.database = (select oid from pg_database where datname = current_database())`
+
 // InstallConcurrentIndexAudit installs a temporary table and two event triggers on conn. The
 // ddl_command_end trigger records the table OID of each index created by CREATE INDEX (including
 // CONCURRENTLY, whose table lock is released before the statement returns). The sql_drop trigger
@@ -185,8 +191,7 @@ func InstallConcurrentIndexAudit(ctx context.Context, conn *pgx.Conn) (func(), e
 		create function pg_temp.pgmigrate_audit_drop_locks() returns event_trigger language plpgsql as $body$
 		begin insert into pgmigrate_audit_locks
 			select l.relation, l.mode from pg_locks l
-			where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
-				and l.database = (select oid from pg_database where datname = current_database());
+			where `+ownSessionRelationLocks+`;
 		end $body$;
 		create event trigger pgmigrate_audit_drop_locks on sql_drop when tag in ('DROP INDEX')
 		execute function pg_temp.pgmigrate_audit_drop_locks()`); err != nil {
@@ -292,8 +297,7 @@ func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrat
 	query := `
 		select coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation
-		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
-			and l.database = (select oid from pg_database where datname = current_database())`
+		where ` + ownSessionRelationLocks
 	var tx pgx.Tx
 	if migration.NonTransactional {
 		cleanup, err := InstallConcurrentIndexAudit(ctx, conn)

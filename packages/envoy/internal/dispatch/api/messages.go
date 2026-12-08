@@ -682,10 +682,11 @@ func (s *server) createStoredMessage(
 	var referenceChanges model.ReferenceChanges
 	var indexWrite docs.WriteStep
 	var indexed graphstore.Uncaused
+	scope := refs.WrittenItem(stored.node)
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		// This direct message has a fresh id and no mentions, so there is no index to read.
 		// Its blocks still name their nodes and state their part_of under the message's node.
-		index := refs.NewItemIndex(refs.ItemMessage, messageID).Scoped(refs.WrittenItem(stored.node))
+		index := refs.NewItemIndex(refs.ItemMessage, messageID).Scoped(scope)
 		plan, err := refs.PlanItemIndex(index, refs.ItemMessage, messageID, input.Body, s.deps.Origins, createdAt, nil, nil)
 		if err != nil {
 			return model.Message{}, nil, err
@@ -694,7 +695,7 @@ func (s *server) createStoredMessage(
 	} else {
 		referenceChanges, indexWrite, indexed, err = s.planPendingItem(
 			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey},
-			refs.WrittenItem(stored.node), createdAt, cites,
+			scope, createdAt, cites,
 		)
 		if err != nil {
 			return model.Message{}, nil, err

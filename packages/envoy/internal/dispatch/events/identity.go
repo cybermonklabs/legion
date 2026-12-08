@@ -82,8 +82,8 @@ const AskOpenedEventExistsSQL = `exists (select 1
 // OpenedEventIDsStatement is the query both halves run at the present, $1 the ask ids (text[]),
 // and the one a statement of another reader's splices in over ask ids of its own (api's GET
 // /api/v1/me/inbox, which reads at the present alone), one row per ask that has an event, read by
-// ScanOpenedEventID. The partial index events_ask_payload_id (migration 0030) serves it, and that
-// index's `type in (...)` list mirrors this one.
+// ScanOpenedEventID. The partial index events_ask_payload_id (migration 0030) serves it: its type
+// list is openedEventTypes, which that index's own list mirrors.
 const OpenedEventIDsStatement = `
 		select e.payload->>'id', min(e.id)
 		from events e
