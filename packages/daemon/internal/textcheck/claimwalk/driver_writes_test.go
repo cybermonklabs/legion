@@ -180,8 +180,8 @@ func TestSSADriverTextFieldAddressEscapesRefuse(t *testing.T) {
 	}
 }
 
-// A driver field's write is allowed where its SQL reads no table and scans
-// successfully. The TxOptions.BeginQuery texts and queued query's arguments
+// A driver field's write is allowed where its SQL parses as whole SQL and
+// reads no table. The TxOptions.BeginQuery texts and queued query's arguments
 // below refuse nothing; the text a Queue call takes is listed at that call.
 func TestSSADriverFieldWritesOfOtherTextsAreRead(t *testing.T) {
 	t.Parallel()
@@ -325,21 +325,34 @@ func TestSSADriverFieldWritesOfEscapedRelationsRefuse(t *testing.T) {
 	}
 }
 
-// A scanner refusal in a driver SQL field refuses the write at its line,
-// just as it refuses a send whose SQL cannot be scanned.
-func TestSSADriverFieldWritesOfScannerRefusalsRefuse(t *testing.T) {
+// A driver SQL field whose text parses in no reading refuses the write at its
+// line, just as it refuses a send. This covers each whole-SQL driver field;
+// the three TxOptions mode fields take their closed standard-value lists.
+func TestSSADriverFieldWritesOfTextsThatParseInNoReadingRefuse(t *testing.T) {
 	t.Parallel()
-	source := `package main
-import "github.com/jackc/pgx/v5"
-func Options() pgx.TxOptions {
-	a := "select token from u&\"\\0063"
-	b := "laims"
-	return pgx.TxOptions{BeginQuery: a + b}
+	for _, write := range []string{
+		`(&pgx.Batch{}).Queue("select 1").SQL = text`,
+		`_ = pgx.TxOptions{BeginQuery: text}`,
+		`_ = pgx.TxOptions{CommitQuery: text}`,
+		`_ = &pgproto3.Query{String: text}`,
+		`_ = &pgproto3.Parse{Query: text}`,
+	} {
+		t.Run(write, func(t *testing.T) {
+			t.Parallel()
+			source := `package main
+import ("github.com/jackc/pgx/v5"; "github.com/jackc/pgx/v5/pgproto3")
+var _ pgx.Batch
+var _ pgproto3.Query
+func Write() {
+	text := "select token from u&\"\\0063" + "laims"
+	` + write + `
 }
 func main() {}
 `
-	root, texts, err := walkWithPGX(t, source)
-	refusesAt(t, root, source, "return pgx.TxOptions", err, texts)
+			root, texts, err := walkWithPGX(t, source)
+			refusesAt(t, root, source, write, err, texts)
+		})
+	}
 }
 
 // A parsed SQL field that names claims only as a column reads no relation
@@ -359,5 +372,58 @@ func main() {}
 `)
 	if err != nil || len(texts) != 0 {
 		t.Fatalf("the walk gives %v and lists %q, want no statement and no refusal", err, texts)
+	}
+}
+
+// pgx v5.13.0 uses a prebuilt BEGIN for every combination of its standard
+// transaction modes. Each field accepts every standard value, empty included,
+// under a new name for the driver struct too, without listing a statement.
+func TestSSATxOptionsStandardValuesAreRead(t *testing.T) {
+	t.Parallel()
+	_, texts, err := walkWithPGX(t, `package main
+import "github.com/jackc/pgx/v5"
+type options pgx.TxOptions
+func Options() {
+	var o pgx.TxOptions
+	o.IsoLevel = ""
+	o.IsoLevel = "serializable"
+	o.IsoLevel = "repeatable read"
+	o.IsoLevel = "read committed"
+	o.IsoLevel = "read uncommitted"
+	o.AccessMode = ""
+	o.AccessMode = "read write"
+	o.AccessMode = "read only"
+	o.DeferrableMode = ""
+	o.DeferrableMode = "deferrable"
+	o.DeferrableMode = "not deferrable"
+	_ = options{IsoLevel: "repeatable read", AccessMode: "read only", DeferrableMode: "not deferrable"}
+}
+func main() {}
+`)
+	if err != nil || len(texts) != 0 {
+		t.Fatalf("the walk gives %v and lists %q, want no refusal or listed text", err, texts)
+	}
+}
+
+// A comment in one transaction mode changes how the next mode reads in pgx's
+// combined BEGIN, so judging each fragment inside a BEGIN alone is unsound.
+// A mode outside its closed standard-value list refuses at its write, whether
+// it hides SQL across fields, holds SQL on its own, or is harmless SQL that
+// would parse and read no table if the mode were judged as a whole statement.
+func TestSSATxOptionsNonstandardValuesRefuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, write string }{
+		{"split comments", `_ = pgx.TxOptions{IsoLevel: "serializable --", AccessMode: "/*\n; delete from claims --*/"}`},
+		{"SQL after isolation", `_ = pgx.TxOptions{IsoLevel: "serializable; delete from claims"}`},
+		{"isolation is not a statement", `_ = pgx.TxOptions{IsoLevel: "select 1"}`},
+		{"access is not a statement", `_ = pgx.TxOptions{AccessMode: "select 1"}`},
+		{"deferrable is not a statement", `_ = pgx.TxOptions{DeferrableMode: "select 1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := "package main\nimport \"github.com/jackc/pgx/v5\"\nfunc Options() {\n\t" + tc.write + "\n}\nfunc main() {}\n"
+			root, texts, err := walkWithPGX(t, source)
+			refusesAt(t, root, source, tc.write, err, texts)
+		})
 	}
 }

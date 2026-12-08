@@ -55,14 +55,15 @@
 // string kind, a composite literal's included: since it lists no statement
 // for the store, the store refuses at its line where a text it can store is
 // unread, reads the table by the listing rule below, or is refused by that
-// rule. A scanner refusal names the scanner's error. Any other use of a
-// listed field's address, a write of pgx.Batch.QueuedQueries, a use of its value
-// other than len, cap and the read of an element, and a conversion to a
-// struct type with a listed field from one whose fields the input declares
-// refuse at their lines. A write of any other driver field is no send:
-// pgtype.Type.Name, for one, names a codec in the connection's type map. A
-// write that code outside the input makes, through reflection for one, is not
-// read.
+// rule; a store of pgx.TxOptions.IsoLevel, AccessMode or DeferrableMode
+// refuses where a text it can store is none of pgx's standard values for its
+// field, as below. Any other use of a listed field's address, a write of
+// pgx.Batch.QueuedQueries, a use of its value other than len, cap and the
+// read of an element, and a conversion to a struct type with a listed field
+// from one whose fields the input declares refuse at their lines. A write of
+// any other driver field is no send: pgtype.Type.Name, for one, names a
+// codec in the connection's type map. A write that code outside the input
+// makes, through reflection for one, is not read.
 //
 // pgx also sends the SQL a query rewriter gives (conn.go of pgx v5.13.0):
 // Conn.exec, which Conn.Exec calls, and Conn.Query read the leading
@@ -381,25 +382,71 @@
 // reads as any send's. The migration's separate checks govern its SQL, not a
 // runtime-read inventory.
 //
-// A text a send can carry reads the table by its parse tree where it can:
-// where pg_query_go's Parse (libpg_query 17-6.2.5) reads the text, as
-// written, as whole SQL with no error, and the text holds no placeholder
-// (Unread), whose SQL the walk does not know, and no NUL byte, at which
-// libpg_query, reading a C string, would stop. Such a text reads the table
-// where its tree holds a RangeVar whose relname, the name as the parser folds
-// and decodes it, is the table's, whatever its schema. The walk reaches every
-// node of the tree, each set field of message kind and each element of a list
-// of messages, so the relation counts wherever it stands: a FROM list, a
-// JOIN, a subquery, a CTE's body, a sublink, a LATERAL item, the target of an
-// INSERT, UPDATE, DELETE or MERGE, a USING list, a COPY, a LOCK or a
-// TRUNCATE. A reference to a CTE named as the table is such a RangeVar too,
-// and counts: that over-counts, which lists more and drops nothing. A column,
-// alias, type or function of the table's name alone is no relation. Every
-// statement-leading DO token refuses at its send, even where parsing fails
-// or no constant names the table: its body can construct and execute SQL
-// that no constant names. Comments do not hide a statement start, either at
-// the beginning of the text or after a semicolon token. ON CONFLICT DO is
-// not a statement start.
+// A text a send can carry is judged by its parse trees alone. The walk reads
+// it in each of its readings: the text with each placeholder (Unread), whose
+// SQL the walk does not know, replaced by a numeric literal set apart by
+// spaces, so that a placeholder, which stands for digits, a sign, true or
+// false, neither hides a name beside it nor forms one; and, where the text
+// holds a placeholder, the text as written too, since braces of SQL's own,
+// in a string literal for one, match Unread too. A NUL byte is a space in
+// each reading: libpg_query reads a C string, which ends at it, and
+// PostgreSQL reads no statement text past it. The text must parse as whole
+// SQL in some reading: where pg_query_go's Parse (libpg_query 17-6.2.5)
+// reads none of its readings with no error, the walk refuses the send at its
+// line, naming the text. No text a send carries is read by its tokens, so a
+// spelling that the server reads and the bundled parser refuses cannot hide
+// the table: a string literal continued across a comment, which PostgreSQL
+// 18 joins, or an escaped string where a relation stands, among them.
+//
+// The walk judges each reading that parses by its tree. A DO statement
+// anywhere in a tree refuses the send, even where no constant names the
+// table: its body can construct and execute SQL that no constant names. ON
+// CONFLICT DO is no DO statement, and neither is a DO in a comment, a string
+// or a quoted name. Otherwise the text reads the table where a tree holds a
+// RangeVar whose relname, the name as the parser folds and decodes it, is the
+// table's, whatever its schema. The walk reaches every node of the tree, each
+// set field of message kind and each element of a list of messages, so the
+// relation counts wherever it stands: a FROM list, a JOIN, a subquery, a
+// CTE's body, a sublink, a LATERAL item, the target of an INSERT, UPDATE,
+// DELETE or MERGE, a USING list, a COPY, a LOCK or a TRUNCATE. A reference to
+// a CTE named as the table is such a RangeVar too, and counts: that
+// over-counts, which lists more and drops nothing. A column, alias, type or
+// function of the table's name alone is no relation.
+//
+// The text also reads the table where a string constant of a reading that
+// parses, decoded, reads it as an inner string. An inner string need not be
+// SQL, so the walk reads it, in each of its readings, by the tokens that
+// PostgreSQL's scanner, which pg_query_go's Scan runs, gives of it, whether
+// it parses or not. It reads the table where such a token names the table:
+// an identifier or a key word whose name is the table's, or is a name longer
+// than the 63 bytes PostgreSQL keeps that begins with the table's; or a
+// Unicode-escaped quoted name (U&"..."), whose escapes the walk does not
+// decode. A quoted name loses its quotes, each doubled quote is one and its
+// case stays; any other name has each ASCII capital letter small, as
+// PostgreSQL folds a name in UTF-8. Every such token counts, wherever it
+// stands and whatever schema comes before it, a column, an alias or a JSON
+// key of the table's name too. A comment names nothing. Each string constant
+// of an inner string is read again by this same rule. E strings holding a
+// backslash, U& strings and UESCAPE count conservatively as possibly naming
+// the table, so an escape cannot hide a name. An inner string that the
+// scanner refuses reads the table where it may name it, and never refuses
+// the send. An inner string that parses as whole SQL in no reading reads the
+// table wherever it holds a single quote: its tokens can split a literal
+// that the server reads whole, a piece continued across a comment for one. A
+// reading with no possible table name or escape and no single quote holds no
+// string constant that can read the table, so the walk does not scan it.
+//
+// pgx joins the texts of the three pgx.TxOptions fields IsoLevel, AccessMode
+// and DeferrableMode into one BEGIN (TxOptions.beginSQL and renderBeginSQL in
+// tx.go of pgx v5.13.0), where a comment that one field opens changes how
+// the next one reads, so the walk judges no such field's text alone. Each
+// write of one must hold one of pgx's standard values for its field, of the
+// lists txIsoLevels (empty, serializable, repeatable read, read committed,
+// read uncommitted), txAccessModes (empty, read write, read only) and
+// txDeferrableModes (empty, deferrable, not deferrable), for which pgx sends
+// a fixed BEGIN of beginSQLs that reads no table, or it refuses at its line.
+// The text of every other listed driver field is judged as a send's text is.
+//
 // A statement can also read the table through a view, a function or a trigger
 // that reads it, and its tree names only the view, the function or the table
 // the trigger is on, so the walk does not see that read. No view exists, and
@@ -409,38 +456,6 @@
 // built from. For example, query_to_xml('select token from ' || 'cla' || 'ims',
 // ...) builds a table name that no constant names.
 //
-// Any other text, one the parser refuses or one that holds a placeholder or a
-// NUL byte, reads the table where PostgreSQL's scanner, which pg_query_go's
-// Scan runs, gives a token of it that names the table: an identifier or a key
-// word whose name is the table's, or is a name longer than the 63 bytes
-// PostgreSQL keeps that begins with the table's; or a Unicode-escaped quoted
-// name (U&"..."), whose escapes the walk does not decode. A quoted name loses
-// its quotes, each doubled quote is one and its case stays; any other name
-// has each ASCII capital letter small, as PostgreSQL folds a name in UTF-8.
-// Every such token counts, wherever it stands and whatever schema comes
-// before it, a column or an alias of the table's name too. A comment names
-// nothing. In every reading, including text that parses as whole SQL, every
-// string constant is read recursively as SQL; a name token or a relation
-// inside it lists the outer text, even a JSON key named "claims". Adjacent
-// single-quoted tokens, with only whitespace or comments between them, are
-// joined before reading, including nested strings and an initial E prefix
-// whose escapes apply to later pieces. This conservatively includes
-// PostgreSQL's newline continuations even where the bundled parser rejects
-// them. A string that the scanner refuses counts where it may name the
-// table, but never refuses the send, since a string need not be SQL. E strings
-// holding a backslash, U& strings and UESCAPE count conservatively as possibly
-// naming the table, so an escape cannot hide a name. The scanner reads the
-// text with each placeholder replaced by a numeric literal set
-// apart by spaces, so that a placeholder, which stands for digits, a sign,
-// true or false, neither hides a name beside it nor forms one; and, where the
-// text holds a placeholder, as written too, since braces of SQL's own, in a
-// string literal for one, match Unread too. A NUL byte is a space in each
-// reading: libpg_query reads a C string, which ends at it, and PostgreSQL
-// reads no statement text past it. Text with no possible table name or
-// escape and no string constant needs no table scan; DO detection still
-// scans text that may hold that statement, without requiring a parse.
-// Where the scanner refuses an outer reading, the walk refuses the send at
-// its line, naming the text.
 // The walk calls libpg_query one call at a time: each call points the process's
 // standard error at a pipe of its own until it returns. pg_query_go builds
 // libpg_query only with cgo, so the walk runs only where cgo is on; a build
@@ -462,20 +477,27 @@
 // That unread-use audit names the table as a relation by a rule of its own,
 // not the listing's: it reads every string constant of the input, prose
 // among them, and prose such as an error message or a route path holds the
-// table's name as a word, which the listing's rule counts in a text the
-// parser refuses, as it refuses prose. A constant, and a text the audit reads
-// from constants, names the table as a relation where, in a reading of it as
-// above, the scanner gives a token that names the table right after FROM,
-// JOIN, UPDATE, INTO, USING, TABLE, ONLY, TRUNCATE, COPY, LOCK, ANALYZE (or
-// ANALYSE), VACUUM or a comma, comments aside, a schema, or a catalog and a
-// schema, before the name aside, and a parenthesis after ONLY aside; or where
-// pg_query_go's Parse reads the reading as whole SQL, with no error, and its
-// tree holds a RangeVar whose name is the table's, a relation of a FROM list,
-// of a GRANT or of a CREATE INDEX among them, whatever word comes before it.
-// It reads every string constant recursively by this same relation rule.
-// Prose does not parse. Where the scanner refuses a reading, which can be a
-// fragment that opens or closes a string literal, a quoted name or a comment
-// that another fragment ends, the audit reads the text before the refused
+// table's name as a word, which the listing's rule counts in an inner
+// string. A constant, and a text the audit reads from constants, names the
+// table as a relation where, in a reading of it as above, the scanner gives
+// a token that names the table right after FROM, JOIN, UPDATE, INTO, USING,
+// TABLE, ONLY, TRUNCATE, COPY, LOCK, ANALYZE (or ANALYSE), VACUUM or a comma,
+// comments aside, a schema, or a catalog and a schema, before the name
+// aside, and a parenthesis after ONLY aside; or where pg_query_go's Parse
+// reads the reading as whole SQL, with no error, and its tree holds a
+// RangeVar whose name is the table's, a relation of a FROM list, of a GRANT
+// or of a CREATE INDEX among them, whatever word comes before it. It reads
+// every string constant recursively by this same relation rule, once it has
+// joined adjacent single-quoted tokens that only whitespace or comments part:
+// a superset of PostgreSQL's newline continuations, even where the bundled
+// parser rejects them, nested strings included, with an initial E prefix
+// whose escapes apply to later pieces. Prose does not parse and often holds
+// an apostrophe, so the audit, unlike the listing's reading of inner strings,
+// takes no single quote as a name. Where the scanner refuses a reading, which
+// can be a fragment that opens or closes a string literal, a quoted name or
+// a comment that another fragment ends, an E string with a backslash in it
+// names the table, since a split could part the E prefix from a continued
+// piece's escape; otherwise the audit reads the text before the refused
 // token and the text after that token's first byte, each alone, by the word
 // rule.
 //

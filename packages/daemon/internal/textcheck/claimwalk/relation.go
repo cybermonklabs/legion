@@ -2,6 +2,7 @@ package claimwalk
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -44,87 +45,81 @@ var relationWords = []pg_query.Token{
 // it truncates a longer one.
 const nameLimit = 63
 
-// placeholderReading is what the scanner reads for a placeholder: a numeric
-// literal set apart by spaces.
+// placeholderReading is what a reading (readings) holds for a placeholder: a
+// numeric literal set apart by spaces.
 const placeholderReading = " 0 "
+
+// errNoWholeSQL refuses a text that PostgreSQL's parser reads as whole SQL in
+// no reading: the walk judges a text a send can carry by its parse tree alone.
+var errNoWholeSQL = errors.New("a text that PostgreSQL's parser reads as whole SQL in no reading")
 
 // errDOStatement refuses SQL whose DO body can construct and execute text
 // that no string constant names.
 var errDOStatement = errors.New("a DO statement whose body can build and execute SQL the walk cannot read from constants")
 
-// readsTable judges a send's outer SQL by its relations where wholeSQL
-// parses it, and by its name tokens otherwise. It also reads every string
-// constant recursively as SQL (readsString). A scanner refusal of the outer
-// text, or a statement-leading DO token, refuses the send.
+// readsTable judges text, which a send or a driver field can carry, by the
+// parse tree of each of its readings (readings) that pg_query_go's Parse
+// reads as whole SQL with no error. Where no reading parses, text refuses
+// (errNoWholeSQL, with the first reading's refusal): the walk reads no outer
+// text by its tokens, so a spelling that the server reads and the bundled
+// parser refuses, a literal continued across a comment or an escaped name
+// where a relation stands among them, cannot hide the table. A DO statement
+// anywhere in a tree refuses (errDOStatement), since its body can build and
+// execute SQL that no constant names. Otherwise text reads the table where a
+// tree holds its relation (holdsRelation), or where a string constant of that
+// reading, decoded, reads it as an inner string (readsString).
 func (r *tableRelation) readsTable(text string) (bool, error) {
 	if answer, ok := r.reads[text]; ok {
 		return answer.reads, answer.err
 	}
-	// A quote can join adjacent string literals into a name that the source
-	// does not hold. DO must be scanned even where no constant names the table.
-	if !mayName(text, r.table) && !strings.Contains(text, "'") && !holdsFolded(text, "do") {
-		r.reads[text] = tableRead{}
-		return false, nil
-	}
-	tree, whole := wholeSQL(text)
 	var answer tableRead
-	if whole {
-		answer.reads = holdsRelation(tree.ProtoReflect(), r.table)
-	}
+	var refusal error
+	parsed := false
 	for _, reading := range readings(text) {
-		if !mayName(reading, r.table) && !strings.Contains(reading, "'") && !holdsFolded(reading, "do") {
+		tree, err := parse(reading)
+		var tokens []*pg_query.ScanToken
+		// A string constant can read the table only where the reading may
+		// name it or holds a quote, which a nested literal needs.
+		if err == nil && (mayName(reading, r.table) || strings.Contains(reading, "'")) {
+			tokens, err = scan(reading)
+		}
+		if err != nil {
+			if refusal == nil {
+				refusal = err
+			}
 			continue
 		}
-		tokens, err := scan(reading)
-		if err != nil {
-			answer.err = err
+		parsed = true
+		if holdsDO(tree.ProtoReflect()) {
+			answer = tableRead{err: errDOStatement}
 			break
 		}
-		if holdsDO(tokens) {
-			answer.err = errDOStatement
-			break
-		}
-		if !whole {
-			answer.reads = answer.reads || slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-				return namesTable(reading, token, r.table)
-			})
-		}
-		answer.reads = answer.reads || stringNames(reading, tokens, r.readsString)
+		answer.reads = answer.reads || holdsRelation(tree.ProtoReflect(), r.table) || stringNames(reading, tokens, r.readsString)
+	}
+	if !parsed {
+		answer.err = fmt.Errorf("%w (%v): %q", errNoWholeSQL, refusal, text)
 	}
 	r.reads[text] = answer
 	return answer.reads, answer.err
 }
 
-// holdsDO says whether tokens hold DO at the start of any statement,
-// comments aside. Semicolons inside strings and comments are not tokens, so
-// only a semicolon token starts another statement. No parse is needed.
-func holdsDO(tokens []*pg_query.ScanToken) bool {
-	start := true
-	for _, token := range tokens {
-		switch token.GetToken() {
-		case pg_query.Token_SQL_COMMENT, pg_query.Token_C_COMMENT:
-			continue
-		case pg_query.Token_DO:
-			if start {
-				return true
-			}
-		}
-		start = token.GetToken() == pg_query.Token_ASCII_59
-	}
-	return false
-}
-
 // readsString judges a decoded string by its name tokens and its own string
 // constants, even if it parses as SQL. A relation's name is such a token
 // too. Inner strings need not be SQL: a scanner refusal counts only where
-// the text may name the table, and never refuses the send.
+// the text may name the table, and never refuses the send. A string that the
+// parser reads as whole SQL in no reading (readings) also names the table
+// where it holds a single quote: its tokens can split a literal that the
+// server reads whole, a piece continued across a comment for one, which
+// PostgreSQL 18 joins and the bundled parser refuses.
 func (r *tableRelation) readsString(text string) bool {
 	if reads, ok := r.inner[text]; ok {
 		return reads
 	}
 	reads := false
-	if mayName(text, r.table) || strings.Contains(text, "'") {
-		for _, reading := range readings(text) {
+	quoted := strings.Contains(text, "'")
+	if mayName(text, r.table) || quoted {
+		texts := readings(text)
+		for _, reading := range texts {
 			tokens, err := scan(reading)
 			if err != nil {
 				reads = mayName(reading, r.table)
@@ -138,55 +133,28 @@ func (r *tableRelation) readsString(text string) bool {
 				break
 			}
 		}
+		reads = reads || quoted && !slices.ContainsFunc(texts, func(reading string) bool {
+			_, whole := wholeSQL(reading)
+			return whole
+		})
 	}
 	r.inner[text] = reads
 	return reads
 }
 
-// stringNames reads the string constants of tokens again with names.
-// Adjacent single-quoted tokens, with whitespace or comments between them,
-// are joined first: a superset of PostgreSQL's newline continuations, even
-// where the bundled parser rejects them. An initial E prefix applies to
-// every piece, so a later piece's backslash still counts as an escape.
+// stringNames reads each string constant of tokens, of reading, with names,
+// decoded (literalNames). A Unicode-escaped string and UESCAPE, whose escapes
+// the walk does not decode, count as naming.
 func stringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
-	for i := 0; i < len(tokens); i++ {
-		token := tokens[i]
+	for _, token := range tokens {
 		switch token.GetToken() {
 		case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
 			return true
 		case pg_query.Token_SCONST:
-		default:
-			continue
-		}
-		start, end := int(token.GetStart()), int(token.GetEnd())
-		if start < 0 || start >= end || end > len(reading) {
-			continue
-		}
-		source := reading[start:end]
-		if source[0] == '\'' || lowerASCII(source[0]) == 'e' {
-			var joined strings.Builder
-			for next := i + 1; next < len(tokens); next++ {
-				token := tokens[next]
-				if token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT {
-					continue
-				}
-				start, end := int(token.GetStart()), int(token.GetEnd())
-				if token.GetToken() != pg_query.Token_SCONST || start < 0 || start >= end || end > len(reading) || reading[start] != '\'' {
-					break
-				}
-				if joined.Len() == 0 {
-					joined.WriteString(source[:len(source)-1])
-				}
-				joined.WriteString(reading[start+1 : end-1])
-				i = next
+			start, end := int(token.GetStart()), int(token.GetEnd())
+			if 0 <= start && start < end && end <= len(reading) && literalNames(reading[start:end], names) {
+				return true
 			}
-			if joined.Len() != 0 {
-				joined.WriteByte('\'')
-				source = joined.String()
-			}
-		}
-		if literalNames(source, names) {
-			return true
 		}
 	}
 	return false
@@ -224,15 +192,11 @@ func literalNames(source string, names func(string) bool) bool {
 	return names(source)
 }
 
-// wholeSQL gives the parse tree of text where the parser reads text, as
-// written, as whole SQL with no error: where text holds no part the walk
-// could not read (Unread), whose SQL the walk does not know, and no NUL
-// byte, at which libpg_query, reading a C string, would stop.
-func wholeSQL(text string) (*pg_query.ParseResult, bool) {
-	if strings.IndexByte(text, 0) >= 0 || Unread.MatchString(text) {
-		return nil, false
-	}
-	tree, err := parse(text)
+// wholeSQL gives the tree of reading where the parser reads it as whole SQL
+// with no error. Each reading (readings) is judged as written, even where
+// SQL's own braces match Unread, and readings has replaced each NUL byte.
+func wholeSQL(reading string) (*pg_query.ParseResult, bool) {
+	tree, err := parse(reading)
 	return tree, err == nil
 }
 
@@ -281,7 +245,7 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 	tokens := slices.DeleteFunc(scanned, func(token *pg_query.ScanToken) bool {
 		return token.GetToken() == pg_query.Token_SQL_COMMENT || token.GetToken() == pg_query.Token_C_COMMENT
 	})
-	if stringNames(reading, tokens, r.namesRelation) {
+	if continuedStringNames(reading, tokens, r.namesRelation) {
 		return true
 	}
 	for i, token := range tokens {
@@ -296,6 +260,52 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 			before--
 		}
 		if before >= 0 && slices.Contains(relationWords, tokens[before].GetToken()) {
+			return true
+		}
+	}
+	return false
+}
+
+// continuedStringNames is stringNames for the unread-use audit, over tokens
+// with no comment among them: adjacent single-quoted tokens, which only
+// whitespace or comments parted in reading, are joined first, a superset of
+// PostgreSQL's newline continuations, even where the bundled parser rejects
+// them. An initial E prefix applies to every piece, so a later piece's
+// backslash still counts as an escape.
+func continuedStringNames(reading string, tokens []*pg_query.ScanToken, names func(string) bool) bool {
+	for i := 0; i < len(tokens); i++ {
+		token := tokens[i]
+		switch token.GetToken() {
+		case pg_query.Token_USCONST, pg_query.Token_UESCAPE:
+			return true
+		case pg_query.Token_SCONST:
+		default:
+			continue
+		}
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if start < 0 || start >= end || end > len(reading) {
+			continue
+		}
+		source := reading[start:end]
+		if source[0] == '\'' || lowerASCII(source[0]) == 'e' {
+			var joined strings.Builder
+			for next := i + 1; next < len(tokens); next++ {
+				start, end := int(tokens[next].GetStart()), int(tokens[next].GetEnd())
+				if tokens[next].GetToken() != pg_query.Token_SCONST || start < 0 || start >= end || end > len(reading) || reading[start] != '\'' {
+					break
+				}
+				if joined.Len() == 0 {
+					joined.WriteString(source[:len(source)-1])
+				}
+				joined.WriteString(reading[start+1 : end-1])
+				i = next
+			}
+			if joined.Len() != 0 {
+				joined.WriteByte('\'')
+				source = joined.String()
+			}
+		}
+		if literalNames(source, names) {
 			return true
 		}
 	}
@@ -317,6 +327,15 @@ func holdsRelation(message protoreflect.Message, table string) bool {
 	return holdsMessage(message, func(message protoreflect.Message) bool {
 		relation, ok := message.Interface().(*pg_query.RangeVar)
 		return ok && relation.GetRelname() == table
+	})
+}
+
+// holdsDO says whether any node of message is a DO statement, wherever it
+// stands among the statements of a text.
+func holdsDO(message protoreflect.Message) bool {
+	return holdsMessage(message, func(message protoreflect.Message) bool {
+		_, do := message.Interface().(*pg_query.DoStmt)
+		return do
 	})
 }
 
@@ -374,12 +393,12 @@ func utf8LeadLength(lead byte) int {
 	return 1
 }
 
-// readings gives the texts the scanner reads for text: text with each
-// placeholder (Unread) replaced by placeholderReading, and, where that
-// differs, text as written, since braces of SQL's own, in a string literal
-// for one, match Unread too. A NUL byte is a space in each: libpg_query reads
-// a C string, which ends at it, and PostgreSQL reads a statement's text no
-// further than it.
+// readings gives the texts the parser and the scanner read for text: text
+// with each placeholder (Unread) replaced by placeholderReading, and, where
+// that differs, text as written, since braces of SQL's own, in a string
+// literal for one, match Unread too. A NUL byte is a space in each:
+// libpg_query reads a C string, which ends at it, and PostgreSQL reads a
+// statement's text no further than it.
 func readings(text string) []string {
 	text = strings.ReplaceAll(text, "\x00", " ")
 	if strings.IndexByte(text, '{') < 0 {

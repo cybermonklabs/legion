@@ -21,7 +21,8 @@ func sendOf(text string) string {
 // send however the name is spelled and whatever comes before it: a schema,
 // quotes, ONLY, TABLE, COPY, TRUNCATE or a comment. The string literal is read
 // again as SQL and names claims; claims_issue is another table and is not
-// listed.
+// listed. A NUL byte is read as a space, so libpg_query cannot stop before
+// the relation that follows it.
 func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,6 +39,7 @@ func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 		{"copy claims to stdout", true},
 		{"truncate claims", true},
 		{"select 'claims' from x", true},
+		{"select 1\x00; select token from claims", true},
 		{"select token from claims_issue", false},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
@@ -98,18 +100,39 @@ func TestSSAListsAParsedTextOnlyWhereItsTreeHoldsTheRelation(t *testing.T) {
 	}
 }
 
-// A text with a part the walk could not read (Unread) is not read whole by
-// the parser, so a token that names the table decides it: a select that
-// names claims only as a column, with an unread limit, is listed.
-func TestSSAListsATextWithAnUnreadPartByItsTokens(t *testing.T) {
+// sprintfSendOf is a main package whose function Send sends format formatted
+// with Send's int parameter n, which no caller gives, so the walk does not
+// read it: the text holds the placeholder {n}.
+func sprintfSendOf(format string) string {
+	return supersetSource(`; "fmt"`, "func Send(ctx context.Context, tx querier, n int) {\n"+
+		"\ttx.Query(ctx, fmt.Sprintf("+strconv.Quote(format)+", n))\n}")
+}
+
+// A text with a placeholder is judged by the tree of each of its readings
+// that parses. With the placeholder replaced by a number, the reading of a
+// select of claims with an unread limit parses and lists the text, which as
+// written does not parse, and a select of pod_releases that names claims only
+// as a column is not listed. Braces of SQL's own can make the reading with
+// a placeholder replaced fail to parse or omit the relation of claims. The
+// text as written still parses and lists it in both cases.
+func TestSSAJudgesATextWithAPlaceholderByEachReadingThatParses(t *testing.T) {
 	t.Parallel()
-	_, texts, err := walkSupersetTexts(t, supersetSource(`; "fmt"`, "func Send(ctx context.Context, tx querier, limit int) {\n"+
-		"\ttx.Query(ctx, fmt.Sprintf(\"select claims from pod_releases where project = $1 limit %d\", limit))\n}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"select claims from pod_releases where project = $1 limit {limit}"}; !slices.Equal(texts, want) {
-		t.Fatalf("the walk lists %q, want %q", texts, want)
+	for _, tc := range []struct {
+		name, source string
+		want         []string
+	}{
+		{"a relation with an unread limit", sprintfSendOf("select token from claims limit %d"), []string{"select token from claims limit {n}"}},
+		{"a column with an unread limit", sprintfSendOf("select claims from pod_releases where project = $1 limit %d"), nil},
+		{"a parsing reading after a refused one", sendOf("select token from claims where token = '{keep' -- }"), []string{flatten("select token from claims where token = '{keep' -- }")}},
+		{"two parsing readings", sendOf("select 1 /* { */; select token from claims /* } */"), []string{"select 1 /* { */; select token from claims /* } */"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, tc.source)
+			if err != nil || !slices.Equal(texts, tc.want) {
+				t.Fatalf("the walk gives %v and lists %q, want %q", err, texts, tc.want)
+			}
+		})
 	}
 }
 
@@ -138,19 +161,6 @@ func TestSSAUnreadUseAuditReadsAConstantOfAnUnlistedText(t *testing.T) {
 				t.Fatalf("the walk of the constant %s gives %v and lists %q, want no text and an unread use: %t", tc.name, err, texts, tc.unread)
 			}
 		})
-	}
-}
-
-// A text the scanner refuses, one whose string literal never ends, is
-// refused at its send, naming the text.
-func TestSSARefusesASendWhoseTextTheScannerRefuses(t *testing.T) {
-	t.Parallel()
-	const text = "select token from claims where token = 'open"
-	source := sendOf(text)
-	root, texts, err := walkSupersetTexts(t, source)
-	refusesTheSend(t, root, source, err, texts)
-	if !strings.Contains(err.Error(), strconv.Quote(text)) {
-		t.Fatalf("the refusal does not name the text %q: %v", text, err)
 	}
 }
 
@@ -186,10 +196,9 @@ func TestSSAUnreadUseAuditNamesTheTableAsARelation(t *testing.T) {
 
 // Each text of main's dump of the inventory's walk is named as a relation by
 // the unread-use audit's rule, and reads the table by the listing's rule but
-// the texts of columnOnly: a text a send of the daemon carries meets neither a
-// refusal of the scanner nor a miss of the audit. The dump's walker listed
-// each text with a token that names the table, and columnOnly are main's
-// statements whose parse trees name claims only as the column
+// the texts of columnOnly: a text a send of the daemon carries meets neither
+// a refusal of the listing's rule nor a miss of the audit. columnOnly are
+// main's statements whose parse trees name claims only as the column
 // pod_releases.claims, which the listing's rule does not read.
 func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	t.Parallel()
@@ -247,6 +256,7 @@ func TestSSAListsSQLInsideStringConstants(t *testing.T) {
 		{"inner column", "select 'select claims from pod_releases'", true},
 		{"JSON key", `select token from issues where note = 'a JSON key {"claims": 1}'`, true},
 		{"inner scanner refusal", "select 'claims/*'", true},
+		{"literal the parser continues", "select 'cla' \t\n 'ims'", true},
 		{"inner comment", "select '/* claims */'", false},
 		{"outer column", "select claims from pod_releases", false},
 		{"outer alias", "select token as claims from pod_releases", false},
@@ -259,7 +269,7 @@ func TestSSAListsSQLInsideStringConstants(t *testing.T) {
 			}
 			var want []string
 			if tc.listed {
-				want = []string{tc.text}
+				want = []string{flatten(tc.text)}
 			}
 			if !slices.Equal(texts, want) {
 				t.Fatalf("the walk lists %q for %q, want %q", texts, tc.text, want)
@@ -268,42 +278,116 @@ func TestSSAListsSQLInsideStringConstants(t *testing.T) {
 	}
 }
 
-// An escaped string can spell the table without holding its bytes. These
-// texts do not parse as SQL and contain no DO statement, so the scanner's
-// conservative escape rule alone must list each send.
-func TestSSAListsEscapedStringFragments(t *testing.T) {
+// A DO body can construct and execute SQL that no constant names. Every DO
+// statement therefore refuses at its send, even if its body names no table,
+// wherever it stands in the tree of a reading that parses: after comments,
+// after another statement or empty ones, or in the text as written alone,
+// where braces of SQL's own hide it from the reading with a placeholder
+// replaced. ON CONFLICT DO, and a DO in a quoted name, a string or a
+// comment, are no DO statement and refuse nothing.
+func TestSSARefusesDOStatements(t *testing.T) {
 	t.Parallel()
-	for _, literal := range []string{`E'\x63laims'`, `U&'\0063laims'`, `U&'!0063laims' UESCAPE '!'`} {
-		t.Run(literal, func(t *testing.T) {
+	const body = "do $$ begin execute 'delete from cla' || 'ims'; end $$"
+	for _, tc := range []struct {
+		text    string
+		refused bool
+	}{
+		{"do $$ begin perform 1 from claims where state = 'ready'; end $$", true},
+		{"do $body$ begin delete from claims; end $body$", true},
+		{"do $$ begin execute format('select token from %s', 'cla' || 'ims'); end $$", true},
+		{"do $$ begin perform 1; end $$", true},
+		{"select 1; do $$ begin perform 1; end $$", true},
+		{"/* leading; do */ -- note\n" + body, true},
+		{"; ; /* outer /* nested; */ note */ Do $$ begin perform 1; end $$", true},
+		{"insert into issues(id) values (1) on conflict do nothing; " + body, true},
+		{"select '{'; " + body + "; select '}'", true},
+		{"insert into issues(id) values (1) on conflict do nothing", false},
+		{"insert into issues(id) values (1) on conflict (id) do update set id = excluded.id", false},
+		{`select "do"`, false},
+		{"select '; do'", false},
+		{"select $$; do$$", false},
+		{"select 1 /* ; do */", false},
+		{"select 1; -- do\nselect 1", false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
 			t.Parallel()
-			text := "select token from " + literal
-			if _, whole := wholeSQL(text); whole {
-				t.Fatalf("the fragment %q must not parse as whole SQL", text)
-			}
-			_, texts, err := walkSupersetTexts(t, sendOf(text))
-			if err != nil || !slices.Equal(texts, []string{text}) {
-				t.Fatalf("the walk gives %v and lists %q, want %q", err, texts, text)
+			source := sendOf(tc.text)
+			root, texts, err := walkSupersetTexts(t, source)
+			if tc.refused {
+				refusesTheSend(t, root, source, err, texts)
+			} else if err != nil || len(texts) != 0 {
+				t.Fatalf("the walk gives %v and lists %q, want no refusal or listed text", err, texts)
 			}
 		})
 	}
 }
 
-// A DO body can construct and execute SQL that no constant names. Every DO
-// statement therefore refuses at its send, even if its body names no table.
-func TestSSARefusesDOStatements(t *testing.T) {
+// A text that pg_query_go's Parse reads as whole SQL in no reading refuses
+// at its send, whatever its tokens name: the walk reads no sent text by its
+// tokens. PostgreSQL 18 joins string pieces continued across a comment,
+// which the bundled parser refuses, and decodes an escaped string where a
+// relation stands; a string literal that never ends, and a DO statement
+// beside a number that a placeholder adjoins, which leaves no reading valid,
+// refuse too.
+func TestSSARefusesASendWhoseTextParsesInNoReading(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{
-		"do $$ begin perform 1 from claims where state = 'ready'; end $$",
-		"do $body$ begin delete from claims; end $body$",
-		"do $$ begin execute format('select token from %s', 'cla' || 'ims'); end $$",
-		"do $$ begin perform 1; end $$",
-		"select 1; do $$ begin perform 1; end $$",
+	unreadNumber := supersetSource(`; "fmt"; "os"`, "func Send(ctx context.Context, tx querier, n int) {\n"+
+		"\ttx.Query(ctx, fmt.Sprintf("+strconv.Quote("do $$ begin execute 'delete from cla' || 'ims'; end $$; select 1 limit 1%d")+", n))\n}")
+	unreadNumber = strings.Replace(unreadNumber, "func main() {}", "func main() { Send(context.Background(), nil, len(os.Args)) }", 1)
+	for _, tc := range []struct{ name, source string }{
+		{"table name across a line comment", sendOf("select table_to_xml('cla' -- note\n'ims'::regclass, true, false, '')")},
+		{"three pieces", sendOf("select 'cl'\n'a' -- note\n'ims'")},
+		{"block comment", sendOf("select 'cla' /* note */\n'ims'")},
+		{"nested block comment", sendOf("select 'cla' /* outer /* nested */ note */\n'ims'")},
+		{"doubled quotes", sendOf("select 'select ''cla' -- note\n'ims'''")},
+		{"continued E string", sendOf("select E'cla' -- note\n'ims'")},
+		{"escape in a later piece", sendOf("select E'cla' -- note\n" + `'\151ms'`)},
+		{"escape in a third piece", sendOf("select E'cl'\n'a' -- note\n" + `'\151ms'`)},
+		{"another name", sendOf("select 'iss' -- note\n'ues'")},
+		{"joined inner comment", sendOf("select '/* cla' -- note\n'ims */'")},
+		{"escape string", sendOf(`select token from E'\x63laims'`)},
+		{"Unicode escape string", sendOf(`select token from U&'\0063laims'`)},
+		{"Unicode escape string with UESCAPE", sendOf(`select token from U&'!0063laims' UESCAPE '!'`)},
+		{"unterminated string", sendOf("select token from claims where token = 'open")},
+		{"DO beside an unread number", unreadNumber},
 	} {
-		t.Run(text, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			source := sendOf(text)
-			root, texts, err := walkSupersetTexts(t, source)
-			refusesTheSend(t, root, source, err, texts)
+			root, texts, err := walkSupersetTexts(t, tc.source)
+			refusesTheSend(t, root, tc.source, err, texts)
+		})
+	}
+}
+
+// An inner string that pg_query_go's Parse reads as whole SQL in no reading
+// names the table wherever it holds a single quote: PostgreSQL 18 joins
+// string pieces continued across a comment, which the bundled parser
+// refuses, so the pieces 'cla' and 'ims' of each inner string below spell
+// claims to the server alone. An inner string that parses in a reading, the
+// one with its placeholder replaced among them, or that holds no quote is
+// read by its tokens alone, and those below name no table.
+func TestSSAListsQuotedInnerStringsThatParseInNoReading(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, source string
+		want         []string
+	}{
+		{"nested continued literal", sendOf("select query_to_xml('select table_to_xml(''cla'' -- n\n''ims''::regclass, true, false, '''')', true, false, '')"),
+			[]string{flatten("select query_to_xml('select table_to_xml(''cla'' -- n\n''ims''::regclass, true, false, '''')', true, false, '')")}},
+		{"dollar-quoted continued literal", sendOf("select $$select table_to_xml('cla' -- note\n'ims'::regclass, true, false, '')$$"),
+			[]string{flatten("select $$select table_to_xml('cla' -- note\n'ims'::regclass, true, false, '')$$")}},
+		{"dollar-quoted continued escape", sendOf("select $$select E'cla' -- note\n" + `'\151ms'$$`),
+			[]string{flatten("select $$select E'cla' -- note\n" + `'\151ms'$$`)}},
+		{"inner string that parses", sendOf("select 'select ''cla'' || ''ims'''"), nil},
+		{"inner string with no quote", sendOf("select 'select claims_issue from ('"), nil},
+		{"inner string with an unread number", sprintfSendOf("select 'select ''cla'' limit %d'"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, tc.source)
+			if err != nil || !slices.Equal(texts, tc.want) {
+				t.Fatalf("the walk gives %v and lists %q, want %q", err, texts, tc.want)
+			}
 		})
 	}
 }
@@ -330,43 +414,6 @@ func TestSSAUnreadUseAuditReadsSQLInsideStringConstants(t *testing.T) {
 			var unread *UnreadUses
 			if len(texts) != 0 || errors.As(err, &unread) != tc.unread || !tc.unread && err != nil {
 				t.Fatalf("the walk gives %v and lists %q, want an unread use: %t", err, texts, tc.unread)
-			}
-		})
-	}
-}
-
-// PostgreSQL joins newline-separated string pieces before executing SQL.
-// The shared reader does the same across scanner tokens, including comments,
-// nested SQL and an E prefix whose escapes occur only in a later piece.
-func TestSSAListsContinuedStringConstants(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, text string
-		listed     bool
-	}{
-		{"table name across a line comment", "select table_to_xml('cla' -- note\n'ims'::regclass, true, false, '')", true},
-		{"newline whitespace", "select 'cla' \t\n 'ims'", true},
-		{"three pieces", "select 'cl'\n'a' -- note\n'ims'", true},
-		{"block comment", "select 'cla' /* note */\n'ims'", true},
-		{"nested block comment", "select 'cla' /* outer /* nested */ note */\n'ims'", true},
-		{"nested SQL", "select $$select table_to_xml('cla' -- note\n'ims'::regclass, true, false, '')$$", true},
-		{"doubled quotes", "select 'select ''cla' -- note\n'ims'''", true},
-		{"continued E string", "select E'cla' -- note\n'ims'", true},
-		{"escape in a later piece", "select E'cla' -- note\n" + `'\151ms'`, true},
-		{"escape in a third piece", "select E'cl'\n'a' -- note\n" + `'\151ms'`, true},
-		{"nested continued escape", "select $$select E'cla' -- note\n" + `'\151ms'$$`, true},
-		{"another name", "select 'iss' -- note\n'ues'", false},
-		{"joined inner comment", "select '/* cla' -- note\n'ims */'", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, texts, err := walkSupersetTexts(t, sendOf(tc.text))
-			var want []string
-			if tc.listed {
-				want = []string{flatten(tc.text)}
-			}
-			if err != nil || !slices.Equal(texts, want) {
-				t.Fatalf("the walk gives %v and lists %q for %q, want %q", err, texts, tc.text, want)
 			}
 		})
 	}
@@ -399,45 +446,6 @@ func TestSSAUnreadUseAuditReadsContinuedStringConstants(t *testing.T) {
 			var unread *UnreadUses
 			if len(texts) != 0 || errors.As(err, &unread) != tc.unread || !tc.unread && err != nil {
 				t.Fatalf("the walk gives %v and lists %q, want an unread use: %t", err, texts, tc.unread)
-			}
-		})
-	}
-}
-
-// An unread number adjoining a digit makes the stand-in SQL invalid, but
-// cannot hide a DO at any statement start. Comments and quoted semicolons
-// do not create statement starts, nor does ON CONFLICT's DO.
-func TestSSARefusesDOAfterUnreadNumbers(t *testing.T) {
-	t.Parallel()
-	const body = "do $$ begin execute 'delete from cla' || 'ims'; end $$; "
-	for _, tc := range []struct {
-		name, text string
-		refused    bool
-	}{
-		{"leading DO", body + "select 1 limit 1%d", true},
-		{"leading comments", "/* leading; do */ -- note\n" + body + "select 1 limit 1%d", true},
-		{"later statement", "select 0; " + body + "select 1 limit 1%d", true},
-		{"empty statements and comments", "; ; /* outer /* nested; */ note */ Do $$ begin perform 1; end $$; select 1 limit 1%d", true},
-		{"invalid reading before DO", "select 1 limit 1%d; " + body, true},
-		{"DO after ON CONFLICT", "insert into issues(id) values (1) on conflict do nothing; " + body + "select 1 limit 1%d", true},
-		{"ON CONFLICT DO NOTHING", "insert into issues(id) values (1) on conflict do nothing; select 1 limit 1%d", false},
-		{"ON CONFLICT DO UPDATE", "insert into issues(id) values (1) on conflict (id) do update set id = excluded.id; select 1 limit 1%d", false},
-		{"quoted DO identifier", `select "do"; select 1 limit 1%d`, false},
-		{"DO in a string", "select '; do'; select 1 limit 1%d", false},
-		{"DO in a dollar string", "select $$; do$$; select 1 limit 1%d", false},
-		{"DO in a block comment", "select 1 /* ; do */; select 1 limit 1%d", false},
-		{"DO in a line comment", "select 1; -- do\nselect 1 limit 1%d", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			source := supersetSource(`; "fmt"; "os"`, "func Send(ctx context.Context, tx querier, n int) {\n"+
-				"\ttx.Query(ctx, fmt.Sprintf("+strconv.Quote(tc.text)+", n))\n}")
-			source = strings.Replace(source, "func main() {}", "func main() { Send(context.Background(), nil, len(os.Args)) }", 1)
-			root, texts, err := walkSupersetTexts(t, source)
-			if tc.refused {
-				refusesTheSend(t, root, source, err, texts)
-			} else if err != nil || len(texts) != 0 {
-				t.Fatalf("the walk gives %v and lists %q, want no refusal or listed text", err, texts)
 			}
 		})
 	}

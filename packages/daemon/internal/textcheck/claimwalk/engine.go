@@ -75,10 +75,7 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				}
 				reads, err := relation.readsTable(text)
 				if err != nil {
-					if errors.Is(err, errDOStatement) {
-						return program.sendError(call, err.Error())
-					}
-					return program.sendError(call, fmt.Sprintf("a text the PostgreSQL scanner refuses (%v): %q", err, text))
+					return program.sendError(call, err.Error())
 				}
 				// The walk read the whole text and judged it, so each constant and
 				// argument that went into it is accounted for, listed or not.
@@ -248,29 +245,71 @@ func instructionPosition(instruction ssa.Instruction) token.Pos {
 
 // driverText refuses an unread SQL field, a text that reads the table by
 // the shared relation rule, or a text that rule refuses. Driver fields can
-// reach pgx without a send the walk lists.
+// reach pgx without a send the walk lists. A write of a TxOptions field of
+// txOptionsValues refuses where it holds no standard value of that field.
 func (r *ssaValueReader) driverText(write driverWrite, relation *tableRelation) string {
 	alternatives, err := r.read(write.value, r.root(write.function))
 	if err != nil {
 		return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text the walk cannot read: " + err.Error()
 	}
+	standard, closed := txOptionsStandardValues(write)
 	for _, alternative := range alternatives {
 		text, known := alternative.data.string()
 		if !known {
 			return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text that reads {" + alternative.data.label + "}: " + alternative.data.reason
 		}
+		if closed {
+			if !slices.Contains(standard, text) {
+				return fmt.Sprintf("a write of the driver field %s, whose text pgx joins with the other TxOptions fields into one BEGIN, of a text that is none of pgx's standard values %q: %q", write.field, standard, text)
+			}
+			continue
+		}
 		reads, err := relation.readsTable(text)
 		if err != nil {
-			if errors.Is(err, errDOStatement) {
-				return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of " + err.Error()
-			}
-			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text the PostgreSQL scanner refuses (%v): %q", write.field, err, text)
+			return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of " + err.Error()
 		}
 		if reads {
 			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that reads %s: %q", write.field, relation.table, text)
 		}
 	}
 	return ""
+}
+
+// txOptionsValues are the standard values of the three pgx.TxOptions fields
+// whose texts pgx v5.13.0 joins into one BEGIN, each field by its key of
+// driverTextFields: tx.go's txIsoLevels, txAccessModes and
+// txDeferrableModes, an unset field's empty text first. For these values
+// TxOptions.beginSQL sends a BEGIN of beginSQLs, which renderBeginSQL built
+// from them, each a fixed BEGIN that reads no table. For any other value it
+// sends what renderBeginSQL joins from the three texts, where a comment that
+// one field opens changes how the next field reads, so no field's text can
+// be judged alone.
+var txOptionsValues = map[string][]string{
+	"github.com/jackc/pgx/v5.TxOptions.IsoLevel":       {"", "serializable", "repeatable read", "read committed", "read uncommitted"},
+	"github.com/jackc/pgx/v5.TxOptions.AccessMode":     {"", "read write", "read only"},
+	"github.com/jackc/pgx/v5.TxOptions.DeferrableMode": {"", "deferrable", "not deferrable"},
+}
+
+// txOptionsStandardValues gives the standard values of the field write
+// stores, where it is a field of txOptionsValues under whatever name the
+// input gives its struct type (listedDriverField).
+func txOptionsStandardValues(write driverWrite) ([]string, bool) {
+	store, ok := write.instruction.(*ssa.Store)
+	if !ok {
+		return nil, false
+	}
+	address, ok := store.Addr.(*ssa.FieldAddr)
+	if !ok {
+		return nil, false
+	}
+	structure := structOf(address.X.Type())
+	field := structure.Field(address.Field)
+	for key, values := range txOptionsValues {
+		if listedDriverField(key, field, structure) {
+			return values, true
+		}
+	}
+	return nil, false
 }
 
 func (p *sourceProgram) methodDeclarations() []Declaration {

@@ -93,12 +93,12 @@ func TestTheClaimsWalkTakesNoOrderBetweenAReadAndACallThatCanWriteIt(t *testing.
 		{
 			name: "a closure that only reads its capture",
 			body: `func many(ctx any, tx querier) {
-	w := " where token = $1"
+	w := " and token = $1"
 	get := func() string { return w }
-	tx.Query(ctx, "select token from claims"+w+get())
+	tx.Query(ctx, "select token from claims where true"+w+get())
 }
 `,
-			text: "select token from claims where token = $1 where token = $1",
+			text: "select token from claims where true and token = $1 and token = $1",
 		},
 		{
 			name: "a call that holds the read of a variable nothing writes",
