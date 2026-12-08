@@ -142,9 +142,6 @@ func (d *describer) value(v reflect.Value) {
 		return
 	}
 	switch v.Kind() {
-	case reflect.Invalid:
-		d.text("<nil>")
-		return
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			d.text("<nil>")
