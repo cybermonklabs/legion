@@ -219,9 +219,6 @@ run at main's tip when a commit reached main without a passing merge-group ci-ok
 `migration-base` the commit main pointed at before the push.
 A dispatch of any other ref runs every job on that ref's own tree, and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
-No one starts such a run on a branch by hand for a result that a pull request's run or the merge queue gives.
-The few results that only such a run gives, and who decides on each, are in a section of their own
-(.github/ci-notes/ci.md#no-one-starts-a-run-of-a-branch-by-hand-for-a-result-its-pull-request-or-the-merge-queue-gives).
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one as the two-build tests' previous build
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build).
@@ -293,43 +290,6 @@ The run is a full run of every job at the tag.
 Each job writes the effective pin into its checkout's `packages/envoy/scripts/dispatch-previous-build-commit.txt` before Bazel runs.
 The previous build's key follows that pin, and every other target keeps the tag's own key.
 A dispatch on any ref may name it; its concurrency group adds the input (#what-a-newer-push-cancels-and-what-is-never-cancelled).
-
-## No one starts a run of a branch by hand for a result its pull request or the merge queue gives
-
-No one starts a run of this workflow on a branch by hand (`gh workflow run ci.yaml --ref <branch>`) for a result that a pull request's run or the merge queue gives.
-The runs that each push to a pull request starts, and the merge group's run, are the checks of a change.
-A branch with no pull request gets those runs by opening one.
-
-A test of the change needs no dispatch: an ordinary pull request's run requests all configured targets except the sixteen held-back suites and the worker image's pattern set, whatever the change touched (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-A pull request's run requests a held-back suite under its `lane:<suffix>` label.
-A trusted approval of a large pull request requests every held-back suite once, at the approved head (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-Every merge group's run requests all configured targets before the change merges.
-
-A dispatched run of a branch that does not set `formal-models-deep` requests all configured targets, the sixteen held-back suites among them (`tools/bazelci/cmd/bazel-shards/policy.go#readRunPolicy`).
-Its matrix jobs take the runners that every pull request and merge group waits for.
-No input of a dispatch narrows it to one job or one suite but `formal-models-deep`, which runs the formal models alone (#a-dispatch-can-run-the-formal-models-at-deep-depth).
-Its checks count for no required check of a pull request (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
-
-The rule was first written for pull request #7619, on a reading of 2026-12-06 that this note keeps as history.
-In the 24 hours to 2026-12-06 18:00Z, `gh run list --workflow ci.yaml --event workflow_dispatch --created 2026-12-05T18:00:00Z..2026-12-06T18:00:00Z` listed 189 runs on 99 branches, 87 of them on 23 `legion/*` branches, beside 16 runs at 12 release tags and one at main.
-
-A run started by hand is the exception, for a result that no run of a pull request or of a merge group gives:
-
-- A full run of a branch to compare against main's.
-
-- A cache drill: a dispatched run of a `scratch/` branch, whose cache reads and uploads stay under the bucket's `scratch/` prefix (#the-remote-cache-each-bazel-job-reads).
-
-- A run that sets an input only a dispatch takes: `audit`, which runs every action again and reads no result from a cache (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), or `two-builds-previous`, which names a previous build in place of the pinned release (#a-dispatch-that-names-a-previous-build).
-
-- A run of the formal models at the depth deep: `formal-models-deep`, with `formal-models-models` to name the models, which no other run of this workflow gives (#a-dispatch-can-run-the-formal-models-at-deep-depth). ci-results.yaml's header says its schedule runs its job formal-models at deep, and that formal-models runs the properties of the models its program checks name.
-
-The person who owns the change decides each such run.
-In a Legion tree, the issue's architect decides it and names the case on the issue before anyone starts the run.
-
-The bypass check's run at main and release_publish's run at a release's tag are dispatches too, which their workflows start and no one chooses.
-Neither is a run of a branch, and neither repeats a result of a pull request or a merge group.
-The bypass check starts its run when a commit reached main without a passing merge-group ci-ok (#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
-release_publish's run tests the tag it pushed with the release before it as the two-build tests' previous build, where a run that names no previous build takes the checkout's pin (#a-dispatch-that-names-a-previous-build).
 
 ## A dispatch can run the formal models at deep depth
 
