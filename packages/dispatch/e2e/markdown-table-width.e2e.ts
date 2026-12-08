@@ -547,13 +547,24 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
 });
 
 async function readPlaceTable(place: string, table: Locator): Promise<Record<string, string>> {
+  await table.page().evaluate(async () => {
+    await document.fonts.ready;
+  });
   await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
   const probe = { capEm: CAP_EM, place };
-  const measured = await table.evaluate(async (element, { capEm, place }) => {
-    await document.fonts.ready;
+  // A host can draw its Markdown again just after its first draw, each time with a new table:
+  // the margin decision passage does, up to five times in 50 ms. A handle can name a table that
+  // a later draw took out of the page. So once the waits above have found the table, this read
+  // finds it again and measures it in one page call: `evaluateAll` queries and runs the function
+  // in one evaluation, and waits for nothing.
+  const measured = await table.evaluateAll((elements, { capEm, place }) => {
+    const [element] = elements;
+    if (element === undefined || elements.length !== 1) {
+      throw new Error(`${place}: ${elements.length} tables measured, not one`);
+    }
     const cells = [
       ["header cell", "th:first-child"],
       ["body cell", "td:nth-child(2)"],
