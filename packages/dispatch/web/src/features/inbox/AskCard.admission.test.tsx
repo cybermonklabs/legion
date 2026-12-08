@@ -146,7 +146,12 @@ function noRoute(method: string, path: string): Response {
 
 // The Conversation card reads its ask from the owner's threaded list, not from a fixed prop.
 // The refreshed ask no longer waits on bob, so picking bob must send a hand-on rather than do nothing.
-type PickTiming = "idle" | "after-answer" | "before-answer" | "before-render" | "later-before-render";
+type PickTiming =
+  | "idle"
+  | "after-answer"
+  | "before-answer"
+  | "before-render"
+  | "later-before-render";
 type PickEdge =
   | "pending-same"
   | "pending-different"
@@ -219,7 +224,10 @@ async function checkPick(
     );
     const queryClient = new DispatchQueryClient({
       api: transport,
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false, staleTime: Infinity },
+      },
     });
     queryClient.setQueryData(ownerKey, [row(before)]);
     if (edge === "unrelated-inbox") {
@@ -298,15 +306,15 @@ async function checkPick(
           within(view.container).getByRole("button", { name: /^Hand this question to/ })
         );
       } else if (opener === "shortcut") {
-        await act(async () =>
-          within(view.container).getByRole("radio", { name: /^Ship/ }).focus()
-        );
+        await act(async () => within(view.container).getByRole("radio", { name: /^Ship/ }).focus());
         await user.keyboard("a");
       } else {
         await user.click(more);
       }
       if (!idleOpening && edge !== "live-read") {
-        await act(() => runUntil([tab], [tab.waits], () => sent.length > 0, "the next request sent"));
+        await act(() =>
+          runUntil([tab], [tab.waits], () => sent.length > 0, "the next request sent")
+        );
         expect(sent).toEqual([{ body: null, method: "GET", path: ownerPath, read: "interactive" }]);
         expect(tab.waiting()).toBe(1);
         if (timing !== "before-answer") {
@@ -352,7 +360,9 @@ async function checkPick(
           () => queryClient.getQueryState(ownerKey)?.fetchStatus === "idle",
           "the later owner's answer kept before its observer renders"
         );
-        expect(queryClient.getQueryData(ownerKey)).toEqual([row(current)]);
+        expect(queryClient.getQueryData<ReturnType<typeof row>[]>(ownerKey)).toEqual([
+          row(current),
+        ]);
         expect(queryClient.getQueryState(ownerKey)?.fetchStatus).toBe("idle");
         expect(notifications.held()).toBeGreaterThan(0);
       }
@@ -391,7 +401,9 @@ async function checkPick(
         const picker = page.getByRole("dialog", { name: "Hand this question to" });
         expect(
           within(
-            within(picker).getByRole("button", { name: timing === "after-answer" ? /^alice/ : /^bob/ })
+            within(picker).getByRole("button", {
+              name: timing === "after-answer" ? /^alice/ : /^bob/,
+            })
           ).getByRole("img", {
             name: "Asked of now",
           })
@@ -429,7 +441,12 @@ async function checkPick(
       expect(sent).toEqual([
         ...(timing === "later-before-render"
           ? [
-              { body: null, method: "GET", path: "/api/v1/issues/CORE-1/coverage", read: "background" },
+              {
+                body: null,
+                method: "GET",
+                path: "/api/v1/issues/CORE-1/coverage",
+                read: "background",
+              },
               { body: null, method: "GET", path: ownerPath, read: "background" },
             ]
           : [{ body: null, method: "GET", path: ownerPath, read: "interactive" }]),

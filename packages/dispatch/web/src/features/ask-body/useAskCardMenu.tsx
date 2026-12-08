@@ -13,9 +13,9 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
+import { observeAskCardReads } from "./AskHandOn";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
-import { observeAskCardReads } from "./AskHandOn";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
 
