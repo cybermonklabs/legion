@@ -334,7 +334,7 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader" {
   /** Every extension loaded for `cwd`, each found once: the native modules, the hooks and the
    * installed plugins' modules, then the explicit paths, less the disabled
    * (`extensibility/extensions/loader.ts:804-883` at v18.18.6-sami.20261130-161159). Each is an
-   * entry; v18.18.6-sami.20261123-024918 returned the bare paths. */
+   * entry; v18.18.6-sami.20261123-024918 returns the bare paths. */
   export function discoverExtensionPaths(
     explicit: readonly string[],
     cwd: string,
@@ -355,7 +355,7 @@ declare module "@oh-my-pi/pi-coding-agent/task/settings" {
   export const cfgTaskDisabledAgents: { get(settings: Settings): string[] };
 }
 
-/** Our fork's typed-input module (can1357/oh-my-pi#14323); a host without it fails the import. */
+/** Our fork's typed-input module; a host without it fails the import. */
 declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler" {
   export interface UserInputBuiltinCommand {
     readonly name: string;

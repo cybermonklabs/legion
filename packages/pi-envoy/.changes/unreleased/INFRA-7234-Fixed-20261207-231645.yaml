@@ -17,9 +17,9 @@ body: |-
     A name that the bash tool leaves unchanged, such as `https://example.com/rows.jsonl`, decides the type as written.
     A `--path` upload with that name stays ungated, whatever its source file, without a model role.
     Inline `--content` and `--content-file` uploads remain gated.
-    Once all mappings resolve, a mapped non-Markdown upload is classified before AskGate checks its source file.
+    Once the `--name` word and each file operand resolve, a mapped non-Markdown upload is classified before AskGate checks its source file.
     This lets a mapped `.txt` name over `/dev/null` pass without source-file checks or a model role.
-    Missing, unavailable, or failed mappings remain refused.
+    A missing, unavailable, or failed mapping of the `--name` word or a file operand remains refused.
 time: 2026-12-07T23:16:45Z
 custom:
     Issue: INFRA-7234

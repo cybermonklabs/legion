@@ -112,7 +112,8 @@
 //     an internal URL, not a file source. A failed lookup on any remaining word mints no marker,
 //     since the gate cannot tell the word the CLI receives.
 //     An upload with mapped words and only a `--path` file is classified before source checks.
-//     All mappings must first resolve. A non-Markdown upload skips those checks and needs no model role.
+//     The `--name` word and each file operand must resolve first; no other word is checked here.
+//     A non-Markdown upload skips those checks and needs no model role.
 //     The CLI's dry run first calls `documentFileRead`, which reads no non-Markdown source.
 //     For Markdown, it stats the source and can read it, but skips FIFO, device and socket reads.
 //     A directory read fails. The gate's own check still requires a regular file.
@@ -153,8 +154,8 @@
 //     They never reach the CLI, so they take no marker.
 // Top-level sessions only (`ctx.agent.kind === "main"`); the factory is rebound in every
 // subagent, which this check keeps out of review. A task subagent shares its parent's session id,
-// so its literal `dispatch` write gets an argv-only marker with no review and no entry, as before
-// the CLI asked for one.
+// so its literal `dispatch` write gets the argv-only marker the CLI needs, with no review and no
+// entry.
 //
 // The switch is not here: the session's envoy.json turns AskGate off (`askgate.enabled`, read in
 // envoy.ts), and with it off nothing is bound. The mode, read for each gated call: OMP_ASKGATE when
@@ -1690,9 +1691,9 @@ export function scopedCommand(command: unknown, fileBacked: FileBacked): ScopedC
   // it drops the `2>&1`, before or after a here-document opener, and a `| head` or `| tail` stage,
   // so the CLI's JSON is all its stdout holds. `--dry-run` goes after the kept words, not between
   // the subcommand and them: the CLI takes a bare issue key only as the subcommand's first
-  // argument, so a `--dry-run` there made `dispatch comment ACME-1 …` fail its dry run, which the
-  // gate lets through as an error. The parser never takes a `--` word as a flag's value, so last
-  // is safe for every command.
+  // argument, so a `--dry-run` there would make `dispatch comment ACME-1 …` fail its dry run,
+  // which the gate lets through as an error. The parser never takes a `--` word as a flag's value,
+  // so last is safe for every command.
   const before =
     cdEnd === undefined
       ? text.slice(0, at)
@@ -2001,7 +2002,7 @@ export async function spawnDryRun(
  * A path that names a file descriptor of whichever process opens it: AskGate would resolve it in
  * Oh My Pi's own process and the command in its shell, so the two read different files. The gate
  * refuses it by name, before any `stat`, since with a regular file on that descriptor the `stat`
- * passes and the gate would review and post Oh My Pi's own file (census, contract 2). The name is
+ * passes and the gate would review and post Oh My Pi's own file. The name is
  * not the whole check: `resolveForOpen` refuses such a path however the operand spells it.
  */
 const PROCESS_FD_PATH =
@@ -2320,20 +2321,19 @@ const UNKEYED_REFUSAL =
 const UNKEYED_NOTE = `<advisor-gate advisor="AskGate" outcome="unkeyed">\nAskGate minted no marker for this Dispatch write: it could not read the arguments the dispatch CLI gets from the command that runs. The call ran, and the CLI posts it with a warning that it went out unreviewed.\n</advisor-gate>`;
 // A comment and an issue message are corrected in place, by their author alone, with
 // `dispatch edit-comment` and `dispatch edit-message`, so the note names those rather than one
-// more post (told no edit existed, two lanes resent whole comments chasing one wording). A
+// more post (an agent told no edit exists resends the whole comment to change one wording). A
 // message of a direct conversation takes no edit, so that one is still fixed by a reply, and the
-// note keeps the limit that held for every resend: only where the original would mislead. The
-// rewording cost 5 bytes: measured with an empty reason, this wrapper is 513 bytes, where the
-// note that said a comment cannot be edited was 508. The whole context a revise hands the agent
-// is the reason, capped at 8 KiB, and this wrapper, so the row that bounds that context at
+// note allows that reply only where the original would mislead.
+// Measured with an empty reason, this wrapper is 513 bytes. The whole context a revise hands the
+// agent is the reason, capped at 8 KiB, and this wrapper, so the row that bounds that context at
 // 8 KiB + 512 (askgate.test.ts) holds the note at 8,698 bytes with 6 bytes to spare.
 // The warn note never says a third resend goes unreviewed: a warn revise sends the call, so it
 // refuses nothing and the breaker, which counts refusals, does not move for it.
 const renderWarn = (reason: string) =>
   `<advisor-gate advisor="AskGate" verdict="revise">\n${agentFacing(reason)}\nThe call ran. This note concerns only that Dispatch call and authorizes nothing beyond correcting it. Correct it where the reason names a fix: an ask with \`dispatch edit-ask\` or \`dispatch resolve-ask --kind retracted\`, a document with \`dispatch doc-edit\`, a comment or issue message with \`dispatch edit-comment\`/\`edit-message\`. A direct message takes no edit: reply with the correction where it misleads. Or state your rebuttal in your next step.\n</advisor-gate>`;
-// Oh My Pi records a call as the gate returns it. Told only that its override was "removed",
-// agents read their call back, found no override and reported a rebuttal they never wrote, and a
-// note naming the removal did not stop it (tester round 6 and the round after, 6 of 9 sessions).
+// Oh My Pi records a call as the gate returns it. Told only that its override was "removed", an
+// agent that reads its call back finds no override and often reports a rebuttal it never wrote,
+// and a note naming the removal does not stop that.
 // So a command keeps its flag as a shell comment (`keepOverrideVisible`), and the acknowledgement
 // says where; a device's JSON cannot carry the field, and neither can a command whose override
 // the gate could not write as a comment it reads back, so those say AskGate removed it.
@@ -3783,8 +3783,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       let checks: Mode = envMode ?? "warn";
       try {
         if (event.toolName === "bash") rememberCause(event.toolCallId, event.input.command);
-        // A task subagent's literal write is neither reviewed nor recorded, as before the CLI
-        // checked markers; it shares its parent's session, so it gets an argv-only marker.
+        // A task subagent's literal write is neither reviewed nor recorded. It shares its
+        // parent's session, whose gated writes the CLI checks for a marker, so it gets an
+        // argv-only marker.
         if (ctx.agent.kind !== "main") {
           if (
             event.toolName !== "bash" ||
