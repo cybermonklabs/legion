@@ -230,9 +230,6 @@ type roleScanSeams struct {
 	// noticed is called on the scan's goroutine when the scan first takes run n, while it is in
 	// progress, for one the connection left its server or reconnected during.
 	noticed func(run int)
-	// deadline replaces roleClaimScanDeadline for this package's own tests. The zero value keeps
-	// the production bound; a test can set a shorter bound and drive it on clock too.
-	deadline time.Duration
 }
 
 // The role claim scan's bounds (scanRoleClaims). roleClaimScanRuns is the most runs it makes.
@@ -312,19 +309,15 @@ func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *s
 		kv = seams.watch(kv)
 	}
 	c := cmp.Or[clock.Clock](seams.clock, clock.Real())
-	deadline := roleClaimScanDeadline
-	if seams.deadline > 0 {
-		deadline = seams.deadline
-	}
 	// The notices are followed before the first reading, so no change between the two is missed.
 	changes, unfollow := followConn(conn)
 	defer unfollow()
 	stop := make(chan struct{})
 	defer close(stop)
-	scan := &roleClaimScan{kv: kv, idle: idle, clock: c, log: log, seams: seams, bound: deadline, readings: readConn(conn, c, stop), changes: changes}
+	scan := &roleClaimScan{kv: kv, idle: idle, clock: c, log: log, seams: seams, readings: readConn(conn, c, stop), changes: changes}
 	before := <-scan.readings
 	scan.started = c.Now()
-	scan.deadline = scan.started.Add(deadline)
+	scan.deadline = scan.started.Add(roleClaimScanDeadline)
 	for n := 1; ; n++ {
 		run, err := scan.run(n, before)
 		if err != nil {
@@ -382,13 +375,9 @@ type roleClaimScan struct {
 	readings <-chan connReading
 	// changes is what the connection's own notices of its status have said (followConn).
 	changes *connChanges
-	// started is the first run's start: the scan's one clock read for its bounds. bound is how
-	// long after it the deadline lies, roleClaimScanDeadline unless this package's tests replaced
-	// it (roleScanSeams.deadline), and what every error of the deadline names, so the error says
-	// the bound the scan held rather than one it did not.
+	// started is the first run's start: the scan's one clock read for its bounds.
 	started time.Time
-	bound   time.Duration
-	// deadline is bound after started.
+	// deadline is roleClaimScanDeadline after started.
 	deadline time.Time
 }
 
@@ -526,7 +515,7 @@ func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (role
 // that shows it connected again, which the next run starts from, until the deadline. A notice that
 // the connection closed ends the wait at once.
 func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
-	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
+	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
 	deadline := s.clock.NewTimer(s.deadline.Sub(s.clock.Now()))
 	defer deadline.Stop()
 	for {
@@ -553,14 +542,14 @@ func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
 // spannedPastDeadline is the error of a start whose run n the connection left its server or
 // reconnected during, and whose deadline came before any run read the whole bucket.
 func (s *roleClaimScan) spannedPastDeadline(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
 }
 
 // lateReconnect is the error of a start whose connection left its server or reconnected during run
 // n after the deadline: the scan ends that run at once if it is still in progress, and makes no run
 // after it.
 func (s *roleClaimScan) lateReconnect(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, s.bound, errRoleClaimScanLateReconnect)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, roleClaimScanDeadline, errRoleClaimScanLateReconnect)
 }
 
 // roleClaimScanClosed is the error of a start whose connection closed during run n. runErr is the

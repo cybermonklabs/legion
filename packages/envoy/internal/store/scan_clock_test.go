@@ -92,15 +92,14 @@ func openOnScanClock(t testing.TB, ctx context.Context, conn *natsgo.Conn, optio
 
 // scanPace is what a driver of the role claim scan's fake clock reads of the scan through its seams
 // (began, counted): how many runs have begun, how many of their watches have been made or refused,
-// and the scan's start and bound. openOnScanClock keeps one, and so does each of the scan's own
-// cases and TestOpenFailsWhenTheRoleRevisionScanStalls (scanProbe).
+// and the scan's start, which its deadline is roleClaimScanDeadline after. openOnScanClock keeps
+// one, and so does each of the scan's own cases and TestOpenFailsWhenTheRoleRevisionScanStalls
+// (scanProbe).
 type scanPace struct {
 	mu      sync.Mutex
 	runs    int
 	watched int
 	start   time.Time
-	// bound is set before Open starts; zero keeps roleClaimScanDeadline.
-	bound time.Duration
 }
 
 // seams are the scan's seams for one Open of openOnScanClock's: c, the fake the helper moves, and
@@ -125,17 +124,13 @@ func (p *scanPace) started() time.Time {
 	return p.start
 }
 
-// deadlineLocked is the scan's deadline, bound after its start (roleClaimScanDeadline when zero),
-// or the zero time until its first run has begun. p.mu is held.
+// deadlineLocked is the scan's deadline, roleClaimScanDeadline after its start, or the zero time
+// until its first run has begun. p.mu is held.
 func (p *scanPace) deadlineLocked() time.Time {
 	if p.runs == 0 {
 		return time.Time{}
 	}
-	bound := p.bound
-	if bound == 0 {
-		bound = roleClaimScanDeadline
-	}
-	return p.start.Add(bound)
+	return p.start.Add(roleClaimScanDeadline)
 }
 
 // counted is kv with each watch a run makes on it counted once nats.go has made or refused it.
