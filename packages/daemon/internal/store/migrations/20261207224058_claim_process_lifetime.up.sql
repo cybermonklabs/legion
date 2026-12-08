@@ -3,13 +3,15 @@
 --
 -- claims.process_ended_at is when a report of the runtime first found gone the process the claim
 -- records, and claims.process_ended_generation and process_ended_incarnation bind the end to that
--- process's launch: the supervisor's first verdict of gone sets them, a later verdict moves none,
--- a verdict that finds the process running clears them, and so does the let-go of the process
--- (supervise's reportedProcess, letGo, supervise.Claim.ProcessEnded). They are read only beside
--- that launch: a claim recording no locator, or another generation or incarnation, holds no end. The three turn
--- columns beside them are the undo of the turn a decision on that end closed (chargeDeath,
--- endedFromOutside): that turn's start, the end the decision dated it at, and the end it replaced,
--- which a verdict that then finds the process running puts back over that same turn alone.
+-- process's launch. The first verdict of gone the supervisor judges sets them (supervise's judge,
+-- markProcessEnded), and a later verdict moves none. Every verdict that finds the process running
+-- clears them, a judged report and a recovery read alike (outlivedEnd), and so does the let-go of
+-- the process (letGo, supervise.Claim.ProcessEnded). A recovery read that finds the process gone
+-- records no end. They are read only beside that launch: a claim recording no locator, or another
+-- generation or incarnation, holds no end. The three turn columns beside them are the undo of the
+-- turn a decision on that end closed (chargeDeath, endedFromOutside): that turn's start, the end
+-- the decision dated it at, and the end it replaced, which a verdict that then finds the process
+-- running puts back over that same turn alone.
 -- claims.start_owed_since is when the launch the claim is owed was raised (supervise's
 -- reserveWake, supervise.Claim.StartOwedSince), kept through every retry and every state of the
 -- start that launch makes until its agent's ready, and cleared where that launch ends with no

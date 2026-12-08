@@ -28,7 +28,9 @@ body: |-
     tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and its
     cancellation survives a restart. A store that did not answer the lifecycle check ends no
     start. A death the daemon then finds was false opens the turn it closed again, from that
-    turn's start.
+    turn's start, whether a sweep's report or a recovery read finds the process running; a
+    recovery read that finds the process running also clears an end recorded with no death
+    charged.
     A task successfully taken back from the ended process still dates work from its original queue
     time, even if the relaunch cannot queue. A failed take-back leaves the task confirmed, so it dates
     nothing. When no work is owed, an open turn terminated by the recorded process end dates idle

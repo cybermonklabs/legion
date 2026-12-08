@@ -631,11 +631,11 @@ type Claim struct {
 	// (record.HolderClaimFacts): a turn counts only while its own process lives. The first report
 	// judge finds gone sets it, and no later one moves it. The report's decision writes it with
 	// its judgement; judge also writes it over an existing park and after any error that leaves
-	// the same process recorded. ReadProcess neither records nor clears this end. A refused row
-	// leaves no new durable snapshot. A running report judged by judge or letGo clears it. It is
-	// read only beside its own recorded process, bound by generation and incarnation
-	// (NormalizeClaim). It reads nothing of EndedWork, which is what the next process is told,
-	// nor of DeathCharged, which is a charge.
+	// the same process recorded. A recovery read never records it (ReadProcess). A refused row
+	// leaves no new durable snapshot. A running verdict clears it (recordProcessVerdict), and so
+	// does letGo. It is read only beside its own recorded process, bound by generation and
+	// incarnation (NormalizeClaim). It reads nothing of EndedWork, which is what the next process
+	// is told, nor of DeathCharged, which is a charge.
 	// The store holds it (claims.process_ended_at, process_ended_generation and the three turn
 	// columns beside them).
 	ProcessEnded EndedProcess
@@ -6498,25 +6498,20 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // write ahead of that decision's refusal boundary. Under a launch already waiting, judge logs
 // the dropped observation before persisting any fresh gone mark. Any error after a fresh gone
 // mark writes that observation if the claim still records the same process. That write publishes
-// neither a tentative judgement nor a take-back.
+// neither a tentative judgement nor a take-back. What a running verdict does to that record is
+// recordProcessVerdict's; judge writes it in the clear's write, before the guard (writeCleared).
 // A row the store refuses still ends by rebuilding from its row: no later write of that decision
 // can make a current durable snapshot (claimWriteFailed, settleRefusal).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
-	cleared, delivery := m.reportedProcess(observation)
-	gone, marked := processReadOf(observation.Kind) == ProcessGone, false
-	switch processReadOf(observation.Kind) {
-	case ProcessGone:
-		marked = m.markProcessEnded()
-	case ProcessRuns:
-		marked = m.outlivedEnd()
-	}
+	cleared, delivery, outlived := m.recordProcessVerdict(observation)
+	marked := processReadOf(observation.Kind) == ProcessGone && m.markProcessEnded()
 	defer func() {
-		if marked && gone && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
+		if marked && err != nil && m.refusal == nil && !m.claim.ProcessEndedAt().IsZero() {
 			err = errors.Join(err, m.persistEndedObservation(ctx))
 		}
 	}()
-	if cleared || marked && !gone {
+	if cleared || outlived {
 		if cleared && waitingRelaunch {
 			m.dropOutlivedRelaunch()
 		} else if cleared {
@@ -6540,7 +6535,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		m.log.Info("supervise: an observation of the process a waiting launch replaces decides nothing; its turn replaces that process",
 			"incarnation", observation.Locator.Incarnation, "observed", string(observation.Kind),
 			"detail", observation.Detail, "due", m.wake.due())
-		if marked && gone {
+		if marked {
 			return m.persist(ctx)
 		}
 		return nil
@@ -6610,6 +6605,29 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return m.persist(ctx)
 	}
 	return fmt.Errorf("supervise: an observation of kind %q", observation.Kind)
+}
+
+// recordProcessVerdict records what one verdict of the runtime found of the process the claim
+// records, for both places that observe that process: a report judge judges and a recovery read
+// (ReadProcess). It is the one place a verdict's effect on the record is decided, so the two
+// cannot part on it. Every verdict goes through reportedProcess, which records what the verdict
+// says of the process. A verdict that finds the process running also takes the recorded end off
+// that process and puts back the turn that end closed (Claim.ProcessEnded; outlivedEnd says when
+// the turn goes back): the end stands only while the last verdict that said anything of the
+// process found it gone, whether or not a death was charged for it. A verdict that finds the
+// process gone records no end here: judge marks the first one as it judges it (markProcessEnded),
+// and a recovery read marks none.
+//
+// It answers reportedProcess's cleared and delivery, and outlived, whether an end was taken off.
+// Where cleared or outlived is true, the caller writes the claim (writeCleared): the slots reading
+// reads the end from the store (record.HolderClaimFacts), and a restart builds the claim from it,
+// so an end taken off in memory alone would still close the live process's turn.
+func (m *Machine) recordProcessVerdict(observation runtime.Observation) (cleared, delivery, outlived bool) {
+	cleared, delivery = m.reportedProcess(observation)
+	if processReadOf(observation.Kind) == ProcessRuns {
+		outlived = m.outlivedEnd()
+	}
+	return cleared, delivery, outlived
 }
 
 // reportedProcess records what this report found of the process the claim records, which is
@@ -6824,7 +6842,8 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 // (closeEndedTurn) and the claim's two turn times still stand as it left them — the same turn's
 // start, and the end it dated — the turn's end goes back to the one it replaced, so the turn the
 // false death cut off is open again from its own start. A turn begun or ended since is a turn of
-// its own, and keeps its times.
+// its own, and keeps its times. Its one caller is recordProcessVerdict, which says which verdicts
+// take an end off.
 func (m *Machine) outlivedEnd() bool {
 	e := m.claim.ProcessEnded
 	if e == (EndedProcess{}) {
@@ -6858,11 +6877,11 @@ func (m *Machine) clearTurnUndo() {
 	e.TurnStart, e.TurnClosedAt, e.TurnEndBefore = time.Time{}, time.Time{}, time.Time{}
 }
 
-// writeCleared writes what a running verdict cleared (reportedProcess, outlivedEnd): the claim and,
-// if it removed or restored the pending delivery's interruption marks, the delivery in the same
-// transaction. A failure the rule owes is owed, as every claim write's is (claimWriteFailed,
-// repair), and one it refuses ends the decision with the machine built again over the claim's row
-// (settleRefusal), as persist's does.
+// writeCleared writes what a running verdict cleared or took off (recordProcessVerdict): the
+// claim and, if it removed or restored the pending delivery's interruption marks, the delivery in
+// the same transaction. A failure the rule owes is owed, as every claim write's is
+// (claimWriteFailed, repair), and one it refuses ends the decision with the machine built again
+// over the claim's row (settleRefusal), as persist's does.
 func (m *Machine) writeCleared(ctx context.Context, delivery bool) error {
 	if delivery {
 		return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))

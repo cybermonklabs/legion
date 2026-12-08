@@ -74,18 +74,19 @@ const processReadBound = 5 * time.Second
 // process is no claim anyone asks this about.
 //
 // What the read finds is recorded exactly as the sweep's own report of the same process is
-// recorded (reportedProcess). A running verdict that clears the death charge (Claim.DeathCharged),
-// or the record's judgement of that death (EndedWork.Died), is written here in the same write
-// judge makes for that report (writeCleared): the claim as the machine holds it, and with it, in
-// the same transaction, the pending delivery where the verdict changed the task's marks. The read
-// neither records nor clears the process's end (Claim.ProcessEnded): judge does that when it judges
-// a report. Whatever an earlier decision set in memory and no write carried yet goes into the store
-// with the clear —
-// in the window a refused relaunch leaves, its launch failure count and its pending cause —
-// exactly as it would at the sweep's next running report. Held in memory alone, the clear would
-// be lost at a restart, the sweep's next report of the live process would find nothing to clear,
-// the process's next real death would go uncounted toward the deaths limit, and a later end of it
-// read as from outside the pod would be charged as the death that is over (judgedDeath).
+// recorded (recordProcessVerdict, which says what each verdict does to the record). What a running
+// verdict clears or takes off — the death charge (Claim.DeathCharged), the record's judgement of
+// that death (EndedWork.Died), the recorded end and the turn it closed (Claim.ProcessEnded) — is
+// written here in the same write judge makes for that report (writeCleared): the claim as the
+// machine holds it, and with it, in the same transaction, the pending delivery where the verdict
+// changed the task's marks. A read that finds the process gone records no end and writes
+// nothing. Whatever an earlier decision set in memory and no write carried yet goes into the
+// store with the clear — in the window a refused relaunch leaves, its launch failure count and
+// its pending cause — exactly as it would at the sweep's next running report. Held in memory
+// alone, the clear would be lost at a restart, the sweep's next report of the live process would
+// find nothing to clear, the process's next real death would go uncounted toward the deaths
+// limit, and a later end of it read as from outside the pod would be charged as the death that is
+// over (judgedDeath).
 //
 // A running verdict over a process a gone verdict took for dead during a compaction also gives
 // the claim that compaction back, as the sweep's report of it does (returnDroppedCompaction, which
@@ -144,22 +145,25 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		return ProcessUnanswered
 	}
 	var clearErr error
-	if cleared, delivery := m.reportedProcess(observation); cleared {
-		m.spendStart()
-		// The read found the process running, and the charge or the death judgement standing in
-		// the store is of a death that is over (Claim.DeathCharged, reportedProcess), as are the
-		// marks that death's take-back left on the pending task. They are written here as judge
-		// writes them (writeCleared), because a clear held in memory alone is lost at a restart
-		// and leaves the sweep's next report of the same live process nothing to clear, so the
-		// process's next real death would go uncounted, and a later end of it read as from
-		// outside the pod would be charged as that death. A failure the rule owes leaves the clear
-		// in memory, and the write is marked owed, so the repair or the claim's next write carries
-		// it (claimWriteFailed). A failure the rule refuses leaves nothing in memory: the section
-		// ends by reading the claim's row and building the machine again over it (unlock,
-		// settleRefusal), so the charge stands in memory as in the store, for the next read or
-		// report that finds the process running to clear, as this one did.
+	if cleared, delivery, outlived := m.recordProcessVerdict(observation); cleared || outlived {
+		if cleared {
+			m.spendStart()
+		}
+		// The read found the process running, so the charge or the death judgement standing in
+		// the store is of a death that is over, as are the marks that death's take-back left on
+		// the pending task, and an end standing there is of a process that runs
+		// (recordProcessVerdict). They are written here as judge writes them (writeCleared),
+		// because a clear held in memory alone is lost at a restart and leaves the sweep's next
+		// report of the same live process nothing to clear, so the process's next real death
+		// would go uncounted, and a later end of it read as from outside the pod would be charged
+		// as that death. A failure the rule owes leaves the clear in memory, and the write is
+		// marked owed, so the repair or the claim's next write carries it (claimWriteFailed). A
+		// failure the rule refuses leaves nothing in memory: the section ends by reading the
+		// claim's row and building the machine again over it (unlock, settleRefusal), so the
+		// charge and the end stand in memory as in the store, for the next read or report that
+		// finds the process running to clear, as this one did.
 		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
-			m.log.Error("supervise: the read of the claim's process found it running and the cleared death charge was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the charge as the store holds it",
+			m.log.Error("supervise: the read of the claim's process found it running and what the read cleared was not written; a write the rule owes is made at the claim's next decision, and one the store refused leaves the claim as the store holds it",
 				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}

@@ -739,7 +739,9 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // A turn that launches nothing because its plugin refresh was overturned, the tree refused it
 // or its take-back was refused spends the start the claim was owed (spendStart, relaunchRefused),
 // and writes that end even while the kept process lives. A store that did not answer the lifecycle
-// check leaves the start owed, so the next report can raise it again from its original time.
+// check spends nothing. A later raise keeps the queue time while a launch still waits or retries,
+// a start is under way, or the claim records its process's end (reserveWake). With none of those,
+// the next raise takes its own time, and a restart forgets the old replacement (build).
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
 		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
