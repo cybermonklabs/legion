@@ -1280,8 +1280,8 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 	go func() { _ = server.Serve(listener) }()
 	go func() {
-		// It is answered only once the relay's cleanup cuts the frozen connection, and its answer
-		// is not this row's.
+		// This request fails when the row's cleanup closes the server. Its result is not this
+		// row's.
 		if response, err := http.Post("http://"+listener.Addr().String()+"/", "text/plain", nil); err == nil {
 			_ = response.Body.Close()
 		}
