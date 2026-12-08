@@ -704,11 +704,7 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 // behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	const firstTTL = time.Minute
-	maxAge := 24 * time.Hour
-	if deadline, ok := t.Deadline(); ok {
-		// Rounded up to whole seconds, so the age is no shorter than what is left.
-		maxAge = time.Until(deadline).Truncate(time.Second) + time.Second
-	}
+	maxAge := 3 * time.Minute
 	if maxAge <= firstTTL {
 		t.Fatalf("the test binary's deadline leaves %s, no more than the first bucket's %s, so a maximum age taken from it cannot move the expiry past the first bucket's", maxAge, firstTTL)
 	}
