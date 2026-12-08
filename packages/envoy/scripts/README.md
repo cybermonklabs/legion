@@ -139,14 +139,19 @@ Every statement and the call total must read fewer than 50 shared blocks, includ
 Only the exact harness sentinel statement is excluded from the total; unrelated background work in a process window may conservatively fail a call but cannot make it pass.
 An unmarked read over 100 must answer `409 PENDING_PAGING_REQUIRED`; a complete-list read or count before that refusal fails the trace assertion.
 `capture` shares this driver and then boots a brokerless Dispatch wrapper, which unsets only the two broker-client settings, to capture v1's `null`.
-Raw tokens, cookies, process logs, query parameters and secret names stay in the run's temporary directory.
+Raw tokens, cookies, process logs, query parameters and secret names stay in the run's temporary directory; only a stack that never became ready leaves a sanitized copy of its startup output, below.
 Evidence keeps record ids, counts, SQL plans, binary identities and predicate-redacted request lines as steps finish.
-Each scenario and positive-control run resets its own properties and replay manifest before boot; reusing its evidence directory cannot reuse an earlier verdict.
+Each scenario and positive-control run resets its own properties, replay manifest and startup record before boot; reusing its evidence directory cannot reuse an earlier verdict.
 The tie fixture fails unless all intended boundary rows share their timestamp, and its signed requests must still traverse completely.
 
 Each patch declares its scenario and causal assertions.
 A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
 Boot or seed failure is UNKNOWN, never a catch.
+A stack that never prints `dev-stack: ready.` leaves `stack-startup.json` in that run's evidence directory before its temporary directory is removed.
+It records whether dev-stack exited by itself (`exited`) or was stopped by SIGTERM after 180 s without readiness (`readiness-timeout`), the exit status `wait` observed for that one child, and the elapsed seconds.
+Its `output` is dev-stack's own output from before readiness, which includes the log of a process that exited during startup; no state, token or log file of the stack is copied.
+Each export, Authorization, cookie, bearer or credential-named setting line is replaced by a marker, and JWTs, URL user information, hex runs of 32 or more characters and runs of 24 or more that mix upper case, lower case and digits are redacted; `removed_lines` and `redacted_values` count both.
+The harness prints the same reason and the last 40 sanitized lines.
 All ten mutant identities and declarations must match the patch files before any control stack boots.
 Every control scenario that runs statement assertions also loads the full shared history once; approval-only and healthy telemetry controls need no additional history load.
 Statement assertions and their per-call totals are unchanged; an unfinished upstream page query can fail them on this required corpus, and that failure is not a pass.
@@ -187,7 +192,7 @@ Old or unproved serving builds and empty or refused-only traffic remain pending;
 `--from-captured DIR` reads `health.json`, `apply-record.txt`, `pin.txt`, `deployment.json` and a complete `pods.json`; registry documents come from `--registry-evidence` or `DIR/registry`.
 Production also reads `window.json` (`read_at`, `fleet_observed_at`) and `dispatch-lines.jsonl`.
 `observations.jsonl` records the exact argv, start and end times and exit status of each external or captured-document read; the registry's original capture time remains in its retained receipt.
-`pending-cap-check.test.sh` exercises these parsers and verdict precedence without a stack.
+`pending-cap-check.test.sh` exercises these parsers and verdict precedence without a real stack; a stand-in dev-stack that exits, or stays unready, checks the retained startup evidence.
 Exit 0 means pass, 1 a failure, 2 usage and 3 pending or unread; failure takes precedence over pending.
 The relay predicate proves traversal only for a configured broker: brokerless v1's valid `200 null` has zero pages and is not a qualifying production traversal.
 

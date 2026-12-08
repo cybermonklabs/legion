@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# No build or stack: shared parsers, declared controls and captured-document verdicts.
-# shellcheck disable=SC2031 # Sourced modes own scratch subshells; this test's work remains unchanged.
+# No build or real stack: shared parsers, declared controls, a stand-in stack's startup failures
+# and captured-document verdicts.
+# shellcheck disable=SC2030,SC2031 # Sourced modes own scratch subshells; this test's work remains unchanged.
 # shellcheck disable=SC2016 # Assertions pass jq expressions through check without shell expansion.
 set -uo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,9 +45,10 @@ repeat_run() (
 	EVIDENCE="$work/repeat-$kind"; mkdir -p "$EVIDENCE"
 	printf '{"property":"scenario-complete","status":"PASS"}\n{"property":"causal","status":"FAIL"}\n' >"$EVIDENCE/properties.jsonl"
 	printf '{"input":"stale-success.jsonl","exit":0,"verdict":"pass"}\n' >"$EVIDENCE/replay-cases.jsonl"
+	printf '{"outcome":"exited","exit_status":1}\n' >"$EVIDENCE/stack-startup.json"
 	stack_start() { return 1; }
 	if [[ "$kind" == scenario ]]; then scenario all unused unused || code=$?; else positive_controls || code=$?; fi
-	[[ "$code" == 3 && ! -s "$EVIDENCE/properties.jsonl" && ! -s "$EVIDENCE/replay-cases.jsonl" ]] &&
+	[[ "$code" == 3 && ! -s "$EVIDENCE/properties.jsonl" && ! -s "$EVIDENCE/replay-cases.jsonl" && ! -e "$EVIDENCE/stack-startup.json" ]] &&
 		[[ "$(control_verdict "$EVIDENCE/properties.jsonl" '{"must_fail":["causal"],"must_pass":[]}')" == UNKNOWN ]]
 )
 check 'a repeated scenario clears stale properties and replay successes before boot' repeat_run scenario
@@ -188,6 +190,53 @@ check 'a causal assertion catches a booted seeded completed control' test "$(con
 jq -c 'select(.property!="scenario-complete")' "$work/properties.jsonl" >"$work/incomplete.jsonl"
 check 'a startup or unfinished failure never catches a control' test "$(control_verdict "$work/incomplete.jsonl" "$declaration")" = UNKNOWN
 check 'a missing causal observation is unknown' test "$(control_verdict "$work/properties.jsonl" '{"must_fail":["absent"],"must_pass":[]}')" = UNKNOWN
+# A stand-in dev-stack runs as the driver's real child and fails before readiness. Its credentials
+# are random for each run, so no fixed string can pass the checks that none of them survives.
+boot_stack="$work/boot-stack"; mkdir -p "$boot_stack"
+cat >"$boot_stack/dev-stack.sh" <<'EOF'
+#!/usr/bin/env bash
+echo 'dev-stack: starting broker...' >&2
+if [[ "$BOOT_FIXTURE" == hang ]]; then exec sleep 60; fi
+echo 'dev-stack: broker exited during startup' >&2
+printf '{"level":"ERROR","msg":"open store: fixture startup reason","url":"postgres://broker:%s@127.0.0.1:1/fixture","issued":"%s","key":"%s"}\n' "$BOOT_PASSWORD" "$BOOT_JWT" "$BOOT_KEY" >&2
+printf '  export DISPATCH_TOKEN=%s\n' "$BOOT_TOKEN"
+printf 'Authorization: Bearer %s\n' "$BOOT_JWT" >&2
+printf 'dev-stack: holding %s\n' "$BOOT_TOKEN" >&2
+exit 7
+EOF
+BOOT_TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+BOOT_KEY="Kq$(head -c 24 /dev/urandom | base64 | tr '+/' '-_')9"
+BOOT_JWT="eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')"
+BOOT_PASSWORD="pw${RANDOM}x${RANDOM}"
+boot_failure_controls() (
+	EVIDENCE="$work/boot-controls"; BINARIES="$work/boot-binaries"; SOURCE_ROOT="$root"; SCRIPT_DIR="$boot_stack"
+	mkdir -p "$EVIDENCE" "$BINARIES"
+	mutant_declarations | jq -s '{mutants:.}' >"$BINARIES/manifest.json"
+	runtime_inputs() { :; }
+	export BOOT_FIXTURE=exit BOOT_TOKEN BOOT_KEY BOOT_JWT BOOT_PASSWORD
+	controls_mode
+)
+check 'a stack that exits before readiness leaves every control unknown' exit_is 3 boot_failure_controls
+check 'the printed startup failure names the observed status and the safe reason' bash -c '
+ [[ "$(<"$1")" == *"dev-stack exited with status 7"* && "$(<"$1")" == *"open store: fixture startup reason"* ]]' _ "$work/stderr"
+check 'no credential of the failed stack is printed or retained' bash -c '! grep -rqF -e "$1" -e "$2" -e "$3" -e "$4" -- "$5" "$6" "$7"' _ \
+	"$BOOT_TOKEN" "$BOOT_KEY" "$BOOT_JWT" "$BOOT_PASSWORD" "$work/boot-controls" "$work/stdout" "$work/stderr"
+check 'a startup failure never catches a mutant' jq -se 'length==10 and all(.[];.verdict=="UNKNOWN" and .exit==3)' "$work/boot-controls/controls/"*/control.json
+check 'each failed boot retains its observed status and safe startup lines after cleanup' jq -se '
+ length==11 and all(.[];.outcome=="exited" and .exit_status==7 and .removed_lines==2 and .redacted_values==4 and
+  (.output|index("dev-stack: broker exited during startup"))!=null and any(.output[];contains("open store: fixture startup reason")) and
+  all(.output[];test("authorization|^\\s*export\\s";"i")|not))' "$work/boot-controls/controls/"*/stack-startup.json "$work/boot-controls/positive/stack-startup.json"
+boot_timeout() (
+	WORK="$work/boot-timeout"; EVIDENCE="$WORK/evidence"; BINARIES="$work/boot-binaries"; SCRIPT_DIR="$boot_stack"
+	mkdir -p "$EVIDENCE"
+	export BOOT_FIXTURE=hang
+	# The nap the readiness loop takes moves the deadline past, instead of waiting 180 s.
+	sleep() { SECONDS=$((SECONDS+180)); }
+	STACK_PID=""
+	if stack_start unused unused; then return 1; fi
+	[[ -z "$STACK_PID" ]] && jq -e '.outcome=="readiness-timeout" and .exit_status==143 and .seconds>=180' "$EVIDENCE/stack-startup.json" >/dev/null
+)
+check 'a stack that stays unready is stopped, reaped and recorded as a timeout, not an exit' exit_is 0 boot_timeout
 # shellcheck disable=SC2034 # Read by ancestry from the sourced harness.
 SOURCE_ROOT="$root"
 check 'identical commit ancestry uses real git' test "$(ancestry "$sha" "$sha")" = compatible

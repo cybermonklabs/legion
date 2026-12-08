@@ -73,6 +73,7 @@ begin_run() {
 	mkdir -p "$EVIDENCE" || return 1
 	: >"$EVIDENCE/properties.jsonl"
 	: >"$EVIDENCE/replay-cases.jsonl"
+	rm -f "$EVIDENCE/stack-startup.json"
 }
 build_failed() {
 	printf 'pending-cap-check: %s %s failed; retained log: %s\n' "$1" "$2" "$3" >&2
@@ -174,14 +175,45 @@ WRAPPER
 stack_stop() {
 	if [[ -n "${STACK_PID:-}" ]]; then kill -TERM "$STACK_PID" 2>/dev/null || true; wait "$STACK_PID" 2>/dev/null || true; STACK_PID=""; fi
 }
+# Before readiness dev-stack prints only its own progress and, for a process that failed, that
+# process's name and log; its export banner follows readiness. boot_failed reaps the owned child,
+# then keeps that output alone, never a state or token file: a credential-bearing line becomes a
+# marker, and JWTs, URL user information, hex runs of 32 or more and runs of 24 or more that mix
+# upper case, lower case and digits are redacted in the lines kept.
+boot_failed() { # <exited|readiness-timeout> <SECONDS at start>
+	local status=0 seconds reason
+	wait "$STACK_PID" || status=$?
+	STACK_PID=""
+	seconds=$((SECONDS-$2))
+	reason="dev-stack exited with status $status after $seconds s, before readiness"
+	[[ "$1" == exited ]] || reason="dev-stack was not ready after $seconds s and exited with status $status after its SIGTERM"
+	printf 'UNKNOWN: stack did not boot: %s; sanitized startup output: %s\n' "$reason" "$EVIDENCE/stack-startup.json" >&2
+	jq -Rn --arg outcome "$1" --argjson exit_status "$status" --argjson seconds "$seconds" --arg reason "$reason" '
+	 def credential: test("^\\s*export\\s|(authorization|cookie)\"?\\s*[:=]|\\bbearer\\s|(token|secret|passw(or)?d|credential|api[_-]?key|private[_-]?key)[a-z0-9_-]*(=|\"\\s*:)"; "i");
+	 def random: test("[A-Z]") and test("[a-z]") and test("[0-9]");
+	 def redact: gsub("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"; "[redacted]") |
+	   gsub("://[^/\\s:@]+:[^/\\s@]+@"; "://[redacted]@") | gsub("[0-9A-Fa-f]{32,}"; "[redacted]") |
+	   gsub("(?<run>[A-Za-z0-9+/=_-]{24,})"; if .run|random then "[redacted]" else .run end);
+	 def marks: [match("\\[redacted\\]"; "g")] | length;
+	 [inputs] as $lines | [$lines[]|select(credential|not)] as $kept |
+	 {outcome:$outcome, exit_status:$exit_status, seconds:$seconds, reason:$reason,
+	  removed_lines:(($lines|length)-($kept|length)),
+	  output:[$lines[]|if credential then "[credential-bearing line removed]" else redact end]} |
+	 .redacted_values=(([.output[]|marks]|add//0)-([$kept[]|marks]|add//0))' <"$WORK/stack.txt" >"$EVIDENCE/stack-startup.json" || return 1
+	jq -r '"\(.removed_lines) credential-bearing lines removed and \(.redacted_values) values redacted; its last lines:",
+	 (.output[-40:][]|"  "+.)' "$EVIDENCE/stack-startup.json" >&2
+}
 stack_start() {
-	local broker="$1" dispatch="$2" deadline key value line
+	local broker="$1" dispatch="$2" started="$SECONDS" key value line
 	make_broker_wrapper "$broker" || return 1
 	bash "$SCRIPT_DIR/dev-stack.sh" --binaries "$BINARIES" --broker-bin "$WORK/broker-wrapper" --dispatch-bin "$dispatch" >"$WORK/stack.txt" 2>&1 &
 	STACK_PID=$!
-	deadline=$((SECONDS+180))
 	while ! grep -q '^dev-stack: ready\.$' "$WORK/stack.txt"; do
-		if ! kill -0 "$STACK_PID" 2>/dev/null || ((SECONDS>=deadline)); then echo 'UNKNOWN: stack did not boot' >&2; return 1; fi
+		if ! kill -0 "$STACK_PID" 2>/dev/null; then boot_failed exited "$started"; return 1; fi
+		if ((SECONDS-started>=180)); then
+			kill -TERM "$STACK_PID" 2>/dev/null || true
+			boot_failed readiness-timeout "$started"; return 1
+		fi
 		sleep 0.1
 	done
 	while IFS= read -r line; do
