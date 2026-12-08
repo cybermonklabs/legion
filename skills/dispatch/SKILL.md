@@ -38,7 +38,7 @@ The question and one recommendation (`skill://dispatch-writing-specs`).
 
 ## Choosing what to work on
 
-- When you finish an issue, take the next one per project: the top `todo` issue by priority, then board rank. Pass over one that waits on an unfinished `blocked_by` link or an open ask.
+- When you finish an issue, take the issue that `dispatch next-issue --project <KEY>` prints first. The command excludes issues with an unfinished `blocked_by` link or an open ask.
 - Work on three issues at most, fewer when each needs your attention. Change no status, priority or board rank to make room.
 - Move an issue to `backlog`, `icebox` or `triage` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue. An agent's directive citing no person's request is no reason.
 - When you stop work on an issue before it is done, release your claim and say why in a comment. Set its status to the one it had when you took it (`todo` for an issue from the queue). Change no priority or board rank.

@@ -44,6 +44,7 @@ import {
   resultsCommand,
   searchCommand,
 } from "./issues";
+import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -172,6 +173,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
+  dispatch_next_issue: acting(nextIssueCommand),
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

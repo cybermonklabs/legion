@@ -126,7 +126,12 @@ function writeRetry(): DispatchWriteRetry {
 
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
  *  request carried, which the one route that answers with the caller's own text reads. */
-function answerFor(method: string, pathname: string, body?: unknown): Response {
+function answerFor(
+  method: string,
+  pathname: string,
+  body?: unknown,
+  query?: URLSearchParams
+): Response {
   const route = `${method} ${pathname}`;
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const rest = segments.slice(4).join("/");
@@ -142,7 +147,22 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     case "POST /api/v1/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
-      return response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 });
+      return query?.has("limit")
+        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
+        : response([{ ...issueBody(`${query?.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "POST /api/v1/delivery-rank":
+      return response({
+        order: [
+          {
+            issue: "CORE-1",
+            inherits: false,
+            rank_chain: [],
+            rank_inputs: [],
+            done_boundary: [],
+          },
+        ],
+        read_at: AT,
+      });
     case "GET /api/v1/projects":
       return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
     case "POST /api/v1/projects":
@@ -436,7 +456,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(recordRequest(String(url), init));
-      return answerFor(init?.method ?? "GET", target.pathname, init?.body);
+      return answerFor(init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
     }
   );
   const run = await executeDispatchTool({

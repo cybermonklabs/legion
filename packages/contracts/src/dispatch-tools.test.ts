@@ -169,6 +169,7 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_next_issue: { project: "CORE" },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
@@ -309,6 +310,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_next_issue",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
@@ -358,6 +360,16 @@ describe("dispatchToolSpecs", () => {
       { project: "core", title: "Retry deliveries" },
       { project: "", title: "Retry deliveries" },
     ]);
+  });
+
+  test("dispatch_next_issue takes a project key and an optional JSON flag", () => {
+    const schema = schemaFor("dispatch_next_issue");
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(true);
+    expect(schema.safeParse({ project: "CORE", json: true }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", json: "true" }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", priority: 0 }).success).toBe(false);
+    expectNotAProjectKey(schema, [{ project: "" }, { project: "core" }]);
   });
 
   test("dispatch_plans takes a project key, an optional since and until, and nothing else", () => {

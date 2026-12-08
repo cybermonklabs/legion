@@ -16,6 +16,9 @@ body: |-
   caller can read: any other issue lends no rank, and a key of it is answered as a key no issue
   holds.
 
+  The Dispatch command metadata includes `next-issue`: read a project's todo issues, exclude
+  issues with an open ask or an unfinished blocker, and take Dispatch's delivery-rank order.
+
   No project has a delivery-rank setting: project responses and `project.created` and
   `project.updated` events carry no `rank_order`, in place of the `rank_order`, and its
   `priority_first` default, that this release's other entries describe. The merge window reads no

@@ -1,5 +1,5 @@
 {
-  "commands": 61,
+  "commands": 62,
   "refusals": 38,
   "runs": [
     {
@@ -1691,6 +1691,54 @@
       "outcome": "result",
       "text": [
         "Posted message 01234567-0000-4000-8000-000000000001 (dispatch://DSP-1/message/01234567-0000-4000-8000-000000000001)"
+      ]
+    },
+    {
+      "tool": "dispatch_next_issue",
+      "call": "valid",
+      "args": {
+        "project": "CORE"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues?project=CORE&status=todo",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/asks/open?project=CORE",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/delivery-rank",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "issues": [
+              "CORE-1"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "CORE-1"
       ]
     },
     {

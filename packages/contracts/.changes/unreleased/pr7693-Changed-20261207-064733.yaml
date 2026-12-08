@@ -9,6 +9,9 @@ body: |-
   `board_rank_alone`, with the one band `all`, and describe `POST /api/v1/delivery-rank` and
   `POST /api/v2/delivery-rank`: the delivery rank of up to 2,000 issues of any projects, in one
   board order across projects, or why it could not be read.
+
+  The shared tool contract adds `dispatch next-issue --project <KEY>`, which reads the project's
+  eligible todo issues in Dispatch's delivery-rank order without an AskGate write review.
 time: 2026-12-07T06:47:33Z
 custom:
     Issue: pr7693
