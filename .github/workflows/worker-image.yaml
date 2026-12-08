@@ -203,7 +203,7 @@ jobs:
       # builds, is stamped as the branch holds it, and no production project runs such an image.
       # A caller can run a copy of this file newer than the commit it checks out (a workflow of
       # another branch or of a fork can call this public reusable workflow at a later ref), so a
-      # commit from before the cutover to entry files (dispatch://INFRA-1569) holds no order script.
+      # commit that declares the API version in version.go holds no order script.
       # Such a commit still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
       # its Dockerfile takes no stamp, so its stamp is empty. A later commit declares no such line,
       # and its build refuses an empty stamp here rather than link an unstamped `legion`.

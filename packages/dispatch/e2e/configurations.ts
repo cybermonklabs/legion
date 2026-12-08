@@ -235,8 +235,7 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 /** The projects the pull-request lane runs, which is what the `pull-request` arm of
  *  `.github/scripts/dispatch-browser-shard-suite.sh` names. The lane is these four and the `@pr`
  *  tag. No target runs it now: every project, and every row with the tag or without it, runs on
- *  the full lane, which every CI run requests and the nightly runs (the plan of
- *  dispatch://INFRA-7803, departure 6). */
+ *  the full lane, which every CI run requests and the nightly runs. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",

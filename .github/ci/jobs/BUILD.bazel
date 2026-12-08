@@ -681,7 +681,6 @@ job_steps_test(
         ":action_install_model_tools",
         ":action_setup_bun",
         ":postgres_service_settings",
-        "//.github/scripts:identity-out.sh",
         "//tools:go.mod",
     ],
 )

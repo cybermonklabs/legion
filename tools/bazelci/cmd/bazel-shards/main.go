@@ -93,7 +93,7 @@
 //	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
 //	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
 //	  "git_reads": ["order"],      optional: what its tests read of git that a depth-1 checkout lacks
-//	  "restores": ["go-notices"],  optional, on a shard: the Actions caches its shard entry restores
+//	  "restores": ["airlock-fuzz"], optional, on a shard: the Actions caches its shard entry restores
 //	  "database_skips": "broker",  optional: the database skip report of its Go tests (report-skips)
 //	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
@@ -121,11 +121,10 @@
 //     (.github/scripts/ci-entry-history.sh) reads it beside the groups' flags.
 //   - restores names, each once, on a shard configuration, the Actions cache restores of ci.yaml's
 //     shard job that its tests read: airlock-fuzz, the airlock model's Go fuzz corpus, which the
-//     job restores before Bazel runs, and go-notices, main's newest go-notices entry, which
-//     .github/actions/setup-bazel restores on every run where its input go-notices is always. Each
-//     shard entry that holds a group of the configuration carries it once, where the shard job
-//     reads it off the entry's matrix entry: the job's setup step runs before the plan is
-//     downloaded. An entry whose restores name no airlock-fuzz restores no fuzz corpus.
+//     job restores before Bazel runs. Each shard entry that holds a group of the configuration
+//     carries it once, where the shard job reads it off the entry's matrix entry: the job's setup
+//     step runs before the plan is downloaded. An entry whose restores name no airlock-fuzz
+//     restores no fuzz corpus.
 //   - database_skips names the report of report-skips (below) that reads the configuration's Go
 //     test logs, broker or dispatch-api, on a shard configuration, and each report on one
 //     configuration at most.

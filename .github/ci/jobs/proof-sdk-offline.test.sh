@@ -12,19 +12,13 @@
 # dependency moves bun.lock, an input of this target, so the target runs again, the install asks
 # the proxy for one of those hosts, and the verdict below fails, printing every refused line.
 #
-# github.com itself is not faulted, and that is measured rather than assumed. A cold runner install
-# that ran its dependencies' lifecycle scripts made one request to github.com and one to
-# release-assets.githubusercontent.com, and none to any of the three hosts above (job
-# 128647167946's own tally). That pair was better-sqlite3's install script fetching its prebuilt
-# binary from a GitHub release; it is not this route, and faulting github.com turned the job red
-# on it (job 128643900648). Both installs below run with --ignore-scripts, as every install of the
-# workspace in CI does, so the pair is gone from the tally, and this proof still faults only the
-# route's own hosts; the flag skips the root package.json's postinstall too, which writes the
-# Dispatch API modules, and nothing here reads them. The host this route has to use is
-# api.github.com, which the merge-base drive showed, failing on
-# https://api.github.com/repos/sjawhar/proof-sdk/tarball/dc6a852 with six refusals on that host and
-# none on the others. The verdict's tally of what the proxy passed through is where every other host
-# the installs reach shows.
+# github.com itself is not faulted: a dependency's install script may fetch a prebuilt binary
+# from a release asset there, following a redirect to release-assets.githubusercontent.com.
+# The `github:` dependency route asks api.github.com for its tarball, so faulting the three hosts
+# above catches it without refusing unrelated release assets. Both installs below run with
+# --ignore-scripts, so no lifecycle script runs: no dependency's install script, and not the root
+# package.json's postinstall, which writes the generated Dispatch API modules; this proof reads
+# none of them. The verdict's tally shows every other host the installs reach through the proxy.
 #
 # It fetches every package from registry.npmjs.org on purpose: a member of R13's exception class,
 # a test whose subject is a live fetch, listed so in bazel/fetch/targets.json.

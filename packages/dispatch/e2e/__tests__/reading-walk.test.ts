@@ -28,7 +28,7 @@ import { listing, projectArguments, retained } from "./playwright-listing";
  * a row that names a form it cannot carry must say why, or the list would let a surface off a
  * form with nothing a reader could check. The references arm still lists these spec files one
  * by one, and this gate holds that list to every reading spec; no target runs that arm now,
- * since the full lane holds all its rows (the plan of dispatch://INFRA-7803, departure 6).
+ * since the full lane holds all its rows.
  *
  * A row drawn through the plain-text projection has no driver here, since the walk drives the
  * rendered rows alone: it names the test that proves it instead (`proof`), and that test must be

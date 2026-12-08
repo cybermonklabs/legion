@@ -431,8 +431,7 @@ _E2E_PLACE = [
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> full <connections> <legs> in the browser
 # image with four Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a
 # spec added later lands in some leg with no edit here. The full lane holds every row of the
-# pull-request lane and of the references lane, which have no targets (the plan of
-# dispatch://INFRA-7803, departure 6).
+# pull-request lane and of the references lane, which have no targets.
 #
 # _SHARDS is the one place the leg count is written: it names the targets and is each one's
 # <legs>. .github/ci/configurations.json's x86-64-browser-full lists the targets, which

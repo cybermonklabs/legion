@@ -374,7 +374,7 @@ type Listing = { ended: boolean; readonly name: string; pages: number; unread: A
 
 /** The artifacts of the newest `count` merged reports of main's full-lane runs under any of
  *  `names`, listed through `reach`, newest first. GitHub lists a name's artifacts newest first by
- *  id - read on 2026-12-07: a hundred in id order, whose `created_at` was not in order - so the
+ *  id, not by `created_at`, so the
  *  tool merges the names' listings by id, reads a listing's next page only when the merge needs
  *  it, and takes a run listed more than once by its newest artifact alone. */
 function mainArtifacts(names: readonly string[], count: number, reach: Reach): RunArtifact[] {

@@ -108,8 +108,6 @@ A record names the object's key and never the bucket, and keeps no header value 
 The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
-It runs only where the step before it found no value of the cache's identity in the directory: the bucket and the writer role from the job's `env:`, and the writer session's three credentials, which the sign-in exported to the job's environment (`.github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity`).
-The checkout holds `.github/scripts` beside `tools` for that step's script.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
 
