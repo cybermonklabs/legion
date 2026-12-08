@@ -20,8 +20,8 @@
  * - "loads and presses": 20 first-visit and 20 later-visit loads of bare /issues at each width,
  *   with the live events of `e2e/issues-list-writer.ts`, and the four presses after each load.
  * - "work at today's size and at ten times": the same loads with the scroll of the view all and no
- *   writer, the tab's requests, bytes and main-thread busy time, compared with the run at today's
- *   size where `DISPATCH_E2E_SPEED_WORK_BASE` names it.
+ *   writer, the tab's requests, bytes and main-thread busy time. `DISPATCH_E2E_SPEED_WORK_MODE`
+ *   explicitly captures a baseline or compares against `DISPATCH_E2E_SPEED_WORK_BASE`.
  * - "control (a)" to "control (e)" and the index diagnostic: each runs only where
  *   `DISPATCH_E2E_SPEED_CONTROL` names it, and passes only where it observes the failure the
  *   verification names. Controls (a), (b)'s server fault, (d) and (e)'s late view read a server or
@@ -37,7 +37,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import {
   appDuration,
-  hasInput,
   LIST_LIMIT,
   type ListKey,
   listName,
@@ -60,6 +59,7 @@ import {
   underR2,
   WIDTHS,
   type Width,
+  workMode,
 } from "./issues-list-speed";
 import {
   holdNextListRead,
@@ -659,6 +659,34 @@ async function loadAndPress(
 interface WorkFile {
   readonly counts: ShapeCounts;
   readonly loads: readonly (Work & { readonly visit: Visit })[];
+  readonly mode: "baseline" | "compare";
+}
+
+/** A missing or invalid metric is not evidence of a source fault. */
+function expectWorkReading(work: Work, where: string): void {
+  for (const field of ["requests", "apiRequests", "listReads", "bytes", "busyMs"] as const) {
+    expect(Number.isFinite(work[field]), `${where}: ${field} is a finite reading`).toBe(true);
+    expect(work[field], `${where}: ${field} is nonnegative`).toBeGreaterThanOrEqual(0);
+  }
+}
+
+/** Both sizes need every first/later sample and numeric metrics, including imported JSON. */
+function expectWorkFile(file: WorkFile, where: string): void {
+  for (const field of ["projects", "issues", "asks", "sessions"] as const) {
+    expect(Number.isInteger(file.counts[field]), `${where}: ${field} is a whole count`).toBe(true);
+    expect(file.counts[field], `${where}: ${field} is positive`).toBeGreaterThan(0);
+  }
+  expect(Array.isArray(file.loads), `${where}: the work readings are present`).toBe(true);
+  expect(file.loads, `${where}: every load counted, none skipped`).toHaveLength(2 * LOADS);
+  for (const visit of ["first", "later"] as const) {
+    expect(
+      file.loads.filter((load) => load.visit === visit),
+      `${where}: every ${visit} load counted, none skipped`
+    ).toHaveLength(LOADS);
+  }
+  for (const [index, load] of file.loads.entries()) {
+    expectWorkReading(load, `${where}, ${load.visit} sample ${index}`);
+  }
 }
 
 /** The median of `field` over the loads of `visit` in `file`. */
@@ -680,7 +708,19 @@ async function workAtSize(
 ): Promise<void> {
   refuseSharedRun(testInfo);
   const counts = shapeCounts();
-  const log = new SpeedLog(testInfo, `work-${width.name}`, { width: width.name });
+  const mode = workMode();
+  const base =
+    mode === "compare"
+      ? readInput<WorkFile>("DISPATCH_E2E_SPEED_WORK_BASE", `work-${width.name}.json`)
+      : undefined;
+  if (base !== undefined) {
+    expect(base.mode, "the work base was explicitly captured in baseline mode").toBe("baseline");
+    expectWorkFile(base, `${width.name} baseline`);
+    expect(base.counts.issues * 10, "the base was read at a tenth of this run's issues").toBe(
+      counts.issues
+    );
+  }
+  const log = new SpeedLog(testInfo, `work-${width.name}`, { mode, width: width.name });
   if (control !== undefined) expectScratchCopy(control);
   // The scratch copy of control (a) reads every issue before it draws, which takes minutes.
   const waitMs = control === undefined ? FIRST_ROW_WAIT_MS : 10 * 60_000;
@@ -698,6 +738,7 @@ async function workAtSize(
       await expectLoadSettled(traffic);
       const done = await work();
       log.line({ index, kind: "work", visit, ...done });
+      if (visit === "prime") expectWorkReading(done, `${width.name} prime`);
       if (visit !== "prime") loads.push({ ...done, visit });
     } finally {
       await page.close();
@@ -719,14 +760,12 @@ async function workAtSize(
   } finally {
     await context.close();
   }
-  const file: WorkFile = { counts, loads };
+  const file: WorkFile = { counts, loads, mode };
   log.json(`work-${width.name}`, file);
 
-  if (!hasInput("DISPATCH_E2E_SPEED_WORK_BASE")) return;
-  const base = readInput<WorkFile>("DISPATCH_E2E_SPEED_WORK_BASE", `work-${width.name}.json`);
-  expect(base.counts.issues * 10, "the base was read at a tenth of this run's issues").toBe(
-    counts.issues
-  );
+  expectWorkFile(file, `${width.name} actual`);
+  // Only an explicitly selected baseline run may finish without a comparison.
+  if (base === undefined) return;
   const comparisons = (["first", "later"] as const).map((visit) => ({
     busyRatio: workMedian(file, visit, "busyMs") / workMedian(base, visit, "busyMs"),
     bytesRatio: workMedian(file, visit, "bytes") / workMedian(base, visit, "bytes"),
@@ -737,6 +776,14 @@ async function workAtSize(
   log.json(`work-compare-${width.name}`, { comparisons });
   for (const compared of comparisons) {
     const where = `${width.name}, ${compared.visit} visits`;
+    expect(Number.isFinite(compared.requests), `${where}: actual requests are finite`).toBe(true);
+    expect(Number.isFinite(compared.requestsToday), `${where}: baseline requests are finite`).toBe(
+      true
+    );
+    expect(Number.isFinite(compared.bytesRatio), `${where}: the bytes ratio is finite`).toBe(true);
+    expect(Number.isFinite(compared.busyRatio), `${where}: the busy-time ratio is finite`).toBe(
+      true
+    );
     if (control === "a-whole-list") {
       const holds =
         compared.requests === compared.requestsToday &&
@@ -803,7 +850,7 @@ test.describe("work at today's size and at ten times", () => {
 test.describe("control (a): every issue read before the first draw", () => {
   test.skip(!speedRuns("a-whole-list"), SKIP);
   for (const width of WIDTHS) {
-    // SLOW(>=2s): 41 loads that each read every issue before they draw, each cut at 30 s.
+    // SLOW(>=2s): 41 loads that each read every issue before they draw, each cut at 10 minutes.
     test(`loads at ${width.name} fail the first-screen bound`, async ({ browser }, testInfo) => {
       test.setTimeout(2 * HOURS);
       await loadAndPress(browser, testInfo, width, "a-whole-list");

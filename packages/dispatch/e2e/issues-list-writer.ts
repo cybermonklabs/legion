@@ -328,6 +328,7 @@ export async function startLiveWriter(counts: ShapeCounts, seed: number): Promis
       const wait = started + ticks * interval - performance.now();
       // The writer's own pace, one write each 1/9.2 s: R2's live events at ten times today's.
       if (wait > 0) await sleep(wait);
+      if (stopping) break;
       ticks += 1;
       if (out.size >= MOST_IN_FLIGHT) {
         missed += 1;

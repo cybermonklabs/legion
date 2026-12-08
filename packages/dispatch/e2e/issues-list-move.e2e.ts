@@ -382,7 +382,9 @@ test("Shift+J on the last row of a page places the row first in the next page", 
   await expect
     .poll(async () => {
       const keys = rowKeys(await drawnEntries(page));
-      return keys.indexOf(last) - keys.indexOf(next);
+      const lastAt = keys.indexOf(last);
+      const nextAt = keys.indexOf(next);
+      return lastAt !== -1 && nextAt !== -1 ? lastAt - nextAt : undefined;
     })
     .toBe(1);
   // After the answer the second page, read again, starts with the row, as the server's does.

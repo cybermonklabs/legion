@@ -16,6 +16,7 @@
  *  time is from its event's `timeStamp` to just after the first frame that shows its effect, as
  *  interaction to next paint reads a press, with the effect of each press named by the plan.
  */
+import { Buffer } from "node:buffer";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CDPSession, Page } from "@playwright/test";
@@ -365,7 +366,7 @@ export async function scrollListRows(page: Page, rows: number, timeoutMs: number
 
 /** The tab's work since it was watched: every request it sent but its live socket's upgrade,
  *  those under `/api/`, its list reads, the bytes it received (every response's encoded length
- *  and every socket frame's), and its main thread's busy time (Chromium's `TaskDuration`). */
+ *  and every socket frame's payload bytes), and its main thread's busy time (`TaskDuration`). */
 export interface Work {
   readonly requests: number;
   readonly apiRequests: number;
@@ -392,13 +393,21 @@ export async function watchWork(page: Page, cdp: CDPSession): Promise<() => Prom
     bytes += event.encodedDataLength;
   });
   cdp.on("Network.webSocketFrameReceived", (event) => {
-    bytes += event.response.payloadData.length;
+    // CDP gives opcode 1 as UTF-8 text and every other opcode as base64.
+    bytes += Buffer.byteLength(
+      event.response.payloadData,
+      event.response.opcode === 1 ? "utf8" : "base64"
+    );
   });
   await cdp.send("Performance.enable");
   /** The renderer's main-thread task time so far, in seconds (`TaskDuration`). */
   const taskSeconds = async (): Promise<number> => {
     const { metrics } = await cdp.send("Performance.getMetrics");
-    return metrics.find((metric) => metric.name === "TaskDuration")?.value ?? Number.NaN;
+    const value = metrics.find((metric) => metric.name === "TaskDuration")?.value;
+    if (value === undefined || !Number.isFinite(value) || value < 0) {
+      throw new Error("Performance.getMetrics needs a finite, nonnegative TaskDuration");
+    }
+    return value;
   };
   const before = await taskSeconds();
   return async () => ({

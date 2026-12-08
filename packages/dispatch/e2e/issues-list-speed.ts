@@ -18,6 +18,9 @@
  *  - `DISPATCH_E2E_SPEED_OUT`: a directory the Job keeps, which every reading is appended to too.
  *  - `DISPATCH_E2E_SPEED_BASELINE`: the directory of the head's `pages-summary-<width>.json`,
  *    which the browser fault of control (b) reads its hold and its server baseline from.
+ *  - `DISPATCH_E2E_SPEED_WORK_MODE`: required for work rows: `baseline` captures today's size
+ *    without comparing; `compare` requires `DISPATCH_E2E_SPEED_WORK_BASE`. Both the head and
+ *    control (a) take a baseline run followed by a comparison run.
  *  - `DISPATCH_E2E_SPEED_WORK_BASE`: the directory of the `work-<width>.json` that a run at
  *    today's size wrote, which a run at ten times compares its work with.
  *  - `DISPATCH_E2E_SPEED_SORTS`: the sorts the index diagnostic reads; refused anywhere else, so
@@ -129,9 +132,21 @@ export function readInput<T>(variable: string, name: string): T {
   return JSON.parse(readFileSync(join(directory, name), "utf8")) as T;
 }
 
-/** Whether the directory `variable` is set: a run at today's size sets no work base. */
-export function hasInput(variable: string): boolean {
-  return directoryOf(variable) !== undefined;
+/** Work rows must explicitly capture a baseline or compare with one; neither mode is inferred
+ *  from a missing directory or from the seeded size. */
+export function workMode(): "baseline" | "compare" {
+  const mode = (process.env.DISPATCH_E2E_SPEED_WORK_MODE ?? "").trim();
+  if (mode !== "baseline" && mode !== "compare") {
+    throw new Error("work rows need DISPATCH_E2E_SPEED_WORK_MODE=baseline or compare");
+  }
+  const base = directoryOf("DISPATCH_E2E_SPEED_WORK_BASE");
+  if (mode === "baseline" && base !== undefined) {
+    throw new Error("baseline mode must not set DISPATCH_E2E_SPEED_WORK_BASE");
+  }
+  if (mode === "compare" && base === undefined) {
+    throw new Error("compare mode needs DISPATCH_E2E_SPEED_WORK_BASE");
+  }
+  return mode;
 }
 
 /** The R2 network contract: 150 ms of latency and 9,216 kbit/s each way on every request. The

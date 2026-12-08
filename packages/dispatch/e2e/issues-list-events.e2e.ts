@@ -1133,7 +1133,9 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
             .poll(
               async () => {
                 const keys = rowKeys(await drawnEntries(page));
-                return keys.indexOf(moved) > keys.indexOf(anchor);
+                const movedAt = keys.indexOf(moved);
+                const anchorAt = keys.indexOf(anchor);
+                return movedAt !== -1 && anchorAt !== -1 && movedAt > anchorAt;
               },
               { message: "the moved issue in its new place" }
             )

@@ -526,15 +526,20 @@ DISPATCH_E2E_SPEED_SHAPE=seed-24x221230 \
   e2e/issues-list-speed.e2e.ts --grep 'pages at depth'
 ```
 
-`pages at depth` needs no page of the list, so it runs before the list's paging is built; the
-other describes are `loads and presses` and `work at today's size and at ten times`, the last of
-which compares itself with today's size where `DISPATCH_E2E_SPEED_WORK_BASE` names the directory
-a run on the second database wrote. Each control of the check is a run of its own, named by
-`DISPATCH_E2E_SPEED_CONTROL`: `a-whole-list`, `b-server` (against a server built from a scratch
-copy of the head whose list handler waits 400 ms before a page past the first),
-`b-browser` (with `DISPATCH_E2E_SPEED_BASELINE`, the directory of the head's page summaries),
-`c-validator`, `d-no-element-timing`, `e-head`, `e-late-view`, and the diagnostic
-`index-removed`, which alone takes `DISPATCH_E2E_SPEED_SORTS`.
+`pages at depth` needs no page of the list, so it runs before the list's paging is built.
+The other describes are `loads and presses` and `work at today's size and at ten times`.
+Every work row requires `DISPATCH_E2E_SPEED_WORK_MODE=baseline` or `compare`; an unset or unknown mode fails.
+Run `baseline` on the second database (today's size), with `DISPATCH_E2E_SPEED_WORK_BASE` unset, to write `work-<width>.json` without claiming a comparison.
+Then run `compare` at ten times, with `DISPATCH_E2E_SPEED_WORK_BASE` naming that baseline's output directory.
+A comparison with no baseline fails before taking readings.
+The baseline file must record `mode: "baseline"`, positive whole shape counts, and all 20 first-visit and 20 later-visit readings.
+Every actual and baseline work metric must be finite and nonnegative, and both byte and busy-time ratios must be finite before a control can claim failure.
+A zero baseline median for bytes or busy time cannot give a valid ratio.
+
+Each control of the check is a run of its own, named by `DISPATCH_E2E_SPEED_CONTROL`: `a-whole-list`, `b-server` (against a server built from a scratch copy of the head whose list handler waits 400 ms before a page past the first), `b-browser` (with `DISPATCH_E2E_SPEED_BASELINE`, the directory of the head's page summaries), `c-validator`, `d-no-element-timing`, `e-head`, `e-late-view`, and the diagnostic `index-removed`, which alone takes `DISPATCH_E2E_SPEED_SORTS`.
+Control (a) uses the same work protocol: capture its own baseline with its scratch dashboard at today's size, then compare at ten times against that directory, not the head's baseline.
+For the private Job runner's phases, pass `DISPATCH_E2E_SPEED_WORK_MODE=baseline` to `work-1x` and `a-work-1x`, and `DISPATCH_E2E_SPEED_WORK_MODE=compare` to `work-10x` and `a-work-10x`.
+Keep the comparison phases' existing `DISPATCH_E2E_SPEED_WORK_BASE` directories (`work-1x` and `a-work-1x` respectively); neither baseline phase sets that variable.
 Controls (a), (d) and the late-view control (e) use rebuilt scratch source copies of the
 dashboard, selected through the harness's `DISPATCH_E2E_SERVER_WEB_DIST` input; the server
 fault uses a scratch server build.
