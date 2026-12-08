@@ -66,7 +66,7 @@ beforeAll(() => {
   if (build.exitCode !== 0) {
     throw new Error(`build natsd: ${build.stdout.toString()}${build.stderr.toString()}`);
   }
-  const releaseBuild = Bun.spawnSync(
+  const loopbackhostBuild = Bun.spawnSync(
     ["go", "build", "-o", loopbackhost, "./internal/testnats/cmd/loopbackhost"],
     {
       cwd: envoy,
@@ -74,9 +74,9 @@ beforeAll(() => {
       stderr: "pipe",
     }
   );
-  if (releaseBuild.exitCode !== 0) {
+  if (loopbackhostBuild.exitCode !== 0) {
     throw new Error(
-      `build loopbackhost: ${releaseBuild.stdout.toString()}${releaseBuild.stderr.toString()}`
+      `build loopbackhost: ${loopbackhostBuild.stdout.toString()}${loopbackhostBuild.stderr.toString()}`
     );
   }
 });

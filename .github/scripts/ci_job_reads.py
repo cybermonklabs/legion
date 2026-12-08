@@ -514,8 +514,8 @@ BROKER_CLIENT_SRC = "packages/cipher-client/**"
 TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
-# test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
-# uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
+# test:e2e-lib (`bun test --parallel=8 --timeout 200000 --preload @legion/test-fixtures/row-deadline
+# scripts/e2e/lib`), which every runner uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
 # scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
 # every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
 # read of this job.
@@ -2780,9 +2780,9 @@ RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
 BUILD_BINARIES = "docs/site/scripts/build-binaries.sh"
 DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch"
 # The library a script sources to claim its NATS server's loopback address, and the line of its
-# claim_nats_host that builds loopbackhost, which envoy-refill's and pi-legion's gates pin.
+# claim_nats_host that builds loopbackhost, which the test, envoy-refill and pi-legion gates pin.
 NATS_HOST_LIB = f"{ENVOY}/scripts/lib/nats-host.sh"
-LOOPBACKHOST_BUILD = 'go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {'
+LOOPBACKHOST_BUILD = 'go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {'
 # The commands of the real broker's harness rows, and the Dispatch server with them: the
 # binaries job of dispatch-browser.yaml builds them all, since the shard and alone jobs run
 # them in a container and so run no go command of their own (that file says why).

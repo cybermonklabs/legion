@@ -51,6 +51,15 @@ func claimsDir(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "claims")
 }
 
+func madeClaimsDir(t *testing.T) string {
+	t.Helper()
+	dir := claimsDir(t)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // draws draws hosts in order, then fails the row: no row here draws more than it names.
 func draws(t *testing.T, hosts ...string) func() net.IP {
 	return func() net.IP {
@@ -128,10 +137,7 @@ func TestAClaimSkipsALiveOwnerAndTakesADeadOnes(t *testing.T) {
 // Claim removes every claim whose owner has exited, and leaves a live owner's.
 func TestClaimSweepsTheClaimsOfExitedOwners(t *testing.T) {
 	t.Parallel()
-	dir := claimsDir(t)
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := madeClaimsDir(t)
 	stale := filepath.Join(dir, "127.5.5.5")
 	live := filepath.Join(dir, "127.4.4.4")
 	writeClaim(t, stale, deadPid(t))
@@ -174,10 +180,7 @@ func TestReleaseRemovesOnlyItsOwnersClaim(t *testing.T) {
 // fails at once, naming itself, with nothing claimed.
 func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) {
 	t.Parallel()
-	dir := claimsDir(t)
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := madeClaimsDir(t)
 	const held, free = "127.31.41.59", "127.31.41.58"
 	writeClaim(t, filepath.Join(dir, held), os.Getpid())
 	got, err := ClaimFrom(dir, 1<<22, draws(t, held, free))
@@ -214,10 +217,7 @@ func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) 
 // mode 0700: the shared /tmp lets another user make it first.
 func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
 	t.Parallel()
-	open := claimsDir(t)
-	if err := os.Mkdir(open, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	open := madeClaimsDir(t)
 	if err := os.Chmod(open, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -230,10 +230,7 @@ func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
 	}
 
 	link := filepath.Join(t.TempDir(), "link")
-	target := claimsDir(t)
-	if err := os.Mkdir(target, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	target := madeClaimsDir(t)
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
@@ -322,10 +319,7 @@ func TestConcurrentProcessesKeepOneOwnerPerAddress(t *testing.T) {
 	staleOwner := deadPid(t)
 	for trial := range 64 {
 		t.Run(strconv.Itoa(trial), func(t *testing.T) {
-			dir := claimsDir(t)
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			dir := madeClaimsDir(t)
 			writeClaim(t, filepath.Join(dir, staleHost), staleOwner)
 			start, release, err := os.Pipe()
 			if err != nil {

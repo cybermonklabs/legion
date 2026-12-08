@@ -52,8 +52,8 @@ Run the listener and a throwaway NATS server and prove, per scenario:
 
 Options:
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout,
-                               e.g. a build of the merge base for a negative control
-                               the supplied natsd must honor -a and -p
+                               e.g. a build of the merge base for a negative control.
+                               The supplied natsd must honor -a and -p.
   --out <dir>                  evidence directory (default $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
   --during-refuse <command>    run with bash -c while both lists refuse with NATS down, with

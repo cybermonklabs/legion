@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { beforeAll, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
   copyFileSync,
@@ -12,18 +12,32 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 
 const envoy = join(import.meta.dir, "..", "..", "..", "packages", "envoy");
 const bash = hostTool("bash");
 const go = hostTool("go");
 const gate = hostGate({ programs: ["bash", "go"] });
-const cache = temporaryDirectory("nats-host-go-cache");
 const scratch = temporaryDirectories("nats-host");
+let goCache = "";
+let goModCache = "";
+
+beforeAll(() => {
+  if (gate.missing) return;
+  if (go === null) throw new Error("the host gate requires go");
+  const caches = Bun.spawnSync([go, "env", "GOCACHE", "GOMODCACHE"], {
+    cwd: envoy,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (caches.exitCode !== 0) {
+    throw new Error(
+      `go env GOCACHE GOMODCACHE: ${caches.stdout.toString()}${caches.stderr.toString()}`
+    );
+  }
+  [goCache = "", goModCache = ""] = caches.stdout.toString().trim().split("\n");
+});
 
 type Fixture = {
   dir: string;
@@ -94,9 +108,9 @@ fi
         CLAIM_DIR:
           process.platform === "linux" ? `/tmp/legion-loopback-hosts-${process.getuid?.()}` : "",
         GOWORK: join(from.module, "go.work"),
-        GOCACHE: join(cache, "build"),
-        GOMODCACHE: join(cache, "mod"),
-        GOPATH: join(cache, "path"),
+        GOCACHE: goCache,
+        GOMODCACHE: goModCache,
+        GOPATH: join(from.dir, "go-path"),
         TMPDIR: join(from.dir, "tmp"),
       },
       stdin: "ignore",

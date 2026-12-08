@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -57,6 +58,67 @@ func natsdCopy(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return os.Args[0]
+}
+
+type natsdChild struct {
+	cmd     *exec.Cmd
+	output  *logtest.Buffer
+	exited  chan struct{}
+	waitErr error
+	host    string
+}
+
+func startNatsdChild(t *testing.T, startMessage string, args ...string) *natsdChild {
+	t.Helper()
+	child := &natsdChild{
+		cmd:    exec.Command(natsdCopy(t)),
+		output: &logtest.Buffer{},
+		exited: make(chan struct{}),
+	}
+	child.cmd.Env = append(os.Environ(), natsdArgsEnv+"="+strings.Join(args, "\n"))
+	child.cmd.Stdout, child.cmd.Stderr = child.output, child.output
+	require.NoError(t, child.cmd.Start(), startMessage)
+	t.Cleanup(func() {
+		select {
+		case <-child.exited:
+		default:
+			_ = child.cmd.Process.Kill()
+		}
+		<-child.exited
+		if child.host != "" {
+			if err := testport.Release(testport.ClaimDir(), child.host, child.cmd.Process.Pid); err != nil {
+				t.Errorf("release natsd's claim on %s after reaping it: %v", child.host, err)
+			}
+		}
+		if t.Failed() {
+			t.Logf("natsd output:\n%s", child.output.String())
+		}
+	})
+	// This goroutine alone owns Wait; cleanup joins it rather than waiting a second time.
+	go func() {
+		child.waitErr = child.cmd.Wait()
+		close(child.exited)
+	}()
+	return child
+}
+
+func natsdOwnedHost(t *testing.T, pid int) string {
+	t.Helper()
+	dir := testport.ClaimDir()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err, "read natsd's claims directory")
+	want := strconv.Itoa(pid) + "\n"
+	host := ""
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil || string(raw) != want {
+			continue
+		}
+		require.Empty(t, host, "natsd PID %d owns claims on both %s and %s", pid, host, entry.Name())
+		host = entry.Name()
+	}
+	require.NotEmpty(t, host, "no complete claim record names natsd PID %d", pid)
+	return host
 }
 
 // natsdCopyRefusal is why this process may start no copy of this test binary, nil when it may. A

@@ -24,6 +24,8 @@ const dir = temporaryDirectory("envoy-refill-address");
 const bin = join(dir, "bin");
 const natsd = join(bin, "natsd");
 const calls = join(dir, "curl-calls");
+let goCache = "";
+let goModCache = "";
 
 type Output = { status: number; out: string; err: string };
 
@@ -32,8 +34,8 @@ function environment() {
   return {
     PATH: `${bin}:${dirname(go)}:${process.env.PATH ?? ""}`,
     HOME: process.env.HOME,
-    GOCACHE: process.env.GOCACHE ?? join(dir, "go-build"),
-    GOMODCACHE: process.env.GOMODCACHE ?? join(dir, "go-mod"),
+    GOCACHE: goCache,
+    GOMODCACHE: goModCache,
     GOWORK: join(envoy, "go.work"),
     TMPDIR: join(dir, "tmp"),
     WORK: dir,
@@ -72,6 +74,17 @@ async function run(command: string[]): Promise<Output> {
 beforeAll(async () => {
   if (gate.missing) return;
   if (go === null) throw new Error("the host gate requires go");
+  const caches = Bun.spawnSync([go, "env", "GOCACHE", "GOMODCACHE"], {
+    cwd: envoy,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (caches.exitCode !== 0) {
+    throw new Error(
+      `go env GOCACHE GOMODCACHE: ${caches.stdout.toString()}${caches.stderr.toString()}`
+    );
+  }
+  [goCache = "", goModCache = ""] = caches.stdout.toString().trim().split("\n");
   mkdirSync(bin);
   mkdirSync(join(dir, "tmp"));
   mkdirSync(join(dir, "run"));

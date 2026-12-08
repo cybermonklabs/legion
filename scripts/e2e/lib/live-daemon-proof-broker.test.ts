@@ -28,6 +28,8 @@ const bin = join(dir, "bin");
 const native = join(bin, "nats-server");
 const wrapper = join(bin, "nats-server-forced");
 let goroot = "";
+let goCache = "";
+let goModCache = "";
 
 // Keep the real claim library separate from the broker harness: its builder and release
 // run in the owner shells, not in the stock native server installer.
@@ -41,8 +43,8 @@ function environment(): Record<string, string> {
     HOME: join(dir, "home"),
     TMPDIR: join(dir, "tmp"),
     GOPATH: join(dir, "go-path"),
-    GOCACHE: join(dir, "go-build"),
-    GOMODCACHE: join(dir, "go-mod"),
+    GOCACHE: goCache,
+    GOMODCACHE: goModCache,
     XDG_CACHE_HOME: join(dir, "cache"),
     XDG_CONFIG_HOME: join(dir, "config"),
     ...(goroot === "" ? {} : { GOROOT: goroot }),
@@ -56,6 +58,17 @@ beforeAll(() => {
   const module = readFileSync(join(envoy, "go.mod"), "utf8");
   const version = /^\s*github\.com\/nats-io\/nats-server\/v2\s+(v\S+)\s*$/m.exec(module)?.[1];
   if (version === undefined) throw new Error("go.mod pins no stock nats-server version");
+  const caches = Bun.spawnSync([go, "env", "GOCACHE", "GOMODCACHE"], {
+    cwd: envoy,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (caches.exitCode !== 0) {
+    throw new Error(
+      `go env GOCACHE GOMODCACHE: ${caches.stdout.toString()}${caches.stderr.toString()}`
+    );
+  }
+  [goCache = "", goModCache = ""] = caches.stdout.toString().trim().split("\n");
   // As require_nats_server does, bypass mise's GOBIN rewrite with the selected toolchain's go.
   const selected = Bun.spawnSync([go, "env", "GOROOT"], {
     cwd: envoy,
@@ -617,7 +630,7 @@ gate.test(
       }
     );
     if (restarted.status !== 0) await settled("A's failed restart output to drain", a.done);
-    // Capture both before any behavior assertion, including on the defective historical control.
+    // Capture both before any behavior assertion, including when the restart fails.
     const restartStatus = restarted.status;
     const restartLog = readFileSync(join(a.work, "restart", "nats.log"), "utf8");
     expectNoMissingHelpers(a.out(), a.err(), b.out(), b.err());

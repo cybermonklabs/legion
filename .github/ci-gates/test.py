@@ -4,15 +4,15 @@
 # (the test.<filter>.py files beside this one), whose reads this job's filter carries too, since
 # the job must be selected for the step to run in it (ci_filter_coverage.gate_read_sets adds
 # them) - and the Bun suites of scripts/, all but three harnesses queued through the harness pool.
-# The go commands left are the builds Bun tests start: the listener's (held-port.test.ts), and
-# natsd's and loopbackhost's (envoy-session-states-restart.test.ts). The latter releases the
-# harness shell's claim through testport's ownership lock. The other build of loopbackhost, in
-# packages/envoy/scripts/lib/nats-host.sh, is stood in: this job reads that library (below), and
-# the scripts it runs that call its claim_nats_host, lib/live-daemon-proof.sh in
-# live-daemon-proof.test.ts and approved-version-news.sh through it in
-# approved-version-news-runs.test.ts, run with
-# live-daemon-proof-fixture.ts's stand-in go first on PATH, which writes a stand-in loopbackhost,
-# while claude-backend-choices.test.ts stands in claim_nats_host itself. This job's bun test of
+# The Go commands left are the builds Bun tests start: the listener's (held-port.test.ts),
+# natsd's and loopbackhost's (envoy-session-states-restart.test.ts), and natsd's
+# (envoy-refill-address.test.ts). packages/envoy/scripts/lib/nats-host.sh builds the real
+# loopbackhost for nats-host.test.ts, envoy-refill-address.test.ts and
+# live-daemon-proof-broker.test.ts. live-daemon-proof.test.ts and approved-version-news-runs.test.ts
+# still run that library over live-daemon-proof-fixture.ts's stand-in go, while
+# claude-backend-choices.test.ts stands in claim_nats_host itself. The native broker test installs
+# the stock nats-server at the version it reads from packages/envoy/go.mod with go install into
+# its own GOBIN: that external dependency is not an in-module Run. This job's bun test of
 # scripts/e2e/lib leaves out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint runs
 # both on every run, so the natsfloor build that nats-image.test.ts starts is lint's.
 GATE = gate("test", "test", runs=[
@@ -21,6 +21,10 @@ GATE = gate("test", "test", runs=[
     script_run("scripts/e2e/lib/envoy-session-states-restart.test.ts", 'const build = Bun.spawnSync(["go", "build", "-o", natsd, "./internal/testnats/cmd/natsd"], {',
                at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/natsd"], mode="build"),
     script_run("scripts/e2e/lib/envoy-session-states-restart.test.ts", '["go", "build", "-o", loopbackhost, "./internal/testnats/cmd/loopbackhost"],',
+               at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/loopbackhost"], mode="build"),
+    script_run("scripts/e2e/lib/envoy-refill-address.test.ts", 'const build = await run([go, "build", "-o", natsd, "./internal/testnats/cmd/natsd"]);',
+               at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/natsd"], mode="build"),
+    script_run(NATS_HOST_LIB, LOOPBACKHOST_BUILD,
                at("test", E2E_LIB_TESTS), ENVOY, ["./internal/testnats/cmd/loopbackhost"], mode="build"),
 ], reads=reads(
     # Every harness step but three queues its harness through the pool, and the wait step is the
@@ -39,13 +43,25 @@ GATE = gate("test", "test", runs=[
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)}; "
                        f"{at('test', 'Test the e2e proof selector')}: the selector reads scripts/e2e/*.sh"),
+    (f"{ENVOY}/scripts/e2e-refill.sh",
+     "`scripts/e2e/lib/envoy-refill-address.test.ts#scriptFunctions(script)` reads its functions, and "
+     "`scripts/e2e/lib/envoy-refill-address.test.ts#nameMissingHelpers(script)` reads their helper calls"),
     (NATS_HOST_LIB,
-     f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/live-daemon-proof.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it, "
-     "and live-daemon-proof.test.ts and approved-version-news-runs.test.ts run that library over "
+     f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/live-daemon-proof.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it; "
+     "nats-host.test.ts, envoy-refill-address.test.ts and live-daemon-proof-broker.test.ts run its real claim_nats_host; "
+     "live-daemon-proof.test.ts and approved-version-news-runs.test.ts instead run it over "
      "`scripts/e2e/lib/live-daemon-proof-fixture.ts#liveDaemonStandIns`, whose go writes a stand-in loopbackhost; "
      "`scripts/e2e/lib/script-functions.ts#sourcedLibraries` reads it as a library of each script that sources it, for the guard of "
      "`scripts/e2e/lib/script-functions.ts#nameMissingHelpers`, which claude-backend-choices.test.ts puts over claude-backend-tmux.sh and "
      "`scripts/e2e/lib/script-functions.test.ts#names a helper a package's own scripts library defines` over a script that sources it"),
+    (f"{ENVOY}/go.mod",
+     "`scripts/e2e/lib/live-daemon-proof-broker.test.ts#beforeAll` reads it with readFileSync to select the stock "
+     "nats-server version, and `scripts/e2e/lib/nats-host.test.ts#fixture` copies it with copyFileSync into the helper's module"),
+    (f"{ENVOY}/go.sum",
+     "`scripts/e2e/lib/nats-host.test.ts#fixture` copies it with copyFileSync into the helper's module"),
+    (f"{ENVOY}/go.work*",
+     "`scripts/e2e/lib/nats-host.test.ts#fixture` copies go.work and go.work.sum with copyFileSync, and "
+     "`scripts/e2e/lib/envoy-refill-address.test.ts#environment` sets GOWORK to packages/envoy/go.work"),
     (CONTRACTS_SRC, "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; "
                     "`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
                     f"which {at('test', 'Test the Dispatch census script')} loads"),

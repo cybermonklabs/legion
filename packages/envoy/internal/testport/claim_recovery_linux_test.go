@@ -136,10 +136,7 @@ func TestClaimRecoversAbandonedRecords(t *testing.T) {
 			case taken, held:
 				t.Run("ClaimFrom", func(t *testing.T) {
 					// The sweep reads the files on host and undrawn, then the claim reads host's.
-					dir := claimsDir(t)
-					if err := os.Mkdir(dir, 0o700); err != nil {
-						t.Fatal(err)
-					}
+					dir := madeClaimsDir(t)
 					row.file.seed(t, filepath.Join(dir, host))
 					row.file.seed(t, filepath.Join(dir, undrawn))
 					got, err := ClaimFrom(dir, claimant, draws(t, host, spare))
@@ -166,10 +163,7 @@ func TestClaimRecoversAbandonedRecords(t *testing.T) {
 				})
 				t.Run("claim", func(t *testing.T) {
 					// The claim alone reads the record, as it reads one a writer left after the sweep.
-					dir := claimsDir(t)
-					if err := os.Mkdir(dir, 0o700); err != nil {
-						t.Fatal(err)
-					}
+					dir := madeClaimsDir(t)
 					path := filepath.Join(dir, host)
 					row.file.seed(t, path)
 					took, err := claim(path, claimant)
@@ -184,10 +178,7 @@ func TestClaimRecoversAbandonedRecords(t *testing.T) {
 					}
 				})
 			default:
-				dir := claimsDir(t)
-				if err := os.Mkdir(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
+				dir := madeClaimsDir(t)
 				path := filepath.Join(dir, host)
 				row.file.seed(t, path)
 				err := Release(dir, host, row.releaser)

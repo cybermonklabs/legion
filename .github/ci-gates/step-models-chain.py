@@ -13,7 +13,10 @@
 # test holds that the URL part two's setup of the approved-version-news proof hands out
 # (startSessionsNATS) reaches the natsd it started, on the loopback address natsd claims for
 # itself. No other job compiles internal/daemon under the e2e tag, and this one already does for
-# the chain, so the step reuses that compile through Go's build cache.
+# the chain, so the step reuses that compile through Go's build cache. It records test2json events;
+# the next step requires a pass event for this exact test and its actual package. A renamed,
+# skipped or unfinished test has no such event and fails the job. The steps are separate because
+# the CI step readers read one go test per line.
 #
 # The reads the three tests make are declared where the tests are, in the //ci: lines of
 # internal/daemon/step_models_live_test.go, live_agent_proof_test.go and
@@ -21,11 +24,21 @@
 # starts through testbuild.EnvoyBinary. The job compiles all three under the e2e tag. What is
 # declared here is what the job's own steps read. That is the two harness installs and the jj
 # install, the test images the package's broker pulls, and the Postgres checks of every lane that
-# starts a Dispatch process. It is also the Bun install and the Go setup the steps are built on.
+# starts a Dispatch process. It is also the Bun install, Go setup, gotestsum install and event upload.
 SESSIONS_NATS_TEST = "TestSessionsNATSURLNamesNatsdsOwnAddress"
 SESSIONS_NATS_STEP = "Test that part two's NATS setup hands out natsd's own address"
-SESSIONS_NATS_SCRIPT = (f"go test -tags e2e -count=1 -timeout 5m -v -run {names_pattern([SESSIONS_NATS_TEST])} "
-                        f"./{STEP_MODELS_CHAIN_PACKAGE}/")
+SESSIONS_NATS_SCRIPT = (
+    f"{gotestsum_prefix('sessions-nats', verbose=True)} -tags e2e -count=1 -timeout 5m -v "
+    f"-run {names_pattern([SESSIONS_NATS_TEST])} ./{STEP_MODELS_CHAIN_PACKAGE}/"
+)
+SESSIONS_NATS_PASS_STEP = "Fail where part two's NATS setup test has no pass event"
+SESSIONS_NATS_PASS_SCRIPT = rf'''package="$(go list -tags e2e ./{STEP_MODELS_CHAIN_PACKAGE}/)"
+if ! jq -e --arg package "$package" \
+  'select(.Action == "pass" and .Package == $package and .Test == "{SESSIONS_NATS_TEST}")' \
+  "$RUNNER_TEMP/go-test-events/sessions-nats.jsonl" >/dev/null; then
+  printf '%s\n' 'FAIL: no pass event for {SESSIONS_NATS_TEST}' >&2
+  exit 1
+fi'''
 GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     # The chain starts a Dispatch process, so the job checks that its Postgres service allows one,
     # as daemon-go-race does.
@@ -44,6 +57,10 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
         (DAEMON, [f"./{STEP_MODELS_CHAIN_PACKAGE}/"],
          f"go test -tags e2e -run over the package {SESSIONS_NATS_TEST} is in", {"tags": "e2e"}),
     ]),
+    pinned_step(STEP_MODELS_CHAIN_JOB, SESSIONS_NATS_PASS_STEP, DAEMON, SESSIONS_NATS_PASS_SCRIPT, [
+        (DAEMON, [f"./{STEP_MODELS_CHAIN_PACKAGE}/"],
+         f"go list -tags e2e of the package {SESSIONS_NATS_TEST} is in", {"tags": "e2e", "mode": "vet"}),
+    ]),
 ], reads=reads(
     (".github/actions/install-claude-code/**", at(STEP_MODELS_CHAIN_JOB, "./.github/actions/install-claude-code")),
     (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
@@ -53,7 +70,8 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
                                             f"const Image, the image of the package's own broker"),
 ) + ceiling_reads(STEP_MODELS_CHAIN_JOB) + service_settings_reads(STEP_MODELS_CHAIN_JOB) + install_jj(STEP_MODELS_CHAIN_JOB)
   + install_omp(STEP_MODELS_CHAIN_JOB)
-  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB))
+  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
+  + install_gotestsum(STEP_MODELS_CHAIN_JOB) + go_test_events(STEP_MODELS_CHAIN_JOB))
 # Each of the job's two go test steps joins -tags e2e with -run, so it runs tagged tests of
 # internal/daemon alone. That package's untagged tests are the race step's, in the legs of
 # daemon-go-race-legs, whose results ci-ok reads through ci.yaml's daemon-go. It is the one run of

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,15 +29,16 @@ func TestNatsdConfiguredListenersUseItsClaimedHost(t *testing.T) {
 	t.Parallel()
 	inventory := []struct {
 		name, hostField, report, scheme string
+		portOnly, info                  bool
 	}{
-		{"client", "Host", "Listening for client connections on ", ""},
-		{"monitor", "HTTPHost", "Starting http monitor on ", ""},
-		{"route", "Cluster.Host", "Listening for route connections on ", ""},
-		{"gateway", "Gateway.Host", "Listening for gateways connections on ", ""},
-		{"leafnode", "LeafNode.Host", "Listening for leafnode connections on ", ""},
-		{"websocket", "Websocket.Host", "Listening for websocket clients on ", "ws"},
-		{"MQTT", "MQTT.Host", "Listening for MQTT clients on ", "mqtt"},
-		{"profiler", "Host", "profiling port: ", ""},
+		{"client", "Host", "Listening for client connections on ", "", false, true},
+		{"monitor", "HTTPHost", "Starting http monitor on ", "", false, false},
+		{"route", "Cluster.Host", "Listening for route connections on ", "", false, true},
+		{"gateway", "Gateway.Host", "Listening for gateways connections on ", "", false, true},
+		{"leafnode", "LeafNode.Host", "Listening for leafnode connections on ", "", false, true},
+		{"websocket", "Websocket.Host", "Listening for websocket clients on ", "ws", false, false},
+		{"MQTT", "MQTT.Host", "Listening for MQTT clients on ", "mqtt", false, false},
+		{"profiler", "Host", "profiling port: ", "", true, false},
 	}
 	store := t.TempDir()
 	config := filepath.Join(t.TempDir(), "nats.conf")
@@ -58,35 +57,8 @@ mqtt { listen: "127.0.0.1:-1" }
 `, testport.Refused(t))
 	require.NoError(t, os.WriteFile(config, []byte(text), 0o600), "write the configured native listeners")
 
-	output := &logtest.Buffer{}
-	cmd := exec.Command(natsdCopy(t))
-	cmd.Env = append(os.Environ(), natsdArgsEnv+"="+strings.Join([]string{"-c", config, "-p", "-1", "-store_dir", store}, "\n"))
-	cmd.Stdout, cmd.Stderr = output, output
-	require.NoError(t, cmd.Start(), "start natsd with all eight configured listeners")
-	var host string
-	var waitErr error
-	exited := make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-exited:
-		default:
-			_ = cmd.Process.Kill()
-		}
-		<-exited
-		if host != "" {
-			if err := testport.Release(testport.ClaimDir(), host, cmd.Process.Pid); err != nil {
-				t.Errorf("release natsd's claim on %s after reaping it: %v", host, err)
-			}
-		}
-		if t.Failed() {
-			t.Logf("natsd output:\n%s", output.String())
-		}
-	})
-	// This goroutine alone owns Wait; cleanup joins it rather than waiting a second time.
-	go func() {
-		waitErr = cmd.Wait()
-		close(exited)
-	}()
+	child := startNatsdChild(t, "start natsd with all eight configured listeners", "-c", config, "-p", "-1", "-store_dir", store)
+	cmd, output, exited := child.cmd, child.output, child.exited
 
 	reports := make(map[string]string, len(inventory))
 	// Monitor and profiler can precede client, and route can follow it.
@@ -101,17 +73,14 @@ mqtt { listen: "127.0.0.1:-1" }
 		}
 		return len(reports) == len(inventory)
 	})
-	host = natsdOwnedHost(t, cmd.Process.Pid)
+	host := natsdOwnedHost(t, cmd.Process.Pid)
+	child.host = host
 	addresses := make(map[string]string, len(inventory))
 	profilerPort := 0
 	for _, listener := range inventory {
 		address := reports[listener.name]
-		if listener.name == "profiler" {
-			port, err := strconv.Atoi(address)
-			require.NoError(t, err, "profiler (%s) reported no port: %q", listener.hostField, address)
-			require.Greater(t, port, 0, "profiler reported a nonpositive port")
-			require.LessOrEqual(t, port, 65535, "profiler reported an invalid port")
-			profilerPort = port
+		if listener.portOnly {
+			profilerPort = requirePort(t, listener.name, address, "profiler (%s) reported no port: %q", listener.hostField, address)
 			addresses[listener.name] = net.JoinHostPort(host, address)
 			continue
 		}
@@ -124,10 +93,7 @@ mqtt { listen: "127.0.0.1:-1" }
 		gotHost, port, err := net.SplitHostPort(address)
 		require.NoError(t, err, "%s (%s) reported an invalid address: %q", listener.name, listener.hostField, address)
 		require.Equal(t, host, gotHost, "%s listener (%s) reported %s instead of natsd's claimed host %s", listener.name, listener.hostField, address, host)
-		number, err := strconv.Atoi(port)
-		require.NoError(t, err, "%s reported an invalid port: %q", listener.name, port)
-		require.Greater(t, number, 0, "%s reported a nonpositive port", listener.name)
-		require.LessOrEqual(t, number, 65535, "%s reported an invalid port", listener.name)
+		requirePort(t, listener.name, port, "%s reported an invalid port: %q", listener.name, port)
 		addresses[listener.name] = address
 	}
 
@@ -164,14 +130,18 @@ mqtt { listen: "127.0.0.1:-1" }
 	require.Equal(t, sentinel, string(peerBody), "the second claimed host reached natsd instead of its controlled profiler peer")
 
 	serverID := ""
-	for _, name := range []string{"client", "route", "gateway", "leafnode"} {
+	for _, listener := range inventory {
+		if !listener.info {
+			continue
+		}
+		name := listener.name
 		var id string
 		var infoErr error
 		testwait.Returns(t, fmt.Sprintf("the native %s listener at %s to send INFO", name, addresses[name]), func() {
 			id, infoErr = natsInfoAt(addresses[name])
 		})
 		require.NoError(t, infoErr, "%s listener at its reported claimed-host address %s did not send INFO", name, addresses[name])
-		if name == "client" {
+		if serverID == "" {
 			serverID = id
 		} else {
 			require.Equal(t, serverID, id, "%s listener answered for a different native server", name)
@@ -199,9 +169,18 @@ mqtt { listen: "127.0.0.1:-1" }
 
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM), "stop the configured native server")
 	testwait.Receive(t, "configured natsd to exit after SIGTERM", exited)
-	require.NoError(t, waitErr, "configured natsd must exit 0")
+	require.NoError(t, child.waitErr, "configured natsd must exit 0")
 	_, err = os.Stat(filepath.Join(testport.ClaimDir(), host))
 	require.ErrorIs(t, err, os.ErrNotExist, "configured natsd left its owned claim on %s", host)
+}
+
+func requirePort(t *testing.T, name, text string, invalidMessageAndArgs ...any) int {
+	t.Helper()
+	port, err := strconv.Atoi(text)
+	require.NoError(t, err, invalidMessageAndArgs...)
+	require.Greater(t, port, 0, "%s reported a nonpositive port", name)
+	require.LessOrEqual(t, port, 65535, "%s reported an invalid port", name)
+	return port
 }
 
 func configuredProfilerPeer(t *testing.T, host string, port int) net.Listener {

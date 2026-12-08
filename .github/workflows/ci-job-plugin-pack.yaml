@@ -235,6 +235,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
       # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
@@ -307,15 +309,33 @@ jobs:
       # own, a 127.a.b.c it records in a file under /tmp
       # (`packages/envoy/internal/testport/claim.go#ClaimDir`). It builds natsd itself and uses no
       # service of this job. It runs here because this job already compiles internal/daemon's test
-      # binary under -tags e2e, so it reuses that compile through Go's build cache. The test has no
-      # skip, so a pass is the test's own and no evidence file stands behind it as the chain's
-      # does. go test passes a -run that matches nothing, so a rename of the test that this step
-      # does not follow passes too; the -v log then says "no tests to run" where it names the
-      # test's PASS. .github/ci-gates/step-models-chain.py builds this text from SESSIONS_NATS_TEST
-      # and holds the step to it.
+      # binary under -tags e2e, so it reuses that compile through Go's build cache. The first step
+      # records its test2json events; the second requires a pass event for this exact test and its
+      # actual package. A renamed, skipped or unfinished test has no such event and fails the job.
+      # The steps are separate because the CI step readers read one go test per line.
+      # .github/ci-gates/step-models-chain.py builds both scripts and holds each step to its text.
       - name: Test that part two's NATS setup hands out natsd's own address
-        run: go test -tags e2e -count=1 -timeout 5m -v -run '^(TestSessionsNATSURLNamesNatsdsOwnAddress)$' ./internal/daemon/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/sessions-nats.jsonl" --format standard-verbose --raw-command -- go test -json -tags e2e -count=1 -timeout 5m -v -run '^(TestSessionsNATSURLNamesNatsdsOwnAddress)$' ./internal/daemon/
         working-directory: packages/daemon
+
+      - name: Fail where part two's NATS setup test has no pass event
+        working-directory: packages/daemon
+        run: |
+          package="$(go list -tags e2e ./internal/daemon/)"
+          if ! jq -e --arg package "$package" \
+            'select(.Action == "pass" and .Package == $package and .Test == "TestSessionsNATSURLNamesNatsdsOwnAddress")' \
+            "$RUNNER_TEMP/go-test-events/sessions-nats.jsonl" >/dev/null; then
+            printf '%s\n' 'FAIL: no pass event for TestSessionsNATSURLNamesNatsdsOwnAddress' >&2
+            exit 1
+          fi
+
+      # Keep the NATS setup test's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.

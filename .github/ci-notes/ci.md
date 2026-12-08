@@ -2123,6 +2123,10 @@ holds that the URL part two's NATS setup of the approved-version-news proof hand
 natsd it started. That test needs none of those four: it builds natsd itself, and it runs here
 because this job already compiles internal/daemon's test binary under the tag, so its step reuses
 that compile through Go's build cache.
+Its test step records test2json events with gotestsum.
+The next step requires a `pass` event for that exact test and its actual Go package.
+A package-only pass, skip or empty selection fails that verdict step.
+The job uploads the events even on failure.
 The job is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request):
 the merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
