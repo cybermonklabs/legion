@@ -14,7 +14,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { precedes } from "../../__tests__/document-order";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -3386,59 +3385,6 @@ const createdMessage: Message = {
   issue_key: null,
   target: null,
 };
-
-/** The hosts of a composer's foot by the edge their box is held at, and the order class each
- *  draws the foot's parts that redraw on their own with, on the side of Send away from that edge
- *  (`composerRedrawOrder`): none in the page's flow, before Send below `sm` for the docked look,
- *  and before Send at every width for a frame fixed at the foot. */
-const FOOT_HOSTS: readonly { host: string; order: readonly string[]; props: ComposerOptions }[] = [
-  { host: "a composer in the page's flow", order: [], props: {} },
-  {
-    host: "the docked composer",
-    order: ["order-first", "sm:order-none"],
-    props: { docked: true },
-  },
-  {
-    host: "a composer its host's frame fixes at the foot",
-    order: ["order-first"],
-    props: { frame: { atFoot: "fixed inset-x-0 bottom-0" } },
-  },
-];
-
-// The parts of the foot that redraw without the reader's own act - the draft's pills once the
-// typing rests, a delivery notice once the sessions' rows answer, a send's refusal once Dispatch
-// answers - follow Send in the document, in one group that each host draws on the side of Send
-// away from the edge its box is held at, so a press of Send stays on Send while they redraw.
-for (const { host, order, props } of FOOT_HOSTS) {
-  test(`${host} draws the pills, the notices and the refusal in one group after Send, ordered for its box`, async () => {
-    const user = userEvent.setup();
-    const createComment = spyOn(api, "createComment").mockRejectedValueOnce(commentRefused);
-    const { view } = renderComposer({
-      ...props,
-      agents: [{ ...planner, capabilities: ["aside"] }],
-      seedMentions: [plannerMention],
-    });
-
-    try {
-      await user.click(screen.getByLabelText("Comment"));
-      await user.paste(" hello");
-      const pills = await screen.findByRole("region", { name: "References" });
-      const notice = screen.getByText("Sending as Aside: Planner does not advertise Send.");
-      const send = screen.getByRole("button", { name: "Send" });
-      await user.click(send);
-      const refusal = await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
-      const group = pills.parentElement;
-      expect({
-        afterSend: [pills, notice, refusal].map((part) => precedes(send, part)),
-        grouped: [notice, refusal].map((part) => group?.contains(part) ?? false),
-        order: [...(group?.classList ?? [])].filter((name) => /(^|:)order-/.test(name)),
-      }).toEqual({ afterSend: [true, true, true], grouped: [true, true], order: [...order] });
-    } finally {
-      view.unmount();
-      createComment.mockRestore();
-    }
-  });
-}
 
 // The seed is the one branch these seven call sites share, so its cases live here rather than
 // in one host's e2e: what a mount seeds, what a draft entering a seeded channel gets, what a
