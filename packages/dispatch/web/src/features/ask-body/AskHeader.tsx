@@ -506,8 +506,7 @@ const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
  *  child: a 0.25rem box, its dot centred in it, pulled into the 0.75rem gap before the part and
  *  taking no width of its own, so the gap reads "word · word" as a dot between two 0.25rem
  *  spaces did. The gap is one that is gone where the part starts a line - a flex line's
- *  `gap-x-3`, or under 20rem each part's `ml-3` inside a line container pulled 0.75rem left
- *  (`-ml-3`) - so there the dot stands outside the line's start, where the line's container
+ *  `gap-x-3` - so there the dot stands outside the line's start, where the line's container
  *  clips it (`CLIPPED_START`): a line never starts on a dot, and a part that moves to a line of
  *  its own takes its dot with it rather than leaving it at the end of the line above. */
 const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";

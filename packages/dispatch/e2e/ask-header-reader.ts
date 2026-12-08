@@ -103,6 +103,21 @@ export function drawnField(reading: Reading, name: string): FieldReading & { rea
   return { ...field, span: field.span };
 }
 
+/** A narrow card's two line groups, read through the sweep's normalized line bands. */
+export function expectNarrowCard(reading: Reading, what: string): void {
+  expect.soft(reading.lines, `${what}: the narrow header draws two lines`).toBe(2);
+  for (const name of ["label", "copy"]) {
+    expect
+      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the first line`)
+      .toEqual([0]);
+  }
+  for (const name of ["asked", "asker", "time"]) {
+    expect
+      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the second line`)
+      .toEqual([1]);
+  }
+}
+
 /** The first and the last line of its row a field stands on. */
 export function firstLine(field: FieldReading): number {
   return Math.min(...field.lines);

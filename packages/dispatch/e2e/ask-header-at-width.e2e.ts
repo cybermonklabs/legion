@@ -16,7 +16,13 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
+import {
+  drawnField,
+  expectNarrowCard,
+  firstLine,
+  lastLine,
+  readAtHostWidth,
+} from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_WIDE,
@@ -318,17 +324,7 @@ async function cardLine(card: Locator, name: string) {
     throw new Error(`the card draws no first line's end: ${reading.failures.join("; ")}`);
   }
   if (reading.width < ASK_BODY_WIDE) {
-    expect.soft(reading.lines, `${name}: the narrow header draws two lines`).toBe(2);
-    for (const field of ["label", "copy"]) {
-      expect
-        .soft(drawnField(reading, field).lines, `${name}: ${field} is on the first line`)
-        .toEqual([0]);
-    }
-    for (const field of ["asked", "asker", "time"]) {
-      expect
-        .soft(drawnField(reading, field).lines, `${name}: ${field} is on the second line`)
-        .toEqual([1]);
-    }
+    expectNarrowCard(reading, name);
   }
   return {
     askerWhole: asker.drawn >= asker.whole - 0.5,

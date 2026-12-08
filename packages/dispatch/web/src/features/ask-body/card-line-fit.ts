@@ -7,10 +7,11 @@ import { flushSync } from "react-dom";
  */
 export interface CardLineParts {
   /** Who asked and when (`[data-ask-card-asked]`): its least width is the line's floor for the
-   *  name, a session's state mark, host control, attribution and live link, and the time. */
+   *  name, a session's state mark, host control, attribution and live link, and the time.
+   *  Its measured min-content width includes the currently shown badge wrapper. */
   readonly asked: RefObject<HTMLSpanElement | null>;
-  /** The badge's wrapper after the time, whose own width that floor leaves out: the widest of
-   *  every state stands in for it (`sizes`). */
+  /** The badge's wrapper after the time: the algorithm subtracts its outer width from the
+   *  measured `asked` min-content width before adding the widest state's outer width (`sizes`). */
   readonly badge: RefObject<HTMLSpanElement | null>;
   /** The state label's dot where no kind leads, which the wide line draws in the label/copy
    *  group and the narrow rows take out (`AskHeader`'s `LineLayout.labelDot`). */

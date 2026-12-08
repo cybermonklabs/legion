@@ -35,12 +35,12 @@ import { expectHosted } from "./ask-blocks-rows";
 import {
   type Drawn,
   drawnField,
+  expectNarrowCard,
   firstLine,
   holds,
   holdsAt,
   hostWidth,
   NARROWEST,
-  type Reading,
   readAtHostWidth,
   SWEPT_WIDTHS,
   WIDEST,
@@ -99,7 +99,8 @@ import { asUser } from "./users";
  * card says in its short form: two lines below 32rem of ask body, with provenance on the second;
  * from 32rem, one line on an open ask and at most two while an answer changes ("Answered").
  * Another narrows the margin column with its own handle down to 280 px and widens it again, for
- * a person asker and an agent asker, holding the same two-line narrow layout at every step.
+ * a person asker and an agent asker, holding two lines below 32rem of ask body and one wide
+ * line from 32rem.
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
@@ -143,21 +144,6 @@ function atRem(drawn: Drawn, rem: number): Drawn {
       ([from, least, most]) => [(from / DEFAULT_FONT) * rem, least, most] as const
     ),
   };
-}
-
-/** A narrow card's two line groups, read through the sweep's normalized line bands. */
-function expectNarrowCard(reading: Reading, what: string): void {
-  expect.soft(reading.lines, `${what}: the narrow header draws two lines`).toBe(2);
-  for (const name of ["label", "copy"]) {
-    expect
-      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the first line`)
-      .toEqual([0]);
-  }
-  for (const name of ["asked", "asker", "time"]) {
-    expect
-      .soft(drawnField(reading, name).lines, `${what}: ${name} is on the second line`)
-      .toEqual([1]);
-  }
 }
 
 /** The answered and resolved records' own parts (`RecordAskHeader`). */

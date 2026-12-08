@@ -90,8 +90,8 @@ const BODY_WORDS = "The run that found it:";
  * The parts of the card each reading takes, inside the frame the badge is drawn in, by a
  * selector that must match one element there. Current cards mark the asker's own name with
  * `data-ask-asker-name` in both tooltip modes. The negative-control build has no marker inside
- * `NoTooltips`, so its direct name element is selected instead. A current wrapper containing a
- * marked name is excluded because its `display: contents` has no box.
+ * `NoTooltips`, so its direct name element is selected instead. A fallback wrapper containing a
+ * marked name is excluded so only the marked name matches once.
  */
 const PARTS = {
   "Answer button": "[data-ask-action]",
